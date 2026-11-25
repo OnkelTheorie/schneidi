@@ -197,9 +197,15 @@ Plan plan(const ProjectData& d, const Options& o)
             p.missing << path;
             continue;
         }
-        const QString folder = folderOf(path, kind);
+        // A second file of the same name goes into a subfolder named after its own folder ("media/b/clip.mp4"): its
+        // name stays what the Media Pool shows; numbered only when that is taken too
+        QString folder = folderOf(path, kind);
         const QFileInfo safe(portableName(fi.fileName()));
         QString fileName = safe.fileName();
+        if (names.contains((folder + '/' + fileName).toLower())) {
+            const QString parentName = portableName(fi.absoluteDir().dirName());
+            if (!parentName.isEmpty() && parentName != QLatin1String("file")) folder += '/' + parentName;
+        }
         for (int n = 2; names.contains((folder + '/' + fileName).toLower()); ++n)
             fileName = QString("%1-%2%3").arg(safe.completeBaseName()).arg(n).arg(safe.suffix().isEmpty() ? QString()
                                                                                                            : "." + safe.suffix());

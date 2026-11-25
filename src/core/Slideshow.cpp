@@ -5,10 +5,10 @@
 #include "core/I18n.h"
 #include "core/MediaAspect.h"
 
-#include <QCollator>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 
 #include <algorithm>
 #include <cmath>
@@ -122,6 +122,34 @@ QDateTime exifTime(const QString& path)
     return {};
 }
 
+// Names with numbers in their order ("img2" before "img10"), else as I18n::compareNames (any case). By hand: QCollator's
+// numeric mode does nothing without ICU (the C locale of servers and containers)
+int naturalCompare(const QString& a, const QString& b)
+{
+    qsizetype i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        if (a[i].isDigit() && b[j].isDigit()) {
+            qsizetype ei = i, ej = j;
+            while (ei < a.size() && a[ei].isDigit()) ++ei;
+            while (ej < b.size() && b[ej].isDigit()) ++ej;
+            const QString na = a.mid(i, ei - i), nb = b.mid(j, ej - j);
+            const QString ta = QString(na).remove(QRegularExpression("^0+")), tb = QString(nb).remove(QRegularExpression("^0+"));
+            if (ta.size() != tb.size()) return ta.size() < tb.size() ? -1 : 1;
+            if (const int c = ta.compare(tb); c != 0) return c;
+            i = ei;
+            j = ej;
+            continue;
+        }
+        qsizetype ei = i, ej = j;
+        while (ei < a.size() && !a[ei].isDigit()) ++ei;
+        while (ej < b.size() && !b[ej].isDigit()) ++ej;
+        if (const int c = I18n::compareNames(a.mid(i, ei - i), b.mid(j, ej - j)); c != 0) return c;
+        i = ei;
+        j = ej;
+    }
+    return (a.size() - i > 0) - (b.size() - j > 0);
+}
+
 } // namespace
 
 bool isImageFile(const QString& path)
@@ -149,11 +177,8 @@ QStringList ordered(const QStringList& files, Order order)
 {
     QStringList out = files;
     if (order == Order::Given) return out;
-    QCollator natural;
-    natural.setNumericMode(true);
-    natural.setCaseSensitivity(Qt::CaseInsensitive);
-    const auto byName = [&](const QString& a, const QString& b) {
-        const int c = natural.compare(QFileInfo(a).fileName(), QFileInfo(b).fileName());
+    const auto byName = [](const QString& a, const QString& b) {
+        const int c = naturalCompare(QFileInfo(a).fileName(), QFileInfo(b).fileName());
         return c != 0 ? c < 0 : a < b;
     };
     if (order == Order::Name) {

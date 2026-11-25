@@ -147,16 +147,16 @@ int main(int argc, char* argv[])
     CHECK(!r.contains("unreadable"));
     const QString collected = out + "/trip.schneidi";
     CHECK_EQ(r["project"].toString(), collected);
-    CHECK_EQ(filesIn(out), (QStringList{"luts/warm.cube", "media/clip-2.mp4", "media/clip.mp4", "media/photo.png",
+    CHECK_EQ(filesIn(out), (QStringList{"luts/warm.cube", "media/b/clip.mp4", "media/clip.mp4", "media/photo.png",
                                         "trip.schneidi"}));
     // No staging folder left next to it
     CHECK_EQ(QDir(base).entryList({"*.collecting"}, QDir::AllEntries | QDir::Hidden).size(), 0);
-    // The equal names: the first clip (a/) keeps its name, b/ is numbered - each copy has its own bytes
+    // The equal names: the first clip (a/) keeps its place, b/'s goes into media/b/ - each copy has its own bytes
     CHECK_EQ(QFileInfo(out + "/media/clip.mp4").size(), QFileInfo(clipA).size());
-    CHECK_EQ(QFileInfo(out + "/media/clip-2.mp4").size(), QFileInfo(clipB).size());
+    CHECK_EQ(QFileInfo(out + "/media/b/clip.mp4").size(), QFileInfo(clipB).size());
 
     // `info` equal but for the paths, also with the originals and the folder moved away (relative paths)
-    QHash<QString, QString> moved{{clipA, out + "/media/clip.mp4"}, {clipB, out + "/media/clip-2.mp4"},
+    QHash<QString, QString> moved{{clipA, out + "/media/clip.mp4"}, {clipB, out + "/media/b/clip.mp4"},
                                   {photo, out + "/media/photo.png"}, {lut, out + "/luts/warm.cube"}};
     // The unused sound left the pool: take it out of the original for the comparison
     {
@@ -167,11 +167,14 @@ int main(int argc, char* argv[])
         d.media = kept;
         CHECK(ProjectFile::save(d, base + "/proj/trip-used.schneidi", nullptr));
     }
-    const QString before = infoText(base + "/proj/trip-used.schneidi", moved);
+    // Where the copies will be once the folder moved too (the info of the original read while its files are there)
+    const QString there = base + "/elsewhere/trip";
+    QHash<QString, QString> toThere;
+    for (auto it = moved.cbegin(); it != moved.cend(); ++it) toThere.insert(it.key(), QString(it.value()).replace(out, there));
+    const QString beforeThere = infoText(base + "/proj/trip-used.schneidi", toThere);
     CHECK(QDir().rename(base + "/a", base + "/a-away"));
     CHECK(QDir().rename(base + "/b", base + "/b-away"));
     CHECK(QDir().rename(base + "/looks", base + "/looks-away"));
-    const QString there = base + "/elsewhere/trip";
     QDir().mkpath(base + "/elsewhere");
     CHECK(QDir().rename(out, there));
     {
@@ -184,14 +187,8 @@ int main(int argc, char* argv[])
                     if (v.toString() == there + "/luts/warm.cube") lutFound = true;
         CHECK(lutFound);
     }
-    QHash<QString, QString> back;
-    for (auto it = moved.cbegin(); it != moved.cend(); ++it) back.insert(it.value(), QString(it.value()).replace(out, there));
-    QHash<QString, QString> toThere;
-    for (auto it = moved.cbegin(); it != moved.cend(); ++it) toThere.insert(it.key(), back.value(it.value()));
-    const QString beforeThere = infoText(base + "/proj/trip-used.schneidi", toThere);
     const QString after = infoText(there + "/trip.schneidi");
     if (!CHECK(beforeThere == after)) printFirstDifference(beforeThere, after);
-    Q_UNUSED(before);
     CHECK(QDir().rename(base + "/a-away", base + "/a"));
     CHECK(QDir().rename(base + "/b-away", base + "/b"));
     CHECK(QDir().rename(base + "/looks-away", base + "/looks"));
@@ -233,7 +230,7 @@ int main(int argc, char* argv[])
         CHECK(Zip::extract(base + "/trip.zip", unpacked, {}, &err));
         const ProjectData d = load(unpacked + "/trip/trip.schneidi");
         CHECK(ProjectFile::missingMedia(d).isEmpty());
-        CHECK_EQ(d.timeline.video[0].clips[1].mediaPath, unpacked + "/trip/media/clip-2.mp4");
+        CHECK_EQ(d.timeline.video[0].clips[1].mediaPath, unpacked + "/trip/media/b/clip.mp4");
     }
     // zip:true on a name without .zip
     const QJsonObject z2 = run("collect", {{"project", project}, {"out", base + "/trip"}, {"zip", true}});
@@ -246,7 +243,7 @@ int main(int argc, char* argv[])
         CHECK(u["unreadable"].toArray().contains(photo));
         const ProjectData d = load(base + "/partial/trip.schneidi");
         CHECK_EQ(d.timeline.video[0].clips[2].mediaPath, photo);
-        CHECK(QFileInfo::exists(base + "/partial/media/clip-2.mp4"));
+        CHECK(QFileInfo::exists(base + "/partial/media/b/clip.mp4"));
         // ZIP likewise
         const QJsonObject uz = run("collect", {{"project", project}, {"out", base + "/partial.zip"}});
         CHECK(uz["unreadable"].toArray().contains(photo));
