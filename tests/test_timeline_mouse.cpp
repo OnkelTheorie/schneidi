@@ -8,7 +8,8 @@
 // the view follows the playing playhead only by choice (page/centre) and stops when the user scrolls or zooms;
 // a click into the tracks sets the playhead by choice; snapping remembered, its targets and reach by choice;
 // thumbnail tiles for each choice (filmstrip, first, first and last, none); waveform height (dB/linear) and shape;
-// the magnetic main track by mouse (shorter: no gap, along V1: reorder, longer: pushes).
+// the magnetic main track by mouse (shorter: no gap, along V1: reorder, longer: pushes); clip groups (a click selects
+// the group, Alt-click one clip, the frame touching one selects all, a drag moves all, an edge trims one).
 #include "check.h"
 #include "timeline_guard.h"
 
@@ -790,6 +791,48 @@ void testStoryBand()
 }
 
 // Alt+wheel (the default zoom binding) at x, one notch in (or out with in = false)
+void testGroups()
+{
+    Fixture f;
+    // Clip 1 (V1) and 3 (V2) are a group; 2 and 4 are in none
+    if (!CHECK(f.editor.groupClips({1, 3}) > 0)) return;
+    const auto click = [&](QPoint at, Qt::KeyboardModifiers mods = {}) {
+        mouse(f.tv, QEvent::MouseButtonPress, at, Qt::LeftButton, mods);
+        mouse(f.tv, QEvent::MouseButtonRelease, at, Qt::NoButton, mods);
+    };
+    click({f.x(20), 120});
+    CHECK(f.sel.ids() == (QSet<int>{1, 3}));
+    click({f.x(20), 120}, Qt::AltModifier); // Alt: only this clip of the group
+    CHECK(f.sel.ids() == QSet<int>{1});
+    click({f.x(180), 120}); // a clip in no group: itself
+    CHECK(f.sel.ids() == QSet<int>{2});
+    click({f.x(180), 120}, Qt::ControlModifier); // Ctrl toggles; on a group member: the whole group
+    click({f.x(60), 60}, Qt::ControlModifier);
+    CHECK(f.sel.ids() == (QSet<int>{1, 3}));
+    // The frame touching only clip 3 selects its group
+    click({f.x(130), 120});
+    drag(f.tv, {f.x(130), 40}, {f.x(115), 50}); // from the empty V2 after it
+    CHECK(f.sel.ids() == (QSet<int>{1, 3}));
+    // Dragging one clip of the group moves the group
+    drag(f.tv, {f.x(30), 120}, {f.x(30) + f.frames(20), 120});
+    const Clip* one = TimelineOps::findClip(f.project.timeline(), 1);
+    const Clip* three = TimelineOps::findClip(f.project.timeline(), 3);
+    CHECK(one && three && one->start > 0 && three->start - 50 == one->start);
+    const int threeStart = three ? three->start : 0, threeLength = three ? three->length() : 0;
+    // An edge trims only the clip dragged
+    const int end = one ? one->end() : 0;
+    drag(f.tv, {f.x(end) - 2, 120}, {f.x(end) - 2 - f.frames(10), 120});
+    one = TimelineOps::findClip(f.project.timeline(), 1);
+    three = TimelineOps::findClip(f.project.timeline(), 3);
+    CHECK(one && one->end() < end);
+    CHECK(three && three->start == threeStart && three->length() == threeLength);
+    // Ungrouped: a click selects the one clip again
+    f.editor.ungroupSelection();
+    click({f.x(130), 120});
+    click({f.x(one ? one->start + 5 : 25), 120});
+    CHECK(f.sel.ids() == QSet<int>{1});
+}
+
 static void wheelZoom(TimelineView& tv, double x, bool in = true)
 {
     const QPointF at(x, 60);
@@ -1389,6 +1432,7 @@ int main(int argc, char** argv)
     testTrimOverwrite();
     testMagneticMain();
     testStoryBand();
+    testGroups();
     testWheelZoomAnchor();
     testWheelSideways();
     testMiddleDragPans();

@@ -695,6 +695,21 @@ void TimelineView::drawClip(QPainter& p, const QRect& r, const Clip& c, TrackKin
         p.drawText(fx, Qt::AlignCenter, "fx");
         fxW += 4;
     }
+    // Clip group (Ctrl+G): a small badge of two overlapping frames before "fx", in the same quiet look
+    if (c.groupId && r.width() > 44 + fxW && barH >= 10) {
+        const int h = std::max(8, barH - 4), w = h + 4;
+        const QRect g(r.right() - fxW - w - 2, r.top() + 2, w, h);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0, 0, 0, 110));
+        p.drawRoundedRect(g, 2, 2);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor(0xf0, 0xf0, 0xf0), 1));
+        const int side = std::max(3, h / 2 - 1);
+        const QPoint at(g.left() + (w - side - 3) / 2, g.top() + (h - side - 3) / 2);
+        p.drawRect(QRect(at, QSize(side, side)));
+        p.drawRect(QRect(at + QPoint(3, 3), QSize(side, side)));
+        fxW += w + 4;
+    }
 
     // Flags of the Media Pool clip at the front of the title bar (like DaVinci)
     int flagW = 0;

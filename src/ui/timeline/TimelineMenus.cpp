@@ -259,7 +259,7 @@ void TimelineView::contextMenuEvent(QContextMenuEvent* e)
         if (const int id = clipAt(e->pos())) {
             Selection* sel = m_editor->selection();
             if (!sel->contains(id)) {
-                const QVector<int> group = m_editor->withLinked({id});
+                const QVector<int> group = m_editor->withGroups({id}); // with its clip group, like a click
                 sel->set(QSet<int>(group.begin(), group.end()));
             }
             emit clipMenuRequested(e->globalPos());

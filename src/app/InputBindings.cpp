@@ -156,6 +156,8 @@ const KeyTable& premiereKeys()
         {"toggle_enabled", {"Shift+E"}},
         {"add_transition", {"Ctrl+D"}}, // Apply Video Transition
         {"link_clips", {"Ctrl+L"}},
+        {"group_clips", {"Ctrl+G"}},
+        {"ungroup_clips", {"Ctrl+Shift+G"}},
         {"paste_attributes", {"Ctrl+Alt+V"}},
         // Tools
         {"tool_select", {"V"}},
@@ -288,7 +290,8 @@ const KeyTable& kdenliveKeys()
         {"trim_start", {"("}},               // Resize Item Start (to the playhead)
         {"trim_end", {")"}},                 // Resize Item End
         {"add_transition", {"U"}},           // Mix Clips
-        {"link_clips", {"Ctrl+G"}},          // Group Clips
+        {"group_clips", {"Ctrl+G"}},         // Group Clips
+        {"ungroup_clips", {"Ctrl+Shift+G"}}, // Ungroup Clips
         {"deselect", {"Ctrl+Shift+A"}},
         {"lock_tracks", {"Shift+L"}},        // Toggle Track Lock
         // Tools
@@ -392,7 +395,8 @@ const KeyTable& vegasKeys()
         {"delete_alt", {"Backspace"}},
         {"trim_start", {"Alt+["}},           // Trim event start to cursor
         {"trim_end", {"Alt+]"}},
-        {"link_clips", {"G"}},               // Group selected events
+        {"group_clips", {"G"}},              // Group selected events
+        {"ungroup_clips", {"U"}},            // Ungroup
         {"select_all", {"Ctrl+A"}},
         {"snapping", {"F8"}},
         // Tools

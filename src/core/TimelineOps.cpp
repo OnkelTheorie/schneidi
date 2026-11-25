@@ -237,6 +237,52 @@ QVector<int> linkedGroup(const Timeline& tl, int clipId)
     return ids;
 }
 
+QVector<int> groupOf(const Timeline& tl, int clipId)
+{
+    const Clip* c = findClip(tl, clipId);
+    if (!c) return {};
+    QVector<int> ids{clipId};
+    if (c->groupId == 0) return ids;
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (const auto& t : tl.tracks(k))
+            for (const auto& o : t.clips)
+                if (o.groupId == c->groupId && o.id != clipId) ids << o.id;
+    return ids;
+}
+
+QVector<int> groupsOf(const Timeline& tl, const QVector<int>& clipIds)
+{
+    QVector<int> out;
+    for (int id : clipIds)
+        if (const Clip* c = findClip(tl, id); c && c->groupId && !out.contains(c->groupId)) out << c->groupId;
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+int newGroupId(const Timeline& tl)
+{
+    int top = tl.groupNames.isEmpty() ? 0 : tl.groupNames.lastKey();
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (const auto& t : tl.tracks(k))
+            for (const auto& c : t.clips) top = std::max(top, c.groupId);
+    return top + 1;
+}
+
+void dropLoneGroups(Timeline& tl)
+{
+    QHash<int, int> count; // group -> clips
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (const auto& t : std::as_const(tl).tracks(k))
+            for (const auto& c : t.clips)
+                if (c.groupId) ++count[c.groupId];
+    if (std::any_of(count.cbegin(), count.cend(), [](int n) { return n < 2; }))
+        changeClips(tl, [&](const Clip& c) { return c.groupId && count.value(c.groupId) < 2; },
+                    [](Clip& c) { c.groupId = 0; });
+    const QList<int> named = std::as_const(tl).groupNames.keys();
+    for (int g : named)
+        if (count.value(g) < 2) tl.groupNames.remove(g);
+}
+
 QVector<int> repeatedSound(const Timeline& tl, const QVector<int>& clipIds)
 {
     const auto plain = [](const Clip& c) { return c.kind == ClipKind::Media && c.enabled && !c.isRetimed(); };
@@ -603,6 +649,8 @@ QVector<int> splitAt(Timeline& tl, const QVector<int>& clipIds, int frame,
 {
     QVector<int> created;
     QHash<int, int> linkMap; // old linkId -> new linkId of the right parts
+    QHash<int, int> groupMap; // old groupId -> group of the right parts
+    int nextGroup = 0;
     for (int id : clipIds) {
         TrackRef ref;
         Clip* c = findClip(tl, id, &ref);
@@ -620,6 +668,11 @@ QVector<int> splitAt(Timeline& tl, const QVector<int>& clipIds, int frame,
             if (!linkMap.contains(c->linkId)) linkMap[c->linkId] = newLinkId();
             right.linkId = linkMap[c->linkId];
         }
+        if (c->groupId) {
+            if (!nextGroup) nextGroup = newGroupId(tl);
+            if (!groupMap.contains(c->groupId)) groupMap[c->groupId] = nextGroup++;
+            right.groupId = groupMap[c->groupId];
+        }
         c->out = c->in + (frame - c->start) - 1;
         Keys::split(original, *c, right); // split keyframes, interpolated value at the edge
         Comp::followHead(right, frame - original.start, tl.frameRate); // its graph's picture stays in place
@@ -629,6 +682,14 @@ QVector<int> splitAt(Timeline& tl, const QVector<int>& clipIds, int frame,
         created << right.id;
     }
     relinkUncut(tl, linkMap); // a partner that starts after the cut plays with the right piece
+    if (!groupMap.isEmpty()) {
+        // The group's clips after the cut go with the right pieces (new ids are above all old ones: no right piece
+        // matches an old group)
+        changeClips(tl, [&](const Clip& c) { return c.start >= frame && groupMap.contains(c.groupId); },
+                    [&](Clip& c) { c.groupId = groupMap.value(c.groupId); });
+        for (auto it = groupMap.cbegin(); it != groupMap.cend(); ++it)
+            if (const QString name = tl.groupNames.value(it.key()); !name.isEmpty()) tl.groupNames.insert(it.value(), name);
+    }
     return created;
 }
 

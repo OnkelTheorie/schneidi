@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Clip groups (Clip::groupId, Ctrl+G): grouping and ungrouping as one undo step each, a group of one clip being none,
+// the selection a click makes (withGroups: the group with the members' linked partners), a split cutting a group into
+// a left and a right group, paste giving the copies a group of their own, delete taking the group, compound clips
+// keeping their inner groups apart, the project file (optional "group" and "groupNames": a file without groups is
+// written as before) and the CLI ops group/ungroup with `info` and move/delete/copy/enable taking the group along.
+#include "check.h"
+#include "timeline_guard.h"
+
+#include "cli/Commands.h"
+#include "core/Editor.h"
+#include "core/Project.h"
+#include "core/ProjectFile.h"
+#include "core/Selection.h"
+#include "core/TimelineOps.h"
+
+#include <QCoreApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QTemporaryDir>
+#include <QUndoStack>
+
+namespace {
+
+Clip clip(int id, int start, int length, int link = 0)
+{
+    Clip c;
+    c.id = id;
+    c.mediaPath = "/x/a.mp4";
+    c.start = start;
+    c.in = 0;
+    c.out = length - 1;
+    c.linkId = link;
+    return c;
+}
+
+// V1: 1 [0,100) 2 [150,250)  V2: 3 [50,120) title  A1: 4 [0,100) linked to 1
+struct Fixture {
+    Project project;
+    TimelineGuard guard{project};
+    Selection sel;
+    Editor editor{&project, &sel};
+
+    Fixture()
+    {
+        project.addMedia(MediaInfo{"/x/a.mp4", "a.mp4", 3000, true, true, false});
+        Timeline tl;
+        tl.video.resize(2);
+        tl.audio.resize(1);
+        tl.video[0].clips << clip(1, 0, 100, 1) << clip(2, 150, 100);
+        Clip title = clip(3, 50, 70);
+        title.kind = ClipKind::Title;
+        title.mediaPath.clear();
+        tl.video[1].clips << title;
+        tl.audio[0].clips << clip(4, 0, 100, 1);
+        project.load(ProjectData{ProjectFormat{}, 0, project.media(), {}, tl, 4, 1});
+        project.undoStack()->clear();
+    }
+    const Clip* c(int id) const { return TimelineOps::findClip(project.timeline(), id); }
+    int group(int id) const { return c(id) ? c(id)->groupId : -1; }
+    QSet<int> set(const QVector<int>& v) const { return QSet<int>(v.begin(), v.end()); }
+};
+
+void testGroupUngroup()
+{
+    Fixture f;
+    QUndoStack* undo = f.project.undoStack();
+    const int g = f.editor.groupClips({1, 3}, "Intro");
+    if (!CHECK(g > 0)) return;
+    CHECK_EQ(undo->count(), 1);
+    CHECK(f.group(1) == g && f.group(3) == g && f.group(2) == 0 && f.group(4) == 0); // only the named clips
+    CHECK_EQ(f.project.timeline().groupNames.value(g), QString("Intro"));
+    // A click on any clip of the group selects the group and the members' linked partners; Alt-click is the caller's
+    CHECK(f.set(f.editor.withGroups({3})) == (QSet<int>{1, 3, 4}));
+    CHECK(f.set(f.editor.withGroups({2})) == QSet<int>{2});
+    CHECK(f.set(TimelineOps::groupOf(f.project.timeline(), 3)) == (QSet<int>{1, 3}));
+    // The same group again: no new step
+    CHECK_EQ(f.editor.groupClips({3, 1}), g);
+    CHECK_EQ(undo->count(), 1);
+    // Undo / redo
+    undo->undo();
+    CHECK(f.group(1) == 0 && f.group(3) == 0 && f.project.timeline().groupNames.isEmpty());
+    undo->redo();
+    CHECK(f.group(1) == g && f.group(3) == g && f.project.timeline().groupNames.value(g) == "Intro");
+    // Clip 3 into a new group with 2: the old group keeps one clip = none, its name goes
+    const int h = f.editor.groupClips({2, 3});
+    CHECK(h > 0 && h != g && f.group(2) == h && f.group(3) == h && f.group(1) == 0);
+    CHECK(!f.project.timeline().groupNames.contains(g));
+    // Menu state
+    f.sel.set({2});
+    CHECK(f.editor.selectionHasGroup() && !f.editor.canGroupSelection());
+    f.sel.set({2, 3});
+    CHECK(!f.editor.canGroupSelection()); // exactly that group already
+    f.sel.set({1, 2, 3});
+    CHECK(f.editor.canGroupSelection());
+    // Ungroup: the whole group of a selected clip
+    f.sel.set({2});
+    f.editor.ungroupSelection();
+    CHECK(f.group(2) == 0 && f.group(3) == 0);
+    // One clip, subtitles or locked tracks are no group
+    CHECK_EQ(f.editor.groupClips({1}), 0);
+    f.editor.toggleTrackLock({TrackKind::Video, 1});
+    CHECK_EQ(f.editor.groupClips({1, 3}), 0);
+    CHECK_EQ(f.editor.ungroup({g, h}), 0);
+}
+
+void testSplit()
+{
+    Fixture f;
+    const int g = f.editor.groupClips({1, 2, 3}, "Act");
+    // The blade on clip 1 at 60 cuts the group's clips under it (1 and 3, 4 as 1's partner)
+    f.editor.bladeAt(1, 60);
+    const Timeline& tl = f.project.timeline();
+    if (!CHECK_EQ(tl.video[0].clips.size(), 3) || !CHECK_EQ(tl.video[1].clips.size(), 2)) return;
+    const int right1 = tl.video[0].clips[1].id, right3 = tl.video[1].clips[1].id;
+    CHECK(tl.video[0].clips[1].start == 60 && tl.video[1].clips[1].start == 60);
+    // Left pieces stay group g, the right pieces and clip 2 after the cut form another (with the name)
+    const int r = f.group(right1);
+    CHECK(f.group(1) == g && f.group(3) == g);
+    CHECK(r > 0 && r != g && f.group(right3) == r && f.group(2) == r);
+    CHECK(tl.groupNames.value(g) == "Act" && tl.groupNames.value(r) == "Act");
+    CHECK(f.group(4) == 0 && f.group(tl.audio[0].clips[1].id) == 0); // the partner stays in no group
+    // Without the group (Alt + blade): only that clip; its right piece and clip 2 become a group, the left one with 3'
+    f.editor.bladeAt(right1, 80, false);
+    CHECK_EQ(f.project.timeline().video[1].clips.size(), 2);
+    const int piece = f.project.timeline().video[0].clips[2].id;
+    CHECK(f.group(piece) > 0 && f.group(piece) == f.group(2) && f.group(right1) == f.group(right3) && f.group(right1) != f.group(2));
+    // Undo brings the group back as it was
+    f.project.undoStack()->undo();
+    f.project.undoStack()->undo();
+    CHECK(f.group(1) == g && f.group(2) == g && f.group(3) == g);
+}
+
+void testPasteDelete()
+{
+    Fixture f;
+    const int g = f.editor.groupClips({1, 3});
+    const QVector<int> ids = f.editor.withGroups({1});
+    f.sel.set(f.set(ids));
+    f.editor.copySelection();
+    f.editor.paste(400);
+    const QSet<int> pasted = f.sel.ids();
+    CHECK_EQ(pasted.size(), 3);
+    int copyGroup = -1;
+    bool same = true;
+    for (int id : pasted) {
+        if (TrackRef r; TimelineOps::findClip(f.project.timeline(), id, &r) && r.kind == TrackKind::Audio) {
+            CHECK_EQ(f.group(id), 0); // the partner was in no group
+            continue;
+        }
+        if (copyGroup < 0) copyGroup = f.group(id);
+        same &= f.group(id) == copyGroup;
+    }
+    CHECK(same && copyGroup > 0 && copyGroup != g);
+    CHECK(f.group(1) == g && f.group(3) == g);
+    // Delete of the selected group (as a click selects it): all of it
+    f.sel.set(f.set(f.editor.withGroups({3})));
+    f.editor.deleteSelection();
+    CHECK(!f.c(1) && !f.c(3) && !f.c(4) && f.c(2));
+    f.project.undoStack()->undo();
+    CHECK(f.group(1) == g && f.group(3) == g);
+    // Only one clip of a group deleted (Alt-click): the other is in no group any more
+    f.sel.set({3});
+    f.editor.deleteSelection();
+    CHECK_EQ(f.group(1), 0);
+    // Moving the group: all of it by the same frames
+    f.project.undoStack()->undo();
+    f.editor.moveClips(f.editor.withGroups({1}), 30, TrackKind::Video, 0);
+    CHECK(f.c(1)->start == 30 && f.c(3)->start == 80 && f.c(4)->start == 30 && f.c(2)->start == 150);
+}
+
+void testCompound()
+{
+    Fixture f;
+    f.editor.groupClips({1, 3});
+    f.editor.groupClips({2, 4});
+    // Clips 1 and 3 into a compound clip, decomposed again: still a group, but not the one of 2 and 4
+    f.sel.set({1, 3, 4});
+    const int seq = f.editor.createCompoundClip("C");
+    if (!CHECK(seq > 0)) return;
+    CHECK_EQ(f.group(2), 0); // 4 left with 1: group {2, 4} lost its other clip
+    QVector<int> compound;
+    for (const Track& t : f.project.timeline().video)
+        for (const Clip& c : t.clips)
+            if (c.isCompound()) compound << c.id;
+    if (!CHECK_EQ(compound.size(), 1)) return;
+    f.editor.groupClips({compound[0], 2});
+    const int outer = f.group(2);
+    CHECK(f.editor.decomposeCompoundClips(compound));
+    QHash<int, int> count; // group -> clips
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (const Track& t : f.project.timeline().tracks(k))
+            for (const Clip& c : t.clips)
+                if (c.groupId) ++count[c.groupId];
+    CHECK_EQ(count.size(), 1); // the inner group of 1 and 3; the outer one (compound + 2) went with the compound
+    CHECK(!count.contains(outer) && count.value(count.keys().value(0)) == 2);
+}
+
+void testFile()
+{
+    Fixture f;
+    const QByteArray plain = ProjectFile::toJson(f.project.data(), "/x/p.schneidi");
+    CHECK(!plain.contains("\"group\"") && !plain.contains("groupNames"));
+    const int g = f.editor.groupClips({1, 3}, "Intro");
+    const QByteArray json = ProjectFile::toJson(f.project.data(), "/x/p.schneidi");
+    CHECK(json.contains("\"group\"") && json.contains("groupNames"));
+    // Same format version as without groups (older versions only drop the grouping)
+    CHECK_EQ(QJsonDocument::fromJson(json)["version"].toInt(), QJsonDocument::fromJson(plain)["version"].toInt());
+    ProjectData d;
+    QString error;
+    if (!CHECK(ProjectFile::fromJson(json, "/x/p.schneidi", &d, &error))) return;
+    const Clip* a = TimelineOps::findClip(d.timeline, 1);
+    const Clip* b = TimelineOps::findClip(d.timeline, 3);
+    CHECK(a && b && a->groupId == g && b->groupId == g);
+    CHECK_EQ(d.timeline.groupNames.value(g), QString("Intro"));
+    CHECK(d.timeline == f.project.timeline());
+    // A file edited by hand: a group of one clip, a name without clips, a negative id
+    QJsonObject root = QJsonDocument::fromJson(json).object();
+    QString text = QString::fromUtf8(QJsonDocument(root).toJson());
+    text.replace(QString("\"group\": %1").arg(g), "\"group\": 7"); // the name stays at g: a name without clips
+    ProjectData e;
+    if (!CHECK(ProjectFile::fromJson(text.toUtf8(), "/x/p.schneidi", &e, &error))) return;
+    CHECK(TimelineOps::findClip(e.timeline, 1)->groupId == 7 && TimelineOps::findClip(e.timeline, 3)->groupId == 7);
+    CHECK(e.timeline.groupNames.isEmpty());
+    QString lone = QString::fromUtf8(QJsonDocument(root).toJson());
+    lone.replace(QString("\"group\": %1,").arg(g), "\"group\": -3,");
+    ProjectData l;
+    if (!CHECK(ProjectFile::fromJson(lone.toUtf8(), "/x/p.schneidi", &l, &error))) return;
+    for (int id : {1, 3}) CHECK_EQ(TimelineOps::findClip(l.timeline, id)->groupId, 0);
+    CHECK(l.timeline.groupNames.isEmpty());
+}
+
+// ---------- CLI ----------
+
+QString g_project;
+
+QJsonObject run(const QString& name, const QJsonObject& raw, QString* error = nullptr)
+{
+    const Cli::Command* cmd = Cli::find(name);
+    Cli::Context ctx;
+    try {
+        return cmd->run(Cli::normalize(*cmd, raw), ctx);
+    } catch (const Cli::Error& e) {
+        if (error) *error = e.code + ": " + e.message;
+        else std::printf("       unexpected error %s: %s\n", qPrintable(e.code), qPrintable(e.message));
+        return {};
+    }
+}
+
+QJsonObject edit(const QJsonArray& ops, QString* error = nullptr)
+{
+    return run("edit", {{"project", g_project}, {"ops", ops}}, error);
+}
+
+QJsonObject clipIn(const QJsonObject& r, int id)
+{
+    for (const QJsonValue& t : r["timeline"]["tracks"].toArray())
+        for (const QJsonValue& c : t["clips"].toArray())
+            if (c["id"].toInt() == id) return c.toObject();
+    return {};
+}
+
+QString notesOf(const QJsonObject& r) { return QString::fromUtf8(QJsonDocument(r.value("notes").toArray()).toJson()); }
+
+void testCli(const QString& dir)
+{
+    g_project = dir + "/groups.schneidi";
+    run("new", {{"project", g_project}, {"width", 320}, {"height", 180}, {"fps", 25}});
+    QJsonObject r = edit({QJsonObject{{"op", "title"}, {"text", "A"}, {"at", 0}, {"duration", 50}, {"track", "V1"}},
+                          QJsonObject{{"op", "title"}, {"text", "B"}, {"at", 100}, {"duration", 50}, {"track", "V1"}},
+                          QJsonObject{{"op", "title"}, {"text", "C"}, {"at", 0}, {"duration", 50}, {"track", "V2"}}});
+    QVector<int> ids;
+    for (const QJsonValue& t : r["timeline"]["tracks"].toArray())
+        for (const QJsonValue& c : t["clips"].toArray()) ids << c["id"].toInt();
+    if (!CHECK_EQ(ids.size(), 3)) return;
+    const int a = ids[0], b = ids[1], c = ids[2];
+    QString error;
+    edit({QJsonObject{{"op", "group"}, {"clips", QJsonArray{a}}}}, &error);
+    CHECK(error.startsWith("BAD_ARGUMENT"));
+    r = edit({QJsonObject{{"op", "group"}, {"clips", QJsonArray{a, c}}, {"name", "Intro"}}});
+    const int g = clipIn(r, a)["group"].toInt();
+    CHECK(g > 0 && clipIn(r, c)["group"].toInt() == g && !clipIn(r, b).contains("group"));
+    const QJsonArray groups = r["timeline"]["groups"].toArray();
+    CHECK(groups.size() == 1 && groups[0]["id"].toInt() == g && groups[0]["name"].toString() == "Intro"
+          && groups[0]["clips"].toArray() == (QJsonArray{std::min(a, c), std::max(a, c)}));
+    // move takes the group along (a note says so); linked:false moves only the named clip
+    r = edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{a}}, {"by", 200}}});
+    CHECK(clipIn(r, a)["start"].toInt() == 200 && clipIn(r, c)["start"].toInt() == 200);
+    CHECK(notesOf(r).contains("groups went along"));
+    r = edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{c}}, {"by", 10}, {"linked", false}}});
+    CHECK(clipIn(r, a)["start"].toInt() == 200 && clipIn(r, c)["start"].toInt() == 210);
+    // disable: the whole group
+    r = edit({QJsonObject{{"op", "disable"}, {"clips", QJsonArray{c}}}});
+    CHECK(clipIn(r, a)["enabled"] == false && clipIn(r, c)["enabled"] == false && !clipIn(r, b).contains("enabled"));
+    // copy: the copies are a group of their own
+    r = edit({QJsonObject{{"op", "copy"}, {"clips", QJsonArray{a}}, {"at", 400}}});
+    const QJsonArray after = r["timeline"]["groups"].toArray();
+    CHECK(after.size() == 2 && after[0]["clips"].toArray().size() == 2 && after[1]["clips"].toArray().size() == 2);
+    // ungroup by group id, then by clip; nothing left to ungroup = an error
+    r = edit({QJsonObject{{"op", "ungroup"}, {"group", g}}});
+    CHECK(!clipIn(r, a).contains("group") && r["timeline"]["groups"].toArray().size() == 1);
+    const int copy = r["timeline"]["groups"][0]["clips"][0].toInt();
+    r = edit({QJsonObject{{"op", "ungroup"}, {"clips", QJsonArray{copy}}}});
+    CHECK(!r["timeline"].toObject().contains("groups"));
+    edit({QJsonObject{{"op", "ungroup"}, {"clips", QJsonArray{copy}}}}, &error);
+    CHECK(error.startsWith("BAD_ARGUMENT"));
+    // delete of one grouped clip deletes the group
+    edit({QJsonObject{{"op", "group"}, {"clips", QJsonArray{a, b}}}});
+    r = edit({QJsonObject{{"op", "delete"}, {"clips", QJsonArray{b}}}});
+    CHECK(clipIn(r, a).isEmpty() && clipIn(r, b).isEmpty() && !clipIn(r, c).isEmpty());
+    // help: both ops are described
+    const QJsonObject help = run("help", {{"command", "edit"}, {"op", "group"}});
+    CHECK(QString::fromUtf8(QJsonDocument(help).toJson()).contains("A split cuts a group in two"));
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    Check::initEnv();
+    QCoreApplication app(argc, argv);
+    Check::initApp("groups");
+    testGroupUngroup();
+    testSplit();
+    testPasteDelete();
+    testCompound();
+    testFile();
+    QTemporaryDir dir;
+    testCli(dir.path());
+    return Check::result();
+}

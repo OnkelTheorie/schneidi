@@ -653,6 +653,7 @@ QJsonObject clipJson(const Project& p, const Clip& c, TrackRef ref)
         }
     }
     if (c.linkId) o["link"] = c.linkId;
+    if (c.groupId) o["group"] = c.groupId; // clip group (ops group/ungroup; the timeline's "groups" lists them)
     if (c.slot.isSet()) o["slot"] = slotJson(c.slot, f); // a template placeholder
     if (!c.enabled) o["enabled"] = false;
     if (ref.kind == TrackKind::Audio && c.volumeDb != 0) o["volume_db"] = c.volumeDb;
@@ -829,6 +830,25 @@ QJsonObject timelineJson(const Project& p)
                   {"length", end}, {"length_s", seconds(end, f)}, {"length_tc", tc(end, f)}, {"tracks", tracks},
                   {"markers", markers}};
     if (const Sequence* q = p.sequence(p.currentSequence()); q && q->hasOwnSize()) o["own_resolution"] = true;
+    // Clip groups: id, clips (sorted), name if it has one
+    QMap<int, QVector<int>> groups;
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (const Track& t : tl.tracks(k))
+            for (const Clip& c : t.clips)
+                if (c.groupId) groups[c.groupId] << c.id;
+    if (!groups.isEmpty()) {
+        QJsonArray list;
+        for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
+            QVector<int> sorted = it.value();
+            std::sort(sorted.begin(), sorted.end());
+            QJsonArray ids;
+            for (int id : sorted) ids << id;
+            QJsonObject g{{"id", it.key()}, {"clips", ids}};
+            if (const QString name = tl.groupNames.value(it.key()); !name.isEmpty()) g["name"] = name;
+            list << g;
+        }
+        o["groups"] = list;
+    }
     QJsonArray subtitles;
     for (int i = 0; i < tl.subtitles.size(); ++i) {
         const SubtitleTrack& st = tl.subtitles[i];

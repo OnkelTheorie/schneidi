@@ -74,7 +74,7 @@ void TimelineView::updateRubber(const QPoint& pos)
             for (const Clip& c : tl.track(row.ref).clips)
                 if (c.start < f1 && c.end() > f0) hit << c.id;
         }
-        hit = m_editor->withLinked(hit);
+        hit = m_editor->withGroups(hit); // a touched clip of a group selects the group
         for (const SubRow& row : subRows()) {
             if (m_editor->isSubtitleTrackLocked(row.index) || row.y + row.h <= r.top() || row.y > r.bottom()) continue;
             for (const SubtitleCue& c : tl.subtitles[row.index].cues)
@@ -255,7 +255,7 @@ void TimelineView::mousePressEvent(QMouseEvent* e)
         if (id) {
             int frame = int(std::lround(xToFrame(pos.x())));
             frame += snapDelta({frame}, {});
-            m_editor->bladeAt(id, frame);
+            m_editor->bladeAt(id, frame, !(e->modifiers() & Qt::AltModifier)); // Alt: not the clip's group
         }
         return;
     }
@@ -380,7 +380,10 @@ void TimelineView::mousePressEvent(QMouseEvent* e)
             }
         }
         const QVector<int> group = m_editor->withLinked({hit->clipId});
-        if (!sel->ids().contains(hit->clipId)) sel->set(QSet<int>(group.begin(), group.end()));
+        if (!sel->ids().contains(hit->clipId)) { // selected like a click (its clip group), trimmed alone
+            const QVector<int> all = m_editor->withGroups({hit->clipId});
+            sel->set(QSet<int>(all.begin(), all.end()));
+        }
         m_trim = *hit;
         m_trimIds = m_editor->withCopies(group); // as Editor::trimClip trims
         m_trimDelta = 0;
@@ -405,9 +408,10 @@ void TimelineView::mousePressEvent(QMouseEvent* e)
         startRubber(e->modifiers());
         return;
     }
-    // Alt-click: only this part of a linked clip (like DaVinci), e.g. move the audio alone
+    // Alt-click: only this part of a linked clip (like DaVinci), e.g. move the audio alone; also only this clip of a
+    // clip group (otherwise a click selects the whole group)
     const bool alone = e->modifiers() & Qt::AltModifier;
-    const QVector<int> group = alone ? m_editor->editable({id}) : m_editor->withLinked({id});
+    const QVector<int> group = alone ? m_editor->editable({id}) : m_editor->withGroups({id});
     QSet<int> ids = sel->ids();
     if (e->modifiers() & Qt::ControlModifier) {
         const bool remove = ids.contains(id);

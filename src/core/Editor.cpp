@@ -549,7 +549,7 @@ QVector<int> Editor::selectedAudioClips() const
     return out;
 }
 
-void Editor::bladeAt(int clipId, int frame)
+void Editor::bladeAt(int clipId, int frame, bool group)
 {
     Project* p = m_project;
     int st = -1;
@@ -558,7 +558,12 @@ void Editor::bladeAt(int clipId, int frame)
         p->edit(T("Schnitt"), [&](Timeline& tl) { Subtitles::splitAt(tl.subtitles[st], frame, [p] { return p->newClipId(); }); });
         return;
     }
-    const QVector<int> ids = withFollowers({clipId});
+    QVector<int> cut{clipId};
+    if (group) // the group's clips under the blade are cut with it (each side stays a group: TimelineOps::splitAt)
+        for (int g : TimelineOps::groupOf(p->timeline(), clipId))
+            if (const Clip* c = TimelineOps::findClip(p->timeline(), g); g != clipId && frame > c->start && frame < c->end())
+                cut << g;
+    const QVector<int> ids = withFollowers(cut);
     if (ids.isEmpty()) return;
     p->edit(T("Schnitt"), [&](Timeline& tl) {
         TimelineOps::splitAt(tl, ids, frame, [p] { return p->newClipId(); },
@@ -956,6 +961,96 @@ void Editor::toggleLinkSelection()
     setLinked(ids, !anyLinked, anyLinked ? T("Verknüpfung lösen") : T("Clips verknüpfen"));
 }
 
+QVector<int> Editor::withGroups(const QVector<int>& ids) const
+{
+    const Timeline& tl = m_project->timeline();
+    QVector<int> all = editable(ids);
+    QSet<int> groups, seen(all.begin(), all.end());
+    for (int id : all)
+        if (const Clip* c = TimelineOps::findClip(tl, id); c && c->groupId) groups.insert(c->groupId);
+    if (!groups.isEmpty())
+        for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+            for (const Track& t : tl.tracks(k))
+                if (!t.locked)
+                    for (const Clip& c : t.clips)
+                        if (groups.contains(c.groupId) && !seen.contains(c.id)) {
+                            seen.insert(c.id);
+                            all << c.id;
+                        }
+    return withLinked(all);
+}
+
+int Editor::groupClips(const QVector<int>& idsIn, const QString& name)
+{
+    QVector<int> ids = editable(clipIdsOf(QSet<int>(idsIn.begin(), idsIn.end())));
+    if (ids.size() < 2) return 0;
+    std::sort(ids.begin(), ids.end());
+    const Timeline& now = m_project->timeline();
+    // Already one group of exactly these clips: it stays (only the name may change)
+    int group = 0;
+    if (const QVector<int> groups = TimelineOps::groupsOf(now, ids); groups.size() == 1) {
+        QVector<int> members = TimelineOps::groupOf(now, ids.first());
+        std::sort(members.begin(), members.end());
+        if (members == ids && TimelineOps::findClip(now, ids.first())->groupId == groups.first()) group = groups.first();
+    }
+    const QSet<int> set(ids.begin(), ids.end());
+    m_project->edit(T("Clips gruppieren"), [&](Timeline& tl) {
+        if (!group) {
+            group = TimelineOps::newGroupId(tl);
+            TimelineOps::changeClips(tl, [&](const Clip& c) { return set.contains(c.id); }, [&](Clip& c) { c.groupId = group; });
+        }
+        if (!name.trimmed().isEmpty()) tl.groupNames.insert(group, name.trimmed());
+    });
+    return group;
+}
+
+int Editor::ungroup(const QVector<int>& groupsIn)
+{
+    const Timeline& now = m_project->timeline();
+    QSet<int> groups;
+    QVector<int> members;
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (const Track& t : now.tracks(k))
+            for (const Clip& c : t.clips)
+                if (c.groupId && groupsIn.contains(c.groupId)) members << c.id;
+    members = editable(members);
+    for (int id : members) groups.insert(TimelineOps::findClip(now, id)->groupId);
+    if (groups.isEmpty()) return 0;
+    const QSet<int> set(members.begin(), members.end());
+    m_project->edit(T("Gruppierung aufheben"), [&](Timeline& tl) {
+        TimelineOps::changeClips(tl, [&](const Clip& c) { return set.contains(c.id); }, [](Clip& c) { c.groupId = 0; });
+        for (int g : groups) tl.groupNames.remove(g);
+    });
+    return int(groups.size());
+}
+
+void Editor::groupSelection()
+{
+    groupClips(clipIdsOf(m_selection->ids()));
+}
+
+void Editor::ungroupSelection()
+{
+    ungroup(TimelineOps::groupsOf(m_project->timeline(), editable(clipIdsOf(m_selection->ids()))));
+}
+
+bool Editor::canGroupSelection() const
+{
+    const QVector<int> ids = editable(clipIdsOf(m_selection->ids()));
+    if (ids.size() < 2) return false;
+    const Timeline& tl = m_project->timeline();
+    const QVector<int> groups = TimelineOps::groupsOf(tl, ids);
+    if (groups.size() != 1) return true;
+    // One group: only when the selection is more than it or has clips outside any group
+    return std::any_of(ids.begin(), ids.end(), [&](int id) { return TimelineOps::findClip(tl, id)->groupId == 0; })
+           || TimelineOps::groupOf(tl, ids.first()).size() != ids.size();
+}
+
+bool Editor::selectionHasGroup() const
+{
+    return !TimelineOps::groupsOf(m_project->timeline(), editable(clipIdsOf(m_selection->ids()))).isEmpty();
+}
+
 bool Editor::hasPartner(int id) const
 {
     const Timeline& tl = m_project->timeline();
@@ -1149,6 +1244,8 @@ void Editor::paste(int frame)
     p->edit(T("Einfügen"), [&](Timeline& tl) {
         if (room) MainTrack::openGap(tl, MainTrack::kMain, frame + lo, hi - lo);
         QHash<int, int> linkMap; // copy gets its own link
+        QHash<int, int> groupMap; // and its own group (copies of one group form a new one)
+        int nextGroup = TimelineOps::newGroupId(tl);
         QHash<int, int> idMap;   // old -> new (a shape following a clip pasted with it follows the copy)
         for (const auto& it : items) {
             Clip c = it.clip;
@@ -1158,6 +1255,10 @@ void Editor::paste(int frame)
             if (c.linkId) {
                 if (!linkMap.contains(c.linkId)) linkMap[c.linkId] = p->newLinkId();
                 c.linkId = linkMap[c.linkId];
+            }
+            if (c.groupId) {
+                if (!groupMap.contains(c.groupId)) groupMap[c.groupId] = nextGroup++;
+                c.groupId = groupMap[c.groupId];
             }
             TimelineOps::ensureTracks(tl, it.ref.kind, it.ref.index + 1);
             TimelineOps::placeClip(tl.track(it.ref), c, [p] { return p->newClipId(); }, tl.frameRate);

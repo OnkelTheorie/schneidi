@@ -87,6 +87,26 @@ QVector<int> clipIds(Session& s, const QJsonObject& op, bool cues)
     return s.editor.withLinked(clips) + subtitles;
 }
 
+QVector<int> withGroups(Session& s, const QJsonObject& op, const QVector<int>& ids, const QString& what)
+{
+    if (!op.value("linked").toBool(true)) return ids;
+    QVector<int> clips;
+    for (int id : ids)
+        if (!s.editor.isSubtitle(id)) clips << id;
+    QVector<int> out = ids;
+    QJsonArray along;
+    for (int id : s.editor.withGroups(clips))
+        if (!out.contains(id)) {
+            out << id;
+            along << id;
+        }
+    if (!along.isEmpty())
+        s.notes << QString("%1: the clips' groups went along: %2 (linked:false = only the named clips; ungroup "
+                           "dissolves a group)")
+                       .arg(what, QString::fromUtf8(QJsonDocument(along).toJson(QJsonDocument::Compact)));
+    return out;
+}
+
 namespace {
 
 // Timeline frame where clip c plays source frame `source` (file frames in the project rate, as `probe` with a
@@ -722,7 +742,8 @@ QVector<int> pictureTakesSound(Session& s, const QJsonObject& op, const QString&
 void opDelete(Session& s, const QJsonObject& op)
 {
     // A ripple moves the partners' tracks too: they go along unless linked:false
-    const QVector<int> ids = op.value("ripple").toBool() ? clipIds(s, op, true) : pictureTakesSound(s, op, "delete");
+    const QVector<int> ids = withGroups(s, op, op.value("ripple").toBool() ? clipIds(s, op, true)
+                                                                           : pictureTakesSound(s, op, "delete"), "delete");
     s.selection.set(QSet<int>(ids.begin(), ids.end()));
     if (op.value("ripple").toBool()) s.editor.rippleDeleteSelection();
     else s.editor.deleteSelection();
@@ -733,7 +754,7 @@ void opDelete(Session& s, const QJsonObject& op)
 void opEnable(Session& s, const QJsonObject& op, bool on)
 {
     QVector<int> ids;
-    for (int id : pictureTakesSound(s, op, on ? "enable" : "disable"))
+    for (int id : withGroups(s, op, pictureTakesSound(s, op, on ? "enable" : "disable"), on ? "enable" : "disable"))
         if (s.editor.isSubtitle(id)) fail("BAD_ARGUMENT", QString("%1 is a subtitle: delete it or change its text").arg(id));
         else ids << id;
     s.editor.modifyClips(s.editor.withCopies(ids), on ? "Enable" : "Disable", [on](Clip& c) { c.enabled = on; });
@@ -743,8 +764,9 @@ void opMove(Session& s, const QJsonObject& op)
 {
     const QJsonValue by = op.value("by");
     int delta = parseSignedTime(by, s.format(), "by");
-    // Subtitle ids too: Editor::moveClips moves them along in time (clipIds puts them behind the clips)
-    const QVector<int> ids = clipIds(s, op, true);
+    // Subtitle ids too: Editor::moveClips moves them along in time (clipIds puts them behind the clips); a clip's
+    // group moves with it
+    const QVector<int> ids = withGroups(s, op, clipIds(s, op, true), "move");
     const Timeline& tl = s.project.timeline();
     if (op.contains("to")) {
         // 'to' places the first id given, a clip or a subtitle

@@ -483,6 +483,7 @@ void Project::edit(const QString& text, const std::function<void(Timeline&)>& fn
     // A clip overwritten in place: its kill feed copy is cut the same way (every overwrite path at once)
     TimelineOps::cutCopiesLikeBases(timeline(), after, [this] { return newClipId(); });
     TimelineOps::resolvePendingLinks(after, [this] { return newLinkId(); }); // leftover pieces from clearRange
+    TimelineOps::dropLoneGroups(after); // a group the edit left with one clip is none
     Shapes::keepFollowing(timeline(), after); // a shape following a cut clip whose left piece went: the right piece
     // The magnetic main track closes what the edit opened on V1 (the same undo step); gaps that were there stay
     const QString gapKept = magnetActive() ? magnetize(after) : QString();
@@ -667,7 +668,10 @@ void Project::editSequences(const QString& text, const std::function<void(QVecto
     int cur = m_current;
     fn(after, cur);
     if (after.isEmpty()) return;
-    for (Sequence& seq : after) TimelineOps::resolvePendingLinks(seq.timeline, [this] { return newLinkId(); });
+    for (Sequence& seq : after) {
+        TimelineOps::resolvePendingLinks(seq.timeline, [this] { return newLinkId(); });
+        TimelineOps::dropLoneGroups(seq.timeline);
+    }
     if (std::none_of(after.begin(), after.end(), [&](const Sequence& s) { return s.id == cur; })) cur = after[0].id;
     m_undo->push(new SequencesCommand(this, text, m_sequences, m_current, after, cur)); // push calls redo()
 }

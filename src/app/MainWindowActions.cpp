@@ -500,6 +500,20 @@ void MainWindow::buildActions()
                [this] { saveEffectPreset(); });
     makeAction(clipMenu, "link_clips", T("Clips verknüpfen/trennen"), QKeySequence("Ctrl+Alt+L"),
                [this] { m_editor->toggleLinkSelection(); });
+    // Clip groups (any clips of any tracks): a click selects the group, Alt-click one clip of it
+    QAction* groupClips = makeAction(clipMenu, "group_clips", T("Clips gruppieren"), QKeySequence("Ctrl+G"),
+                                     [this] { m_editor->groupSelection(); });
+    QAction* ungroupClips = makeAction(clipMenu, "ungroup_clips", T("Gruppierung aufheben"), QKeySequence("Ctrl+Shift+G"),
+                                       [this] { m_editor->ungroupSelection(); });
+    // Greyed out only while the menu shows (the keys stay live: they check the selection themselves)
+    connect(clipMenu, &QMenu::aboutToShow, this, [this, groupClips, ungroupClips] {
+        groupClips->setEnabled(m_editor->canGroupSelection());
+        ungroupClips->setEnabled(m_editor->selectionHasGroup());
+    });
+    connect(clipMenu, &QMenu::aboutToHide, this, [groupClips, ungroupClips] {
+        groupClips->setEnabled(true);
+        ungroupClips->setEnabled(true);
+    });
     // Like DaVinci "Render Cache Clip Output": preview plays the pre-rendered clip output (Playback > Render Cache)
     auto* cacheClip = makeAction(clipMenu, "render_cache_clip", T("Render-Cache Clip-Ausgabe"), QKeySequence(),
                                  [this] { m_editor->toggleSelectionRenderCache(); });

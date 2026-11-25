@@ -22,6 +22,7 @@
 #include "core/MediaAspect.h"
 #include "core/Retime.h"
 #include "core/SfxSynth.h"
+#include "core/TimelineOps.h"
 #include "core/TimelineStory.h"
 
 #include <QColor>
@@ -832,6 +833,7 @@ QJsonObject clipToJson(const Clip& c, int mediaIndex, const QDir& projectDir)
         if (c.angle != 0) o["angle"] = c.angle;
     } else o["media"] = mediaIndex;
     if (c.linkId) o["link"] = c.linkId;
+    if (c.groupId) o["group"] = c.groupId; // clip group (0.27, optional): older versions drop the grouping only
     if (c.volumeDb != 0.0) o["volumeDb"] = c.volumeDb;
     if (c.pan != 0.0) o["pan"] = c.pan;
     if (c.audioStream != 0) o["audioStream"] = c.audioStream;
@@ -928,6 +930,7 @@ Clip clipFromJson(const QJsonObject& o, const QVector<MediaInfo>& media, const Q
     c.out = std::clamp(out, c.in, c.in + (1 << 29) - 1);
     if (out < c.in) repaired(T("Clip %1 endete vor seinem Anfang in der Quelle (in %2, out %3): 1 Bild lang").arg(c.id).arg(c.in).arg(out));
     c.linkId = intOf(o.value("link"));
+    c.groupId = std::max(0, intOf(o.value("group")));
     c.volumeDb = o.value("volumeDb").toDouble(0.0);
     c.pan = o.value("pan").toDouble(0.0);
     c.audioStream = std::max(0, o.value("audioStream").toInt());
@@ -1141,6 +1144,13 @@ QByteArray toJson(const ProjectData& data, const QString& projectPath)
         // Story sections and notes (0.17, optional): older versions keep the cut and only drop them
         if (!timeline.sections.isEmpty()) o["sections"] = TimelineStory::sectionsToJson(timeline.sections);
         if (!timeline.notes.isEmpty()) o["notes"] = TimelineStory::notesToJson(timeline.notes);
+        // Names of clip groups (0.27, optional; the groups themselves are the clips' "group")
+        if (!timeline.groupNames.isEmpty()) {
+            QJsonObject names;
+            for (auto it = timeline.groupNames.cbegin(); it != timeline.groupNames.cend(); ++it)
+                names[QString::number(it.key())] = it.value();
+            o["groupNames"] = names;
+        }
         return o;
     };
 
@@ -1534,6 +1544,10 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
         timeline.markOut = intOf(tl.value("markOut"), -1);
         timeline.sections = TimelineStory::sectionsFromJson(tl.value("sections").toArray());
         timeline.notes = TimelineStory::notesFromJson(tl.value("notes").toArray());
+        const QJsonObject groupNames = tl.value("groupNames").toObject();
+        for (auto it = groupNames.begin(); it != groupNames.end(); ++it)
+            if (const int g = it.key().toInt(); g > 0 && !it.value().toString().isEmpty()) timeline.groupNames.insert(g, it.value().toString());
+        TimelineOps::dropLoneGroups(timeline); // a file edited by hand: a group of one clip is none
         return timeline;
     };
     // The open timeline (saved apart from the list) may be a multicam clip

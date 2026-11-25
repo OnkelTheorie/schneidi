@@ -243,7 +243,7 @@ const QStringList kRareOps{"slot", "fill", "comp_from", "track_node", "cutout_no
                            "shape", "clip_shape", "draw",
                            "add_angle", "angle_name", "source_marker", "bin", "remove_media", "compound", "decompose",
                            "place_timeline", "rename_timeline", "remove_timeline", "duplicate_timeline",
-                           "add_subtitle_track", "copy_attributes", "flatten", "marks", "link",
+                           "add_subtitle_track", "copy_attributes", "flatten", "marks", "link", "group", "ungroup",
                            // 0.25 (room for the music bed, cut_pauses and direct in a 16k context): grading and picture
                            // repairs, multicam, special edits and generators a small model seldom reaches for
                            "still", "qualifier", "window", "hdr", "picture_aspect", "crop_bars", "route", "track_pan",

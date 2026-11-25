@@ -576,6 +576,9 @@ struct Clip {
     int in = 0;     // first frame in the source material
     int out = 0;    // last frame in the source material (inclusive)
     int linkId = 0; // 0 = free; same linkId = linked video+audio
+    // 0 = in no group; same groupId = one group of clips (any tracks, Ctrl+G): a click selects them all, they move,
+    // delete, copy and switch on/off together; a trim stays on the clip dragged (TimelineOps::groupOf)
+    int groupId = 0;
     // Audio only: fine position after `start` in 1/100 frame (0..99, like sub-frame in DaVinci Fairlight). Cuts and
     // edges stay on whole frames, only the audio (and its display) shifts right by the fraction.
     int subframe = 0;
@@ -911,6 +914,8 @@ struct Timeline {
     double masterLimiterDb = kDefaultLimiterDb;
     QVector<StorySection> sections; // story structure (sorted by from), optional
     QVector<TimelineNote> notes;    // notes at moments (sorted by at), optional
+    // Names of clip groups (Clip::groupId -> name), optional; a group without a name has no entry
+    QMap<int, QString> groupNames;
     // For rendering only (Project::renderTimeline): content of all sequences that compound clips refer to.
     // Never saved and not part of undo; the truth is the sequences in the Project.
     std::shared_ptr<const NestedTimelines> nested;
@@ -938,7 +943,7 @@ struct Timeline {
         return video == o.video && audio == o.audio && subtitles == o.subtitles && markers == o.markers
                && markIn == o.markIn && markOut == o.markOut && masterVolumeDb == o.masterVolumeDb
                && masterLimiter == o.masterLimiter && masterLimiterDb == o.masterLimiterDb
-               && sections == o.sections && notes == o.notes;
+               && sections == o.sections && notes == o.notes && groupNames == o.groupNames;
     }
 };
 

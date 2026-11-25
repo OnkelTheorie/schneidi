@@ -60,6 +60,17 @@ void insertSubtitleGap(Timeline& tl, int frame, int length, const IdGen& newId);
 // All clips with the same linkId (including the clip itself).
 QVector<int> linkedGroup(const Timeline& tl, int clipId);
 
+// Clip groups (Clip::groupId, Ctrl+G): all clips of the clip's group, the clip first ({clipId} when in none, empty
+// when there is no such clip)
+QVector<int> groupOf(const Timeline& tl, int clipId);
+// The group ids of `clipIds` (sorted, without 0)
+QVector<int> groupsOf(const Timeline& tl, const QVector<int>& clipIds);
+// A group id no clip and no name of the timeline uses yet (ids are per timeline)
+int newGroupId(const Timeline& tl);
+// A group left with one clip (the others deleted, moved into a compound clip, cut off) is none: the clip's groupId
+// goes back to 0; names of groups without clips go. Called by Project::edit/editSequences.
+void dropLoneGroups(Timeline& tl);
+
 // The audio clips among `clipIds` whose sound already plays over their whole length: other enabled clips (not in
 // `clipIds`) on unmuted tracks play the same stream of the same file at the same source time (a second copy of a
 // moment for picture-in-picture or a blurred background would play it twice). Retimed clips never count.
@@ -137,6 +148,8 @@ RippleResult rippleDelete(Timeline& tl, const QVector<int>& clipIds);
 // Splits the clips at frame `frame`. Right halves get new IDs; linked
 // pairs stay linked (new common linkId for the right parts; a partner that was not split and plays in sync with a
 // right part only - an L-cut's sound starting after `frame` - goes with it, see resolvePendingLinks).
+// Grouped clips: the right parts of a group's clips form a new group (with the group's name) together with the
+// group's clips that start at or after `frame`; the left parts stay in the old group with the clips before.
 // Returns the IDs of the new right parts.
 QVector<int> splitAt(Timeline& tl, const QVector<int>& clipIds, int frame,
                      const IdGen& newClipId, const IdGen& newLinkId);

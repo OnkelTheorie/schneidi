@@ -722,7 +722,8 @@ void TimelineView::setFingerPans(bool on)
         }
         const int id = clipAt(pos.toPoint());
         if (!id) return false;
-        m_editor->selection()->set(withLinked(id));
+        const QVector<int> group = m_editor->withGroups({id}); // with its clip group, like a click
+        m_editor->selection()->set(QSet<int>(group.begin(), group.end()));
         return true;
     };
     // User input: the view follows the finger (leftFrame, scrollY), the playhead stays (core rule kept)
