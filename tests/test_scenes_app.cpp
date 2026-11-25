@@ -91,10 +91,10 @@ void testEditor(Project* project, Editor* editor, const QString& file)
     QVector<int> frames = editor->fileTimesInClip(c.id, cuts);
     CHECK_EQ(frames, (QVector<int>{c.start + 2 * fps}));
     QUndoStack* undo = project->undoStack();
-    const int steps = undo->count();
+    const int steps = undo->index();
     CHECK_EQ(editor->splitClipAt(c.id, frames, "An Szenen schneiden"), 1);
     CHECK_EQ(clipsOnV1(project), 2);
-    CHECK_EQ(undo->count(), steps + 1); // one step
+    CHECK_EQ(undo->index(), steps + 1); // one step
     CHECK_EQ(project->timeline().video[0].clips[1].start, c.start + 2 * fps);
     undo->undo();
     CHECK_EQ(clipsOnV1(project), 1);
@@ -141,12 +141,12 @@ void testApp(MainWindow& w, Project* project, Editor* editor, const QString& fil
     {
         DialogAnswer answer;
         answerDialog(&answer);
-        const int steps = undo->count();
+        const int steps = undo->index();
         w.detectScenesOfSelection();
         CHECK(jobs && jobs->hasJob("scenes")); // shown at once, the analysis runs on its own thread
         CHECK(waitFor([&] { return clipsOnV1(project) == 2; }));
         CHECK(answer.seen && answer.text.contains("1"));
-        CHECK_EQ(undo->count(), steps + 1);
+        CHECK_EQ(undo->index(), steps + 1);
         undo->undo();
         CHECK_EQ(clipsOnV1(project), 1);
     }
@@ -154,7 +154,7 @@ void testApp(MainWindow& w, Project* project, Editor* editor, const QString& fil
     {
         DialogAnswer answer;
         answerDialog(&answer);
-        const int steps = undo->count();
+        const int steps = undo->index();
         w.detectScenes(file, 0);
         CHECK(waitFor([&] { return clipsOnV1(project) == 3; }));
         CHECK(answer.seen && answer.text.contains("2")); // 2 scenes (1 cut)
@@ -163,7 +163,7 @@ void testApp(MainWindow& w, Project* project, Editor* editor, const QString& fil
             CHECK_EQ(clips[2].start - clips[1].start, 2 * project->fps());
             CHECK(clips[1].start >= clips[0].end()); // behind what was there
         }
-        CHECK_EQ(undo->count(), steps + 1);
+        CHECK_EQ(undo->index(), steps + 1);
         undo->undo();
         CHECK_EQ(clipsOnV1(project), 1);
     }

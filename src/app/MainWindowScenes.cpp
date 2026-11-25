@@ -117,7 +117,8 @@ void MainWindow::detectScenes(const QString& path, int clipId)
         }
         const QVector<double> cuts = cutsOf(reply);
         if (m_backgroundJobs) m_backgroundJobs->finishJob(kJobId, T("Szenen: %1 Schnitte in %2").arg(cuts.size()).arg(name));
-        showScenesDialog(path, clipId, cuts);
+        // Out of the job's callback first: the dialog has its own event loop, the queue goes on meanwhile
+        QTimer::singleShot(0, this, [this, path, clipId, cuts] { showScenesDialog(path, clipId, cuts); });
     };
     auto finished = std::make_shared<bool>(false);
     const auto finish = [done, finished](const QJsonObject& reply) {
