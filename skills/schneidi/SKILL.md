@@ -157,13 +157,13 @@ Read the guide that fits the task (several if it combines them):
 | Highlight reel from game, sports or event footage | [references/highlights.md](references/highlights.md) |
 | Interview, podcast, vlog, talking head: remove pauses (`cut_pauses`; to choose first: `direct` talk), slips, cut from a script | [references/talking.md](references/talking.md) |
 | Short / Reel / TikTok, 9:16, vertical (one call: `short`; suggestions first: `direct`) | [references/social.md](references/social.md) |
-| Ad, product or marketing clip, fixed length, several formats | [references/ad.md](references/ad.md) |
+| Ad, product or marketing clip, fixed length, several formats, a slideshow of photos | [references/ad.md](references/ad.md) |
 | Subtitles and captions | [references/subtitles.md](references/subtitles.md) |
 | Color: correct, match shots, LUTs | [references/color.md](references/color.md) |
 | Compositing: recipes (green screen, text behind, blur a face, picture in picture, glitch title, sticker), keying, masks, tracking (point, two points, face), AI cutout without a screen, 3D text, own filter chains and shaders, node graphs on a clip | [references/compositing.md](references/compositing.md) |
 | Sound: loudness, music under speech, noise, EQ | [references/audio.md](references/audio.md) |
 | Several cameras or recordings of the same event | [references/sync-multicam.md](references/sync-multicam.md) |
-| Formats, presets, hardware encoding, exchange with other editors | [references/export.md](references/export.md) |
+| Formats, presets, hardware encoding, exchange with other editors, a project with its media for another computer | [references/export.md](references/export.md) |
 | Checking a render before handing it over | [references/check.md](references/check.md) |
 | Automation: new recordings in a folder → cut → render, without anyone clicking | [references/automation.md](references/automation.md) |
 | Story: hook, sections, notes, plan first, review render | [references/story.md](references/story.md) |

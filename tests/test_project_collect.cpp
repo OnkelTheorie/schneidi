@@ -203,6 +203,22 @@ int main(int argc, char* argv[])
     CHECK_EQ(again["files"].toInt(), 5);
     CHECK(QFileInfo::exists(out + "-2/media/unused.wav"));
     CHECK(QDir(out).isEmpty());
+    // A name Windows cannot hold ("night: 1?.png" is fine on Linux): a portable one in the folder
+    {
+        const QString odd = base + "/a/night: 1?.png";
+        QImage img(32, 32, QImage::Format_RGB32);
+        img.fill(Qt::black);
+        if (img.save(odd, "png")) {
+            run("import", {{"project", project}, {"files", QJsonArray{odd}}});
+            const QJsonObject p = run("collect", {{"project", project}, {"out", base + "/portable"}, {"all", true}});
+            CHECK(QFileInfo::exists(base + "/portable/media/night_ 1_.png"));
+            const ProjectData d = load(base + "/portable/trip.schneidi");
+            bool found = false;
+            for (const MediaInfo& m : d.media) found |= m.path == base + "/portable/media/night_ 1_.png";
+            CHECK(found);
+            run("edit", {{"project", project}, {"ops", QString(R"([{"op":"remove_media","media":"%1"}])").arg(odd)}});
+        }
+    }
 
     // ---- ZIP: unpacked elsewhere, the project opens with its media ----
     const QJsonObject z = run("collect", {{"project", project}, {"out", base + "/trip.zip"}});

@@ -9,8 +9,9 @@
 // (folders of this machine), fonts (titles name installed fonts, not files: `fonts` lists them to install there).
 // Transcripts are part of the project file already.
 //
-// Layout: <folder>/<name>.schneidi, media/ (clips, pool, brand kit, compositing media), luts/ (LUTs), images/ (title
-// textures, wipe images). Two files of the same name from different folders: the second one numbered ("a-2.mp4").
+// Layout: <folder>/<name>.schneidi, media/ (clips, pool, compositing media), luts/ (LUTs), images/ (title textures,
+// wipe images), brand/ (the brand kit's files). Two files of the same name from different folders: the second one numbered ("a-2.mp4"); a
+// name Windows cannot hold ("a: b?.png", "con.jpg") gets a portable one ("a_ b_.png", "_con.jpg").
 // Never overwrites: a folder or ZIP that exists already gets a free numbered name ("Trip-2"). Files that cannot be read
 // are left out and reported, the project keeps their old path; the rest is collected.
 

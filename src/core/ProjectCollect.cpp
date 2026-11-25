@@ -94,6 +94,21 @@ QStringList fontsOf(const ProjectData& d)
     return list;
 }
 
+// A file name every system can hold (the folder moves to Windows too): no < > : " / \\ | ? * or control characters, no dot
+// or space at the end, no device name (CON, nul.txt …)
+QString portableName(const QString& name)
+{
+    QString out;
+    for (const QChar ch : name)
+        out += (ch.unicode() < 32 || QStringLiteral("<>:\"/\\|?*").contains(ch)) ? QChar('_') : ch;
+    while (out.endsWith('.') || out.endsWith(' ')) out.chop(1);
+    static const QStringList devices{"con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6",
+                                     "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7",
+                                     "lpt8", "lpt9"};
+    if (devices.contains(out.section('.', 0, 0).toLower())) out.prepend('_');
+    return out.isEmpty() ? QStringLiteral("file") : out;
+}
+
 // Copies src to dst in chunks (progress after each), keeping its modification time; false + why
 bool copyFile(const QString& src, const QString& dst, qint64* done, qint64 total,
               const std::function<bool(qint64, qint64)>& progress, bool* unreadable, bool* canceled, QString* why)
@@ -183,10 +198,11 @@ Plan plan(const ProjectData& d, const Options& o)
             continue;
         }
         const QString folder = folderOf(path, kind);
-        QString fileName = fi.fileName();
+        const QFileInfo safe(portableName(fi.fileName()));
+        QString fileName = safe.fileName();
         for (int n = 2; names.contains((folder + '/' + fileName).toLower()); ++n)
-            fileName = QString("%1-%2%3").arg(fi.completeBaseName()).arg(n).arg(fi.suffix().isEmpty() ? QString()
-                                                                                                       : "." + fi.suffix());
+            fileName = QString("%1-%2%3").arg(safe.completeBaseName()).arg(n).arg(safe.suffix().isEmpty() ? QString()
+                                                                                                           : "." + safe.suffix());
         names.insert((folder + '/' + fileName).toLower());
         p.items.append({path, folder + '/' + fileName, fi.size()});
         p.bytes += fi.size();
@@ -212,6 +228,7 @@ bool collect(const ProjectData& d, const QString& name, const QString& outArg, c
     QString projectName = QFileInfo(name.trimmed()).fileName();
     if (projectName.endsWith("." + QString(ProjectFile::Extension), Qt::CaseInsensitive))
         projectName.chop(int(qstrlen(ProjectFile::Extension)) + 1);
+    projectName = portableName(projectName);
     if (projectName.isEmpty()) projectName = QStringLiteral("Project");
     QString out = QDir::cleanPath(QFileInfo(outArg).absoluteFilePath());
     if (o.zip && QFileInfo(out).suffix().compare("zip", Qt::CaseInsensitive) != 0) out += ".zip";

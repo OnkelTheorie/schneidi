@@ -16,6 +16,12 @@ the same ad for 20 products: one row per product in a CSV, `templates` `fill` wi
 
 ## Building blocks
 - Images (logo, product photo) are media like video: `append`/`place` them; they last 5 s unless you set `in`/`out`.
+- Many photos (a product series, a holiday, a "year in pictures"): op `slideshow` with `files` or `folder` places them
+  in one undo step - each `each` long (default `"4s"`), dissolves centred on the cuts (`transition` `"none"` or a
+  length), a slow zoom/pan per picture (`motion` `ken_burns` by default, `zoom`, `none`) as ordinary keyframes at each
+  clip's first and last frame, `fit` `auto` (fills the frame unless that crops more than a quarter - portrait photos
+  in 16:9 come whole on a blurred background; `fill`, `blur`), `order` `name`, `time` (EXIF capture time) or `given`.
+  Cut it to music afterwards: `snap_to_beat` or `each` = a bar (`beats`).
 - B-roll whose sound is not wanted: `place`/`append` with `video_only:true` (picture only; `audio_only:true` the other way round).
 - Logo over a background: logo on V2, `transform` `zoom` to size it (an image is fitted to the frame first), a
   short `fade` in. Transparent PNGs keep their transparency. A plain colour background or plate:
