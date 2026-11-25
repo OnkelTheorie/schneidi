@@ -3463,6 +3463,7 @@ void FrameCoder::waveBegin(int threads, RefPic* out, bool writerThread)
         out->rowsReady.store(0, std::memory_order_relaxed);
     }
     mbSyn_.resize(size_t(mbW_) * mbH_);
+    bitsMemo_.assign(size_t(rows), BitsMemo());
     if (writerThread)
         w.writer = std::thread([this] { waveWriteGuarded(); });
     w.nextRow.store(0, std::memory_order_release); // rows may be taken from here on
@@ -3771,13 +3772,34 @@ int FrameCoder::waveRowBody(int r, bool block)
             else
                 commitQp(mbx, r, encodeMbIntra(mb, mbx, r));
             traceMb(mbx, r, mb.syn);
-            cabacWriteMb(eng, cabWave_, mbx, r, mb.syn, w.rowPrevNz[size_t(r)]);
+            // The row's engine goes through the macroblock - or takes over the state after one of the
+            // decision's bit counts, if that count was of this very syntax (BitsMemo; 92 % of the
+            // macroblocks of a 1080p game clip at QP 22, the rest are mostly skipped ones).
+            BitsMemo& memo = bitsMemo_[size_t(r)];
+            MbSyntax& kept = mbSyn_[size_t(r) * mbW_ + mbx];
+            int counted = -1;
+            if (memo.mbx == mbx && memo.mby == r) {
+                for (int k = 0; k < kBitsMemos && counted < 0; ++k)
+                    if (memo.entry[k].valid && (k == 0 ? kept : memo.spare[k - 1]).equalUsed(mb.syn))
+                        counted = k;
+            }
+            if (counted >= 0) {
+                const BitsMemo::Entry& e = memo.entry[counted];
+                e.after.commitTo(eng);
+                w.rowPrevNz[size_t(r)] = e.prevQpNz;
+                if (memo.inState != counted)
+                    cabWave_.restore(mbx, r, mbW_, e.state);
+            } else {
+                cabacWriteMb(eng, cabWave_, mbx, r, mb.syn, w.rowPrevNz[size_t(r)]);
+            }
+            if (counted != 0)
+                kept.assignUsed(mb.syn);
+            memo.mbx = -1;
             if (vbvRowCap_ > 0) {
                 const size_t k = size_t(r) * size_t(mbW_ + 1) + size_t(mbx);
                 vbvPrefB_[k + 1] = vbvPrefB_[k] + (eng.countedBits() - vbvBits0);
                 vbvPrefE_[k + 1] = vbvPrefE_[k] + vbvW_[size_t(r) * mbW_ + mbx] * std::exp2(-vbvAdd / 6.0);
             }
-            mbSyn_[size_t(r) * mbW_ + mbx].assignUsed(mb.syn);
             if (mbx == std::min(1, mbW_ - 1))
                 w.rowSnap[size_t(r)] = eng;
             w.rowMb[size_t(r)].store(mbx + 1, std::memory_order_release);
@@ -10560,6 +10582,25 @@ double FrameCoder::mbBits(const MbOut& o, int mbx, int mby, double cavlcBits)
     CabacCounter probe(*live);
     bool prev = *prevQpNzByTop_[top];
     cabacWriteMb(probe, cabWave_, mbx, mby, o.syn, prev);
+    if (top < bitsMemo_.size()) { // wavefront: the row may take this count as its own (waveRowBody)
+        BitsMemo& memo = bitsMemo_[top];
+        if (memo.mbx != mbx || memo.mby != mby) {
+            for (auto& e : memo.entry)
+                e.valid = false;
+            memo.mbx = mbx;
+            memo.mby = mby;
+            memo.next = 0;
+        }
+        const int k = memo.next;
+        memo.next = (k + 1) % kBitsMemos;
+        (k == 0 ? mbSyn_[size_t(mby) * mbW_ + mbx] : memo.spare[k - 1]).assignUsed(o.syn);
+        BitsMemo::Entry& e = memo.entry[k];
+        e.after = probe;
+        e.prevQpNz = prev;
+        cabWave_.save(mbx, mby, mbW_, e.state);
+        e.valid = true;
+        memo.inState = k;
+    }
     return probe.countedBits();
 }
 
@@ -10572,6 +10613,8 @@ double FrameCoder::skipBits(int mbx, int mby)
     CabacCounter probe(*live);
     MbSyntax skip;
     bool prev = false;
+    if (top < bitsMemo_.size())
+        bitsMemo_[top].inState = -1; // cabWave_ holds the skip now
     cabacWriteMb(probe, cabWave_, mbx, mby, skip, prev);
     return probe.countedBits();
 }

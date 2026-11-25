@@ -208,10 +208,19 @@ private:
 // the bins' costs (the encoder's counting mode without a test per bin and without its coder state).
 class CabacCounter {
 public:
+    CabacCounter() = default;
     explicit CabacCounter(const CabacEncoder& from)
     {
         for (int i = 0; i < kCabacContexts; ++i)
             ctx_[i] = from.ctx_[i];
+    }
+    // Leaves a counting engine as if it had coded what this counter (started from that engine's state)
+    // has counted since: the adapted contexts and the bins' cost on top of its own.
+    void commitTo(CabacEncoder& to) const
+    {
+        for (int i = 0; i < kCabacContexts; ++i)
+            to.ctx_[i] = ctx_[i];
+        to.cost_ += cost_;
     }
     void decision(int ctx, int bin)
     {
@@ -226,7 +235,7 @@ public:
 
 private:
     uint64_t cost_ = 0;
-    uint8_t ctx_[kCabacContexts];
+    uint8_t ctx_[kCabacContexts] = {};
 };
 
 // cabacTrellis' bits of a level by node (see there), kept by the caller over the blocks of one category

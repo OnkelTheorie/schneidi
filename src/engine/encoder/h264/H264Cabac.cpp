@@ -7,6 +7,7 @@
 #include "FrameCoder.h"
 
 #include <algorithm>
+#include <cstring>
 #include <bit>
 #include <cmath>
 #include <cstdlib>
@@ -153,6 +154,46 @@ void FrameCoder::CabacState::resize(int mbW, int mbH)
     direct.assign(mbs, 0);
     cbfChroma[0].assign(mbs * 4, 0);
     cbfChroma[1].assign(mbs * 4, 0);
+}
+
+void FrameCoder::CabacState::save(int mbx, int mby, int mbW, Mb& to) const
+{
+    const size_t m = size_t(mby) * mbW + mbx;
+    to.kind = kind[m];
+    to.cbp = cbp[m];
+    to.chromaMode = chromaMode[m];
+    to.cbfDc = cbfDc[m];
+    to.t8 = t8[m];
+    to.direct = direct[m];
+    for (int y = 0; y < 4; ++y) {
+        const size_t o = size_t(mby * 4 + y) * (size_t(mbW) * 4) + size_t(mbx) * 4;
+        std::memcpy(to.cbfLuma + y * 4, &cbfLuma[o], 4);
+        std::memcpy(to.mvd + y * 4, &mvd[o], 4 * sizeof mvd[0]);
+        std::memcpy(to.mvd1 + y * 4, &mvd1[o], 4 * sizeof mvd1[0]);
+    }
+    for (int c = 0; c < 2; ++c)
+        for (int y = 0; y < 2; ++y)
+            std::memcpy(to.cbfChroma[c] + y * 2, &cbfChroma[c][size_t(mby * 2 + y) * (size_t(mbW) * 2) + size_t(mbx) * 2], 2);
+}
+
+void FrameCoder::CabacState::restore(int mbx, int mby, int mbW, const Mb& from)
+{
+    const size_t m = size_t(mby) * mbW + mbx;
+    kind[m] = from.kind;
+    cbp[m] = from.cbp;
+    chromaMode[m] = from.chromaMode;
+    cbfDc[m] = from.cbfDc;
+    t8[m] = from.t8;
+    direct[m] = from.direct;
+    for (int y = 0; y < 4; ++y) {
+        const size_t o = size_t(mby * 4 + y) * (size_t(mbW) * 4) + size_t(mbx) * 4;
+        std::memcpy(&cbfLuma[o], from.cbfLuma + y * 4, 4);
+        std::memcpy(&mvd[o], from.mvd + y * 4, 4 * sizeof mvd[0]);
+        std::memcpy(&mvd1[o], from.mvd1 + y * 4, 4 * sizeof mvd1[0]);
+    }
+    for (int c = 0; c < 2; ++c)
+        for (int y = 0; y < 2; ++y)
+            std::memcpy(&cbfChroma[c][size_t(mby * 2 + y) * (size_t(mbW) * 2) + size_t(mbx) * 2], from.cbfChroma[c] + y * 2, 2);
 }
 
 double FrameCoder::cabacLumaSideBits(const CabacEncoder& ce, int mbx, int mby, int cbpLuma, bool t8) const
