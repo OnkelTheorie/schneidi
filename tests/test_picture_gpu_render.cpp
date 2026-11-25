@@ -356,6 +356,27 @@ int main(int argc, char** argv)
         pop.title.exit = TitleAnim::Fade;
         anim.video[1].clips << pop;
         same("title pop in + fade out", anim, {0, 3, 27}, 1.5, 30);
+        // Scrolling titles (0.27): a roll with columns and a crawl in a box, at fractional places; and a moved roll
+        // (drawn as its own part through the transform)
+        Timeline credits = oneTrack({media(1, g_a, 0, 30)});
+        credits.video.resize(3);
+        Clip rollTitle = counter;
+        rollTitle.id = 8;
+        rollTitle.title.kind = TitleKind::Text;
+        rollTitle.title.text = "Abspann\n\nRegie\tAnna\nKamera - Ben\n\nDanke";
+        rollTitle.title.size = 60;
+        rollTitle.title.scroll = TitleScroll::Roll;
+        rollTitle.title.look.shadowOn = true;
+        credits.video[1].clips << rollTitle;
+        Clip crawl = rollTitle;
+        crawl.id = 9;
+        crawl.title.scroll = TitleScroll::Crawl;
+        crawl.title.boxOn = true;
+        crawl.title.look.shadowOn = false;
+        credits.video[2].clips << crawl;
+        same("credits roll + crawl", credits, {3, 11, 19}, 1.5, 30);
+        credits.video[1].clips[0].transform.posX = 40;
+        same("credits roll moved", credits, {11}, 1.5, 30);
         Timeline fill = oneTrack({media(1, g_still, 0, 30)});
         fill.video[0].clips[0].transform.fill = FitFill::Blur;
         same("blur fill still", fill, {0}, 1.5, 30);

@@ -288,7 +288,7 @@ const QVector<std::pair<QString, QStringList>>& editOpGroups()
         {"comp", {"comp", "comp_from", "node", "track_node", "pick_region", "cutout_node"}},
         {"multicam", {"multicam", "angle", "angle_cuts", "flatten", "multicam_nudge", "add_angle", "angle_name",
                       "source_marker"}},
-        {"pool", {"media", "bin", "remove_media"}},
+        {"pool", {"media", "bin", "smart_bin", "remove_media"}},
         {"slots", {"slot", "fill"}},
     };
     return groups;

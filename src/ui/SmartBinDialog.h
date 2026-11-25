@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+// The rules of a smart bin (core/SmartBins.h) to set: name, search words, kind, flags, clip colours, use in a
+// timeline, shape, size, frame rate, length, transcript, file date, and whether all or any must match. An empty rule
+// (nothing ticked, "Egal", 0) is no rule. The summary at the bottom says in words what the bin will show.
+
+#include "core/SmartBins.h"
+
+#include <QDialog>
+#include <QHash>
+
+class QCheckBox;
+class QComboBox;
+class QDateEdit;
+class QDoubleSpinBox;
+class QLabel;
+class QLineEdit;
+class QToolButton;
+
+class SmartBinDialog : public QDialog {
+    Q_OBJECT
+public:
+    SmartBinDialog(const QString& name, const SmartRules& rules, QWidget* parent = nullptr);
+    QString name() const;
+    SmartRules rules() const;
+
+private:
+    void updateSummary();
+
+    QLineEdit* m_name;
+    QComboBox* m_match;
+    QLineEdit* m_words;
+    QHash<unsigned, QToolButton*> m_kinds;
+    QToolButton* m_flags;
+    QToolButton* m_colors;
+    QComboBox* m_used;
+    QComboBox* m_shape;
+    QComboBox* m_size;
+    QDoubleSpinBox *m_minFps, *m_maxFps, *m_minSeconds, *m_maxSeconds;
+    QComboBox* m_transcript;
+    QCheckBox *m_fromOn, *m_toOn;
+    QDateEdit *m_from, *m_to;
+    QLabel* m_summary;
+};

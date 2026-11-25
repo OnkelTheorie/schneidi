@@ -9,6 +9,7 @@
 #include "core/ExportCheck.h"
 #include "core/Generators.h"
 #include "core/Retime.h"
+#include "core/SmartBins.h"
 #include "core/Subtitles.h"
 #include "core/TitleLookJson.h"
 #include "core/Transcript.h"
@@ -172,6 +173,38 @@ void applyAnim(Session& s, TitleStyle& t, const QJsonObject& op)
             s.notes << "a progress bar only fades: pop and slide_up fade it in/out";
             break;
         }
+}
+
+// Scrolling text (TitleStyle::scroll, core/ScrollTitle.h)
+const QString kScrollFields =
+    "scroll: 'roll' (credits: the text rises from below the picture up and out; a line with a tab or ' - ' becomes "
+    "two columns, role right-aligned and name left-aligned; empty lines between blocks), 'crawl' (one line running "
+    "right to left along the bottom; the lines joined) or 'none' (default), or {type, hold} (hold:true = a roll's last "
+    "block, the lines after its last empty line, stops in the middle for the last 2 s). The title's length sets the "
+    "speed: the text passes exactly once, a longer title scrolls slower (about 1 s per 50-80 px at 1080p reads well: "
+    "20 lines of size 50 want 15-25 s). x/y move it (roll: sideways, crawl: up from the bottom), enter/exit fade it. "
+    "Text titles only, not with text3d";
+
+void applyScroll(Session& s, TitleStyle& t, const QJsonObject& op)
+{
+    if (!op.contains("scroll")) return;
+    const QJsonValue v = op.value("scroll");
+    const QJsonObject o = v.isObject() ? v.toObject() : QJsonObject{{"type", v.isBool() && !v.toBool() ? QStringLiteral("none") : v.toString()}};
+    if (o.contains("type")) {
+        const QString id = o.value("type").toString();
+        const auto it = std::find_if(std::begin(kTitleScrolls), std::end(kTitleScrolls),
+                                     [&](const TitleScrollInfo& i) { return id == QLatin1String(i.id); });
+        if (it == std::end(kTitleScrolls)) fail("BAD_ARGUMENT", QString("scroll must be roll, crawl or none, got '%1'").arg(id));
+        t.scroll = it->scroll;
+    } else if (t.scroll == TitleScroll::None) {
+        fail("BAD_ARGUMENT", "scroll needs a type (roll, crawl or none)");
+    }
+    if (o.contains("hold")) t.scrollHold = o.value("hold").toBool();
+    if (t.scroll == TitleScroll::None) t.scrollHold = false;
+    if (t.scroll == TitleScroll::None) return;
+    if (t.kind != TitleKind::Text) fail("BAD_ARGUMENT", "scroll is for text titles (not counters or progress bars)");
+    if (t.look.solidOn) fail("BAD_ARGUMENT", "3D letters (text3d) cannot scroll: switch text3d off or use scroll 'none'");
+    if (t.scrollHold && t.scroll == TitleScroll::Crawl) s.notes << "hold is for a roll: a crawl runs out of the picture";
 }
 
 // Counter and progress bar titles (TitleKind): their own settings on top of the style
@@ -361,6 +394,7 @@ void opTitle(Session& s, const QJsonObject& op)
     applyGenerator(style, op);
     applyLook(style.look, op);
     applyAnim(s, style, op);
+    applyScroll(s, style, op);
     s.editor.modifyClips({id}, "Title", [&](Clip& c) {
         c.title = style;
         Brand::resolve(c, s.project.effectiveBrand()); // a brand text colour ends a colour animation
@@ -968,6 +1002,41 @@ void opBin(Session& s, const QJsonObject& op)
     }
 }
 
+// Smart bins (core/SmartBins.h): saved searches of the Media Pool, by name (not case-sensitive)
+void opSmartBin(Session& s, const QJsonObject& op)
+{
+    const QString name = op.value("name").toString().trimmed();
+    if (name.isEmpty()) fail("BAD_ARGUMENT", "name: the smart bin's name");
+    const SmartBin* found = nullptr;
+    for (const SmartBin& b : s.project.smartBins())
+        if (b.name.compare(name, Qt::CaseInsensitive) == 0) found = &b;
+    for (const SmartBin& b : SmartBins::builtIns())
+        if (QString(b.name).compare(name, Qt::CaseInsensitive) == 0 || T(b.name.toUtf8().constData()).compare(name, Qt::CaseInsensitive) == 0)
+            if (!found && (op.contains("rename") || op.value("remove").toBool()))
+                fail("BAD_ARGUMENT", QString("'%1' is built in: it cannot be renamed or removed").arg(name));
+    if (op.value("remove").toBool()) {
+        if (!found) fail("NOT_FOUND", "no smart bin " + name + " (`info` lists them)");
+        s.project.removeSmartBin(found->id);
+        return;
+    }
+    SmartRules rules = found ? found->rules : SmartRules{};
+    if (op.contains("rules")) {
+        if (!op.value("rules").isObject()) fail("BAD_ARGUMENT", "rules: an object, e.g. {used:false, kind:['video']}");
+        QString error;
+        if (!SmartBins::fromJson(op.value("rules").toObject(), &rules, true, &error)) fail("BAD_ARGUMENT", "rules: " + error);
+    } else if (!found && !op.contains("rename")) {
+        fail("BAD_ARGUMENT", "a new smart bin needs rules (e.g. {used:false})");
+    }
+    const QString rename = op.value("rename").toString().trimmed();
+    if (op.contains("rename") && rename.isEmpty()) fail("BAD_ARGUMENT", "rename: the new name");
+    if (!found) {
+        if (op.contains("rename")) fail("NOT_FOUND", "no smart bin " + name + " to rename");
+        s.project.addSmartBin(name, rules);
+        return;
+    }
+    s.project.setSmartBin(found->id, rename.isEmpty() ? found->name : rename, rules);
+}
+
 void opMedia(Session& s, const QJsonObject& op)
 {
     QStringList paths;
@@ -1124,17 +1193,18 @@ QJsonObject transitionStyleJson(const TransitionStyle& st)
 
 void addEditOps(QVector<OpDef>& ops)
 {
-    ops << OpDef{"title", "{op:'title', text?, kind?, at?, duration?, track?, clip?, <style>, fill?, gradient?, texture?, edge3d?, shadow?, glow?, text3d?, enter?, exit?}",
+    ops << OpDef{"title", "{op:'title', text?, kind?, at?, duration?, track?, clip?, <style>, fill?, gradient?, texture?, edge3d?, shadow?, glow?, text3d?, enter?, exit?, scroll?}",
                  "new title (duration default 5s; on `track` it overwrites only [at, at+duration) like `place`, also an "
                  "earlier title there; without track it goes on the video track "
                  "above the clips in that range, so overlapping titles all show) or with clip: change one (a new duration "
                  "keeps its start; longer overwrites only the added range)",
                  "Style (pixels of the timeline format, from the center, y up): " + kStyleFields
                      + ". Colors \"#rrggbb\" or \"#aarrggbb\". text may have several lines (\\n). " + kLookFields + ". "
-                     + kAnimFields + ". Placing over an earlier title: the notes say what was cut or removed. "
+                     + kAnimFields + ". " + kScrollFields + ". Placing over an earlier title: the notes say what was cut or removed. "
                      + kGeneratorFields
                      + ". Example counter: {op:'title', kind:'counter', from:0, to:1000, suffix:' kills', at:'2s', "
-                       "duration:'3s', size:160}.",
+                       "duration:'3s', size:160}. Example credits: {op:'title', text:'Credits\\n\\nDirector\\tAnna\\nCamera\\tBen', "
+                       "scroll:'roll', at:'1:20', duration:'20s', size:50}.",
                  opTitle, kStyleKeys + kGeneratorKeys + TitleLookJson::keys()}
         << OpDef{"trim", "{op:'trim', clip, edge?:'start'|'end', by|to, mode?, overwrite?}",
                  "move a clip edge; mode normal (default, no ripple), ripple, roll (the cut), slip (content, by only), "
@@ -1233,6 +1303,18 @@ void addEditOps(QVector<OpDef>& ops)
                  "remove:true deletes the bin; its media and sub-bins move into its parent bin (nothing is deleted "
                  "from disk). `info` media show their bin as a path.",
                  opBin}
+        << OpDef{"smart_bin", "{op:'smart_bin', name, rules?, rename?, remove?}",
+                 "Media Pool smart bin (a saved search below the bins: shows whatever matches now): create or change "
+                 "its rules, rename, remove",
+                 "rules (all must match; match:'any' = one is enough): words (search words: name, kind, colour, "
+                 "flags, format like \"4K\"), kind [video|audio|image|timeline] (any of), flag [ids], color [ids or "
+                 "'none'] (any of), used (true = in a timeline, false = unused), shape landscape|portrait|square, "
+                 "min_size (the picture's shorter side, 1080 = Full HD), fps {min, max}, duration {min, max} "
+                 "(seconds), transcript (true = has speech transcribed), date {from, to} (file date, YYYY-MM-DD). "
+                 "Given rules replace the old ones. Built in (cannot be changed): Unbenutzt/Unused, Hochformat/Vertical, "
+                 "Mit Sprache/With speech. `info` lists the project's smart bins with their rules and matching media. "
+                 "Example: {op:'smart_bin', name:'Vertical 60', rules:{kind:['video'], shape:'portrait', fps:{min:50}}}.",
+                 opSmartBin}
         << OpDef{"copy", "{op:'copy', clips, at}", "copy clips to `at` (same tracks, overwrites)", {}, opCopy, kClipKeys}
         << OpDef{"insert", "{op:'insert'|'replace'|'place_on_top'|'ripple_overwrite', media, at, in?, out?, track?}",
                  "source edits like F9–F12: insert (later clips move right), replace (the clip under `at`, keeps its "

@@ -567,6 +567,10 @@ schneidi_test(test_effect_aliases) # readable names of index-keyed effect parame
 target_link_libraries(test_effect_aliases PRIVATE schneidi_cli_lib)
 schneidi_test(test_title_anim) # title entry/exit animation (0.19): pop/fade/slide sizes and opacity, still frames bit-identical, file, op title
 target_link_libraries(test_title_anim PRIVATE schneidi_cli_lib)
+schneidi_test(test_scroll_title) # scrolling titles (0.27): roll/crawl positions, sub-pixel motion, columns, hold, 200 lines, file, op title scroll, credits
+target_link_libraries(test_scroll_title PRIVATE schneidi_cli_lib)
+schneidi_test(test_smart_bins) # Media Pool smart bins (0.27): rules, JSON, undo, file, op smart_bin + info, pool widget live update
+target_link_libraries(test_smart_bins PRIVATE schneidi_cli_lib)
 schneidi_test(test_subtitles_readable) # readable subtitle cues (0.19): lines, cps, pauses, word times, check, op subtitles readable/words/track; cue lengths short/very short (0.26)
 target_link_libraries(test_subtitles_readable PRIVATE schneidi_cli_lib)
 schneidi_test(test_settings_isolation) # SCHNEIDI_TEST_SETTINGS: a spawned schneidi-cli reads the test's settings, never the user's

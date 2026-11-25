@@ -249,7 +249,7 @@ int main(int argc, char** argv)
         if (!CHECK(tree && list)) return Check::result();
         int items = 0;
         for (QTreeWidgetItemIterator it(tree); *it; ++it) ++items;
-        CHECK_EQ(items, 1 + int(p.bins().size()));
+        CHECK_EQ(items, 1 + int(p.bins().size()) + 1 + int(SmartBins::builtIns().size())); // + "Smart Bins" and the built-in ones
         CHECK_EQ(list->count(), 2 + 1 + 2); // Master: Text and Form + Timeline 1 + c, d
         pool.setCurrentBin(sub);
         app.processEvents();

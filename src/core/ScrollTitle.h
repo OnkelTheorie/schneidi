@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+// Scrolling titles (0.27, TitleStyle::scroll): credits rolling up through the picture and a crawl running along the
+// bottom. Pure data functions: how the text splits into lines and columns, where it is at a clip frame, the built-in
+// "Abspann" (credits). The picture engine (engine/picture/Renderer drawScroll) lays the lines out once in tiles and
+// moves them by these positions (sub-pixel, no new layout per frame).
+
+#include "core/Types.h"
+
+#include <QString>
+#include <QVector>
+
+struct ProjectFormat;
+
+namespace ScrollTitle {
+
+// One line of a roll: plain text, or two columns (a tab or the first " - " / " – " / " — " splits it: the role
+// right-aligned before the middle, the name left-aligned after it). An empty line keeps its height (gaps between blocks)
+struct Line {
+    QString text;        // the whole line (plain lines)
+    QString left, right; // columns
+    bool columns = false;
+    bool blank() const { return columns ? left.trimmed().isEmpty() && right.trimmed().isEmpty() : text.trimmed().isEmpty(); }
+    bool operator==(const Line&) const = default;
+};
+Line splitLine(const QString& line);
+// The lines a roll shows (its text split at \n, each by splitLine)
+QVector<Line> rollLines(const QString& text);
+// The one line a crawl shows: the text's lines without the empty ones, joined by a wide dot ("A   •   B")
+QString crawlText(const QString& text);
+// The first line of a roll's last block: the lines after its last empty line (that has text after it); 0 = one block
+int lastBlockStart(const QVector<Line>& lines);
+
+// Frames a held roll's last block stays in the middle: 2 s, at most a third of the clip
+int holdFrames(int length, double fps);
+
+// Where the text is at clip frame t (fractional; held inside the clip) of a clip `length` frames long, along the
+// scroll axis in pixels of the picture: Roll = the top of the text block from the top of the frame, from `frame`
+// (first frame: just below the picture) to -extent (last frame: just above it, out); Crawl = the left edge of the line
+// from the left edge of the frame, from `frame` (just right of the picture) to -extent. Constant speed: the text passes
+// exactly once, a longer clip moves it slower. hold (roll): from `frame` to stopAt (the block's top when its last block
+// is in the middle) by frame length - 1 - holdFrames, standing there after
+double position(TitleScroll scroll, bool hold, double t, int length, double fps, double extent, double frame, double stopAt);
+// Pixels the text moves per frame (unheld; 0 for a clip of one frame)
+double speed(int length, double extent, double frame);
+
+// The built-in credits ("Abspann" in the Effects Library, Titles): a rolling title with example roles and names in
+// two columns, a size for the format; the length it is placed with
+void makeCredits(TitleStyle& t, const ProjectFormat& f);
+constexpr int kCreditsSeconds = 15;
+
+} // namespace ScrollTitle

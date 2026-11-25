@@ -122,6 +122,7 @@ void Inspector::buildTitlePage(QVBoxLayout* page)
     m_refreshers << [edit, current] {
         const Clip* c = current();
         if (c) edit->setVisible(c->title.kind == TitleKind::Text); // counter/progress bar: no text of their own
+        if (c) edit->setFixedHeight(c->title.scroll == TitleScroll::Roll ? 180 : 76); // credits: room for the list
         if (c && edit->toPlainText() != c->title.text) {
             const QSignalBlocker b(edit);
             edit->setPlainText(c->title.text);
@@ -516,6 +517,8 @@ void Inspector::buildLookSections(QVBoxLayout* page)
         c.title.exit = d.exit;
         c.title.enterLen = d.enterLen;
         c.title.exitLen = d.exitLen;
+        c.title.scroll = d.scroll;
+        c.title.scrollHold = d.scrollHold;
     }, {}, true);
     auto animRow = [&](const QString& label, const QString& undo, TitleAnim TitleStyle::*field, double TitleStyle::*len,
                        const QString& key) {
@@ -540,6 +543,50 @@ void Inspector::buildLookSections(QVBoxLayout* page)
     };
     animRow(T("Auftritt"), T("Auftrittsanimation"), &TitleStyle::enter, &TitleStyle::enterLen, "titleEnterLen");
     animRow(T("Abgang"), T("Abgangsanimation"), &TitleStyle::exit, &TitleStyle::exitLen, "titleExitLen");
+
+    // Scrolling text (0.27, core/ScrollTitle.h): credits rolling up or a crawl along the bottom, over the whole clip.
+    // Text titles only; with 3D letters the choice is greyed out and says why
+    auto* scrollBox = combo();
+    scrollBox->setObjectName("titleScroll");
+    for (const auto& sc : kTitleScrolls) scrollBox->addItem(T(sc.name), int(sc.scroll));
+    connect(scrollBox, &QComboBox::activated, this, [this, V, scrollBox] {
+        const auto sc = TitleScroll(scrollBox->currentData().toInt());
+        apply(V, {}, T("Bewegung"), [sc](Clip& c) {
+            c.title.scroll = sc;
+            if (sc != TitleScroll::Roll) c.title.scrollHold = false;
+        }, true);
+    });
+    auto* scrollLabel = rowLabel(T("Bewegung"));
+    anim.grid->addWidget(scrollLabel, anim.rows, 0);
+    anim.grid->addWidget(scrollBox, anim.rows++, 1);
+    auto* hold = new QCheckBox(T("Am Ende stehen bleiben"));
+    hold->setObjectName("titleScrollHold");
+    hold->setFocusPolicy(Qt::ClickFocus);
+    hold->setToolTip(T("Der letzte Block (die Zeilen nach der letzten Leerzeile) hält in der Bildmitte an und bleibt "
+                       "die letzten 2 Sekunden stehen"));
+    connect(hold, &QCheckBox::clicked, this, [this, V](bool on) {
+        apply(V, {}, T("Am Ende stehen bleiben"), [on](Clip& c) { c.title.scrollHold = on; }, true);
+    });
+    anim.grid->addWidget(hold, anim.rows++, 1, 1, 2);
+    m_refreshers << [current, scrollBox, scrollLabel, hold] {
+        const Clip* c = current();
+        if (!c) return;
+        const TitleStyle& t = c->title;
+        const bool text = t.kind == TitleKind::Text;
+        scrollLabel->setVisible(text);
+        scrollBox->setVisible(text);
+        hold->setVisible(text && t.scroll == TitleScroll::Roll);
+        const QSignalBlocker b(scrollBox), b2(hold);
+        scrollBox->setCurrentIndex(scrollBox->findData(int(t.scroll)));
+        hold->setChecked(t.scrollHold);
+        scrollBox->setEnabled(!t.look.solidOn);
+        hold->setEnabled(!t.look.solidOn);
+        scrollBox->setToolTip(t.look.solidOn ? T("3D-Buchstaben können nicht rollen: erst 3D ausschalten")
+                                             : T("Rolltitel: der Text läuft von unten durchs Bild nach oben (Abspann; "
+                                                 "Zeilen mit Tab oder „ - “ werden zwei Spalten). Laufschrift: eine "
+                                                 "Zeile läuft unten von rechts nach links. Die Clip-Länge bestimmt das "
+                                                 "Tempo: der Text läuft genau einmal durch."));
+    };
 
     // A progress bar has none of these
     m_refreshers << [shown, current] {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/Editor.h"
+#include "core/ScrollTitle.h"
 
 #include "core/Automation.h"
 #include "core/EffectFolders.h"
@@ -294,6 +295,13 @@ void Editor::addTitle(int frame, int track, int length, TitleKind kind, const st
         TimelineOps::placeClip(tl.video[track], c, [p] { return p->newClipId(); }, tl.frameRate);
     });
     m_selection->set({c.id});
+}
+
+void Editor::addCredits(int frame, int track)
+{
+    const ProjectFormat fmt = m_project->timelineFormat();
+    addTitle(frame, track, ScrollTitle::kCreditsSeconds * m_project->fps(), TitleKind::Text,
+             [fmt](Clip& c) { ScrollTitle::makeCredits(c.title, fmt); });
 }
 
 void Editor::setTitleLength(int clipId, int length)

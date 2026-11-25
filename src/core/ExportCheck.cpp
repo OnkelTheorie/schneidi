@@ -609,6 +609,7 @@ QVector<Issue> layout(const Timeline& tl, int from, int to, const ProjectFormat&
         for (const Clip& c : t.clips) {
             if (!c.isTitle() || !c.enabled || c.end() <= from || c.start >= to) continue;
             if (c.title.kind == TitleKind::Text && c.title.text.trimmed().isEmpty()) continue;
+            if (c.title.scrolls()) continue; // credits and crawls pass through every zone on purpose
             if (c.title.isDrawing() && c.title.drawing.strokes.isEmpty()) continue;
             // A shape that shows nothing of its own (blur, pixelate or no fill, no stroke) covers nothing to read
             if (c.title.isShape() && c.title.shape.kind != ShapeKind::Line && c.title.shape.fill != ShapeFill::Color

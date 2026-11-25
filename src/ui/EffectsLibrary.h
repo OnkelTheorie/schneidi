@@ -75,6 +75,7 @@ public:
 signals:
     void transitionRequested(TrackKind kind, const TransitionStyle& style);
     void titleRequested(int kind); // TitleKind
+    void creditsRequested();       // "Abspann": a rolling credits title at the playhead
     void effectRequested(const QString& effectId);
     void soundPreviewRequested(const QString& file); // double-click on a sound: hear it (nothing is placed)
     void shapeRequested(const QString& kindId);       // a shape title of this kind ("arrow") at the playhead

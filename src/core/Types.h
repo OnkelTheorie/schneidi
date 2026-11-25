@@ -236,6 +236,17 @@ inline constexpr TitleAnimInfo kTitleAnims[] = {
     {TitleAnim::Pop, "pop", N_("Aufploppen")},
     {TitleAnim::SlideUp, "slide_up", N_("Hochgleiten")},
 };
+// A text title that moves through the picture over its whole clip (0.27, core/ScrollTitle.h): Roll = credits rising
+// from below the frame up and out (a line with a tab or " - " becomes two columns: role right-aligned, name
+// left-aligned), Crawl = one line running right to left along the bottom. The clip's length sets the speed: the text
+// passes exactly once. Project files hold it only when set (older versions show the text still).
+enum class TitleScroll { None, Roll, Crawl };
+struct TitleScrollInfo { TitleScroll scroll; const char* id; const char* name; };
+inline constexpr TitleScrollInfo kTitleScrolls[] = {
+    {TitleScroll::None, "none", N_("Keine")},
+    {TitleScroll::Roll, "roll", N_("Rolltitel")},
+    {TitleScroll::Crawl, "crawl", N_("Laufschrift")},
+};
 // One colour of a gradient at its place along it (0..1)
 struct ColorStop {
     double at = 0;
@@ -332,6 +343,10 @@ struct TitleStyle {
     TitleLook look; // fill, edge, shadow, glow (0.19; text and counter titles)
     TitleAnim enter = TitleAnim::None, exit = TitleAnim::None; // entry / exit animation (seconds below)
     double enterLen = 0.2, exitLen = 0.2;
+    // Scrolling text (0.27, kind Text only; not with 3D letters): roll or crawl over the clip; scrollHold = a roll's
+    // last block (the lines after the last empty one) stops in the middle and stays for the clip's last frames
+    TitleScroll scroll = TitleScroll::None;
+    bool scrollHold = false;
     ShapeStyle shape; // kind Shape only (0.22); a drawing uses its followClip/followNode
     DrawingStyle drawing; // kind Drawing only (0.22)
     bool hasBrandRef() const { return colorRef || outlineRef || boxRef || fontRef; }
@@ -340,6 +355,8 @@ struct TitleStyle {
     bool isProgress() const { return kind == TitleKind::Progress; }
     bool isShape() const { return kind == TitleKind::Shape; }
     bool isDrawing() const { return kind == TitleKind::Drawing; }
+    // The text scrolls (a set scroll on a counter, a progress bar, a shape or 3D letters does nothing)
+    bool scrolls() const { return scroll != TitleScroll::None && kind == TitleKind::Text && !look.solidOn; }
     bool operator==(const TitleStyle&) const = default;
 
     // Font for drawing: "Sans" (default, also stored that way in projects) does not exist on Windows

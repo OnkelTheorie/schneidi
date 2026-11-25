@@ -7,6 +7,7 @@
 #include "core/GradeStills.h"
 #include "core/ProjectFormat.h"
 #include "core/RenderJob.h"
+#include "core/SmartBins.h"
 #include "core/StreamPresets.h"
 #include "core/Types.h"
 #include "core/WatchFolders.h"
@@ -71,6 +72,8 @@ struct ProjectData {
     // relative path from that place while the file is still missing, not from the stale absolute path: a project
     // moved (or copied to another OS) before its media keeps finding them once they arrive next to it.
     QHash<QString, QString> missingAt;
+    // Saved searches of the Media Pool (optional, 0.27; at the end: tests build ProjectData by aggregate init)
+    QVector<SmartBin> smartBins;
 };
 
 namespace ProjectFile {

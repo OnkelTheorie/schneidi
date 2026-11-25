@@ -2,6 +2,7 @@
 #pragma once
 #include <functional>
 #include "core/PoolFilter.h"
+#include "core/SmartBins.h"
 #include "engine/MediaProbe.h"
 #include "core/Types.h"
 #include "engine/MediaProbe.h"
@@ -59,6 +60,8 @@ public:
     // Counter and progress bar titles (Effects Library, Titles), likewise
     static constexpr const char* CounterItem = "schneidi:title:counter";
     static constexpr const char* ProgressItem = "schneidi:title:progress";
+    // Rolling credits (0.27, Effects Library, Titles: "Abspann"), likewise
+    static constexpr const char* CreditsItem = "schneidi:title:credits";
     // Shape title (0.22): "Form" next to "Text" in the Master
     static constexpr const char* ShapeItem = "schneidi:title:shape";
     // A shape of one kind (Effects Library, Shapes & drawing): "schneidi:title:shape:<kind id>" ("arrow")
@@ -71,7 +74,7 @@ public:
     }
     static bool isTitleItem(const QString& item)
     {
-        return item == TitleItem || item == CounterItem || item == ProgressItem || item == ShapeItem
+        return item == TitleItem || item == CounterItem || item == ProgressItem || item == CreditsItem || item == ShapeItem
                || item.startsWith(QString::fromLatin1(ShapeItem) + ':');
     }
     // Timeline/compound clip (sequence) as an entry: "schneidi:seq:<id>" instead of a path
@@ -112,6 +115,16 @@ public:
     // the bin and its sub-bins, and both combine. For this session only (not in the project).
     const PoolFilter& filter() const;
     void setFilter(const PoolFilter& filter);
+    // Smart bins (0.27, core/SmartBins.h): below the bins, built-in ones first. Selected, the list shows every clip of
+    // the project its rules match (search and filter narrow it further), updated as media, their use in timelines,
+    // transcripts or the pool's organisation change. Nothing can be dropped into one; clips drag out as usual.
+    int currentSmartBin() const { return m_smartBin; } // 0 = a normal bin is shown
+    void setCurrentSmartBin(int id);
+    void saveFilterAsSmartBin(); // "Als Smart Bin speichern…": the current search and filter, the rule dialog to name it
+    void newSmartBin();          // the rule dialog for a new one
+    void editSmartBin(int id);   // a built-in one: edited as a new own copy
+    // Instead of the rule dialog (tests): gets the name and rules shown, changes them, false = cancelled
+    void setSmartBinEditor(std::function<bool(QString*, SmartRules*)> editor) { m_smartEditor = std::move(editor); }
     // Keys of the Media Pool for the key bindings (MainWindow registers them with InputBindings::registerScopedAction):
     // they act only while their widget has the focus
     struct KeyAction {
@@ -263,6 +276,14 @@ private:
     QThreadPool* m_thumbPool;
     TimelinePosters* m_posters = nullptr; // pictures of the timeline entries (first frame with its grade)
     int m_currentBin = 0;
+    int m_smartBin = 0;          // shown smart bin (0 = the bin m_currentBin)
+    QSet<QString> m_shownUsed;   // the used files the smart bin's list was made with (live update on a change)
+    bool m_clipsQueued = false;
+    QAction* m_saveSmart = nullptr; // in the filter menu
+    std::function<bool(QString*, SmartRules*)> m_smartEditor;
+    void queueClips(); // rebuildClips after the current event, once
+    bool askSmartBin(QString* name, SmartRules* rules);
+    const SmartBin* shownSmartBin() const;
     int m_editBin = 0; // newly created: edit the name after the rebuild
     ViewMode m_viewMode = ViewMode::Thumbnails;
     bool m_compactTiles = false;

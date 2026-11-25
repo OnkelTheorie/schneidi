@@ -25,6 +25,10 @@ the same ad for 20 products: one row per product in a CSV, `templates` `fill` wi
 - Text: `title` with a clear style - big `size`, `bold`, `outline` or `box` for contrast. Check placement with
   `frames`. A pop-in: `"enter":"pop"` (also `fade`, `slide_up`; `exit` the same at the end; `{type, duration}`),
   not size keyframes.
+- Credits or an end roll: one `title` with `"scroll":"roll"` and the names as lines (`"Director\tAnna"` or
+  `"Director - Anna"` makes two columns, an empty line between blocks), `duration` long enough to read (about 1 s per
+  line); `{"type":"roll","hold":true}` stops the last block in the middle. A news ticker along the bottom:
+  `"scroll":"crawl"` (with `box` for a band). The title's length sets the speed.
 - Music from the start, cut to the exact end, `fade` out over the last 0.5-1 s; about -14 LUFS ([audio.md](audio.md)).
 
 ## Several formats (16:9 and 9:16 …)

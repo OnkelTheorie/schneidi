@@ -12,6 +12,7 @@
 #include "core/MediaAspect.h"
 #include "core/Multicam.h"
 #include "core/Retime.h"
+#include "core/ScrollTitle.h"
 #include "core/TimelineOps.h"
 #include "engine/BlurFill.h"
 #include "engine/ColorGrade.h"
@@ -1195,6 +1196,10 @@ struct Renderer::Impl {
             drawDrawing(layer, c, t, ctx, shift, bounds, m);
             return;
         }
+        if (st.scrolls()) { // moves through the picture: no scale or rise of an entry animation (its fade stays)
+            drawScroll(layer, c, t, ctx, std::max(1.0, sizeOverride > 0 ? sizeOverride : st.size), shift, bounds);
+            return;
+        }
         double size = std::max(1.0, sizeOverride > 0 ? sizeOverride : st.size);
         const double rise = m.rise * size; // a slide moves by the size drawn (keyframed too)
         if (m.scale != 1) size = std::max(1.0, size * m.scale);
@@ -1264,6 +1269,258 @@ struct Renderer::Impl {
         if (outline) layerOf(true);
         layerOf(false);
         if (bounds) *bounds &= QRect(0, 0, ctx.W, ctx.H);
+    }
+
+    // A scrolling title's text laid out once (TitleStyle::scroll, core/ScrollTitle.h), in output pixels: its lines as
+    // draws in strip coordinates and the tiles of the strip drawn so far. The strip runs along the scroll axis (roll:
+    // down, crawl: right) and is only as wide across as the text (clipped to the frame); tiles of kScrollTile pixels
+    // along it are drawn when first seen and the oldest dropped, so a text of any length never needs a picture larger
+    // than the frame.
+    static constexpr int kScrollTile = 256;
+    struct ScrollStrip {
+        // What it was laid out for
+        TitleStyle style;
+        double size = 0;
+        QColor color;
+        int W = 0, H = 0;
+        double PW = 0, PH = 0;
+        // Layout
+        bool roll = true;
+        double extent = 0;  // the padded text along the axis: what ScrollTitle::position moves
+        double pad = 0;     // reach of shadow/glow/edge before and after the text along the axis (in `extent`)
+        double stopAt = 0;  // roll with hold: the block's top (frame px) when its last block is in the middle
+        double lead = 0;    // strip coordinate of the text's leading edge (room for glyph overhang before it)
+        int along = 0;      // strip length
+        int crossAt = 0;    // where the strip starts across the axis (frame px: roll x, crawl y)
+        int across = 0;     // strip size across
+        struct Piece {
+            Text::Params p; // strip coordinates
+            double from = 0, to = 0; // where it can put pixels along the axis (strip coordinates)
+        };
+        std::vector<Piece> pieces;
+        std::shared_ptr<Text::Look> look;
+        std::map<int, Image> tiles; // index along the axis -> picture (roll: across x kScrollTile, crawl: kScrollTile x across)
+        std::vector<int> recent;    // tile indices, oldest first
+    };
+
+    std::shared_ptr<ScrollStrip> scrollStrip(const Clip& c, double t, const Ctx& ctx, double size)
+    {
+        const TitleStyle& st = c.title;
+        const QColor color = Keys::animated(c, AnimParam::TitleColor) ? Keys::toColor(Keys::valueAt(c, AnimParam::TitleColor, t))
+                                                                      : st.color;
+        thread_local std::vector<std::shared_ptr<ScrollStrip>> cache; // newest last
+        for (auto it = cache.begin(); it != cache.end(); ++it) {
+            const ScrollStrip& s = **it;
+            if (s.size == size && s.color == color && s.W == ctx.W && s.H == ctx.H && s.PW == ctx.PW && s.PH == ctx.PH
+                && s.style == st) {
+                auto hit = *it;
+                cache.erase(it);
+                cache.push_back(hit);
+                return hit;
+            }
+        }
+        auto s = std::make_shared<ScrollStrip>();
+        s->style = st;
+        s->size = size;
+        s->color = color;
+        s->W = ctx.W;
+        s->H = ctx.H;
+        s->PW = ctx.PW;
+        s->PH = ctx.PH;
+        s->roll = st.scroll == TitleScroll::Roll;
+        const double sx = ctx.W / ctx.PW, sy = ctx.H / ctx.PH;
+        const double grow = st.size > 0 ? size / st.size : 1.0;
+        const bool outline = st.outlineOn && st.outlineWidth > 0;
+        const double outlineWidth = st.outlineWidth * grow * sy, boxPad = std::max(0.0, st.boxPad) * grow * sy;
+        QFont font(st.fontFamily());
+        font.setPixelSize(std::max(1, int(std::lround(size * sy))));
+        font.setWeight(st.bold ? QFont::Bold : QFont::Normal);
+        font.setItalic(st.italic);
+        const QFontMetricsF fm(font);
+        const bool styled = st.look.active();
+        if (styled) {
+            QImage texture;
+            if (st.look.fill == TitleFill::Texture && !st.look.texture.isEmpty())
+                if (const Source src = source(st.look.texture, QStringLiteral("title")); src.still) texture = src.still->image;
+            s->look = std::make_shared<Text::Look>(titleLook(st.look, color, grow * sy, texture));
+        }
+        // Shadow, glow and edge reach past the letters: the text starts and ends that much further out
+        const TitleLook& l = st.look;
+        double reach = 0;
+        if (l.edgeOn) reach = std::max(reach, l.edgeDepth);
+        if (l.shadowOn) reach = std::max(reach, std::hypot(l.shadowX, l.shadowY) + l.shadowSoft);
+        if (l.glowOn && l.glowStrength > 0) reach = std::max(reach, l.glowRadius);
+        // (and two pixels, plus a little for a box: it is centred on the letters as drawn, not on their advances)
+        s->pad = reach * grow * sy + 2 + (st.boxOn ? 0.15 * font.pixelSize() : 0.0);
+        // One line's box (as Text lays out a one-line block): the outline's outer half and the box margin around it
+        const double room = outline ? 2 * outlineWidth : 0.0;
+        const double ext = (st.boxOn ? boxPad : 0.0) + room / 2;
+        const double lineH = fm.height() + 2 * ext;
+        // Draws of one text in a box at (x, y) of width w (in frame px along x, block px along y), aligned in it
+        struct Placed {
+            QString text;
+            QRectF area;
+            int halign;
+        };
+        std::vector<Placed> placed;
+        double blockLen = 0;
+        if (s->roll) {
+            const QVector<ScrollTitle::Line> lines = ScrollTitle::rollLines(st.text);
+            const double gap = fm.horizontalAdvance(QLatin1Char('M')) * 1.2; // between the columns
+            double blockW = 1;
+            for (const ScrollTitle::Line& line : lines)
+                blockW = std::max(blockW, line.columns ? 2 * std::max(fm.horizontalAdvance(line.left), fm.horizontalAdvance(line.right)) + gap
+                                                       : fm.horizontalAdvance(line.text));
+            const double cx = ctx.W / 2.0 + st.posX * sx;
+            for (int i = 0; i < lines.size(); ++i) {
+                const ScrollTitle::Line& line = lines[i];
+                if (line.blank()) continue;
+                const double y = i * fm.lineSpacing();
+                if (line.columns) {
+                    if (!line.left.trimmed().isEmpty()) {
+                        const double w = fm.horizontalAdvance(line.left) + 2 * ext + 1;
+                        placed.push_back({line.left, QRectF(cx - gap / 2 + ext - w, y, w, lineH + 1), 2});
+                    }
+                    if (!line.right.trimmed().isEmpty())
+                        placed.push_back({line.right, QRectF(cx + gap / 2 - ext, y, fm.horizontalAdvance(line.right) + 2 * ext + 1, lineH + 1), 0});
+                } else {
+                    placed.push_back({line.text, QRectF(cx - blockW / 2 - ext, y, blockW + 2 * ext + 1, lineH + 1),
+                                      st.align == 0 ? 0 : st.align == 2 ? 2 : 1});
+                }
+            }
+            blockLen = lines.isEmpty() ? 0.0 : (lines.size() - 1) * fm.lineSpacing() + lineH;
+            // Roll with hold: the last block's middle in the picture's middle (the title position moves it)
+            const int first = ScrollTitle::lastBlockStart(lines);
+            int last = int(lines.size()) - 1;
+            while (last > first && lines[last].blank()) --last;
+            const double middle = (first * fm.lineSpacing() + last * fm.lineSpacing() + lineH) / 2;
+            s->stopAt = ctx.H / 2.0 - st.posY * sy - middle;
+        } else {
+            const QString text = ScrollTitle::crawlText(st.text);
+            const double w = fm.horizontalAdvance(text) + 2 * ext;
+            // Along the bottom, its box's lower edge 6 % above the picture's (title safe); the title position moves it
+            const double y = ctx.H * 0.94 - lineH - st.posY * sy;
+            if (!text.isEmpty()) placed.push_back({text, QRectF(0, y, w + 1, lineH + 1), 0});
+            blockLen = text.isEmpty() ? 0.0 : w;
+        }
+        s->extent = blockLen + 2 * s->pad;
+        // The draws (all outlines first, then the letters: as a still title's two layers) and how far they reach
+        const auto params = [&](const Placed& pl, bool outlineLayer) {
+            Text::Params p;
+            if (styled) {
+                p.look = s->look.get();
+                p.lookBehind = outlineLayer || !outline;
+                p.lookFill = !outlineLayer;
+            }
+            p.text = pl.text;
+            p.area = pl.area;
+            p.font = font;
+            p.halign = pl.halign;
+            p.valign = 0;
+            p.fg = outlineLayer ? st.outlineColor : color;
+            p.bg = st.boxOn && (outlineLayer || !outline) ? st.boxColor : QColor(Qt::transparent);
+            p.pad = st.boxOn ? boxPad : 0.0;
+            p.outlineColor = st.outlineColor;
+            p.outline = outlineLayer ? 2 * outlineWidth : 0.0;
+            p.room = room;
+            return p;
+        };
+        std::vector<Text::Params> draws;
+        if (outline)
+            for (const Placed& pl : placed) draws.push_back(params(pl, true));
+        for (const Placed& pl : placed) draws.push_back(params(pl, false));
+        // Strip coordinates: along from `lead` before the text, across the reach of all draws (within the frame and
+        // two pixels past it: the soft edge of laying the window on stays outside)
+        double first = 0, end = blockLen, lo = 1e18, hi = -1e18;
+        for (const Text::Params& p : draws) {
+            const QRectF r = Text::bounds(p);
+            first = std::min(first, s->roll ? r.top() : r.left());
+            end = std::max(end, s->roll ? r.bottom() : r.right());
+            lo = std::min(lo, s->roll ? r.left() : r.top());
+            hi = std::max(hi, s->roll ? r.right() : r.bottom());
+        }
+        const int frameAcross = s->roll ? ctx.W : ctx.H;
+        s->crossAt = std::max(-2, int(std::floor(lo)));
+        s->across = std::max(0, std::min(frameAcross + 2, int(std::ceil(hi))) - s->crossAt);
+        s->lead = std::ceil(-first);
+        s->along = int(std::ceil(end + s->lead));
+        for (Text::Params& p : draws) {
+            const QRectF r = Text::bounds(p);
+            if (s->roll) p.area.translate(-s->crossAt, s->lead);
+            else p.area.translate(s->lead, -s->crossAt);
+            s->pieces.push_back({p, (s->roll ? r.top() : r.left()) + s->lead, (s->roll ? r.bottom() : r.right()) + s->lead});
+        }
+        if (s->across <= 0 || draws.empty()) s->along = 0;
+        cache.push_back(s);
+        if (cache.size() > 3) cache.erase(cache.begin());
+        return s;
+    }
+
+    // Tile i of a strip (drawn when first asked for; the least recently used beyond what a frame needs are dropped)
+    const Image& scrollTile(ScrollStrip& s, int i)
+    {
+        if (auto it = s.tiles.find(i); it != s.tiles.end()) {
+            s.recent.erase(std::find(s.recent.begin(), s.recent.end(), i));
+            s.recent.push_back(i);
+            return it->second;
+        }
+        const int from = i * kScrollTile, to = from + kScrollTile;
+        Image tile = s.roll ? Image(s.across, kScrollTile) : Image(kScrollTile, s.across);
+        for (const ScrollStrip::Piece& piece : s.pieces) {
+            if (piece.to < from || piece.from > to) continue;
+            Text::Params p = piece.p;
+            if (s.roll) p.area.translate(0, -from);
+            else p.area.translate(-from, 0);
+            Text::draw(tile.data(), tile.w, tile.h, p);
+        }
+        const int keep = (s.roll ? s.H : s.W) / kScrollTile + 3; // one frame's window and the next tile
+        while (int(s.recent.size()) >= keep) {
+            s.tiles.erase(s.recent.front());
+            s.recent.erase(s.recent.begin());
+        }
+        s.recent.push_back(i);
+        return s.tiles.emplace(i, std::move(tile)).first->second;
+    }
+
+    // Scrolling title at clip frame t (same arguments as drawTitle; size = the font size drawn): the strip's part in
+    // the picture put together from its tiles and laid on at the fractional place of this frame (bilinear, so the text
+    // glides at any speed instead of stepping whole pixels)
+    void drawScroll(Image& layer, const Clip& c, double t, const Ctx& ctx, double size, QPoint shift, QRect* bounds)
+    {
+        if (bounds) *bounds = QRect();
+        const std::shared_ptr<ScrollStrip> strip = scrollStrip(c, t, ctx, size);
+        ScrollStrip& s = *strip;
+        if (s.along <= 0) return;
+        const int frameLen = s.roll ? ctx.H : ctx.W;
+        // The leading edge of the padded text -> the strip's start in the frame
+        const double padded = ScrollTitle::position(c.title.scroll, c.title.scrollHold, t, c.length(), ctx.fps, s.extent,
+                                                    frameLen, s.stopAt - s.pad);
+        const double at = padded + s.pad - s.lead;
+        const int r0 = std::max(0, int(std::floor(-at)) - 1), r1 = std::min(s.along, int(std::ceil(frameLen - at)) + 1);
+        if (r1 <= r0) return;
+        const QRectF placedRect = s.roll ? QRectF(s.crossAt, at + r0, s.across, r1 - r0) : QRectF(at + r0, s.crossAt, r1 - r0, s.across);
+        if (bounds) {
+            *bounds = placedRect.toAlignedRect().adjusted(-1, -1, 1, 1) & QRect(0, 0, ctx.W, ctx.H);
+            return;
+        }
+        // The window: rows (roll) or columns (crawl) r0..r1 of the strip in one picture
+        Image window = s.roll ? Image(s.across, r1 - r0) : Image(r1 - r0, s.across);
+        for (int i = r0 / kScrollTile; i * kScrollTile < r1; ++i) {
+            const Image& tile = scrollTile(s, i);
+            const int from = std::max(r0, i * kScrollTile), to = std::min(r1, (i + 1) * kScrollTile);
+            if (s.roll) {
+                std::memcpy(window.data() + size_t(from - r0) * window.w * 4, tile.data() + size_t(from - i * kScrollTile) * tile.w * 4,
+                            size_t(to - from) * tile.w * 4);
+            } else {
+                for (int y = 0; y < s.across; ++y)
+                    std::memcpy(window.data() + (size_t(y) * window.w + (from - r0)) * 4,
+                                tile.data() + (size_t(y) * tile.w + (from - i * kScrollTile)) * 4, size_t(to - from) * 4);
+            }
+        }
+        Compose::Affine m;
+        m.c = placedRect.x() - shift.x();
+        m.f = placedRect.y() - shift.y();
+        Compose::draw(layer.data(), layer.w, layer.h, window.data(), window.w, window.h, m, 1.0);
     }
 
     // Real 3D letters (TitleLook::solidOn, engine/text3d) over the box: turned, they may reach anywhere in the picture.

@@ -314,6 +314,7 @@ ProjectData Project::data() const
     d.format = m_format;
     d.media = m_media;
     d.bins = m_bins;
+    d.smartBins = m_smartBins;
     d.timeline = timeline();
     d.renderQueue = m_renderQueue;
     d.lastClipId = m_lastClipId;
@@ -346,6 +347,7 @@ void Project::load(const ProjectData& d)
     m_format = d.format;
     m_media = d.media;
     m_bins = d.bins;
+    m_smartBins = d.smartBins;
     m_binsUndone.clear();
     m_lastBinId = 0;
     for (const MediaBin& b : m_bins) m_lastBinId = std::max(m_lastBinId, b.id);
@@ -1391,6 +1393,7 @@ PoolState Project::poolState() const
 {
     PoolState s;
     s.bins = m_bins;
+    s.smartBins = m_smartBins;
     for (const MediaInfo& m : m_media) s.media.insert(m.path, MediaOrg{m.bin, m.clipColor, m.flags, m.pictureAspect});
     for (const Sequence& q : m_sequences) s.sequenceBins.insert(q.id, q.bin);
     return s;
@@ -1399,6 +1402,7 @@ PoolState Project::poolState() const
 void Project::applyPool(const PoolState& state)
 {
     m_bins = state.bins;
+    m_smartBins = state.smartBins;
     for (const MediaBin& b : m_bins) m_lastBinId = std::max(m_lastBinId, b.id);
     for (MediaInfo& m : m_media) {
         const auto it = state.media.constFind(m.path);
@@ -1467,6 +1471,67 @@ void Project::editPool(const QString& text, const std::function<void(PoolState&)
     const PoolState before = poolState();
     if (after == before) return;
     m_undo->push(new PoolCommand(this, text, before, after)); // push calls redo()
+}
+
+const SmartBin* Project::smartBin(int id) const
+{
+    for (const QVector<SmartBin>* list : {&m_smartBins, &SmartBins::builtIns()})
+        for (const SmartBin& b : *list)
+            if (b.id == id) return &b;
+    return nullptr;
+}
+
+int Project::addSmartBin(const QString& name, const SmartRules& rules)
+{
+    QString n = name.trimmed();
+    if (n.isEmpty()) {
+        QSet<QString> used;
+        for (const SmartBin& b : m_smartBins) used.insert(b.name);
+        for (int i = 1;; ++i) {
+            n = T("Smart Bin %1").arg(i);
+            if (!used.contains(n)) break;
+        }
+    }
+    int id = 1;
+    for (const SmartBin& b : m_smartBins) id = std::max(id, b.id + 1);
+    editPool(T("Neuer Smart Bin"), [&](PoolState& s) { s.smartBins << SmartBin{id, n, rules}; });
+    return id;
+}
+
+void Project::setSmartBin(int id, const QString& name, const SmartRules& rules)
+{
+    const QString n = name.trimmed();
+    editPool(T("Smart Bin ändern"), [&](PoolState& s) {
+        for (SmartBin& b : s.smartBins)
+            if (b.id == id) {
+                if (!n.isEmpty()) b.name = n;
+                b.rules = rules;
+            }
+    });
+}
+
+void Project::removeSmartBin(int id)
+{
+    editPool(T("Smart Bin löschen"), [&](PoolState& s) {
+        s.smartBins.erase(std::remove_if(s.smartBins.begin(), s.smartBins.end(), [id](const SmartBin& b) { return b.id == id; }),
+                          s.smartBins.end());
+    });
+}
+
+QSet<QString> Project::usedMedia() const
+{
+    QSet<QString> used;
+    for (const Sequence& s : m_sequences)
+        for (const auto* tracks : {&s.timeline.video, &s.timeline.audio})
+            for (const Track& t : *tracks)
+                for (const Clip& c : t.clips) {
+                    if (c.kind == ClipKind::Media && !c.mediaPath.isEmpty()) used.insert(c.mediaPath);
+                    if (c.isTitle() && !c.title.look.texture.isEmpty()) used.insert(c.title.look.texture);
+                    for (const EffectInstance& e : c.effects)
+                        if (e.effectId == QLatin1String(Comp::kEffectId))
+                            for (const QString& p : Comp::mediaPaths(e)) used.insert(p);
+                }
+    return used;
 }
 
 int Project::addBin(int parent, const QString& name)

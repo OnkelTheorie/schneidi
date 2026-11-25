@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Smart bins of the Media Pool (0.27, core/SmartBins.h): rule evaluation (each rule, all vs any, unknown picture,
+// timelines), JSON both ways (strict for the op, lenient for files), Project add/change/remove with undo, the project
+// file round trip (none = no key; unknown rules left out), op smart_bin and `info`, and the Media Pool widget: the
+// smart bins below the bins, the list showing what matches, live update when a clip of a file goes into a timeline
+// and out again, "Als Smart Bin speichern…" from the filter, no drop into a smart bin.
+#include "check.h"
+
+#include "cli/Commands.h"
+#include "cli/CommandsDetail.h"
+#include "core/I18n.h"
+#include "core/Project.h"
+#include "core/ProjectFile.h"
+#include "core/SmartBins.h"
+#include "engine/Engine.h"
+#include "ui/MediaPool.h"
+
+#include <QApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QListWidget>
+#include <QTemporaryDir>
+#include <QTreeWidget>
+#include <QUndoStack>
+
+#include <clocale>
+
+namespace {
+
+MediaInfo media(const QString& name, bool video = true, bool image = false)
+{
+    MediaInfo m{"/x/" + name, name, 250, video, !image, image};
+    return m;
+}
+
+SmartBins::Facts facts(QSize picture = {}, double fps = 0, bool used = false, QDate date = {})
+{
+    return SmartBins::Facts{picture, fps, used, date};
+}
+
+void testRules()
+{
+    std::printf("rules\n");
+    using SmartBins::matches;
+    const MediaInfo clip = media("cs2_clip.mp4"), song = media("song.wav", false), pic = media("logo.png", true, true);
+    const SmartRules none;
+    CHECK(matches(none, clip, facts(), 25) && matches(none, song, facts(), 25)); // no rules: everything
+    SmartRules r;
+    r.used = 0;
+    CHECK(matches(r, clip, facts({}, 0, false), 25));
+    CHECK(!matches(r, clip, facts({}, 0, true), 25));
+    r = {};
+    r.kinds = PoolFilter::Audio | PoolFilter::Image;
+    CHECK(!matches(r, clip, facts(), 25) && matches(r, song, facts(), 25) && matches(r, pic, facts(), 25));
+    r = {};
+    r.words = "cs2";
+    CHECK(matches(r, clip, facts(), 25) && !matches(r, song, facts(), 25));
+    r.words = "1080p";
+    CHECK(matches(r, clip, facts({1920, 1080}, 60), 25) && !matches(r, clip, facts({1280, 720}, 60), 25));
+    // Shape: unknown picture = no match yet; a phone video; a 4:3 recording marked stretched counts as marked
+    r = {};
+    r.shape = SmartRules::Shape::Portrait;
+    CHECK(!matches(r, clip, facts(), 25));
+    CHECK(matches(r, clip, facts({1080, 1920}, 30), 25));
+    CHECK(!matches(r, clip, facts({1920, 1080}, 30), 25));
+    CHECK(!matches(r, song, facts({1080, 1920}), 25));
+    r.shape = SmartRules::Shape::Square;
+    CHECK(matches(r, pic, facts({500, 500}), 25));
+    MediaInfo stretched = clip;
+    stretched.pictureAspect = 16.0 / 9;
+    r.shape = SmartRules::Shape::Landscape;
+    CHECK(matches(r, stretched, facts({1440, 1080}, 60), 25));
+    r = {};
+    r.minSize = 1080;
+    CHECK(matches(r, clip, facts({1080, 1920}), 25) && !matches(r, clip, facts({1280, 720}), 25));
+    r = {};
+    r.minFps = 50;
+    CHECK(matches(r, clip, facts({1920, 1080}, 59.94), 25) && !matches(r, clip, facts({1920, 1080}, 30), 25));
+    CHECK(!matches(r, pic, facts({500, 500}, 0), 25));
+    r.maxFps = 55;
+    CHECK(matches(r, clip, facts({1920, 1080}, 50), 25) && !matches(r, clip, facts({1920, 1080}, 60), 25));
+    r = {};
+    r.minSeconds = 5;
+    r.maxSeconds = 20; // 250 frames at 25 fps = 10 s
+    CHECK(matches(r, clip, facts(), 25) && !matches(r, clip, facts(), 10)); // 25 s at 10 fps
+    r = {};
+    r.transcript = 1;
+    CHECK(!matches(r, clip, facts(), 25));
+    MediaInfo talk = clip;
+    talk.transcripts << MediaTranscript{0, "de", {TranscriptWord{0, 500, "Hallo"}}};
+    CHECK(matches(r, talk, facts(), 25));
+    r.transcript = 0;
+    CHECK(matches(r, clip, facts(), 25) && !matches(r, talk, facts(), 25));
+    r = {};
+    r.from = QDate(2026, 11, 1);
+    r.to = QDate(2026, 11, 30);
+    CHECK(matches(r, clip, facts({}, 0, false, QDate(2026, 11, 3)), 25));
+    CHECK(!matches(r, clip, facts({}, 0, false, QDate(2026, 10, 31)), 25));
+    CHECK(!matches(r, clip, facts(), 25));
+    r = {};
+    r.flags = {"red", "blue"};
+    MediaInfo flagged = clip;
+    flagged.flags = {"blue"};
+    CHECK(matches(r, flagged, facts(), 25) && !matches(r, clip, facts(), 25));
+    r = {};
+    r.colors = {PoolFilter::NoColor};
+    MediaInfo colored = clip;
+    colored.clipColor = "orange";
+    CHECK(matches(r, clip, facts(), 25) && !matches(r, colored, facts(), 25));
+    // All vs any
+    r = {};
+    r.used = 0;
+    r.kinds = PoolFilter::Audio;
+    CHECK(!matches(r, clip, facts(), 25) && matches(r, song, facts(), 25));
+    r.any = true;
+    CHECK(matches(r, clip, facts(), 25) && !matches(r, clip, facts({}, 0, true), 25));
+    // Timelines: name, kind, length; never flags or use
+    Sequence seq;
+    seq.name = "Final cut";
+    r = {};
+    r.kinds = PoolFilter::Timeline;
+    CHECK(SmartBins::matches(r, seq, 30));
+    r.words = "final";
+    CHECK(SmartBins::matches(r, seq, 30));
+    r.used = 0;
+    CHECK(!SmartBins::matches(r, seq, 30));
+    r = {};
+    r.kinds = PoolFilter::Video;
+    CHECK(!SmartBins::matches(r, seq, 30));
+    // Built in
+    CHECK_EQ(SmartBins::builtIns().size(), 3);
+    CHECK(SmartBins::builtIns()[0].rules.used == 0 && SmartBins::builtIns()[1].rules.shape == SmartRules::Shape::Portrait
+          && SmartBins::builtIns()[2].rules.transcript == 1);
+    // From the filter
+    PoolFilter f;
+    f.kinds = PoolFilter::Video;
+    f.flags = {"red"};
+    const SmartRules from = SmartBins::fromFilter(f, "  cs2 ");
+    CHECK(from.words == "cs2" && from.kinds == PoolFilter::Video && from.flags == QSet<QString>{"red"});
+    CHECK(!SmartBins::summary(from).isEmpty());
+    CHECK(SmartBins::summary(SmartRules{}).isEmpty());
+}
+
+void testJson()
+{
+    std::printf("json\n");
+    SmartRules r;
+    r.any = true;
+    r.words = "cs2";
+    r.kinds = PoolFilter::Video | PoolFilter::Image;
+    r.flags = {"red"};
+    r.colors = {"orange", "none"};
+    r.used = 0;
+    r.shape = SmartRules::Shape::Portrait;
+    r.minSize = 1080;
+    r.minFps = 50;
+    r.minSeconds = 2;
+    r.maxSeconds = 60;
+    r.transcript = 1;
+    r.from = QDate(2026, 11, 1);
+    const QJsonObject o = SmartBins::toJson(r);
+    SmartRules back;
+    CHECK(SmartBins::fromJson(o, &back, true));
+    CHECK(back == r);
+    CHECK(SmartBins::toJson(SmartRules{}).isEmpty());
+    QString error;
+    CHECK(!SmartBins::fromJson(QJsonObject{{"colour", "red"}}, &back, true, &error));
+    CHECK(error.contains("colour"));
+    CHECK(!SmartBins::fromJson(QJsonObject{{"shape", "round"}}, &back, true, &error));
+    CHECK(!SmartBins::fromJson(QJsonObject{{"fps", 50}}, &back, true, &error));
+    CHECK(!SmartBins::fromJson(QJsonObject{{"date", QJsonObject{{"from", "3.11.2026"}}}}, &back, true, &error));
+    // Lenient (a newer version's rule in a file): the rest stays
+    CHECK(SmartBins::fromJson(QJsonObject{{"used", false}, {"mood", "happy"}}, &back, false));
+    CHECK(back.used == 0);
+}
+
+void testProject(const QString& dir)
+{
+    std::printf("project\n");
+    Project p;
+    p.addMedia(media("a.mp4"));
+    QUndoStack* undo = p.undoStack();
+    SmartRules r;
+    r.used = 0;
+    const int id = p.addSmartBin("", r);
+    CHECK_EQ(p.smartBins().size(), 1);
+    CHECK_EQ(p.smartBins()[0].name, QString("Smart Bin 1"));
+    CHECK(p.smartBin(id) && !p.smartBin(id)->builtIn());
+    CHECK(p.smartBin(-2) && p.smartBin(-2)->builtIn());
+    r.kinds = PoolFilter::Video;
+    p.setSmartBin(id, "Neu", r);
+    CHECK_EQ(p.smartBin(id)->name, QString("Neu"));
+    CHECK(p.smartBin(id)->rules.kinds == PoolFilter::Video);
+    undo->undo();
+    CHECK_EQ(p.smartBin(id)->name, QString("Smart Bin 1"));
+    undo->redo();
+    // Saved and read back; without smart bins no key (older versions read the file as before)
+    const QString path = dir + "/smart.schneidi";
+    QString error;
+    CHECK(ProjectFile::save(p.data(), path, &error));
+    ProjectData back;
+    CHECK(ProjectFile::load(path, &back, &error));
+    CHECK(back.smartBins == p.smartBins());
+    Project plain;
+    CHECK(!ProjectFile::toJson(plain.data(), dir + "/plain.schneidi").contains("smartBins"));
+    p.removeSmartBin(id);
+    CHECK(p.smartBins().isEmpty());
+    undo->undo();
+    CHECK_EQ(p.smartBins().size(), 1);
+    // Used media: a clip of the file in a timeline
+    CHECK(p.usedMedia().isEmpty());
+    p.edit("place", [&](Timeline& tl) {
+        tl.video.resize(1);
+        Clip c;
+        c.id = p.newClipId();
+        c.mediaPath = "/x/a.mp4";
+        c.out = 24;
+        tl.video[0].clips << c;
+    });
+    CHECK(p.usedMedia().contains("/x/a.mp4"));
+}
+
+QJsonObject run(const QString& name, QJsonObject raw)
+{
+    if (name == "edit") raw["full"] = true;
+    const Cli::Command* cmd = Cli::find(name);
+    Cli::Context ctx;
+    return cmd->run(Cli::normalize(*cmd, raw), ctx);
+}
+
+QString errorOf(const QString& path, const QString& ops)
+{
+    try {
+        run("edit", {{"project", path}, {"ops", ops}});
+    } catch (const Cli::Error& e) {
+        return e.code;
+    }
+    return "none";
+}
+
+void testCli(const QString& dir)
+{
+    std::printf("cli\n");
+    const QString path = dir + "/cli.schneidi";
+    {
+        Project p;
+        p.addMedia(media("a.mp4"));
+        p.addMedia(media("song.wav", false));
+        QString error;
+        CHECK(ProjectFile::save(p.data(), path, &error));
+    }
+    run("edit", {{"project", path}, {"ops", R"([{"op":"smart_bin","name":"Sound","rules":{"kind":["audio"],"used":false}}])"}});
+    QJsonObject info = run("info", {{"project", path}});
+    const QJsonArray bins = info.value("smart_bins").toArray();
+    if (CHECK_EQ(bins.size(), 1)) {
+        const QJsonObject b = bins[0].toObject();
+        CHECK_EQ(b.value("name").toString(), QString("Sound"));
+        CHECK_EQ(b.value("rules").toObject().value("used").toBool(true), false);
+        CHECK_EQ(b.value("media").toArray().size(), 1);
+        CHECK_EQ(b.value("media").toArray()[0].toString(), QString("/x/song.wav"));
+    }
+    run("edit", {{"project", path}, {"ops", R"([{"op":"smart_bin","name":"sound","rename":"Ton","rules":{"kind":"audio,video"}}])"}});
+    info = run("info", {{"project", path}});
+    if (CHECK_EQ(info.value("smart_bins").toArray().size(), 1)) {
+        const QJsonObject b = info.value("smart_bins").toArray()[0].toObject();
+        CHECK_EQ(b.value("name").toString(), QString("Ton"));
+        CHECK_EQ(b.value("media").toArray().size(), 2);
+    }
+    CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"X","rules":{"colour":"red"}}])"), QString("BAD_ARGUMENT"));
+    CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"X"}])"), QString("BAD_ARGUMENT"));
+    CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"Unbenutzt","remove":true}])"), QString("BAD_ARGUMENT"));
+    CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"Gibtsnicht","remove":true}])"), QString("NOT_FOUND"));
+    run("edit", {{"project", path}, {"ops", R"([{"op":"smart_bin","name":"Ton","remove":true}])"}});
+    CHECK(!run("info", {{"project", path}}).contains("smart_bins"));
+    const QString help = QJsonDocument(run("help", {{"command", "edit"}, {"op", "smart_bin"}})).toJson();
+    CHECK(help.contains("transcript") && help.contains("min_size"));
+}
+
+int rows(QListWidget* list)
+{
+    QApplication::processEvents();
+    return list->count();
+}
+
+QTreeWidgetItem* smartItem(QTreeWidget* tree, int id)
+{
+    for (QTreeWidgetItemIterator it(tree); *it; ++it)
+        if ((*it)->data(0, Qt::UserRole + 1).toInt() == id) return *it;
+    return nullptr;
+}
+
+void testWidget()
+{
+    std::printf("widget\n");
+    Project p;
+    p.addMedia(media("a.mp4"));
+    p.addMedia(media("b.mp4"));
+    p.addMedia(media("song.wav", false));
+    Engine engine;
+    MediaPool pool(&p, &engine);
+    pool.setSaveSettings(false);
+    pool.resize(600, 300);
+    pool.show();
+    QApplication::processEvents();
+    auto* tree = pool.findChild<QTreeWidget*>();
+    auto* list = pool.findChild<QListWidget*>("pool_list");
+    if (!CHECK(tree && list)) return;
+    // Below the bins: the header and the built-in smart bins
+    for (const SmartBin& b : SmartBins::builtIns()) CHECK(smartItem(tree, b.id));
+    // Unused: all three files (the timeline entry is no file: not shown), no generators
+    tree->setCurrentItem(smartItem(tree, -1));
+    CHECK_EQ(pool.currentSmartBin(), -1);
+    CHECK_EQ(rows(list), 3);
+    // A clip of a.mp4 into the timeline: a.mp4 leaves the list at once; undo brings it back
+    p.edit("place", [&](Timeline& tl) {
+        tl.video.resize(1);
+        Clip c;
+        c.id = p.newClipId();
+        c.mediaPath = "/x/a.mp4";
+        c.out = 24;
+        tl.video[0].clips << c;
+    });
+    CHECK_EQ(rows(list), 2);
+    for (int i = 0; i < list->count(); ++i) CHECK(list->item(i)->data(Qt::UserRole).toString() != "/x/a.mp4");
+    p.undoStack()->undo();
+    CHECK_EQ(rows(list), 3);
+    // Search narrows a smart bin further
+    pool.setSearch("song");
+    CHECK_EQ(rows(list), 1);
+    pool.setSearch("");
+    // Save the filter as a smart bin (the editor stands in for the dialog): shown at once, the filter cleared
+    PoolFilter f;
+    f.kinds = PoolFilter::Audio;
+    pool.setFilter(f);
+    CHECK_EQ(rows(list), 1);
+    QString shownName;
+    pool.setSmartBinEditor([&](QString* name, SmartRules* rules) {
+        shownName = *name;
+        *name = "Nur Ton";
+        CHECK(rules->kinds == PoolFilter::Audio);
+        return true;
+    });
+    pool.saveFilterAsSmartBin();
+    CHECK_EQ(p.smartBins().size(), 1);
+    const int own = p.smartBins()[0].id;
+    CHECK_EQ(pool.currentSmartBin(), own);
+    CHECK(!pool.filter().active());
+    CHECK_EQ(rows(list), 1);
+    if (QTreeWidgetItem* it = smartItem(tree, own)) {
+        CHECK_EQ(it->text(0), QString("Nur Ton"));
+        CHECK(!(it->flags() & Qt::ItemIsDropEnabled));
+        CHECK(it->flags() & Qt::ItemIsEditable);
+    }
+    CHECK(!(smartItem(tree, -1)->flags() & Qt::ItemIsEditable));
+    // Edited: the list follows; the media pool's organisation changing (a flag) too
+    SmartRules flagged;
+    flagged.flags = {"red"};
+    p.setSmartBin(own, "Rot", flagged);
+    CHECK_EQ(rows(list), 0);
+    p.setFlag({"/x/b.mp4"}, "red", true);
+    CHECK_EQ(rows(list), 1);
+    // Removed (undo of creating it): back to the Master
+    p.removeSmartBin(own);
+    QApplication::processEvents();
+    CHECK_EQ(pool.currentSmartBin(), 0);
+    CHECK(!pool.grab().isNull());
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    Check::initEnv();
+    QApplication app(argc, argv);
+    Check::initApp("smart_bins");
+    std::setlocale(LC_NUMERIC, "C");
+    QTemporaryDir tmp;
+    if (!CHECK(tmp.isValid())) return Check::result();
+    testRules();
+    testJson();
+    testProject(tmp.path());
+    testCli(tmp.path());
+    testWidget();
+    return Check::result();
+}

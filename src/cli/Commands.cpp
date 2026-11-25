@@ -608,6 +608,10 @@ QJsonObject titleStyleJson(const TitleStyle& t, const TitleStyle& def)
     };
     anim("enter", t.enter, t.enterLen);
     anim("exit", t.exit, t.exitLen);
+    // Scrolling text in the op's form (only when set)
+    for (const auto& i : kTitleScrolls)
+        if (t.scroll != TitleScroll::None && i.scroll == t.scroll)
+            o["scroll"] = t.scrollHold ? QJsonValue(QJsonObject{{"type", i.id}, {"hold", true}}) : QJsonValue(i.id);
     return o;
 }
 
@@ -966,6 +970,32 @@ QJsonObject projectJson(const Project& p, const QString& path)
     QJsonObject o{{"project", path}, {"format", format}, {"media", media}, {"timelines", timelinesJson(p)},
                   {"timeline", timelineJson(p)}};
     if (p.importPresets()) o["import_presets"] = importPresetsJson(*p.importPresets());
+    // Smart bins (op smart_bin): their rules and the media they show now (the picture read from the file when a
+    // rule needs it)
+    if (!p.smartBins().isEmpty()) {
+        const QSet<QString> used = p.usedMedia();
+        QHash<QString, MediaProbe::PictureFormat> formats;
+        QJsonArray smart;
+        for (const SmartBin& b : p.smartBins()) {
+            QJsonArray shown;
+            for (const MediaInfo& m : p.media()) {
+                SmartBins::Facts f;
+                if ((b.rules.needsPicture() || !b.rules.words.isEmpty()) && m.hasVideo) {
+                    if (!formats.contains(m.path)) formats.insert(m.path, MediaProbe::pictureFormat(m.path));
+                    f.picture = formats[m.path].size;
+                    f.fps = formats[m.path].fps;
+                }
+                f.used = used.contains(m.path);
+                if (b.rules.needsDate()) f.date = QFileInfo(m.path).lastModified().date();
+                if (SmartBins::matches(b.rules, m, f, p.format().rate.fps())) shown << m.path;
+            }
+            for (const Sequence& q : p.sequences())
+                if (SmartBins::matches(b.rules, q, TimelineOps::endFrame(q.timeline) / std::max(1.0, p.format().rate.fps())))
+                    shown << QString("timeline: %1").arg(q.name);
+            smart << QJsonObject{{"name", b.name}, {"rules", SmartBins::toJson(b.rules)}, {"media", shown}};
+        }
+        o["smart_bins"] = smart;
+    }
     return o;
 }
 
