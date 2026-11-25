@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// schneidi-cli: timelines to and from other editors (EDL, FCP7 XML, OpenTimelineIO), see core/Interchange.h
+// schneidi-cli: timelines to and from other editors (EDL, FCP7 XML, OpenTimelineIO), see core/Interchange.h, and
+// `collect` (the project with its media in one folder or ZIP, core/ProjectCollect.h)
 #include "cli/CommandsDetail.h"
 
 #include "core/Interchange.h"
+#include "core/ProjectCollect.h"
 #include "core/TimelineOps.h"
 #include "engine/Engine.h"
 
@@ -53,6 +55,49 @@ QJsonObject cmdExportTimeline(const QJsonObject& a, Context&)
     QJsonObject o{{"file", out}, {"format", Interchange::formatName(f)}, {"timeline", seq.name}, {"clips", clips}};
     if (!seq.warnings.isEmpty()) o["warnings"] = QJsonArray::fromStringList(seq.warnings);
     return o;
+}
+
+// The project and every file it uses into a new folder or ZIP (core/ProjectCollect.h); dry_run: what it would copy
+QJsonObject cmdCollect(const QJsonObject& a, Context& ctx)
+{
+    Session s(a["project"].toString());
+    const ProjectData d = s.project.data();
+    ProjectCollect::Options o;
+    o.allPool = a["all"].toBool();
+    QString out = absolute(a["out"].toString());
+    o.zip = a["zip"].toBool() || QFileInfo(out).suffix().compare("zip", Qt::CaseInsensitive) == 0;
+    if (o.zip && QFileInfo(out).suffix().compare("zip", Qt::CaseInsensitive) != 0) out += ".zip";
+    const QString name = s.path.isEmpty() || s.path.startsWith('@') ? QStringLiteral("Project") : QFileInfo(s.path).completeBaseName();
+    const auto names = [](const QStringList& list) {
+        QJsonArray a;
+        for (const QString& p : list) a << p;
+        return a;
+    };
+    const auto extras = [&](QJsonObject& r, const QStringList& missing, const QStringList& fonts, int left) {
+        if (!missing.isEmpty()) r["missing"] = names(missing); // offline: not copied, the project keeps the path
+        if (!fonts.isEmpty()) r["fonts"] = names(fonts);       // install them on the other computer
+        if (left > 0) r["pool_left_out"] = left;
+    };
+    if (a["dry_run"].toBool()) {
+        const ProjectCollect::Plan p = ProjectCollect::plan(d, o);
+        QJsonObject r{{"files", int(p.items.size())}, {"mb", qRound(double(p.bytes) / (1 << 20) * 10) / 10.0},
+                      {"out", ProjectCollect::freeName(out, !o.zip)},
+                      {"zip", o.zip}};
+        extras(r, p.missing, p.fonts, p.poolLeftOut);
+        return r;
+    }
+    ProjectCollect::Result res;
+    QString error, code;
+    const bool ok = ProjectCollect::collect(d, name, out, o, &res, &error, &code, [&](qint64 done, qint64 total) {
+        if (ctx.progress && total > 0) ctx.progress(double(done) / double(total));
+        return !(ctx.cancel && ctx.cancel->load());
+    });
+    if (!ok) fail(code.isEmpty() ? QStringLiteral("WRITE_FAILED") : code, error);
+    QJsonObject r{{"out", res.path}, {"project", res.project}, {"files", res.copied},
+                  {"mb", qRound(double(res.bytes) / (1 << 20) * 10) / 10.0}, {"zip", o.zip}};
+    if (!res.unreadable.isEmpty()) r["unreadable"] = names(res.unreadable); // left out, the rest is collected
+    extras(r, res.missing, res.fonts, res.poolLeftOut);
+    return r;
 }
 
 // import with timeline_file: a new timeline from another program's file, its media imported

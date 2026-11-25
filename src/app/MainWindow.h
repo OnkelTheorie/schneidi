@@ -30,6 +30,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <functional>
+#include <atomic>
 #include <memory>
 #include <optional>
 
@@ -421,6 +422,10 @@ private:
     void importTimelineDialog();
     void contactSheetDialog(); // File › Save Contact Sheet: stills of the timeline as one picture
     void exportTimelineDialog();
+    // File › Collect project with media (core/ProjectCollect.h): asks where to, copies in the background (BackgroundJobs)
+    void collectProjectDialog();
+    // Media Pool › Insert as slideshow: asks how (app/SlideshowDialog), places them at the playhead
+    void insertSlideshow(const QStringList& pictures);
     void transcribeDialog();
     // Timeline › Subtitles › Re-split: the subtitle track of the selection (else the visible one) regrouped into cues
     // of this length (Subtitles::readable; stored word times kept, otherwise shared by word length), one undo step
@@ -766,6 +771,12 @@ private:
     QSet<QString> m_probing; // probeLater() running for these
     QAction* m_findMissingAction = nullptr;              // File › Find Missing Media… (also in the Media Pool's menu)
     std::shared_ptr<Relink::Progress> m_relinkJob;    // the search running (null = none)
+    // A collect running in the background (collectProjectDialog; null = none): its progress and ✕
+    struct CollectProgress {
+        std::atomic<bool> cancel{false};
+        std::atomic<qint64> done{0}, total{0};
+    };
+    std::shared_ptr<CollectProgress> m_collectJob;
     QWidget* m_relinkStatus = nullptr;                   // its line in the status bar (folders searched, Cancel)
     QHash<QString, int> m_sourcePos; // source playhead per file (this session only)
     QHash<int, int> m_sequencePos;   // playhead per timeline/compound clip (this session only)

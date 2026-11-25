@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Collect a project with its media, see ProjectCollect.h
+#include "core/ProjectCollect.h"
+
+#include "core/CodeTrust.h"
+#include "core/EffectFolders.h"
+#include "core/ProjectRefs.h"
+#include "core/Zip.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QSet>
+#include <QUuid>
+
+#include <algorithm>
+
+namespace ProjectCollect {
+namespace {
+
+// The subfolder a file goes into by what it is for
+QString folderOf(const QString& path, ProjectRefs::Kind kind)
+{
+    using K = ProjectRefs::Kind;
+    switch (kind) {
+    case K::EffectFile: return QStringLiteral("luts");
+    case K::CompFile: return EffectFolders::isLutFile(path) ? QStringLiteral("luts") : QStringLiteral("media");
+    case K::TitleTexture:
+    case K::TransitionWipe: return QStringLiteral("images");
+    case K::BrandFile: return QStringLiteral("brand");
+    default: return QStringLiteral("media");
+    }
+}
+
+// The files to collect in the order the project names them (each once, under the folder of its first use), and the
+// Media Pool items to keep
+struct Walk {
+    QVector<QPair<QString, ProjectRefs::Kind>> files;
+    QSet<QString> used; // everything but the pool
+    int poolLeftOut = 0;
+};
+
+Walk walk(const ProjectData& d, bool allPool)
+{
+    Walk w;
+    ProjectData copy = d; // forEach may change paths: walked on a copy
+    QSet<QString> seen;
+    QVector<QString> pool;
+    ProjectRefs::forEach(copy, [&](QString& path, ProjectRefs::Kind kind) {
+        if (kind == ProjectRefs::Kind::WatchFolder) return;
+        if (kind == ProjectRefs::Kind::PoolMedia) {
+            pool << path;
+            return;
+        }
+        w.used.insert(path);
+        if (!seen.contains(path)) {
+            seen.insert(path);
+            w.files.append({path, kind});
+        }
+    });
+    for (const QString& p : std::as_const(pool)) {
+        if (!allPool && !w.used.contains(p)) {
+            ++w.poolLeftOut;
+            continue;
+        }
+        if (!seen.contains(p)) {
+            seen.insert(p);
+            w.files.append({p, ProjectRefs::Kind::PoolMedia});
+        }
+    }
+    return w;
+}
+
+QStringList fontsOf(const ProjectData& d)
+{
+    QSet<QString> out;
+    const auto add = [&](const TitleStyle& t) {
+        if (!t.font.isEmpty() && t.font != QLatin1String("Sans")) out.insert(t.font);
+    };
+    const auto scan = [&](const Timeline& tl) {
+        for (const QVector<Track>* tracks : {&tl.video, &tl.audio})
+            for (const Track& t : *tracks)
+                for (const Clip& c : t.clips)
+                    if (c.isTitle() && (c.title.kind == TitleKind::Text || c.title.kind == TitleKind::Counter))
+                        add(c.title);
+        for (const SubtitleTrack& t : tl.subtitles) add(t.style);
+    };
+    scan(d.timeline);
+    for (const Sequence& s : d.sequences)
+        if (s.id != d.currentSequence) scan(s.timeline);
+    QStringList list(out.begin(), out.end());
+    list.sort(Qt::CaseInsensitive);
+    return list;
+}
+
+// Copies src to dst in chunks (progress after each), keeping its modification time; false + why
+bool copyFile(const QString& src, const QString& dst, qint64* done, qint64 total,
+              const std::function<bool(qint64, qint64)>& progress, bool* unreadable, bool* canceled, QString* why)
+{
+    QFile in(src);
+    if (!in.open(QIODevice::ReadOnly)) {
+        *unreadable = true;
+        return false;
+    }
+    QFile out(dst);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        *why = "cannot write " + dst + ": " + out.errorString();
+        return false;
+    }
+    constexpr qint64 kChunk = 4 << 20;
+    while (!in.atEnd()) {
+        const QByteArray chunk = in.read(kChunk);
+        if (chunk.isEmpty()) {
+            if (in.error() != QFileDevice::NoError) { // a read error halfway (a bad sector, a drive gone)
+                out.close();
+                QFile::remove(dst);
+                *unreadable = true;
+                return false;
+            }
+            break;
+        }
+        if (out.write(chunk) != chunk.size()) {
+            *why = "cannot write " + dst + ": " + out.errorString();
+            return false;
+        }
+        *done += chunk.size();
+        if (progress && !progress(*done, total)) {
+            *canceled = true;
+            return false;
+        }
+    }
+    if (!out.flush()) {
+        *why = "cannot write " + dst + ": " + out.errorString();
+        return false;
+    }
+    if (const QDateTime t = QFileInfo(src).lastModified(); t.isValid())
+        out.setFileTime(t, QFileDevice::FileModificationTime);
+    return true;
+}
+
+// The project pointing at the copies (`moved`), its pool without what nothing uses (unless allPool)
+ProjectData redirected(const ProjectData& d, const QHash<QString, QString>& moved, const QSet<QString>& keepPool)
+{
+    ProjectData c = d;
+    QVector<MediaInfo> kept;
+    for (const MediaInfo& m : c.media)
+        if (keepPool.contains(m.path)) kept << m;
+    c.media = kept;
+    ProjectRefs::forEach(c, [&](QString& path, ProjectRefs::Kind kind) {
+        if (kind != ProjectRefs::Kind::WatchFolder) path = moved.value(path, path);
+    });
+    for (auto it = c.missingAt.begin(); it != c.missingAt.end();)
+        it = moved.contains(it.key()) ? c.missingAt.erase(it) : std::next(it);
+    return c;
+}
+
+} // namespace
+
+QString freeName(const QString& path, bool folder)
+{
+    if (!QFileInfo::exists(path)) return path;
+    const QFileInfo fi(path);
+    const QString base = folder ? fi.fileName() : fi.completeBaseName();
+    const QString suffix = folder || fi.suffix().isEmpty() ? QString() : "." + fi.suffix();
+    for (int n = 2;; ++n) {
+        const QString candidate = fi.dir().filePath(QString("%1-%2%3").arg(base).arg(n).arg(suffix));
+        if (!QFileInfo::exists(candidate)) return candidate;
+    }
+}
+
+Plan plan(const ProjectData& d, const Options& o)
+{
+    Plan p;
+    const Walk w = walk(d, o.allPool);
+    p.poolLeftOut = w.poolLeftOut;
+    p.fonts = fontsOf(d);
+    QSet<QString> names; // lower case: one name on a case-insensitive file system (Windows, macOS)
+    for (const auto& [path, kind] : w.files) {
+        const QFileInfo fi(path);
+        if (!fi.isFile()) {
+            p.missing << path;
+            continue;
+        }
+        const QString folder = folderOf(path, kind);
+        QString fileName = fi.fileName();
+        for (int n = 2; names.contains((folder + '/' + fileName).toLower()); ++n)
+            fileName = QString("%1-%2%3").arg(fi.completeBaseName()).arg(n).arg(fi.suffix().isEmpty() ? QString()
+                                                                                                       : "." + fi.suffix());
+        names.insert((folder + '/' + fileName).toLower());
+        p.items.append({path, folder + '/' + fileName, fi.size()});
+        p.bytes += fi.size();
+    }
+    std::sort(p.items.begin(), p.items.end(), [](const Item& a, const Item& b) { return a.name < b.name; });
+    return p;
+}
+
+bool collect(const ProjectData& d, const QString& name, const QString& outArg, const Options& o, Result* result,
+             QString* error, QString* code, const std::function<bool(qint64, qint64)>& progress)
+{
+    QString staging; // removed on every failure
+    const auto fail = [&](const char* c, const QString& why) {
+        if (!staging.isEmpty()) {
+            if (QFileInfo(staging).isDir()) QDir(staging).removeRecursively();
+            else QFile::remove(staging);
+        }
+        if (error) *error = why;
+        if (code) *code = QString::fromLatin1(c);
+        return false;
+    };
+    if (outArg.trimmed().isEmpty()) return fail("BAD_ARGUMENT", "no folder to collect into");
+    QString projectName = QFileInfo(name.trimmed()).fileName();
+    if (projectName.endsWith("." + QString(ProjectFile::Extension), Qt::CaseInsensitive))
+        projectName.chop(int(qstrlen(ProjectFile::Extension)) + 1);
+    if (projectName.isEmpty()) projectName = QStringLiteral("Project");
+    QString out = QDir::cleanPath(QFileInfo(outArg).absoluteFilePath());
+    if (o.zip && QFileInfo(out).suffix().compare("zip", Qt::CaseInsensitive) != 0) out += ".zip";
+    const QDir parent = QFileInfo(out).absoluteDir();
+    if (!QDir().mkpath(parent.absolutePath())) return fail("WRITE_FAILED", "cannot create " + parent.absolutePath());
+    out = freeName(out, !o.zip);
+
+    const Plan p = plan(d, o);
+    Result r;
+    r.missing = p.missing;
+    r.fonts = p.fonts;
+    r.poolLeftOut = p.poolLeftOut;
+    QSet<QString> keepPool;
+    {
+        const Walk w = walk(d, o.allPool);
+        for (const MediaInfo& m : d.media)
+            if (o.allPool || w.used.contains(m.path)) keepPool.insert(m.path);
+    }
+    const QString random = QUuid::createUuid().toString(QUuid::Id128).left(8);
+    qint64 done = 0;
+    if (progress && !progress(0, p.bytes)) return fail("CANCELED", "canceled");
+
+    if (!o.zip) {
+        staging = parent.filePath(QString(".%1.%2.collecting").arg(QFileInfo(out).fileName(), random));
+        if (!QDir().mkpath(staging)) return fail("WRITE_FAILED", "cannot create a folder in " + parent.absolutePath());
+        const QDir stage(staging);
+        for (const Item& it : p.items) {
+            const QString dst = stage.filePath(it.name);
+            QDir().mkpath(QFileInfo(dst).absolutePath());
+            bool unreadable = false, canceled = false;
+            QString why;
+            const qint64 before = done;
+            if (!copyFile(it.source, dst, &done, p.bytes, progress, &unreadable, &canceled, &why)) {
+                if (canceled) return fail("CANCELED", "canceled");
+                if (!unreadable) return fail("WRITE_FAILED", why);
+                r.unreadable << it.source;
+                done = before + it.size; // the bar goes on past it
+                if (progress && !progress(done, p.bytes)) return fail("CANCELED", "canceled");
+                continue;
+            }
+            r.moved.insert(it.source, QDir(out).filePath(it.name));
+            ++r.copied;
+            r.bytes += it.size;
+        }
+        r.path = out;
+        r.project = QDir(out).filePath(projectName + "." + ProjectFile::Extension);
+        const ProjectData collected = redirected(d, r.moved, keepPool);
+        QSaveFile f(stage.filePath(projectName + "." + ProjectFile::Extension));
+        const QByteArray json = ProjectFile::toJson(collected, r.project); // paths as they are once in place
+        if (!f.open(QIODevice::WriteOnly) || f.write(json) != json.size() || !f.commit())
+            return fail("WRITE_FAILED", "cannot write the project: " + f.errorString());
+        // Another collect may have taken the name meanwhile
+        if (QFileInfo::exists(out)) {
+            const QString again = freeName(out, true);
+            for (QString& to : r.moved) to = QDir(again).filePath(QDir(out).relativeFilePath(to));
+            r.project = QDir(again).filePath(projectName + "." + ProjectFile::Extension);
+            r.path = out = again;
+            QSaveFile g(stage.filePath(projectName + "." + ProjectFile::Extension));
+            const QByteArray j = ProjectFile::toJson(redirected(d, r.moved, keepPool), r.project);
+            if (!g.open(QIODevice::WriteOnly) || g.write(j) != j.size() || !g.commit())
+                return fail("WRITE_FAILED", "cannot write the project: " + g.errorString());
+        }
+        if (!QDir().rename(staging, out)) return fail("WRITE_FAILED", "cannot create " + out);
+        staging.clear();
+        // Custom code the user trusts here renders in the copy too (on this machine)
+        if (const QStringList codes = CodeTrust::codes(collected); !codes.isEmpty() && CodeTrust::allTrusted(codes))
+            CodeTrust::remember(r.project, codes);
+    } else {
+        // A ZIP without ZIP64: every file and the whole archive below 4 GiB
+        constexpr qint64 kLimit = 0xFFFFFFFFLL - (64ll << 20); // room for headers and the project
+        if (p.bytes >= kLimit)
+            return fail("TOO_BIG", QString("%1 MB of media do not fit into a ZIP (4 GiB at most): collect into a folder")
+                                       .arg(p.bytes >> 20));
+        // Where the files land when the ZIP is unpacked next to it: the project's absolute paths (its relative
+        // ones find them anywhere else)
+        const QString root = parent.filePath(projectName);
+        QVector<Zip::Source> sources;
+        for (const Item& it : p.items) {
+            QFile probe(it.source); // unreadable ones are left out before anything is written
+            if (!probe.open(QIODevice::ReadOnly)) {
+                r.unreadable << it.source;
+                continue;
+            }
+            sources.append({projectName + '/' + it.name, it.source});
+            r.moved.insert(it.source, QDir(root).filePath(it.name));
+            ++r.copied;
+            r.bytes += it.size;
+        }
+        const ProjectData collected = redirected(d, r.moved, keepPool);
+        staging = parent.filePath(QString(".%1.%2.collecting").arg(QFileInfo(out).fileName(), random));
+        const QString projectTmp = staging + ".schneidi";
+        {
+            QFile f(projectTmp);
+            const QByteArray json = ProjectFile::toJson(collected, QDir(root).filePath(projectName + "." + ProjectFile::Extension));
+            if (!f.open(QIODevice::WriteOnly) || f.write(json) != json.size() || !f.flush()) {
+                QFile::remove(projectTmp);
+                return fail("WRITE_FAILED", "cannot write in " + parent.absolutePath());
+            }
+        }
+        sources.prepend({projectName + '/' + projectName + "." + ProjectFile::Extension, projectTmp});
+        QString zipError;
+        bool canceled = false;
+        const qint64 jsonSize = QFileInfo(projectTmp).size();
+        const bool ok = Zip::write(staging, sources, &zipError, [&](quint64 written) {
+            const qint64 media = std::max<qint64>(0, qint64(written) - jsonSize);
+            if (progress && !progress(std::min(media, p.bytes), p.bytes)) {
+                canceled = true;
+                return false;
+            }
+            return true;
+        });
+        QFile::remove(projectTmp);
+        if (canceled) return fail("CANCELED", "canceled");
+        if (!ok) return fail("WRITE_FAILED", zipError);
+        if (QFileInfo::exists(out)) out = freeName(out, false);
+        if (!QFile::rename(staging, out)) return fail("WRITE_FAILED", "cannot create " + out);
+        staging.clear();
+        r.path = out;
+        r.project = projectName + '/' + projectName + "." + ProjectFile::Extension;
+    }
+    if (progress) progress(p.bytes, p.bytes);
+    if (result) *result = r;
+    return true;
+}
+
+} // namespace ProjectCollect

@@ -70,6 +70,10 @@ const QHash<QString, Tool>& tools()
              "Write a timeline for another editor: FCP7 XML (Premiere, Resolve), .otio or .edl.",
              {{"project"}, {"out"}, {"timeline"}},
              {"format", "overwrite"}},
+            {"collect",
+             "Copy the project with every file it uses into a new folder (or .zip) that opens on another computer.",
+             {{"project"}, {"out"}},
+             {"zip", "all", "dry_run"}},
             {"edit",
              "Change a timeline with a list of ops, all or nothing; saved with a backup (in the app: one undo step). "
              "The answer lists the changes with new clip ids.",

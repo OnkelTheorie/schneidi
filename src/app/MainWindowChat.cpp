@@ -48,6 +48,7 @@ MainWindow::~MainWindow()
     m_project->ownUndoStack()->blockSignals(true);
     m_project->blockSignals(true);
     if (m_relinkJob) m_relinkJob->cancel = true; // a search for moved files ends soon (its result is dropped)
+    if (m_collectJob) m_collectJob->cancel = true; // a collect stops and removes its copies
     delete std::exchange(m_ui, nullptr); // the UI's connections to the engine and the model end before the widgets go
     delete m_fullScreen; // a window without a parent (FullScreenViewer.h)
     delete m_output;     // its window has no parent either

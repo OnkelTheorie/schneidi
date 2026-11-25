@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Collect a project with its media (core/ProjectCollect, CLI `collect`): two files of the same name from different
+// folders, a LUT, a picture and a title font collected into a folder; the copy opens with the originals and the folder
+// itself moved away, its media found and `info` the same but for the paths; a second collect into the same place gets
+// a numbered folder; only used pool items unless `all`; the ZIP variant unpacked and opened; an unreadable file reported
+// and the rest collected; dry_run copies nothing; a cancel leaves nothing behind.
+
+#include "check.h"
+
+#include "cli/Commands.h"
+#include "core/AppPaths.h"
+#include "core/ProjectCollect.h"
+#include "core/ProjectFile.h"
+#include "core/Zip.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QTemporaryDir>
+
+#include <algorithm>
+
+namespace {
+
+QJsonObject run(const QString& name, const QJsonObject& raw)
+{
+    const Cli::Command* cmd = Cli::find(name);
+    Cli::Context ctx;
+    try {
+        return Cli::execute(*cmd, Cli::normalize(*cmd, raw), ctx);
+    } catch (const Cli::Error& e) {
+        std::printf("       unexpected error %s: %s\n", qPrintable(e.code), qPrintable(e.message));
+        return {};
+    }
+}
+
+ProjectData load(const QString& path)
+{
+    ProjectData d;
+    QString err;
+    if (!ProjectFile::load(path, &d, &err)) std::printf("       cannot load %s: %s\n", qPrintable(path), qPrintable(err));
+    return d;
+}
+
+// `info` of a project as text with the given paths replaced (old -> new), the project's own path left out
+QString infoText(const QString& project, const QHash<QString, QString>& replace = {})
+{
+    QJsonObject o = run("info", {{"project", project}});
+    o.remove("project");
+    o.remove("file");
+    QString text = QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Indented));
+    // Longest first: "/a/clip.mp4" inside "/a/clip.mp4.lut" never matters here, but keep it exact
+    QStringList keys = replace.keys();
+    std::sort(keys.begin(), keys.end(), [](const QString& a, const QString& b) { return a.size() > b.size(); });
+    for (const QString& k : keys) text.replace(k, replace.value(k));
+    return text;
+}
+
+void printFirstDifference(const QString& a, const QString& b)
+{
+    const QStringList x = a.split('\n'), y = b.split('\n');
+    for (int i = 0; i < std::min(x.size(), y.size()); ++i)
+        if (x[i] != y[i]) {
+            std::printf("       line %d:\n         %s\n         %s\n", i + 1, qPrintable(x[i]), qPrintable(y[i]));
+            return;
+        }
+}
+
+QStringList filesIn(const QString& dir)
+{
+    QStringList out;
+    QDirIterator it(dir, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) out << QDir(dir).relativeFilePath(it.next());
+    out.sort();
+    return out;
+}
+
+} // namespace
+
+int main(int argc, char* argv[])
+{
+    QTemporaryDir tmp;
+    Check::initEnv();
+    QApplication app(argc, argv);
+    AppPaths::setProgramNames();
+    Check::initEngine();
+    if (!Check::haveFfmpeg()) return Check::skip("no ffmpeg");
+    const QString base = tmp.path();
+    QDir().mkpath(base + "/a");
+    QDir().mkpath(base + "/b");
+    QDir().mkpath(base + "/looks");
+    QDir().mkpath(base + "/proj");
+    const QString clipA = Check::makeMedia(base + "/a/clip.mp4", {"-f", "lavfi", "-i", "testsrc=size=320x180:rate=25:d=2",
+                                                                  "-f", "lavfi", "-i", "sine=f=440:d=2", "-shortest",
+                                                                  "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"});
+    const QString clipB = Check::makeMedia(base + "/b/clip.mp4", {"-f", "lavfi", "-i", "color=c=red:size=320x180:rate=25:d=2",
+                                                                  "-c:v", "libx264", "-pix_fmt", "yuv420p"});
+    const QString unused = Check::makeMedia(base + "/a/unused.wav", {"-f", "lavfi", "-i", "sine=f=220:d=1"});
+    if (!CHECK(!clipA.isEmpty() && !clipB.isEmpty() && !unused.isEmpty())) return Check::result();
+    const QString photo = base + "/a/photo.png";
+    {
+        QImage img(64, 48, QImage::Format_RGB32);
+        img.fill(Qt::blue);
+        CHECK(img.save(photo));
+    }
+    const QString lut = base + "/looks/warm.cube";
+    {
+        QFile f(lut);
+        f.open(QIODevice::WriteOnly);
+        f.write("LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n");
+    }
+    const QString project = base + "/proj/trip.schneidi";
+    run("new", {{"project", project}, {"fps", 25}, {"media", QJsonArray{clipA}}});
+    run("import", {{"project", project}, {"files", QJsonArray{clipB, unused, photo}}});
+    const QJsonObject edited =
+        run("edit", {{"project", project},
+                     {"ops", QString(R"([{"op":"append","media":"%1"},{"op":"append","media":"%2"},
+                                         {"op":"append","media":"%3","duration":"2s"},
+                                         {"op":"title","text":"Trip","at":0,"duration":"2s","track":"V2","font":"DejaVu Serif"}])")
+                                 .arg(clipA, clipB, photo)}});
+    CHECK(!edited.isEmpty());
+    {
+        ProjectData d = load(project);
+        if (!CHECK(!d.timeline.video.isEmpty() && d.timeline.video[0].clips.size() == 3)) return Check::result();
+        const int first = d.timeline.video[0].clips[0].id;
+        CHECK(!run("edit", {{"project", project}, {"ops", QString(R"([{"op":"color","clips":[%1],"lut":"%2"}])").arg(first).arg(lut)}})
+                   .isEmpty());
+    }
+
+    // ---- dry_run: size and count, nothing written ----
+    const QString out = base + "/collected";
+    const QJsonObject dry = run("collect", {{"project", project}, {"out", out}, {"dry_run", true}});
+    CHECK_EQ(dry["files"].toInt(), 4); // two clips, the photo, the LUT (the unused sound stays out)
+    CHECK(dry["mb"].toDouble() >= 0);
+    CHECK_EQ(dry["pool_left_out"].toInt(), 1);
+    CHECK(dry["fonts"].toArray().contains("DejaVu Serif"));
+    CHECK(!QFileInfo::exists(out));
+
+    // ---- Collect into a folder ----
+    const QJsonObject r = run("collect", {{"project", project}, {"out", out}});
+    CHECK_EQ(r["out"].toString(), out);
+    CHECK_EQ(r["files"].toInt(), 4);
+    CHECK(!r.contains("unreadable"));
+    const QString collected = out + "/trip.schneidi";
+    CHECK_EQ(r["project"].toString(), collected);
+    CHECK_EQ(filesIn(out), (QStringList{"luts/warm.cube", "media/clip-2.mp4", "media/clip.mp4", "media/photo.png",
+                                        "trip.schneidi"}));
+    // No staging folder left next to it
+    CHECK_EQ(QDir(base).entryList({"*.collecting"}, QDir::AllEntries | QDir::Hidden).size(), 0);
+    // The equal names: the first clip (a/) keeps its name, b/ is numbered - each copy has its own bytes
+    CHECK_EQ(QFileInfo(out + "/media/clip.mp4").size(), QFileInfo(clipA).size());
+    CHECK_EQ(QFileInfo(out + "/media/clip-2.mp4").size(), QFileInfo(clipB).size());
+
+    // `info` equal but for the paths, also with the originals and the folder moved away (relative paths)
+    QHash<QString, QString> moved{{clipA, out + "/media/clip.mp4"}, {clipB, out + "/media/clip-2.mp4"},
+                                  {photo, out + "/media/photo.png"}, {lut, out + "/luts/warm.cube"}};
+    // The unused sound left the pool: take it out of the original for the comparison
+    {
+        ProjectData d = load(project);
+        QVector<MediaInfo> kept;
+        for (const MediaInfo& m : d.media)
+            if (m.path != unused) kept << m;
+        d.media = kept;
+        CHECK(ProjectFile::save(d, base + "/proj/trip-used.schneidi", nullptr));
+    }
+    const QString before = infoText(base + "/proj/trip-used.schneidi", moved);
+    CHECK(QDir().rename(base + "/a", base + "/a-away"));
+    CHECK(QDir().rename(base + "/b", base + "/b-away"));
+    CHECK(QDir().rename(base + "/looks", base + "/looks-away"));
+    const QString there = base + "/elsewhere/trip";
+    QDir().mkpath(base + "/elsewhere");
+    CHECK(QDir().rename(out, there));
+    {
+        const ProjectData d = load(there + "/trip.schneidi");
+        CHECK(ProjectFile::missingMedia(d).isEmpty());
+        bool lutFound = false;
+        for (const Clip& c : d.timeline.video[0].clips)
+            for (const EffectInstance& e : c.effects)
+                for (const QVariant& v : e.params)
+                    if (v.toString() == there + "/luts/warm.cube") lutFound = true;
+        CHECK(lutFound);
+    }
+    QHash<QString, QString> back;
+    for (auto it = moved.cbegin(); it != moved.cend(); ++it) back.insert(it.value(), QString(it.value()).replace(out, there));
+    QHash<QString, QString> toThere;
+    for (auto it = moved.cbegin(); it != moved.cend(); ++it) toThere.insert(it.key(), back.value(it.value()));
+    const QString beforeThere = infoText(base + "/proj/trip-used.schneidi", toThere);
+    const QString after = infoText(there + "/trip.schneidi");
+    if (!CHECK(beforeThere == after)) printFirstDifference(beforeThere, after);
+    Q_UNUSED(before);
+    CHECK(QDir().rename(base + "/a-away", base + "/a"));
+    CHECK(QDir().rename(base + "/b-away", base + "/b"));
+    CHECK(QDir().rename(base + "/looks-away", base + "/looks"));
+
+    // ---- Never overwrites: the same target again gets a number; all = the unused pool item too ----
+    QDir().mkpath(out); // taken by something else
+    const QJsonObject again = run("collect", {{"project", project}, {"out", out}, {"all", true}});
+    CHECK_EQ(again["out"].toString(), out + "-2");
+    CHECK_EQ(again["files"].toInt(), 5);
+    CHECK(QFileInfo::exists(out + "-2/media/unused.wav"));
+    CHECK(QDir(out).isEmpty());
+
+    // ---- ZIP: unpacked elsewhere, the project opens with its media ----
+    const QJsonObject z = run("collect", {{"project", project}, {"out", base + "/trip.zip"}});
+    CHECK(z["zip"].toBool());
+    CHECK_EQ(z["out"].toString(), base + "/trip.zip");
+    CHECK_EQ(z["project"].toString(), QString("trip/trip.schneidi"));
+    {
+        QString err;
+        const auto entries = Zip::entries(base + "/trip.zip", &err);
+        CHECK(entries && entries->size() == 5);
+        const QString unpacked = base + "/unzipped";
+        CHECK(Zip::extract(base + "/trip.zip", unpacked, {}, &err));
+        const ProjectData d = load(unpacked + "/trip/trip.schneidi");
+        CHECK(ProjectFile::missingMedia(d).isEmpty());
+        CHECK_EQ(d.timeline.video[0].clips[1].mediaPath, unpacked + "/trip/media/clip-2.mp4");
+    }
+    // zip:true on a name without .zip
+    const QJsonObject z2 = run("collect", {{"project", project}, {"out", base + "/trip"}, {"zip", true}});
+    CHECK_EQ(z2["out"].toString(), base + "/trip-2.zip");
+
+    // ---- An unreadable file: reported, the rest collected, the project keeps its old path ----
+    if (QFile::setPermissions(photo, QFileDevice::Permissions{}) && !QFile(photo).open(QIODevice::ReadOnly)) {
+        const QJsonObject u = run("collect", {{"project", project}, {"out", base + "/partial"}});
+        CHECK_EQ(u["files"].toInt(), 3);
+        CHECK(u["unreadable"].toArray().contains(photo));
+        const ProjectData d = load(base + "/partial/trip.schneidi");
+        CHECK_EQ(d.timeline.video[0].clips[2].mediaPath, photo);
+        CHECK(QFileInfo::exists(base + "/partial/media/clip-2.mp4"));
+        // ZIP likewise
+        const QJsonObject uz = run("collect", {{"project", project}, {"out", base + "/partial.zip"}});
+        CHECK(uz["unreadable"].toArray().contains(photo));
+        CHECK_EQ(uz["files"].toInt(), 3);
+        QFile::setPermissions(photo, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    } else {
+        std::printf("       (unreadable file not testable here: running as root)\n");
+        QFile::setPermissions(photo, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    }
+
+    // ---- Cancel: nothing left behind (folder and ZIP) ----
+    {
+        const ProjectData d = load(project);
+        for (bool zip : {false, true}) {
+            ProjectCollect::Options o;
+            o.zip = zip;
+            ProjectCollect::Result res;
+            QString err, code;
+            int calls = 0;
+            const bool ok = ProjectCollect::collect(d, "trip", base + "/canceled", o, &res, &err, &code,
+                                                    [&](qint64, qint64) { return ++calls < 2; });
+            CHECK(!ok);
+            CHECK_EQ(code, QString("CANCELED"));
+            CHECK(!QFileInfo::exists(base + "/canceled"));
+            CHECK(!QFileInfo::exists(base + "/canceled.zip"));
+            CHECK_EQ(QDir(base).entryList({".canceled*"}, QDir::AllEntries | QDir::Hidden).size(), 0);
+        }
+    }
+    // freeName
+    CHECK_EQ(ProjectCollect::freeName(base + "/nothing.zip", false), base + "/nothing.zip");
+    CHECK_EQ(ProjectCollect::freeName(base + "/trip.zip", false), base + "/trip-3.zip");
+    return Check::result();
+}

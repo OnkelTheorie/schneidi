@@ -349,6 +349,10 @@ target_link_libraries(test_brand_kit PRIVATE schneidi_cli_lib)
 schneidi_test(test_template_cli) # `templates`: list, info, fill, edit ops slot/fill, ZIP export/import, live fill
 target_link_libraries(test_template_cli PRIVATE schneidi_cli_lib)
 add_dependencies(test_template_cli schneidi-cli)
+schneidi_test(test_project_collect) # `collect`: project + media into a folder/ZIP that opens elsewhere
+target_link_libraries(test_project_collect PRIVATE schneidi_cli_lib)
+schneidi_test(test_slideshow) # slideshow of photos: order, EXIF time, Ken Burns keyframes, dissolves, op 'slideshow'
+target_link_libraries(test_slideshow PRIVATE schneidi_cli_lib)
 schneidi_test(test_data_rows) # tables for many videos from a template: CSV/JSON rows, file names from a pattern
 schneidi_test(test_template_batch) # `templates` fill + rows: one project (and video) per row, bad rows, dry_run
 target_link_libraries(test_template_batch PRIVATE schneidi_cli_lib)

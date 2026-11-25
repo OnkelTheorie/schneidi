@@ -29,6 +29,9 @@
 class Project;
 class Selection;
 class RetimeMap;
+namespace Slideshow {
+struct Options;
+}
 namespace Accents {
 struct Amounts;
 }
@@ -89,6 +92,13 @@ public:
     // Places media: video on V[track], audio on A[track] (like DaVinci, V2 <-> A2).
     // Missing tracks are created. Several files end up one after another. parts: picture/sound only (placeParts).
     void addMediaAt(const QStringList& paths, int frame, int track = 0, PlaceParts parts = PlaceParts::Both);
+    // Slideshow (core/Slideshow.h): the pictures (paths in the Media Pool, in this order; others are skipped) one after
+    // another on V[track] from `frame`, each o.eachSeconds long, cross dissolves of o.transitionSeconds centred on the
+    // cuts between them, the motion as transform keyframes at each clip's first and last frame, filling the frame or
+    // fitted with a blurred background (o.fit). On the magnetic V1 the clips after `frame` make room, on other tracks
+    // the pictures overwrite. One undo step. Returns the new clip ids in order (empty = nothing placed: no pictures,
+    // the track locked)
+    QVector<int> addSlideshow(const QStringList& paths, int frame, int track, const Slideshow::Options& o);
     // A voice-over recording (core/Voiceover.h) from the Media Pool onto A[track]: file frame 0 lies at timeline
     // frame `fileStart` (fractional, latency already taken off), the clip starts at the first file frame at or after
     // `from` (the playhead where recording started; the pre-roll is cut off) and sits there to 1/100 frame

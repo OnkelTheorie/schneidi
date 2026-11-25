@@ -84,7 +84,7 @@ QJsonArray toolList(const Options& opt)
     for (const Command& c : commands()) {
         if (!offered(c.name, opt)) continue;
         QString summary = ToolText::description(c);
-        static const QStringList longTools{"render", "transcribe", "sync", "highlights", "scenes", "index", "direct"};
+        static const QStringList longTools{"render", "transcribe", "sync", "highlights", "scenes", "index", "direct", "collect"};
         if (opt.server && longTools.contains(c.name))
             summary += QString(" Over %1 s: the answer is a job (`jobs`).").arg(opt.jobWaitS);
         tools << QJsonObject{{"name", c.name}, {"description", summary}, {"inputSchema", ToolText::schema(c)}};

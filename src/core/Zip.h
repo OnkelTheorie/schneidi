@@ -13,6 +13,7 @@
 #include <QString>
 #include <QVector>
 
+#include <functional>
 #include <optional>
 
 namespace Zip {
@@ -42,8 +43,10 @@ QString safeName(const QString& name);
 // ("Thumbs.db", "desktop.ini"). Takes a name as safeName gives it. extract skips these.
 bool junk(const QString& name);
 
-// Writes the files stored (no compression). Files of 4 GiB or more are refused (no ZIP64).
-bool write(const QString& zipPath, const QVector<Source>& files, QString* error = nullptr);
+// Writes the files stored (no compression). Files of 4 GiB or more are refused (no ZIP64). progress (optional): the
+// bytes of the files written so far, false = stop (the archive is then incomplete: the caller removes it)
+bool write(const QString& zipPath, const QVector<Source>& files, QString* error = nullptr,
+           const std::function<bool(quint64 written)>& progress = {});
 // The entries of an archive (its central directory)
 std::optional<QVector<Entry>> entries(const QString& zipPath, QString* error = nullptr);
 // Every entry into `dir` (created), names stripped of `prefix` (entries outside it and junk are skipped). Refuses the

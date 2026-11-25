@@ -367,8 +367,10 @@ bool junk(const QString& name)
            || last.compare("desktop.ini", Qt::CaseInsensitive) == 0;
 }
 
-bool write(const QString& zipPath, const QVector<Source>& files, QString* error)
+bool write(const QString& zipPath, const QVector<Source>& files, QString* error,
+           const std::function<bool(quint64 written)>& progress)
 {
+    quint64 written = 0;
     QFile out(zipPath);
     if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) return failWith(error, "cannot write " + zipPath);
     QByteArray central;
@@ -404,6 +406,8 @@ bool write(const QString& zipPath, const QVector<Source>& files, QString* error)
             crc = crc32(crc, chunk.constData(), chunk.size());
             size += quint64(chunk.size());
             if (out.write(chunk) != chunk.size()) return failWith(error, "cannot write " + zipPath);
+            written += quint64(chunk.size());
+            if (progress && !progress(written)) return failWith(error, "canceled");
         }
         const qint64 end = out.pos();
         QByteArray sizes;

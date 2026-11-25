@@ -1105,6 +1105,19 @@ const QVector<Command>& commands()
           {"timeline", T::String, "which timeline (id or name; default: the open one)"},
           {"overwrite", T::Boolean, "replace an existing file"}},
          cmdExportTimeline},
+        {"collect", "Copy the project and every file it uses (media, LUTs, pictures, brand kit) into a new folder (or a "
+                    ".zip) whose project opens on another computer (Linux, Windows, macOS): paths there are relative. "
+                    "Never overwrites (a taken name gets a number: 'out' says where it went). Files that cannot be "
+                    "read are listed in 'unreadable' and left out, the rest is collected; 'missing' = offline files "
+                    "(not copied), 'fonts' = fonts the titles use (not files: install them there). Proxies and caches "
+                    "are not copied (made again from the media).",
+         {{"project", T::Path, "project file or \"@app\"", true, true},
+          {"out", T::Path, "the folder to make (or a .zip file)", true},
+          {"zip", T::Boolean, "one .zip file instead of a folder (stored, at most 4 GiB)"},
+          {"all", T::Boolean, "every Media Pool item, also unused ones (default: only what the timelines and the brand "
+                              "kit use)"},
+          {"dry_run", T::Boolean, "only tell how many files and MB it would copy, copy nothing"}},
+         cmdCollect},
         {"edit", "Apply edit operations to a project and save it (a backup of the previous state is kept). If the "
                  "project is open in the schneidi app, the app's project changes instead (one undo step, not saved). "
                  "Answer: 'changes' (added clips and subtitles as `info` shows them, with their new ids - a linked partner "

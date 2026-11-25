@@ -174,6 +174,8 @@ signals:
     void subtitleFilesImported(const QStringList& paths);
     // Right-click "Create Multicam Clip Using Selected Clips" (like DaVinci): the main window asks for name and sync
     void multicamRequested(const QStringList& paths);
+    // Right-click "Insert as slideshow…" on pictures (in the order shown): the main window asks how (app/SlideshowDialog)
+    void slideshowRequested(const QStringList& paths);
     void reframedCopyRequested(int sequenceId); // "copy as 9:16 timeline" (Auto-Reframe, MainWindow measures)
     // Right-click on a bin "Watch Folder…": a folder whose new files come into this bin on their own
     void watchFolderRequested(int bin);

@@ -1171,7 +1171,7 @@ namespace {
 bool isJob(const QString& command)
 {
     static const QStringList jobs{"probe",  "silence", "scenes", "peaks",           "highlights", "frames",
-                                  "transcribe", "loudness", "scopes", "sync", "render", "export_timeline",
+                                  "transcribe", "loudness", "scopes", "sync", "render", "export_timeline", "collect",
                                   "extensions", "check", "overview", "beats", "index", "direct"};
     return jobs.contains(command);
 }
@@ -1257,7 +1257,7 @@ QJsonObject activitySummary(const QString& tool, const QJsonObject& r)
         return {{"count", r.contains("session") && r.value("session").isObject()
                               ? int(r.value("session").toObject().value("suggestions").toArray().size())
                               : int(r.value("moments").toArray().size())}};
-    if (tool == "render" || tool == "export_timeline")
+    if (tool == "render" || tool == "export_timeline" || tool == "collect")
         if (const QString out = r.value("out").toString(); !out.isEmpty()) return {{"file", out}};
     return {};
 }

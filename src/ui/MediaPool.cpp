@@ -1775,6 +1775,14 @@ void MediaPool::showContextMenu(const QPoint& pos)
         menu.addAction(T("Multicam-Clip aus ausgewählten Clips erstellen…"), this,
                        [this, recordings] { emit multicamRequested(recordings); })
             ->setEnabled(!recordings.isEmpty());
+        QStringList pictures; // stills, in the order shown (the dialog may sort them by name or capture time)
+        for (int row = 0; row < m_list->count(); ++row) {
+            const QString path = m_list->item(row)->data(Qt::UserRole).toString();
+            if (!m_list->item(row)->isSelected() || !paths.contains(path)) continue;
+            if (const MediaInfo* m = m_project->mediaInfo(path); m && m->isImage) pictures << path;
+        }
+        menu.addAction(T("Als Diashow einfügen…"), this, [this, pictures] { emit slideshowRequested(pictures); })
+            ->setEnabled(!pictures.isEmpty());
         // Stretched 4:3 game footage: these files (their tiles and new clips) and their clips in the open timeline at
         // their true shape
         QStringList videos;
