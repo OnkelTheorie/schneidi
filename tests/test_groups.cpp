@@ -20,6 +20,8 @@
 #include <QTemporaryDir>
 #include <QUndoStack>
 
+#include <utility>
+
 namespace {
 
 Clip clip(int id, int start, int length, int link = 0)
@@ -254,7 +256,7 @@ QJsonObject edit(const QJsonArray& ops, QString* error = nullptr)
 
 QJsonObject clipIn(const QJsonObject& r, int id)
 {
-    for (const QJsonValue& t : r["timeline"]["tracks"].toArray())
+    for (const QJsonValue& t : std::as_const(r)["timeline"]["tracks"].toArray())
         for (const QJsonValue& c : t["clips"].toArray())
             if (c["id"].toInt() == id) return c.toObject();
     return {};
@@ -270,7 +272,7 @@ void testCli(const QString& dir)
                           QJsonObject{{"op", "title"}, {"text", "B"}, {"at", 100}, {"duration", 50}, {"track", "V1"}},
                           QJsonObject{{"op", "title"}, {"text", "C"}, {"at", 0}, {"duration", 50}, {"track", "V2"}}});
     QVector<int> ids;
-    for (const QJsonValue& t : r["timeline"]["tracks"].toArray())
+    for (const QJsonValue& t : std::as_const(r)["timeline"]["tracks"].toArray())
         for (const QJsonValue& c : t["clips"].toArray()) ids << c["id"].toInt();
     if (!CHECK_EQ(ids.size(), 3)) return;
     const int a = ids[0], b = ids[1], c = ids[2];
@@ -278,30 +280,31 @@ void testCli(const QString& dir)
     edit({QJsonObject{{"op", "group"}, {"clips", QJsonArray{a}}}}, &error);
     CHECK(error.startsWith("BAD_ARGUMENT"));
     r = edit({QJsonObject{{"op", "group"}, {"clips", QJsonArray{a, c}}, {"name", "Intro"}}});
-    const int g = clipIn(r, a)["group"].toInt();
-    CHECK(g > 0 && clipIn(r, c)["group"].toInt() == g && !clipIn(r, b).contains("group"));
-    const QJsonArray groups = r["timeline"]["groups"].toArray();
+    const int g = clipIn(r, a).value("group").toInt();
+    CHECK(g > 0 && clipIn(r, c).value("group").toInt() == g && !clipIn(r, b).contains("group"));
+    const QJsonArray groups = std::as_const(r)["timeline"]["groups"].toArray();
     CHECK(groups.size() == 1 && groups[0]["id"].toInt() == g && groups[0]["name"].toString() == "Intro"
           && groups[0]["clips"].toArray() == (QJsonArray{std::min(a, c), std::max(a, c)}));
     // move takes the group along (a note says so); linked:false moves only the named clip
     r = edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{a}}, {"by", 200}}});
-    CHECK(clipIn(r, a)["start"].toInt() == 200 && clipIn(r, c)["start"].toInt() == 200);
+    CHECK(clipIn(r, a).value("start").toInt() == 200 && clipIn(r, c).value("start").toInt() == 200);
     CHECK(notesOf(r).contains("groups went along"));
     r = edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{c}}, {"by", 10}, {"linked", false}}});
-    CHECK(clipIn(r, a)["start"].toInt() == 200 && clipIn(r, c)["start"].toInt() == 210);
+    CHECK(clipIn(r, a).value("start").toInt() == 200 && clipIn(r, c).value("start").toInt() == 210);
     // disable: the whole group
     r = edit({QJsonObject{{"op", "disable"}, {"clips", QJsonArray{c}}}});
-    CHECK(clipIn(r, a)["enabled"] == false && clipIn(r, c)["enabled"] == false && !clipIn(r, b).contains("enabled"));
+    CHECK(!clipIn(r, a).value("enabled").toBool(true) && !clipIn(r, c).value("enabled").toBool(true)
+          && !clipIn(r, b).contains("enabled"));
     // copy: the copies are a group of their own
     r = edit({QJsonObject{{"op", "copy"}, {"clips", QJsonArray{a}}, {"at", 400}}});
-    const QJsonArray after = r["timeline"]["groups"].toArray();
+    const QJsonArray after = std::as_const(r)["timeline"]["groups"].toArray();
     CHECK(after.size() == 2 && after[0]["clips"].toArray().size() == 2 && after[1]["clips"].toArray().size() == 2);
     // ungroup by group id, then by clip; nothing left to ungroup = an error
     r = edit({QJsonObject{{"op", "ungroup"}, {"group", g}}});
-    CHECK(!clipIn(r, a).contains("group") && r["timeline"]["groups"].toArray().size() == 1);
-    const int copy = r["timeline"]["groups"][0]["clips"][0].toInt();
+    CHECK(!clipIn(r, a).contains("group") && std::as_const(r)["timeline"]["groups"].toArray().size() == 1);
+    const int copy = std::as_const(r)["timeline"]["groups"][0]["clips"][0].toInt();
     r = edit({QJsonObject{{"op", "ungroup"}, {"clips", QJsonArray{copy}}}});
-    CHECK(!r["timeline"].toObject().contains("groups"));
+    CHECK(!std::as_const(r)["timeline"].toObject().contains("groups"));
     edit({QJsonObject{{"op", "ungroup"}, {"clips", QJsonArray{copy}}}}, &error);
     CHECK(error.startsWith("BAD_ARGUMENT"));
     // delete of one grouped clip deletes the group

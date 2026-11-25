@@ -505,6 +505,8 @@ void testPresets()
     CHECK_EQ(in("show_timeline"), QStringList({"", ""}));        // Q = Ripple Trim Previous
     CHECK_EQ(in("import_timeline"), QStringList({"", ""}));      // Ctrl+Shift+I clears the in point
     CHECK_EQ(in("curve_editor").value(0), QString("Shift+C"));   // free: stays
+    CHECK_EQ(in("group_clips").value(0), QString("Ctrl+G"));     // Group / Ungroup
+    CHECK_EQ(in("ungroup_clips").value(0), QString("Ctrl+Shift+G"));
     CHECK_EQ(in("color_bypass").value(0), QString("Shift+D"));
     // Takes effect on the actions right away
     CHECK(b.action("split")->shortcuts().contains(QKeySequence("Ctrl+K")));
@@ -591,7 +593,9 @@ void testPresets()
     CHECK_EQ(in("frame_prev"), QStringList({"Alt+Left", "Left"}));
     CHECK_EQ(in("play_pause"), QStringList({"Space", "Return"}));
     CHECK_EQ(in("trim_end"), QStringList({"Alt+]", "Shift+W"}));
-    CHECK_EQ(in("link_clips").value(0), QString("G"));
+    CHECK_EQ(in("group_clips").value(0), QString("G")); // Group selected events (a real group since 0.27)
+    CHECK_EQ(in("ungroup_clips").value(0), QString("U"));
+    CHECK_EQ(in("link_clips").value(0), QString("Ctrl+Alt+L")); // schneidi's own, free there
     CHECK_EQ(in("loop_inout").value(0), QString("Q"));
     CHECK_EQ(in("show_timeline"), QStringList({"", ""})); // Q loops there
     CHECK(b.wheelAction(Qt::NoModifier) == WheelAction::Zoom);
