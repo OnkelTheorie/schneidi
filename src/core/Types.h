@@ -902,6 +902,10 @@ struct Timeline {
     QVector<Track> audio; // [0] = A1
     QVector<SubtitleTrack> subtitles; // [0] = ST1 (lowest subtitle track, directly above the video tracks)
     QVector<int> markers; // timeline markers (frames, sorted)
+    // Names of markers (frame -> name; only markers with a name are in it). A named marker becomes a chapter of the
+    // exported file (core/Chapters.h). Every edit that moves markers moves their names (TimelineOps::moveMarkers);
+    // a name whose frame has no marker is ignored (and not saved).
+    QMap<int, QString> markerNames;
     int markIn = -1;      // in/out point (I/O), -1 = not set; out is the last frame in the range
     int markOut = -1;
     double masterVolumeDb = 0.0; // master fader in the mixer
@@ -936,7 +940,7 @@ struct Timeline {
     bool operator==(const Timeline& o) const
     {
         return video == o.video && audio == o.audio && subtitles == o.subtitles && markers == o.markers
-               && markIn == o.markIn && markOut == o.markOut && masterVolumeDb == o.masterVolumeDb
+               && markerNames == o.markerNames && markIn == o.markIn && markOut == o.markOut && masterVolumeDb == o.masterVolumeDb
                && masterLimiter == o.masterLimiter && masterLimiterDb == o.masterLimiterDb
                && sections == o.sections && notes == o.notes;
     }

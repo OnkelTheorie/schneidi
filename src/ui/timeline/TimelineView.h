@@ -487,6 +487,7 @@ private:
     void drawStory(QPainter& p);
     int sectionAt(const QPoint& pos) const;              // index, -1 = none (only inside the band)
     int sectionEdgeAt(const QPoint& pos, bool* left) const; // index of the section whose edge is under the mouse
+    int markerAt(const QPoint& pos) const; // timeline marker within a few pixels in the ruler, -1 = none
     int noteAt(const QPoint& pos) const;                 // note id, 0 = none
     QString storyToolTip(const QPoint& pos) const;
     bool rulerMenu(const QPoint& pos, const QPoint& globalPos); // false = not in the ruler

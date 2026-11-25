@@ -8,6 +8,7 @@
 #include <QSet>
 
 #include <functional>
+#include <optional>
 
 using IdGen = std::function<int()>;
 
@@ -51,6 +52,11 @@ bool rippleFits(const Track& t, const QVector<QPair<int, int>>& shifts);
 // edge joins the section that ends there.
 void rippleAnnotations(Timeline& tl, const QVector<QPair<int, int>>& shifts, const QVector<TrackRef>& moving,
                        MarkerCut markerCut = MarkerCut::Delete);
+// Moves every marker to `to(frame)` (nullopt = it goes) and its name (Timeline::markerNames) along; the markers stay
+// sorted, equal ones merge (the first name that is not empty stays). Names of frames without a marker are dropped.
+void moveMarkers(Timeline& tl, const std::function<std::optional<int>(int)>& to);
+// The marker's name at `frame` ("" = none, also when there is no marker)
+QString markerName(const Timeline& tl, int frame);
 // How far (frames to the left) the other tracks can move up from `from` without overwriting
 // (unlocked subtitle tracks count too)
 int rippleRoom(const Timeline& tl, int from, const QVector<TrackRef>& skip);

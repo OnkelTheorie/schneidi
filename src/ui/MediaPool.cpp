@@ -1789,6 +1789,10 @@ void MediaPool::showContextMenu(const QPoint& pos)
         stretched->setChecked(!videos.isEmpty() && allStretched);
         stretched->setEnabled(!videos.isEmpty());
         connect(stretched, &QAction::triggered, this, [this, videos](bool on) { emit stretchedRequested(videos, on); });
+        // Scene cuts of one video file: one clip per scene onto the timeline, or source markers (MainWindowScenes)
+        QAction* scenes = menu.addAction(T("Szenen erkennen…"), this, [this, videos] { emit scenesRequested(videos.value(0)); });
+        scenes->setObjectName("mediaSceneDetect");
+        scenes->setEnabled(videos.size() == 1 && QFileInfo::exists(videos.first()));
         menu.addSeparator();
         addClipColorMenu(&menu, m_project, paths);
         addFlagsMenu(&menu, m_project, paths);

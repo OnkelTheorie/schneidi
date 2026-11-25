@@ -286,6 +286,7 @@ QString RenderSettings::summary(QSize output, int sourceBitrateK) const
     if (subtitles == SrtFile) parts << T("Untertitel als SRT");
     if (subtitles == VttFile) parts << T("Untertitel als WebVTT");
     if (embedSubtitles && canEmbedSubtitles()) parts << T("Untertitelspur in der Datei");
+    if (chaptersFile) parts << T("Kapitel als Text");
     return parts.join(QStringLiteral(" · "));
 }
 
@@ -304,6 +305,8 @@ QJsonObject RenderSettings::toJson() const
     if (subtitles == SrtFile) o["subtitles"] = "srt";
     if (subtitles == VttFile) o["subtitles"] = "vtt";
     if (embedSubtitles) o["embedSubtitles"] = true;
+    if (!chapters) o["chapters"] = false;
+    if (chaptersFile) o["chaptersFile"] = true;
     o["encoder"] = videoEncoderId(encoder);
     if (!smartRender) o["smartRender"] = false;
     if (maxMb > 0) o["maxMb"] = maxMb;
@@ -339,6 +342,8 @@ RenderSettings RenderSettings::fromJson(const QJsonObject& o)
     const QString sub = o.value("subtitles").toString();
     s.subtitles = sub == "burn" ? BurnSubtitles : sub == "srt" ? SrtFile : sub == "vtt" ? VttFile : NoSubtitles;
     s.embedSubtitles = o.value("embedSubtitles").toBool();
+    s.chapters = o.value("chapters").toBool(true);
+    s.chaptersFile = o.value("chaptersFile").toBool();
     // Older files know only the software encoder: keep it, so nothing changes for them
     s.encoder = videoEncoderFromId(o.value("encoder").toString(), VideoEncoder::Software);
     s.smartRender = o.value("smartRender").toBool(true);
@@ -351,12 +356,27 @@ bool RenderSettings::canEmbedSubtitles() const
     return kind() == RenderKind::Video; // the container decides the codec (an AVI gets none, see ExportWriter)
 }
 
+QString chaptersFilePath(const QString& path)
+{
+    const QFileInfo fi(path);
+    return fi.dir().filePath(fi.completeBaseName() + QStringLiteral(".chapters.txt"));
+}
+
+bool RenderSettings::canChapters(const QString& path) const
+{
+    const RenderFormatInfo& f = renderFormat(format);
+    if (f.kind != RenderKind::Video && f.kind != RenderKind::Audio) return false;
+    static const QStringList withChapters{"mp4", "m4v", "mov", "mkv", "webm", "m4a", "mka"};
+    const QString ext = path.isEmpty() ? QString(f.extension) : QFileInfo(path).suffix().toLower();
+    return withChapters.contains(ext);
+}
+
 bool RenderSettings::operator==(const RenderSettings& o) const
 {
     const auto normSize = [](QSize s) { return s.isValid() && !s.isEmpty() ? s : QSize(); };
     return format == o.format && shortSide == o.shortSide && normSize(size) == normSize(o.size)
            && quality == o.quality && audioBitrateK == o.audioBitrateK && subtitles == o.subtitles
-           && embedSubtitles == o.embedSubtitles
+           && embedSubtitles == o.embedSubtitles && chapters == o.chapters && chaptersFile == o.chaptersFile
            && audioBits == o.audioBits && audioChannels == o.audioChannels && audioFormat == o.audioFormat && encoder == o.encoder && smartRender == o.smartRender && maxMb == o.maxMb && maxFps == o.maxFps && rateNum == o.rateNum && (rateNum <= 0 || rateDen == o.rateDen);
 }
 

@@ -18,6 +18,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QStandardPaths>
@@ -557,12 +558,11 @@ void opSnapToBeat(Session& s, const QJsonObject& op)
         report << r;
     }
     if (!markerMoves.isEmpty()) {
-        QVector<int> markers = s.project.timeline().markers;
-        for (const auto& [from, to] : markerMoves) markers.removeAll(from);
-        for (const auto& [from, to] : markerMoves)
-            if (!markers.contains(to)) markers << to;
-        std::sort(markers.begin(), markers.end());
-        s.project.edit(T("Marker setzen/entfernen"), [&](Timeline& tl) { tl.markers = markers; });
+        QHash<int, int> moved; // their names go along
+        for (const auto& [from, to] : markerMoves) moved.insert(from, to);
+        s.project.edit(T("Marker setzen/entfernen"), [&](Timeline& tl) {
+            TimelineOps::moveMarkers(tl, [&](int m) { return std::optional<int>(moved.value(m, m)); });
+        });
     }
     s.notes << QJsonObject{{"snap_to_beat", report}};
 }

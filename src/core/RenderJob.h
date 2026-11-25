@@ -74,6 +74,15 @@ struct RenderSettings {
     // Every subtitle track with entries also as a text stream in the file (MP4/MOV mov_text, MKV SRT, WebM WebVTT)
     bool embedSubtitles = false;
     bool canEmbedSubtitles() const; // a video file (not audio only, GIF, images)
+    // Chapters from the timeline's named markers (core/Chapters.h): in the file (MP4/MOV/MKV/WebM chapter metadata,
+    // canChapters) - on by default, which only does something when the timeline has named markers - and, with
+    // chaptersFile, as YouTube's text list "<name>.chapters.txt" next to the file. Saved as "chapters": false /
+    // "chaptersFile": true (absent = default)
+    bool chapters = true;
+    bool chaptersFile = false;
+    // An MP4/MOV/MKV/WebM video (or M4A/MKA sound): the containers with chapters; path = the output file (its
+    // extension decides the container), empty = the format's own extension
+    bool canChapters(const QString& path = {}) const;
     // New settings default to Auto; saved settings without "encoder" (older versions) stay Software (fromJson)
     VideoEncoder encoder = VideoEncoder::Auto;
     // Smart render (H.264/H.265): copy unchanged stretches of the source instead of encoding them (engine/SmartRender)
@@ -117,7 +126,9 @@ struct RenderSettings {
 // (path = "<folder>/<name>.png" as for every other format; numbering starts at 1 like ffmpeg)
 QString imageSequenceDir(const QString& path);
 QString imageSequencePattern(const QString& path); // "…/name/name_%05d.png" for the avformat consumer
-QString firstOutputFile(const QString& path, const RenderSettings& s); // the file itself, for sequences the first frame
+QString firstOutputFile(const QString& path, const RenderSettings& s);
+// YouTube's chapter list next to an exported file (RenderSettings::chaptersFile): "<folder>/<name>.chapters.txt"
+QString chaptersFilePath(const QString& path); // the file itself, for sequences the first frame
 
 // Frame rates offered for export only (GIF, smaller files) in addition to kFrameRates
 inline constexpr FrameRate kExportOnlyRates[] = {{10, 1}, {12, 1}, {15, 1}};

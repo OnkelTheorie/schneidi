@@ -516,6 +516,7 @@ void MainWindow::buildActions()
         cacheClip->setChecked(state == 1);
     });
     makeAction(clipMenu, "auto_reframe", T("Auto-Reframe"), QKeySequence(), [this] { autoReframe(); });
+    makeAction(clipMenu, "scene_detect", T("Szenen erkennen…"), QKeySequence(), [this] { detectScenesOfSelection(); });
     makeAction(clipMenu, "blur_names", T("Namen verwischen…"), QKeySequence(), [this] { blurNames(); });
     makeAction(clipMenu, "crop_bars", T("Schwarze Balken wegschneiden"), QKeySequence(), [this] { cropBlackBars(); });
     QAction* stretched = makeAction(clipMenu, "stretched_43", T("Gestrecktes 4:3 entzerren"), QKeySequence(), [] {});
@@ -801,6 +802,7 @@ void MainWindow::buildActions()
         const int track = parts == PlaceParts::Sound ? m_editor->targetAudioTrack() : m_editor->targetVideoTrack();
         m_editor->addMediaAt(paths, m_timeline->view()->playhead(), track, parts);
     });
+    connect(m_mediaPool, &MediaPool::scenesRequested, this, [this](const QString& path) { detectScenes(path, 0); });
     connect(m_mediaPool, &MediaPool::editRequested, this, [this](const QString& path, int how) {
         using SE = Editor::SourceEditMode;
         sourceEditPath(how == 0 ? SE::Insert : how == 1 ? SE::PlaceOnTop : SE::AppendAtEnd, path);

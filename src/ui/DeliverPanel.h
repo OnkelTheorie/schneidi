@@ -57,6 +57,9 @@ public:
     // Current settings (resolution as timeline / shorter edge / fixed size, depending on the choice)
     RenderSettings settings() const;
     void setSettings(const RenderSettings& s);
+    // "Kapitel kopieren": YouTube's chapter list of the range to the clipboard; the status line says what YouTube
+    // would not take. false = no named markers there (nothing copied)
+    bool copyChapters();
     // Job from the current settings (path, size, range); without confirmation
     RenderJob makeJob() const;
     // With confirmation if the file exists / same target in the queue; false = not added
@@ -97,6 +100,7 @@ private:
     void updateFormat(); // resolutions matching the project settings
     void updateRateLabel(); // timeline entry of the frame rate, with the preset's cap
     void updateControls(); // fields depending on the format (audio only, quality)
+    void updateChapters(); // chapter row: named markers there?, a container with chapters?
     void updateSourceBitrate(); // quality "like source": its target in the choice ("Wie Quelle (≈ 30 Mbit/s)")
     void reloadPresets(const QString& select = {});
     void syncPresetToSettings(); // setting changed -> matching preset or "Eigene Einstellungen"
@@ -137,6 +141,10 @@ private:
     QComboBox* m_range; // whole timeline / In-Out range
     QCheckBox* m_smart; // smart render (H.264/H.265 only)
     QCheckBox* m_embed = nullptr; // embed the subtitle tracks as text streams
+    // Chapters from named markers (RenderSettings::chapters/chaptersFile) and the copy button for YouTube's list
+    QCheckBox* m_chapters = nullptr;
+    QCheckBox* m_chaptersFile = nullptr;
+    QPushButton* m_copyChapters = nullptr;
     QCheckBox* m_review = nullptr; // review render (RenderJob::review), off by default, not in presets
     QComboBox* m_subtitles; // Subtitles: none / burn in / SRT file (data: RenderSettings::Subtitles)
     bool m_hadRange = false;

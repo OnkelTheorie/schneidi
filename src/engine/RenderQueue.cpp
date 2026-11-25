@@ -2,6 +2,7 @@
 #include "engine/RenderQueue.h"
 
 #include "core/ChannelLayout.h"
+#include "core/Chapters.h"
 #include "core/I18n.h"
 #include "core/Project.h"
 #include "engine/ExportWriter.h"
@@ -93,6 +94,7 @@ ExportSettings RenderQueue::exportSettings(const RenderJob& job, const ProjectFo
                                            + (job.settings.subtitles == RenderSettings::VttFile ? ".vtt" : ".srt"));
     }
     s.embedSubtitles = job.settings.embedSubtitles && job.settings.canEmbedSubtitles();
+    s.chapters = job.settings.chapters && job.settings.canChapters(job.path); // (only named markers make any)
     s.maxBitrateK = job.settings.maxBitrateK(s.size, s.rate.num > 0 ? s.rate : format.rate);
     if (job.inOut) {
         s.from = std::max(0, job.from);
@@ -122,6 +124,12 @@ void RenderQueue::makeReview(ExportSettings& s)
 ExportSettings RenderQueue::exportSettings(const RenderJob& job, const Project& project)
 {
     ExportSettings s = exportSettings(job, project.sequenceFormat(job.sequence)); // the timeline's own resolution
+    // YouTube's chapter list next to the file, when the range has named markers (none: no empty file)
+    if (job.settings.chaptersFile && !job.review) {
+        const Timeline tl = project.renderTimeline(job.sequence);
+        const int end = TimelineOps::endFrame(tl);
+        if (Chapters::hasNamed(tl, s.from, s.to >= 0 ? s.to + 1 : end)) s.chaptersPath = chaptersFilePath(job.path);
+    }
     for (const MediaInfo& m : project.media()) s.mediaLengths.insert(m.path, m.length);
     if (job.settings.hasMaxMb() && !job.review)
         if (const TargetSize::Plan p = sizePlan(job, project); p.ok) applySizePlan(s, p);

@@ -566,6 +566,51 @@ void Editor::bladeAt(int clipId, int frame)
     });
 }
 
+QVector<int> Editor::fileTimesInClip(int clipId, const QVector<double>& seconds, QString* why) const
+{
+    const Clip* c = TimelineOps::findClip(m_project->timeline(), clipId);
+    const auto no = [why](const QString& text) {
+        if (why) *why = text;
+        return QVector<int>{};
+    };
+    if (!c || c->kind != ClipKind::Media || c->isTitle() || c->mediaPath.isEmpty())
+        return no(T("Kein Clip mit einer Videodatei."));
+    if (c->freeze) return no(T("Ein Standbild hat keine Szenen."));
+    if (c->reverse) return no(T("Rückwärts laufende Clips werden nicht an Szenen geschnitten."));
+    const MediaInfo* m = m_project->mediaInfo(c->mediaPath);
+    const RetimeMap map(*c, m ? m->length : 0);
+    const double fps = m_project->frameRate();
+    QVector<int> out;
+    for (double s : seconds) {
+        const int material = map.materialForPicture(double(std::lround(s * fps))); // the new scene's first frame
+        const int frame = c->start + material - c->in;
+        if (frame > c->start && frame < c->end()) out << frame;
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+int Editor::splitClipAt(int clipId, QVector<int> frames, const QString& text)
+{
+    const QVector<int> ids = withFollowers({clipId});
+    if (ids.isEmpty() || frames.isEmpty()) return 0;
+    std::sort(frames.begin(), frames.end());
+    frames.erase(std::unique(frames.begin(), frames.end()), frames.end());
+    Project* p = m_project;
+    int made = 0;
+    p->edit(text, [&](Timeline& tl) {
+        // From the last cut back: the left piece keeps the ids, so every earlier cut finds the clips again
+        for (auto it = frames.crbegin(); it != frames.crend(); ++it) {
+            const Clip* c = TimelineOps::findClip(tl, clipId);
+            if (!c || *it <= c->start || *it >= c->end()) continue;
+            if (!TimelineOps::splitAt(tl, ids, *it, [p] { return p->newClipId(); }, [p] { return p->newLinkId(); }).isEmpty())
+                ++made;
+        }
+    });
+    return made;
+}
+
 QVector<int> Editor::targetIds(int frame) const
 {
     if (!m_selection->isEmpty()) return withFollowers(m_selection->ids().values().toVector());
@@ -999,8 +1044,28 @@ void Editor::toggleMarker(int frame)
         // markers from elsewhere (an imported timeline) may come unsorted
         if (!std::is_sorted(tl.markers.cbegin(), tl.markers.cend())) std::sort(tl.markers.begin(), tl.markers.end());
         const auto it = std::lower_bound(tl.markers.begin(), tl.markers.end(), frame);
-        if (it != tl.markers.end() && *it == frame) tl.markers.removeAll(frame);
-        else tl.markers.insert(it, frame);
+        if (it != tl.markers.end() && *it == frame) {
+            tl.markers.removeAll(frame);
+            if (tl.markerNames.contains(frame)) tl.markerNames.remove(frame);
+        } else {
+            tl.markers.insert(it, frame);
+        }
+    });
+}
+
+void Editor::setMarkerName(int frame, const QString& name)
+{
+    if (frame < 0) return;
+    const QString text = name.trimmed();
+    const Timeline& now = m_project->timeline();
+    if (std::binary_search(now.markers.cbegin(), now.markers.cend(), frame) && TimelineOps::markerName(now, frame) == text)
+        return;
+    m_project->edit(text.isEmpty() ? T("Markername entfernen") : T("Marker benennen"), [&](Timeline& tl) {
+        if (!std::is_sorted(tl.markers.cbegin(), tl.markers.cend())) std::sort(tl.markers.begin(), tl.markers.end());
+        const auto it = std::lower_bound(tl.markers.begin(), tl.markers.end(), frame);
+        if (it == tl.markers.end() || *it != frame) tl.markers.insert(it, frame);
+        if (text.isEmpty()) tl.markerNames.remove(frame);
+        else tl.markerNames.insert(frame, text);
     });
 }
 

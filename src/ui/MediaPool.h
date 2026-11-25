@@ -187,6 +187,8 @@ signals:
     void partsRequested(const QStringList& paths, PlaceParts parts);
     // Right-click "Stretched 4:3": the clips of these files in the open timeline at 4:3 (on) or their file's shape
     void stretchedRequested(const QStringList& paths, bool on);
+    // Right-click "Szenen erkennen…" on one video file: the main window finds its scenes in the background
+    void scenesRequested(const QString& path);
 
 protected:
     void dragEnterEvent(QDragEnterEvent* e) override;

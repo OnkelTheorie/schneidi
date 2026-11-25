@@ -2,6 +2,7 @@
 #include "core/ExportCheck.h"
 
 #include "core/Captions.h"
+#include "core/Chapters.h"
 #include "core/CompGraph.h"
 #include "core/CompTrack.h"
 #include "core/EffectRegistry.h"
@@ -271,6 +272,16 @@ QVector<Issue> length(int from, int to, const ProjectFormat& f, const Options& o
     return {issue(Severity::Warning, "too_long",
                   T("Zu lang für %1: %2 s, höchstens %3 s").arg(o.platform, num(seconds), num(o.maxLengthS, 0)), from,
                   to)};
+}
+
+QVector<Issue> chapters(const Timeline& tl, int from, int to, const ProjectFormat& f)
+{
+    const QVector<Chapters::Chapter> list = Chapters::forRange(tl, from, to, f.rate.fps());
+    if (list.isEmpty()) return {};
+    const QStringList problems = Chapters::youtubeProblems(list);
+    if (problems.isEmpty()) return {};
+    return {issue(Severity::Info, "chapters_youtube",
+                  T("Kapitel: YouTube zeigt sie so nicht an – %1").arg(problems.join(' ')), from, to)};
 }
 
 QVector<Issue> timeline(const Timeline& tl, int from, int to, const ProjectFormat& f, const Options& o)

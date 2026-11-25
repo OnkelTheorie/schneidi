@@ -6,6 +6,7 @@
 
 #include "app/Theme.h"
 #include "core/ChannelLayout.h"
+#include "core/Chapters.h"
 #include "core/I18n.h"
 #include "core/ExportCheck.h"
 #include "core/SourceBitrate.h"
@@ -22,6 +23,8 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QProgressDialog>
 #include <QComboBox>
 #include <QStandardItemModel>
@@ -322,6 +325,26 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     m_embed->setObjectName("renderEmbedSubtitles");
     m_embed->setToolTip(T("Legt jede Untertitelspur als zuschaltbare Textspur in die Videodatei (MP4, MOV, MKV, "
                           "WebM); Wort-für-Wort-Stile gibt es nur eingebrannt"));
+    // Chapters: named markers of the timeline (right-click in the ruler) become chapters of the file; YouTube takes
+    // them as a list in the video description
+    m_chapters = new QCheckBox(T("Kapitel aus Markern"));
+    m_chapters->setObjectName("renderChapters");
+    m_chapters->setChecked(true);
+    m_chaptersFile = new QCheckBox(T("als Textdatei"));
+    m_chaptersFile->setObjectName("renderChaptersFile");
+    m_chaptersFile->setToolTip(T("Schreibt die Kapitelliste für YouTube („0:00 Intro“) als „Name.chapters.txt“ neben "
+                                 "das Video"));
+    m_copyChapters = new QPushButton(T("Kapitel kopieren"));
+    m_copyChapters->setObjectName("renderCopyChapters");
+    m_copyChapters->setToolTip(T("Kopiert die Kapitelliste im Format von YouTube in die Zwischenablage – für die "
+                                 "Videobeschreibung"));
+    auto* chaptersRow = new QWidget;
+    auto* chaptersLay = new QHBoxLayout(chaptersRow);
+    chaptersLay->setContentsMargins(0, 0, 0, 0);
+    chaptersLay->addWidget(m_chapters);
+    chaptersLay->addWidget(m_chaptersFile);
+    chaptersLay->addStretch(1);
+    chaptersLay->addWidget(m_copyChapters);
     m_smart = new QCheckBox(T("Unveränderte Stellen kopieren"));
     m_smart->setObjectName("renderSmart");
     m_smart->setChecked(true);
@@ -403,6 +426,7 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     form->addRow(T("Audio-Bittiefe"), m_audioBits);
     form->addRow(T("Untertitel"), m_subtitles);
     form->addRow(QString(), m_embed);
+    form->addRow(T("Kapitel"), chaptersRow);
     form->addRow(T("Schnellexport"), m_smart);
     form->addRow(T("Prüfen"), m_review);
     form->addRow(T("Bereich"), m_range);
@@ -474,6 +498,10 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     });
     connect(m_smart, &QCheckBox::toggled, this, [this] { syncPresetToSettings(); });
     connect(m_embed, &QCheckBox::toggled, this, [this] { syncPresetToSettings(); });
+    connect(m_chapters, &QCheckBox::toggled, this, &DeliverPanel::updateChapters);
+    connect(m_copyChapters, &QPushButton::clicked, this, [this] { copyChapters(); });
+    connect(m_project, &Project::timelineChanged, this, &DeliverPanel::updateChapters);
+    connect(m_project, &Project::currentSequenceChanged, this, &DeliverPanel::updateChapters);
     connect(m_review, &QCheckBox::toggled, this, &DeliverPanel::updateControls);
     connect(m_addBtn, &QPushButton::clicked, this, [this] { addToQueue(true); });
     connect(m_checkBtn, &QPushButton::clicked, this, [this] { runCheck(); });
@@ -577,9 +605,12 @@ void DeliverPanel::applyPreset(int comboIndex)
     // Combo index -> list index (mind the separator)
     const QVariant v = m_preset->itemData(comboIndex);
     if (!v.isValid()) return; // "Eigene Einstellungen": change nothing
-    const RenderPreset& p = m_presets.value(v.toInt());
+    // Chapters are about the timeline, not the format: a preset keeps the user's choice
+    RenderSettings settings = m_presets.value(v.toInt()).settings;
+    settings.chapters = m_chapters->isChecked();
+    settings.chaptersFile = m_chaptersFile->isChecked();
     m_applying = true;
-    setSettings(p.settings);
+    setSettings(settings);
     m_applying = false;
     m_preset->setCurrentIndex(comboIndex);
 }
@@ -677,6 +708,8 @@ RenderSettings DeliverPanel::settings() const
     s.smartRender = m_smart->isChecked();
     s.maxMb = m_maxMb->value();
     s.embedSubtitles = m_embed->isChecked() && s.canEmbedSubtitles();
+    s.chapters = m_chapters->isChecked();
+    s.chaptersFile = s.chapters && m_chaptersFile->isChecked();
     if (s.audioOnly() && s.subtitles == RenderSettings::BurnSubtitles) s.subtitles = RenderSettings::NoSubtitles;
     const QSize size = m_resolution->currentData().toSize();
     const QSize tl = m_project->timelineFormat().size();
@@ -708,6 +741,8 @@ void DeliverPanel::setSettings(const RenderSettings& s)
     m_smart->setChecked(s.smartRender);
     m_maxMb->setValue(s.maxMb);
     m_embed->setChecked(s.embedSubtitles);
+    m_chapters->setChecked(s.chapters);
+    m_chaptersFile->setChecked(s.chaptersFile);
     if (!s.audioOnly()) selectSize(s.outputSize(m_project->timelineFormat().size()));
     m_applying = wasApplying;
     updateControls();
@@ -783,6 +818,7 @@ void DeliverPanel::updateControls()
         if (QStandardItem* item = model->item(1)) item->setEnabled(video);
     if (!video && m_subtitles->currentIndex() == 1) m_subtitles->setCurrentIndex(0);
     m_embed->setEnabled(f.kind == RenderKind::Video);
+    updateChapters();
     m_review->setEnabled(f.kind == RenderKind::Video); // the marks need a video file
 #ifdef Q_OS_ANDROID
     m_folder->setText(androidFolder(settings())); // (the fixed place of this kind of export)
@@ -898,6 +934,44 @@ void DeliverPanel::refreshTimes()
 {
     updateRange();
     if (m_queuePanel) m_queuePanel->refreshTimes();
+}
+
+void DeliverPanel::updateChapters()
+{
+    if (!m_chapters) return;
+    const bool named = Chapters::hasNamed(m_project->timeline());
+    RenderSettings s;
+    s.format = m_format->currentData().toString();
+    const bool container = s.canChapters();
+    m_chapters->setEnabled(named);
+    m_chaptersFile->setEnabled(named && m_chapters->isChecked());
+    m_copyChapters->setEnabled(named);
+    m_chapters->setToolTip(!named ? T("Keine benannten Marker: Rechtsklick ins Zeitlineal › „Marker benennen…“ – jeder "
+                                      "benannte Marker wird ein Kapitel")
+                           : container ? T("Benannte Marker werden Kapitel der Datei (MP4, MOV, MKV, WebM); das erste "
+                                           "beginnt bei 0:00")
+                                       : T("Dieses Format hat keine Kapitel – nur die Textdatei geht"));
+}
+
+bool DeliverPanel::copyChapters()
+{
+    const RenderJob job = makeJob();
+    const Timeline& tl = m_project->timeline();
+    const int end = TimelineOps::endFrame(tl);
+    const int from = job.inOut ? job.from : 0;
+    const int to = job.inOut && job.to >= 0 ? std::min(end, job.to + 1) : end;
+    const QVector<Chapters::Chapter> list = Chapters::forRange(tl, from, to, m_project->frameRate());
+    if (list.isEmpty()) {
+        m_status->setText(T("Keine Kapitel: benenne Marker in der Timeline (Rechtsklick ins Lineal)."));
+        return false;
+    }
+    QGuiApplication::clipboard()->setText(Chapters::youtubeText(list));
+    const QStringList problems = Chapters::youtubeProblems(list);
+    m_status->setText(problems.isEmpty() ? T("%1 Kapitel kopiert.").arg(list.size())
+                                         : T("%1 Kapitel kopiert. YouTube zeigt sie so nicht an: %2")
+                                               .arg(list.size())
+                                               .arg(problems.join(' ')));
+    return true;
 }
 
 void DeliverPanel::updateRange()
@@ -1097,6 +1171,7 @@ bool DeliverPanel::runCheck()
         return true;
     }
     QVector<ExportCheck::Issue> issues = ExportCheck::timeline(tl, from, to, f) + ExportCheck::layout(tl, from, to, f);
+    if (job.settings.chapters) issues += ExportCheck::chapters(tl, from, to, f);
     // What this export leaves out does not matter: the picture for sound-only formats, subtitles when not exported
     issues.removeIf([&](const ExportCheck::Issue& i) {
         return (job.settings.audioOnly() && (i.check == "black" || i.check == "safe_area" || i.check.startsWith("subtitle")))

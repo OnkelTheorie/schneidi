@@ -180,8 +180,7 @@ void ripple(Timeline& tl, int oldEnd, int delta, const IdGen& newId)
         st.cues = cues;
     }
     const auto moved = [&](int f) { return f >= oldEnd ? f + delta : delta < 0 && f > newEnd ? newEnd : f; };
-    for (int& m : tl.markers) m = moved(m);
-    tl.markers.erase(std::unique(tl.markers.begin(), tl.markers.end()), tl.markers.end());
+    TimelineOps::moveMarkers(tl, [&](int m) { return std::optional<int>(moved(m)); });
     for (TimelineNote& n : tl.notes) n.at = moved(n.at);
     QVector<StorySection> sections;
     for (StorySection s : tl.sections) {

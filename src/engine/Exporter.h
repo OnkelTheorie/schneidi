@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "engine/ExportHints.h"
+#include "core/Chapters.h"
 #include "core/ProjectFormat.h"
 #include "core/Subtitles.h"
 #include "core/Types.h"
@@ -65,6 +66,11 @@ struct ExportSettings {
     // Every subtitle track with entries as a text stream in the file (plain text; ExportWriter picks the codec by the
     // container: mov_text, SubRip or WebVTT; none in other containers)
     bool embedSubtitles = false;
+    // Chapters from the timeline's named markers (core/Chapters.h) as the file's chapter metadata (MP4/MOV/MKV/WebM;
+    // other containers get none), shifted to the range; chaptersPath: also YouTube's text list there (written with
+    // the file, like the SRT). chapters() tells what was written.
+    bool chapters = false;
+    QString chaptersPath;
     int from = 0, to = -1; // range (frames, inclusive); to < 0 = until the end of the timeline
     int threads = 0;       // threads (logical processors) for rendering (images in parallel, decoder, encoder); 0 = all
     // Length of each media file in frames of the project rate (Project::media()), for the audio mixer: reversed
@@ -178,6 +184,9 @@ public:
     // s264's speed stage the finished render used (-1 = another encoder)
     int ownSpeed() const { return m_ownSpeed; }
     QString note() const { return m_note; }
+    // The chapters of the last start() (ExportSettings::chapters/chaptersPath; empty = none: no named marker in the
+    // range, or not asked for)
+    const QVector<Chapters::Chapter>& chapters() const { return m_chapters; }
     // After start(): channels of the file's sound (1, 2, 6, 8)
     int audioChannels() const { return m_settings.audioChannels; }
     // Quality "like source": the video bit rate aimed at (kbit/s) of the last start(), 0 = none (unknown: crf)
@@ -281,6 +290,7 @@ private:
     // SRT files next to the file (ExportSettings::subtitlePath and one per further track), committed at success
     std::vector<std::unique_ptr<QSaveFile>> m_subtitles;
     QVector<Subtitles::TextTrack> m_textTracks; // embedded subtitle streams (ExportSettings::embedSubtitles)
+    QVector<Chapters::Chapter> m_chapters;      // ExportSettings::chapters (times from the file start)
     ExportSettings m_settings;
     bool m_convertRate = false;
     std::shared_ptr<Picture::Renderer> m_renderer;

@@ -118,7 +118,7 @@ const QHash<QString, Tool>& tools()
               {"to"},
               {"timeline"}},
              {"overwrite", "trust_custom_code", "size", "encoder", "speed", "audio_bitrate", "channels", "audio_codec",
-              "embed_subtitles", "mute_tracks", "threads", "allow_missing", "review", "review_hits", "beats_track"}},
+              "embed_subtitles", "chapters", "mute_tracks", "threads", "allow_missing", "review", "review_hits", "beats_track"}},
             {"short",
              "A finished vertical short of recordings in one call: moments, reframe, captions, check, render, contact "
              "sheet.",
@@ -190,7 +190,7 @@ const QHash<QString, Tool>& tools()
              {{"source", "project or rendered file"},
               {"for", "", {"shorts", "reels", "tiktok", "podcast", "youtube", "web", "broadcast"}},
               {"timeline"}},
-             {"target_lufs", "from", "to", "channels", "sound", "max_still_s", "retention"}},
+             {"target_lufs", "from", "to", "channels", "sound", "max_still_s", "chapters", "retention"}},
             {"scopes",
              "Waveform, parade, vectorscope, histogram of one frame, with exposure and color cast numbers.",
              {{"source"}, {"at"}},

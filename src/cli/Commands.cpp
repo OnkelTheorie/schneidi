@@ -829,6 +829,10 @@ QJsonObject timelineJson(const Project& p)
                   {"length", end}, {"length_s", seconds(end, f)}, {"length_tc", tc(end, f)}, {"tracks", tracks},
                   {"markers", markers}};
     if (const Sequence* q = p.sequence(p.currentSequence()); q && q->hasOwnSize()) o["own_resolution"] = true;
+    QJsonObject markerNames; // frame -> name of the named markers (the chapters of a render)
+    for (int m : tl.markers)
+        if (const QString name = TimelineOps::markerName(tl, m); !name.isEmpty()) markerNames[QString::number(m)] = name;
+    if (!markerNames.isEmpty()) o["marker_names"] = markerNames;
     QJsonArray subtitles;
     for (int i = 0; i < tl.subtitles.size(); ++i) {
         const SubtitleTrack& st = tl.subtitles[i];
@@ -1291,6 +1295,13 @@ const QVector<Command>& commands()
           {"embed_subtitles", T::Boolean, "also put every subtitle track with entries into the file as a text stream "
                                           "players can switch on (MP4/MOV: mov_text, MKV: SRT, WebM: WebVTT; plain "
                                           "text, word caption styles only burned in). Combines with burn"},
+          {"chapters", T::String, "chapters from the timeline's named markers (edit op marker with name): true = "
+                                  "into the file (MP4/MOV/MKV/WebM, the default - nothing without named markers), "
+                                  "false = none, \"txt\" = also YouTube's list (\"0:00 Intro\") in <name>.chapters.txt "
+                                  "next to the file. A range export shifts them; the first starts at 0 (named after the "
+                                  "chapter the range starts in, or 'Intro'). The answer's 'chapters' lists them "
+                                  "(s, time, title), 'chapters_text' is the list for a video description and "
+                                  "'chapters_youtube' says why YouTube would not show them (fewer than 3, one under 10 s)"},
           {"from", T::Time, "start of the range (default: timeline start)"},
           {"to", T::Time, "end of the range, exclusive (default: timeline end)"},
           {"timeline", T::String, "timeline to render (id or name; default: the open one)"},
@@ -1764,6 +1775,9 @@ const QVector<Command>& commands()
           {"sound", T::Boolean, "measure the sound (default true; false = no mixing: no sound and no under_music "
                                 "checks)"},
           {"max_still_s", T::Number, "pace: seconds without a change that count as too still (default 3)"},
+          {"chapters", T::Boolean, "project: chapters from named markers are rendered (default true, like render): "
+                                   "chapters_youtube says when YouTube would not show them (fewer than 3, one under "
+                                   "10 s); false = no such check"},
           {"retention", T::Path, "audience retention CSV of the published video (YouTube Studio / TikTok export): "
                                  "adds retention_drop"}},
          cmdCheck},

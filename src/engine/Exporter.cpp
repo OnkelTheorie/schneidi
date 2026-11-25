@@ -474,6 +474,22 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
     if (!s.subtitlePath.isEmpty()
         && !writeSubtitleFiles(tl, s.format.rate.fps(), m_from, m_from + m_length, s.subtitlePath, subtitles, error))
         return false;
+    // Chapters of the named markers in the range; the text list is written with the file (committed like the SRTs)
+    m_chapters.clear();
+    if ((s.chapters && s.output == ExportSettings::Output::File) || !s.chaptersPath.isEmpty())
+        m_chapters = Chapters::forRange(tl, m_from, m_from + m_length, s.format.rate.fps());
+    if (!s.chaptersPath.isEmpty()) {
+        if (m_chapters.isEmpty()) {
+            if (error) *error = T("Keine Kapitel: die Timeline hat im Bereich keine benannten Marker.");
+            return false;
+        }
+        auto f = std::make_unique<QSaveFile>(s.chaptersPath);
+        if (!f->open(QIODevice::WriteOnly) || f->write(Chapters::youtubeText(m_chapters).toUtf8() + '\n') < 0) {
+            if (error) *error = T("Kapiteldatei kann nicht geschrieben werden: %1").arg(s.chaptersPath);
+            return false;
+        }
+        subtitles.push_back(std::move(f));
+    }
     // Different frame rate: the writer picks the timeline frame of every output frame
     const FrameRate rate = s.rate.num > 0 && s.rate.den > 0 ? s.rate : s.format.rate;
     const bool convertRate = rate != s.format.rate && !s.videoCodec.isEmpty();
@@ -1009,6 +1025,7 @@ bool Exporter::startWriter(const QString& codec, QString* error)
     w.keyframes = m_keyframes;
     w.hints = m_hints;
     w.subtitles = m_textTracks;
+    if (m_settings.chapters && s.output == ExportSettings::Output::File) w.chapters = m_chapters;
     if (!s.videoCodec.isEmpty()) w.externalProgram = HardwareEncoders::externalProgram(codec);
     m_usedCodec = s.videoCodec.isEmpty() ? QString() : codec;
     {

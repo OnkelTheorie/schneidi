@@ -176,11 +176,29 @@ void TimelineView::drawRuler(QPainter& p)
     }
     drawMarks(p); // In/Out range with its handles (TimelineMarks.cpp)
     drawStory(p); // story sections and notes (TimelineStory.cpp)
-    // Markers (M) as small flags like in DaVinci (secondary color)
+    // Markers (M) as small flags like in DaVinci (secondary color); a named one (a chapter of the export) with its
+    // name beside the flag, as far as there is room up to the next marker
     p.setRenderHint(QPainter::Antialiasing);
-    for (int m : m_editor->project()->timeline().markers) {
+    const Timeline& marked = m_editor->project()->timeline();
+    QFont nameFont = font();
+    nameFont.setPointSizeF(7);
+    const QFontMetrics nameMetrics(nameFont);
+    for (int i = 0; i < marked.markers.size(); ++i) {
+        const int m = marked.markers[i];
         const double x = frameToX(m);
-        if (x < kHeaderW - 8 || x > width() + 8) continue;
+        const double next = i + 1 < marked.markers.size() ? frameToX(marked.markers[i + 1]) : width() + 400.0;
+        if (next < kHeaderW - 8 || x > width() + 8) continue;
+        if (const QString name = TimelineOps::markerName(marked, m); !name.isEmpty() && next - x > 24) {
+            const QString shown = nameMetrics.elidedText(name, Qt::ElideRight, int(std::min(160.0, next - x - 14)));
+            const QRectF box(x + 6, kRulerH - 14, nameMetrics.horizontalAdvance(shown) + 6, 10);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Theme::secondary);
+            p.drawRoundedRect(box, 2, 2);
+            p.setFont(nameFont);
+            p.setPen(Theme::readableOn(Theme::secondary));
+            p.drawText(box.adjusted(3, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, shown);
+        }
+        if (x < kHeaderW - 8) continue;
         QPainterPath flag;
         flag.moveTo(x - 5, kRulerH - 14);
         flag.lineTo(x + 5, kRulerH - 14);

@@ -579,6 +579,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
                 return m && m->hasVideo && !m->isImage;
             });
         issues += ExportCheck::layout(tl, from, to, f, opt);
+        if (!a.contains("chapters") || a["chapters"].toBool()) issues += ExportCheck::chapters(tl, from, to, f);
         // The timeline as exported (render timeline: compound clips, limiter, mute/solo)
         const Timeline render = s.project.renderTimeline();
         const auto media = [&s](const QString& path) { return s.project.mediaInfo(path); };

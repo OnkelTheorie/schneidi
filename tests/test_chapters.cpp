@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Chapters from named markers (0.27, core/Chapters.h): the chapters of a range (shifted, clipped, a chapter at 0),
+// YouTube's text list and its rules, marker names following ripple edits and saved with the project, the render
+// settings round trip, `check`'s soft warning, and real files: MP4 and MKV rendered by `render`, read back with
+// ffprobe (whole timeline, a range, chapters off) plus the text list next to the file and the command's answer.
+
+#include "check.h"
+
+#include "cli/Commands.h"
+#include "cli/CommandsDetail.h"
+#include "core/Chapters.h"
+#include "core/ExportCheck.h"
+#include "core/RenderJob.h"
+#include "core/TimelineOps.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <clocale>
+
+namespace {
+
+QJsonObject run(const QString& name, const QJsonObject& raw)
+{
+    const Cli::Command* cmd = Cli::find(name);
+    Cli::Context ctx;
+    try {
+        return cmd->run(Cli::normalize(*cmd, raw), ctx);
+    } catch (const Cli::Error& e) {
+        Check::report(false, qPrintable(QString("%1: %2 %3").arg(name, e.code, e.message)), __FILE__, __LINE__);
+        return {};
+    }
+}
+
+Timeline named(const QVector<QPair<int, QString>>& marks)
+{
+    Timeline tl;
+    for (const auto& [frame, name] : marks) {
+        tl.markers << frame;
+        if (!name.isEmpty()) tl.markerNames.insert(frame, name);
+    }
+    std::sort(tl.markers.begin(), tl.markers.end());
+    return tl;
+}
+
+void testRanges()
+{
+    using Chapters::Chapter;
+    // 25 fps: named markers at 10 s and 30 s, a plain one at 20 s (no chapter)
+    const Timeline tl = named({{250, "Gameplay"}, {500, ""}, {750, "Ende"}});
+    QVector<Chapter> c = Chapters::forRange(tl, 0, 1500, 25);
+    CHECK_EQ(c.size(), 3);
+    CHECK(c.value(0) == (Chapter{0, 10000, "Intro"})); // a chapter at 0 before the first marker
+    CHECK(c.value(1) == (Chapter{10000, 30000, "Gameplay"}));
+    CHECK(c.value(2) == (Chapter{30000, 60000, "Ende"}));
+    CHECK_EQ(Chapters::youtubeText(c), QString("0:00 Intro\n0:10 Gameplay\n0:30 Ende"));
+    CHECK(Chapters::youtubeProblems(c).isEmpty());
+    CHECK(Chapters::hasNamed(tl));
+    CHECK(!Chapters::hasNamed(tl, 300, 700)); // only the plain marker in there
+
+    // A range from 16 s to 40 s: shifted; it starts inside "Gameplay", so the chapter at 0 is named after it
+    c = Chapters::forRange(tl, 400, 1000, 25);
+    CHECK_EQ(c.size(), 2);
+    CHECK(c.value(0) == (Chapter{0, 14000, "Gameplay"}));
+    CHECK(c.value(1) == (Chapter{14000, 24000, "Ende"}));
+    CHECK_EQ(Chapters::youtubeProblems(c).size(), 1); // fewer than 3
+    // A marker right at the range start is the first chapter itself; a range without named markers has none
+    c = Chapters::forRange(tl, 250, 1500, 25);
+    CHECK_EQ(c.size(), 2);
+    CHECK_EQ(c.value(0).title, QString("Gameplay"));
+    CHECK(Chapters::forRange(tl, 0, 200, 25).isEmpty());
+    CHECK(Chapters::forRange(tl, 800, 1500, 25).isEmpty()); // only one before it: no chapter boundary inside
+
+    // YouTube's rules: each chapter at least 10 s - the message names the short one
+    const Timeline shortOne = named({{0, "Start"}, {100, "Kurz"}, {350, "Rest"}});
+    c = Chapters::forRange(shortOne, 0, 1000, 25);
+    CHECK_EQ(c.size(), 3);
+    const QStringList problems = Chapters::youtubeProblems(c);
+    CHECK_EQ(problems.size(), 1);
+    CHECK(problems.value(0).contains("Start") && problems.value(0).contains("10 s")); // 4 s long
+    // Times: whole seconds; an hour or more with the hour on every line
+    CHECK_EQ(Chapters::clock(65400, false), QString("1:05"));
+    CHECK_EQ(Chapters::clock(3723000, true), QString("1:02:03"));
+    const Timeline longOne = named({{0, "A"}, {25 * 1800, "B"}, {25 * 3700, "C"}});
+    CHECK_EQ(Chapters::youtubeText(Chapters::forRange(longOne, 0, 25 * 4000, 25)),
+             QString("0:00:00 A\n0:30:00 B\n1:01:40 C"));
+    // A name typed with a line break stays on one line
+    CHECK_EQ(Chapters::forRange(named({{0, "Teil\neins"}}), 0, 100, 25).value(0).title, QString("Teil eins"));
+}
+
+void testNamesFollow()
+{
+    // A ripple that takes [50, 100) out of an empty timeline: the marker in there goes with its name, the later one
+    // moves with its name
+    Timeline tl = named({{10, "a"}, {80, "b"}, {200, "c"}});
+    TimelineOps::rippleAnnotations(tl, {{100, -50}}, {});
+    CHECK_EQ(tl.markers, (QVector<int>{10, 150}));
+    CHECK_EQ(tl.markerNames.value(10), QString("a"));
+    CHECK_EQ(tl.markerNames.value(150), QString("c"));
+    CHECK_EQ(tl.markerNames.size(), 2);
+    // Two landing on one frame: one marker, the first name that is not empty
+    tl = named({{10, ""}, {20, "zwei"}, {30, "drei"}});
+    TimelineOps::moveMarkers(tl, [](int m) { return std::optional<int>(m >= 20 ? 20 : m); });
+    CHECK_EQ(tl.markers, (QVector<int>{10, 20}));
+    CHECK_EQ(TimelineOps::markerName(tl, 20), QString("zwei"));
+    CHECK_EQ(TimelineOps::markerName(tl, 10), QString());
+    // A name without its marker counts as none
+    tl.markerNames.insert(99, "verwaist");
+    CHECK_EQ(TimelineOps::markerName(tl, 99), QString());
+}
+
+void testSettings()
+{
+    RenderSettings s;
+    CHECK(s.chapters && !s.chaptersFile);           // on by default: only named markers make chapters
+    CHECK(!s.toJson().contains("chapters"));        // the default is not written
+    CHECK(RenderSettings::fromJson(QJsonObject{{"format", "h264"}}).chapters); // older files: on
+    s.chapters = false;
+    CHECK(RenderSettings::fromJson(s.toJson()) == s);
+    CHECK(s != RenderSettings{});
+    s.chapters = s.chaptersFile = true;
+    CHECK(RenderSettings::fromJson(s.toJson()) == s);
+    CHECK(s.toJson().value("chaptersFile").toBool());
+    CHECK(s.canChapters());
+    CHECK(s.canChapters("/x/a.mkv"));
+    CHECK(!s.canChapters("/x/a.avi"));
+    s.format = "gif";
+    CHECK(!s.canChapters());
+    s.format = "wav";
+    CHECK(!s.canChapters());
+    s.format = "aac"; // M4A: chapters for a podcast
+    CHECK(s.canChapters());
+    CHECK_EQ(chaptersFilePath("/x/y/video.mp4"), QString("/x/y/video.chapters.txt"));
+}
+
+void testCheck()
+{
+    const ProjectFormat f{640, 360, {25, 1}};
+    CHECK(ExportCheck::chapters(named({{250, "A"}, {750, "B"}}), 0, 1500, f).isEmpty()); // with Intro: 3, each >= 10 s
+    const QVector<ExportCheck::Issue> fine = ExportCheck::chapters(named({{0, "A"}, {250, "B"}, {750, "C"}}), 0, 1500, f);
+    CHECK(fine.isEmpty());
+    const QVector<ExportCheck::Issue> two = ExportCheck::chapters(named({{0, "A"}, {750, "B"}}), 0, 1500, f);
+    if (CHECK_EQ(two.size(), 1)) {
+        CHECK_EQ(two[0].check, QString("chapters_youtube"));
+        CHECK(two[0].severity == ExportCheck::Severity::Info); // soft: the file has its chapters anyway
+    }
+    CHECK(ExportCheck::chapters(named({{100, ""}}), 0, 1500, f).isEmpty()); // no named marker: nothing to say
+}
+
+// ffprobe's chapters of a file: start seconds and titles
+struct Probed {
+    QVector<double> starts;
+    QStringList titles;
+};
+Probed chaptersOf(const QString& path)
+{
+    QProcess p;
+    p.start("ffprobe", {"-v", "error", "-show_chapters", "-of", "json", path});
+    p.waitForFinished(30000);
+    Probed out;
+    for (const QJsonValue& v : QJsonDocument::fromJson(p.readAllStandardOutput()).object().value("chapters").toArray()) {
+        out.starts << v.toObject().value("start_time").toString().toDouble();
+        out.titles << v.toObject().value("tags").toObject().value("title").toString();
+    }
+    return out;
+}
+
+bool near(double a, double b) { return std::abs(a - b) < 0.05; }
+
+void testRender(const QString& dir)
+{
+    const QString media = Check::makeMedia(QDir(dir).filePath("src.mp4"),
+                                           {"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=25:duration=40", "-f", "lavfi",
+                                            "-i", "sine=frequency=440:duration=40", "-c:v", "libx264", "-preset",
+                                            "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"});
+    if (!CHECK(!media.isEmpty())) return;
+    const QString project = QDir(dir).filePath("p.schneidi");
+    run("new", {{"project", project}, {"media", QJsonArray{media}}});
+    run("edit", {{"project", project},
+                 {"ops", QString(R"([{"op":"insert","media":"%1","at":0},{"op":"marker","at":"10s","name":"Gameplay"},
+                                    {"op":"marker","at":"25s","name":"Ende"},{"op":"marker","at":"5s"}])")
+                             .arg(media)}});
+    const QJsonObject info = run("info", {{"project", project}});
+    CHECK_EQ(info["timeline"].toObject()["marker_names"].toObject().size(), 2);
+    // A name later and a name taken away (the marker stays, without one)
+    run("edit", {{"project", project}, {"ops", R"([{"op":"marker","at":"5s","name":"Weg"},{"op":"marker","at":"5s","name":""}])"}});
+    CHECK_EQ(run("info", {{"project", project}})["timeline"].toObject()["marker_names"].toObject().size(), 2);
+
+    // MP4 with the text list: three chapters (Intro added at 0), the answer lists them
+    const QString mp4 = QDir(dir).filePath("out.mp4");
+    QJsonObject o = run("render", {{"project", project}, {"out", mp4}, {"chapters", "txt"}});
+    const QJsonArray list = o["chapters"].toArray();
+    CHECK_EQ(list.size(), 3);
+    CHECK_EQ(list.at(1).toObject()["title"].toString(), QString("Gameplay"));
+    CHECK_EQ(list.at(2).toObject()["time"].toString(), QString("0:25"));
+    CHECK_EQ(o["chapters_text"].toString(), QString("0:00 Intro\n0:10 Gameplay\n0:25 Ende"));
+    CHECK(!o.contains("chapters_youtube")); // 10 s, 15 s, 15 s: YouTube shows them
+    CHECK_EQ(o["chapters_txt"].toString(), QDir(dir).filePath("out.chapters.txt"));
+    {
+        QFile txt(QDir(dir).filePath("out.chapters.txt"));
+        CHECK(txt.open(QIODevice::ReadOnly));
+        CHECK_EQ(QString::fromUtf8(txt.readAll()), QString("0:00 Intro\n0:10 Gameplay\n0:25 Ende\n"));
+    }
+    Probed p = chaptersOf(mp4);
+    if (CHECK_EQ(p.starts.size(), 3)) {
+        CHECK(near(p.starts[0], 0) && near(p.starts[1], 10) && near(p.starts[2], 25));
+        CHECK_EQ(p.titles, (QStringList{"Intro", "Gameplay", "Ende"}));
+    }
+    // MKV
+    const QString mkv = QDir(dir).filePath("out.mkv");
+    o = run("render", {{"project", project}, {"out", mkv}});
+    CHECK_EQ(o["chapters"].toArray().size(), 3);
+    CHECK(!o.contains("chapters_txt"));
+    p = chaptersOf(mkv);
+    if (CHECK_EQ(p.starts.size(), 3)) CHECK(near(p.starts[1], 10) && near(p.starts[2], 25));
+    CHECK_EQ(p.titles.value(2), QString("Ende"));
+    // A range 12 s - 30 s: shifted, the first at 0 named after the chapter it starts in; YouTube wants 3
+    const QString range = QDir(dir).filePath("range.mp4");
+    o = run("render", {{"project", project}, {"out", range}, {"from", "12s"}, {"to", "30s"}});
+    CHECK(o["chapters_youtube"].toArray().size() >= 1);
+    p = chaptersOf(range);
+    if (CHECK_EQ(p.starts.size(), 2)) {
+        CHECK(near(p.starts[0], 0) && near(p.starts[1], 13));
+        CHECK_EQ(p.titles, (QStringList{"Gameplay", "Ende"}));
+    }
+    // Off: none in the file, none in the answer
+    const QString off = QDir(dir).filePath("off.mp4");
+    o = run("render", {{"project", project}, {"out", off}, {"chapters", false}});
+    CHECK(!o.contains("chapters"));
+    CHECK(chaptersOf(off).starts.isEmpty());
+
+    // check: three good chapters say nothing; a short fourth one a soft note (not when chapters are off)
+    const auto has = [](const QJsonObject& r) {
+        for (const QJsonValue& v : r["issues"].toArray())
+            if (v.toObject()["check"].toString() == "chapters_youtube") return true;
+        return false;
+    };
+    CHECK(!has(run("check", {{"source", project}, {"sound", false}})));
+    run("edit", {{"project", project}, {"ops", R"([{"op":"marker","at":"30s","name":"Kurz"},{"op":"marker","at":"33s","name":"Schluss"}])"}});
+    CHECK(has(run("check", {{"source", project}, {"sound", false}})));
+    CHECK(!has(run("check", {{"source", project}, {"sound", false}, {"chapters", false}})));
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    Check::initEnv();
+    QApplication app(argc, argv);
+    Check::initApp("chapters");
+    testRanges();
+    testNamesFollow();
+    testSettings();
+    testCheck();
+    if (!Check::haveFfmpeg() || QStandardPaths::findExecutable("ffprobe").isEmpty())
+        return Check::skip("ffmpeg/ffprobe nicht gefunden");
+    Check::initEngine();
+    std::setlocale(LC_NUMERIC, "C");
+    QTemporaryDir tmp;
+    if (!CHECK(tmp.isValid())) return Check::result();
+    testRender(tmp.path());
+    return Check::result();
+}
