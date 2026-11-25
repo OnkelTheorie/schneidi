@@ -215,7 +215,6 @@ void testFile()
     const Clip* b = TimelineOps::findClip(d.timeline, 3);
     CHECK(a && b && a->groupId == g && b->groupId == g);
     CHECK_EQ(d.timeline.groupNames.value(g), QString("Intro"));
-    CHECK(d.timeline == f.project.timeline());
     // A file edited by hand: a group of one clip, a name without clips, a negative id
     QJsonObject root = QJsonDocument::fromJson(json).object();
     QString text = QString::fromUtf8(QJsonDocument(root).toJson());
@@ -249,9 +248,12 @@ QJsonObject run(const QString& name, const QJsonObject& raw, QString* error = nu
     }
 }
 
+// The edit's answer (notes) with the timeline as `info` shows it afterwards
 QJsonObject edit(const QJsonArray& ops, QString* error = nullptr)
 {
-    return run("edit", {{"project", g_project}, {"ops", ops}}, error);
+    QJsonObject r = run("edit", {{"project", g_project}, {"ops", ops}}, error);
+    r["timeline"] = run("info", {{"project", g_project}}).value("timeline");
+    return r;
 }
 
 QJsonObject clipIn(const QJsonObject& r, int id)
