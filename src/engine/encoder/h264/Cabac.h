@@ -116,6 +116,7 @@ private:
     struct FastTables {
         uint8_t next[128][2];
         uint32_t cost[128][2];
+        uint32_t step[128][2]; // both in one load for the counter: cost << 8 | next
         void fill()
         {
             for (int s = 0; s < 64; ++s) {
@@ -132,6 +133,7 @@ private:
                             next[c][bin] = uint8_t(kTransIdxLps[s] << 1 | (s == 0 ? 1 - m : m));
                             cost[c][bin] = costLps;
                         }
+                        step[c][bin] = cost[c][bin] << 8 | next[c][bin];
                     }
                 }
             }
@@ -224,9 +226,9 @@ public:
     }
     void decision(int ctx, int bin)
     {
-        const uint8_t c = ctx_[ctx];
-        ctx_[ctx] = CabacEncoder::kFast.next[c][bin];
-        cost_ += CabacEncoder::kFast.cost[c][bin];
+        const uint32_t e = CabacEncoder::kFast.step[ctx_[ctx]][bin];
+        ctx_[ctx] = uint8_t(e);
+        cost_ += e >> 8;
     }
     void bypass(int) { cost_ += 256; }
     void terminate(int bin) { cost_ += bin ? 7 * 256 : 0; }
