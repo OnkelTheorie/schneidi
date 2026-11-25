@@ -94,9 +94,12 @@ QVector<int> withGroups(Session& s, const QJsonObject& op, const QVector<int>& i
     for (int id : ids)
         if (!s.editor.isSubtitle(id)) clips << id;
     QVector<int> out = ids;
+    if (TimelineOps::groupsOf(s.project.timeline(), clips).isEmpty()) return out;
+    // Only what the groups add: the named clips' own partners stay as the op chose them (a sound clip named alone)
+    const QVector<int> partners = s.editor.withLinked(clips);
     QJsonArray along;
     for (int id : s.editor.withGroups(clips))
-        if (!out.contains(id)) {
+        if (!out.contains(id) && !partners.contains(id)) {
             out << id;
             along << id;
         }

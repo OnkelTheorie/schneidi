@@ -814,14 +814,14 @@ void testGroups()
     drag(f.tv, {f.x(130), 40}, {f.x(115), 50}); // from the empty V2 after it
     CHECK(f.sel.ids() == (QSet<int>{1, 3}));
     // Dragging one clip of the group moves the group
-    drag(f.tv, {f.x(30), 120}, {f.x(30) + f.frames(20), 120});
+    drag(f.tv, {f.x(30), 120}, {f.x(50), 120});
     const Clip* one = TimelineOps::findClip(f.project.timeline(), 1);
     const Clip* three = TimelineOps::findClip(f.project.timeline(), 3);
     CHECK(one && three && one->start > 0 && three->start - 50 == one->start);
     const int threeStart = three ? three->start : 0, threeLength = three ? three->length() : 0;
     // An edge trims only the clip dragged
     const int end = one ? one->end() : 0;
-    drag(f.tv, {f.x(end) - 2, 120}, {f.x(end) - 2 - f.frames(10), 120});
+    drag(f.tv, {f.x(end) - 2, 120}, {f.x(end - 10) - 2, 120});
     one = TimelineOps::findClip(f.project.timeline(), 1);
     three = TimelineOps::findClip(f.project.timeline(), 3);
     CHECK(one && one->end() < end);
