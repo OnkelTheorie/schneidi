@@ -271,7 +271,9 @@ void MainWindow::collectProjectDialog()
             BackgroundJobs* jobs = guard->m_backgroundJobs;
             if (!ok) {
                 if (jobs) jobs->finishJob(id, code == "CANCELED" ? T("Sammeln abgebrochen") : T("Sammeln fehlgeschlagen"));
-                if (code != "CANCELED") {
+                if (code == "CANCELED")
+                    guard->statusBar()->showMessage(T("Sammeln abgebrochen – es wurde nichts angelegt."), 8000);
+                else {
                     // What happened in the user's language; the core's text (paths, the system's reason) as detail
                     const QString why =
                         code == "TOO_BIG"          ? T("Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.")
@@ -280,7 +282,7 @@ void MainWindow::collectProjectDialog()
                         : code == "READ_FAILED"    ? T("Eine Datei ließ sich nicht ganz lesen (Laufwerk getrennt oder "
                                                        "beschädigt?). Es wurde keine ZIP-Datei angelegt.")
                         : code == "WRITE_FAILED"   ? T("Dort lässt sich nicht schreiben (Platte voll oder keine Rechte?). "
-                                                       "Die halb fertige Kopie wurde wieder entfernt.")
+                                                       "Es bleibt nichts davon liegen.")
                                                    : QString();
                     QMessageBox box(QMessageBox::Warning, title,
                                     T("Das Projekt konnte nicht gesammelt werden.") + (why.isEmpty() ? QString() : "\n\n" + why),
@@ -292,19 +294,31 @@ void MainWindow::collectProjectDialog()
             }
             const QString where = QFileInfo(r.path).fileName();
             if (jobs) jobs->finishJob(id, T("Gesammelt: %1").arg(where));
+            // Only what went wrong opens a window; the fonts were said in the dialog already
             QStringList notes;
             if (!r.unreadable.isEmpty())
                 notes << T("Nicht lesbar, nicht kopiert (das Projekt zeigt dort auf die alte Stelle):") + "\n"
                              + shortList(r.unreadable);
             if (!r.missing.isEmpty()) notes << T("Fehlten schon (offline):") + "\n" + shortList(r.missing);
-            if (!r.fonts.isEmpty())
-                notes << T("Schriften – auf dem anderen Computer installieren, falls sie fehlen: %1").arg(r.fonts.join(", "));
-            const QString done = T("%1 Dateien gesammelt in %2.").arg(r.copied).arg(r.path);
+            const QString done = T("%1 Dateien gesammelt in %2.").arg(r.copied).arg(QDir::toNativeSeparators(r.path));
             if (notes.isEmpty()) {
-                guard->statusBar()->showMessage(done, 10000);
+                // Short (the status bar shares its row with the page buttons): the folder's name, not its path
+                guard->statusBar()->showMessage(T("%1 Dateien gesammelt in %2.").arg(r.copied).arg(QFileInfo(r.path).fileName()),
+                                                15000);
                 return;
             }
-            showNotes(guard, title, done + "\n\n" + notes.join("\n\n"));
+            if (!r.fonts.isEmpty())
+                notes << T("Schriften – auf dem anderen Computer installieren, falls sie fehlen: %1").arg(r.fonts.join(", "));
+            auto* box = new QMessageBox(QMessageBox::Information, title, done + "\n\n" + notes.join("\n\n"),
+                                        QMessageBox::Close, guard);
+            box->setAttribute(Qt::WA_DeleteOnClose);
+            box->setObjectName("collect_done");
+            QPushButton* show = box->addButton(T("Im Ordner zeigen"), QMessageBox::ActionRole);
+            // The folder made (a ZIP: the folder it is in)
+            const QString folder = QFileInfo(r.path).isDir() ? r.path : QFileInfo(r.path).absolutePath();
+            QObject::connect(show, &QPushButton::clicked, box,
+                             [folder] { QDesktopServices::openUrl(QUrl::fromLocalFile(folder)); });
+            box->open();
         }, Qt::QueuedConnection);
     });
 }

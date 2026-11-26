@@ -34,11 +34,12 @@ private:
         QString path;
         bool zip = false;
         qint64 free = -1; // bytes free there, -1 = unknown
-        bool taken = false; // the name is taken: a numbered one is chosen
+        ProjectCollect::Target where; // where it goes, what is taken, can it be written
     };
     void startPlans(const ProjectData& data); // both plans (used / whole pool) in a worker
     void checkTarget();                       // the target in a worker (numbered: older answers are dropped)
     void refresh();                           // the text and the Collect button from what is known
+    void fitHeight();                         // grows to fit the text (it gets longer once counted)
     void browse();
 
     QString m_name;

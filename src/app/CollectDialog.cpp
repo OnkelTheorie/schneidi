@@ -44,7 +44,8 @@ CollectDialog::CollectDialog(const ProjectData& data, const QString& name, const
     (settings.value("collect/all", false).toBool() ? m_all : m_used)->setChecked(true);
     root->addWidget(m_used);
     root->addWidget(m_all);
-    m_zip = new QCheckBox(T("Als ZIP-Datei (höchstens 4 GB)"));
+    // The limit as the sizes are shown (QLocale: KiB, MiB, GiB)
+    m_zip = new QCheckBox(T("Als ZIP-Datei (höchstens %1)").arg(QLocale().formattedDataSize(qint64(4) << 30, 0)));
     m_zip->setObjectName("collect_zip");
     m_zip->setChecked(settings.value("collect/zip", false).toBool());
     root->addWidget(m_zip);
@@ -143,7 +144,7 @@ void CollectDialog::checkTarget()
             existing = QFileInfo(existing).absolutePath();
         const QStorageInfo disk(existing);
         t.free = disk.isValid() ? disk.bytesAvailable() : -1;
-        t.taken = (zip ? ProjectCollect::freeZipName(target) : ProjectCollect::freeName(target, true)) != target;
+        t.where = ProjectCollect::target(target, zip);
         QMetaObject::invokeMethod(qApp, [guard, generation, t] {
             if (!guard || generation != guard->m_targetGeneration) return; // closed, or the text changed since
             guard->m_target = t;
@@ -178,8 +179,25 @@ void CollectDialog::refresh()
                       : T("Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln."));
         ok = false;
     }
-    if (checked && m_target->taken)
-        lines << T("%1 gibt es schon: es wird ein neuer Name mit Nummer gewählt.").arg(QFileInfo(target).fileName());
+    if (checked) {
+        // Where it really goes and why that is another name: what is there already, said as it is
+        const ProjectCollect::Target& where = m_target->where;
+        const QString final = QFileInfo(where.path).fileName();
+        if (!where.notWritable.isEmpty()) {
+            lines << T("In %1 lässt sich nichts anlegen (keine Schreibrechte?).").arg(QDir::toNativeSeparators(where.notWritable));
+            ok = false;
+        }
+        if (where.renamed && where.taken.isEmpty())
+            lines << T("Zeichen, die Windows im Namen nicht erlaubt, werden ersetzt: %1").arg(final);
+        if (!where.taken.isEmpty()) {
+            const QString taken = QFileInfo(where.taken).fileName();
+            if (!options().zip) lines << T("%1 gibt es schon: der neue Ordner heißt %2.").arg(taken, final);
+            else if (QFileInfo(where.taken).isDir())
+                lines << T("Daneben gibt es schon einen Ordner %1 (so heißt der Ordner in der ZIP-Datei): die ZIP-Datei "
+                           "heißt %2.").arg(taken, final);
+            else lines << T("%1 gibt es schon: die ZIP-Datei heißt %2.").arg(taken, final);
+        }
+    }
     if (!plan.missing.isEmpty()) lines << T("%1 Dateien fehlen (offline) und kommen nicht mit.").arg(plan.missing.size());
     if (plan.poolLeftOut > 0 && !options().allPool)
         lines << T("%1 unbenutzte Dateien im Medienpool bleiben weg.").arg(plan.poolLeftOut);
@@ -187,6 +205,18 @@ void CollectDialog::refresh()
         lines << T("Schriften (dort installieren, falls sie fehlen): %1").arg(plan.fonts.join(", "));
     m_size->setText(lines.join("\n"));
     m_ok->setEnabled(ok);
+    fitHeight();
+}
+
+void CollectDialog::fitHeight()
+{
+    // The size text grows from one line to several once counted: the window grows with it (never shrinks while
+    // shown, no jumping), else the intro is cut off and the text runs into the target row
+    QLayout* l = layout();
+    if (!l || !isVisible()) return; // before it is shown, Qt sizes it from the layout itself
+    l->activate();
+    const int want = l->hasHeightForWidth() ? l->totalHeightForWidth(width()) : l->totalSizeHint().height();
+    if (want > height()) resize(width(), want);
 }
 
 void CollectDialog::browse()
