@@ -1950,6 +1950,13 @@ QJsonObject inputSchema(const Command& cmd)
         QJsonObject s{{"description", p.help}};
         switch (p.type) {
         case ParamType::String:
+            // render chapters: true / false or "txt" (cmdRender takes both kinds; the docs show the boolean)
+            if (cmd.name == QLatin1String("render") && p.name == QLatin1String("chapters")) {
+                s["type"] = QJsonArray{"boolean", "string"};
+                break;
+            }
+            s["type"] = "string";
+            break;
         case ParamType::Path: s["type"] = "string"; break;
         case ParamType::Integer: s["type"] = "integer"; break;
         case ParamType::Number: s["type"] = "number"; break;
