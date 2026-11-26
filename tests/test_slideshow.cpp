@@ -18,6 +18,7 @@
 #include "core/Slideshow.h"
 #include "core/TimelineOps.h"
 #include "engine/Engine.h"
+#include "engine/picture/Renderer.h"
 
 #include <QApplication>
 #include <QBuffer>
@@ -53,6 +54,29 @@ ProjectData load(const QString& path)
     QString err;
     if (!ProjectFile::load(path, &d, &err)) std::printf("       cannot load %s: %s\n", qPrintable(path), qPrintable(err));
     return d;
+}
+
+// A black 16:9 picture with one vertical line in its middle (the motion of a picture shows as the line moving)
+bool saveLine(const QString& path, QColor color)
+{
+    QImage img(320, 180, QImage::Format_RGB32);
+    img.fill(Qt::black);
+    for (int y = 0; y < img.height(); ++y)
+        for (int x = 158; x < 162; ++x) img.setPixelColor(x, y, color);
+    return img.save(path, "png");
+}
+
+// Where a colour channel's light sits across the middle row of a frame (0 = red, 1 = green): one line, one x
+double centroidX(const Picture::Frame& f, int channel)
+{
+    const int y = f.height() / 2;
+    double sum = 0, weighted = 0;
+    for (int x = 0; x < f.width(); ++x) {
+        const double v = f.bits()[(size_t(y) * f.width() + x) * 4 + channel];
+        sum += v;
+        weighted += v * x;
+    }
+    return sum > 0 ? weighted / sum : -1;
 }
 
 bool savePicture(const QString& path, int w, int h, QColor color)
@@ -179,16 +203,24 @@ int main(int argc, char* argv[])
         CHECK_EQ(project.undoStack()->count(), undoBefore + 1);
         const Timeline& tl = project.timeline();
         CHECK_EQ(tl.video[0].clips.size(), 3);
+        const auto spans = editor.transitions({TrackKind::Video, 0});
+        CHECK_EQ(spans.size(), 2);
         for (int i = 0; i < 3 && i < tl.video[0].clips.size(); ++i) {
             const Clip& c = tl.video[0].clips[i];
             CHECK_EQ(c.start, i * 100);
             CHECK_EQ(c.length(), 100);
-            CHECK_EQ(Keys::keyTimes(c, {AnimParam::ZoomX}), (QVector<int>{0, 99}));
+            // Keys at the first and last frame the picture is seen: the dissolves (13 frames, centred) included
+            int before = 0, after = 0;
+            for (const auto& s : spans) {
+                if (s.rightId == c.id) before = c.start - s.start;
+                if (s.leftId == c.id) after = s.end - c.end();
+            }
+            CHECK(i == 0 || before > 0);
+            CHECK(i == 2 || after > 0);
+            CHECK_EQ(Keys::keyTimes(c, {AnimParam::ZoomX}), (QVector<int>{-before, 99 + after}));
             CHECK(Keys::animated(c, AnimParam::PosX) || Keys::animated(c, AnimParam::PosY)
                   || c.transform.fill == FitFill::Blur);
         }
-        const auto spans = editor.transitions({TrackKind::Video, 0});
-        CHECK_EQ(spans.size(), 2);
         for (const auto& s : spans) CHECK_EQ(s.end - s.start, 13); // 0.5 s at 25 fps
         const Clip& landscape = tl.video[0].clips[0];
         const Clip& portrait = tl.video[0].clips[1];
@@ -211,6 +243,48 @@ int main(int argc, char* argv[])
         CHECK(std::abs(p0.transform.zoomX - 1920.0 / (1080.0 * 180 / 320)) < 1e-6); // portrait covering 16:9
         CHECK_EQ(editor.transitions({TrackKind::Video, 0}).size(), 0);
         CHECK_EQ(p0.length(), 50);
+    }
+
+    // ---- Rendered: no picture stands still while a dissolve blends it (its keys hold outside them) ----
+    {
+        const QString redLine = tmp.path() + "/red.png", greenLine = tmp.path() + "/green.png";
+        CHECK(saveLine(redLine, Qt::red));
+        CHECK(saveLine(greenLine, Qt::green));
+        Project project;
+        ProjectFormat f = project.format();
+        f.width = 1920;
+        f.height = 1080;
+        f.rate = FrameRate{25, 1};
+        project.setFormat(f);
+        for (const QString& p : {redLine, greenLine}) project.addMedia(Engine::probe(project.format(), p));
+        Selection sel;
+        Editor editor(&project, &sel);
+        Slideshow::Options o; // Ken Burns: the first zooms in and pans right, the second zooms out from the left
+        o.fit = Slideshow::Fit::Fill;
+        CHECK_EQ(editor.addSlideshow({redLine, greenLine}, 0, 0, o).size(), 2);
+        const auto spans = editor.transitions({TrackKind::Video, 0});
+        if (CHECK_EQ(spans.size(), 1)) {
+            const TimelineOps::TransitionSpan& s = spans[0];
+            Picture::Options ro;
+            ro.format = project.format();
+            ro.output = QSize(960, 540);
+            ro.gpu = false;
+            Picture::Renderer r(project.timeline(), ro);
+            const auto lineAt = [&](int frame, int channel) { return centroidX(r.render(frame), channel); };
+            // Before the cut the green picture is seen ahead of its start, after it the red one past its end: each
+            // has to move there too (it did not: the line stood still for half the dissolve)
+            // (the first and last frame of the dissolve give the other picture no weight yet: one frame inside)
+            const double g0 = lineAt(s.start + 1, 1), g1 = lineAt(s.cut - 1, 1);
+            const double r0 = lineAt(s.cut, 0), r1 = lineAt(s.end - 2, 0);
+            std::printf("       dissolve %d-%d (cut %d): green line %.2f -> %.2f, red line %.2f -> %.2f\n", s.start,
+                        s.end, s.cut, g0, g1, r0, r1);
+            CHECK(g0 > 0 && g1 > 0 && r0 > 0 && r1 > 0);
+            CHECK(std::abs(g1 - g0) > 0.5);
+            CHECK(std::abs(r1 - r0) > 0.5);
+            // ... and smoothly: the step across the cut is like a step inside the clip
+            const double step = std::abs(lineAt(s.cut + 1, 1) - lineAt(s.cut, 1));
+            CHECK(std::abs(lineAt(s.cut, 1) - lineAt(s.cut - 1, 1)) < 3 * step + 0.5);
+        }
     }
 
     // ---- The op: a folder, at the end, the notes ----

@@ -2,8 +2,8 @@
 #pragma once
 // Slideshow from photos (0.27, Media Pool "Als Diashow einfügen…", op 'slideshow'): pictures one after another on a
 // track, each `each` long, cross dissolves between them, a slow motion on each (zoom in, or zoom and pan alternating:
-// the "Ken Burns" look) written as ordinary transform keyframes at the clip's first and last frame (the user edits
-// them in the Inspector), the picture filling the frame or fitted with a blurred copy around it. Editor::addSlideshow
+// the "Ken Burns" look) written as ordinary transform keyframes at the first and last frame the picture is seen,
+// dissolves included, so it never stands still (the user edits them in the Inspector), the picture filling the frame or fitted with a blurred copy around it. Editor::addSlideshow
 // places them as one undo step; the functions here are the parts without a project (order, capture time, motion).
 
 #include "core/I18n.h"

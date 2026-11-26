@@ -122,8 +122,8 @@ void addSlideshowOps(QVector<OpDef>& ops)
                  "the timeline; on V1 later clips make room), track: a video track (default V1). each: how long each "
                  "picture stays (default \"4s\"). transition: 'dissolve' (default, 0.5 s), 'none' or a length "
                  "(\"1s\"), centred on the cuts. motion: 'ken_burns' (default: zoom in and out by turns, panning "
-                 "along the picture), 'zoom' (slowly in) or 'none' - written as transform keyframes at each clip's "
-                 "first and last frame ({op:'keyframe'} changes them). fit: 'auto' (default: fill the frame unless "
+                 "along the picture), 'zoom' (slowly in) or 'none' - written as transform keyframes at the first and "
+                 "last frame each picture is seen, dissolves included ({op:'keyframe'} changes them). fit: 'auto' (default: fill the frame unless "
                  "that crops more than a quarter of the picture - a portrait photo in 16:9 - then fitted with a "
                  "blurred background), 'fill' or 'blur'. order: 'name' (default, img2 before img10), 'time' (when "
                  "taken: EXIF, else the file time) or 'given' (files as listed).",

@@ -40,6 +40,7 @@ QVector<int> Editor::addSlideshow(const QStringList& paths, int frame, int track
     const QSizeF size(fmt.width, fmt.height);
     TransitionStyle style; // Cross Dissolve, centred
     QVector<int> ids;
+    QVector<Slideshow::Move> moves;
     p->edit(T("Diashow einfügen (%1 Bilder)").arg(pictures.size()), [&](Timeline& tl) {
         const auto newId = [p] { return p->newClipId(); };
         if (room) MainTrack::openGap(tl, MainTrack::kMain, frame, total);
@@ -51,8 +52,10 @@ QVector<int> Editor::addSlideshow(const QStringList& paths, int frame, int track
             c.id = newId();
             c.mediaPath = m.path;
             c.start = start;
-            c.in = 0;
-            c.out = each - 1;
+            // A still has picture on both sides: `in` leaves room for the keyframes before the clip's start (the
+            // motion goes on while the dissolve shows it there), source frames stay >= 0
+            c.in = dissolve;
+            c.out = dissolve + each - 1;
             c.pictureAspect = m.pictureAspect;
             const double aspect = m.pictureAspect > 0 ? m.pictureAspect : MediaAspect::of(m.path);
             const bool fill = Slideshow::fills(o.fit, aspect > 0 ? aspect : size.width() / size.height(), size);
@@ -62,22 +65,7 @@ QVector<int> Editor::addSlideshow(const QStringList& paths, int frame, int track
             c.transform.zoomX = c.transform.zoomY = mv.zoom0;
             c.transform.posX = mv.x0;
             c.transform.posY = mv.y0;
-            if (mv.moves()) {
-                // Normal keyframes at the first and last frame: the Inspector shows and edits them
-                const int last = each - 1;
-                for (AnimParam a : {AnimParam::ZoomX, AnimParam::ZoomY}) {
-                    Keys::setKey(c, a, 0, mv.zoom0);
-                    Keys::setKey(c, a, last, mv.zoom1);
-                }
-                if (mv.x0 != mv.x1) {
-                    Keys::setKey(c, AnimParam::PosX, 0, mv.x0);
-                    Keys::setKey(c, AnimParam::PosX, last, mv.x1);
-                }
-                if (mv.y0 != mv.y1) {
-                    Keys::setKey(c, AnimParam::PosY, 0, mv.y0);
-                    Keys::setKey(c, AnimParam::PosY, last, mv.y1);
-                }
-            }
+            moves << mv;
             if (dissolve > 0) {
                 if (i > 0) c.transIn = dissolve, c.transInStyle = style;
                 if (i + 1 < pictures.size()) c.transOut = dissolve, c.transOutStyle = style;
@@ -88,6 +76,33 @@ QVector<int> Editor::addSlideshow(const QStringList& paths, int frame, int track
         }
         // Stills have material on both sides: the dissolves fit; this sets what the edges really get
         EditorDetail::fitTransitions(tl, QSet<int>(ids.begin(), ids.end()), sourceLength());
+        // The motion as normal keyframes (the Inspector shows and edits them) at the first and last frame each picture
+        // is seen - a centred dissolve shows it before its start and after its end too: keys only at the clip's own
+        // edges would hold it still there while the other picture moves
+        const QVector<TimelineOps::TransitionSpan> spans = TimelineOps::transitions(tl.video[idx], sourceLength());
+        for (int i = 0; i < ids.size(); ++i) {
+            const Slideshow::Move& mv = moves[i];
+            Clip* c = TimelineOps::findClip(tl, ids[i]);
+            if (!c || !mv.moves()) continue;
+            int first = c->start, last = c->end() - 1;
+            for (const TimelineOps::TransitionSpan& s : spans) {
+                if (s.rightId == c->id) first = std::min(first, s.start);
+                if (s.leftId == c->id) last = std::max(last, s.end - 1);
+            }
+            const int t0 = std::max(first - c->start, -c->in), t1 = last - c->start;
+            for (AnimParam a : {AnimParam::ZoomX, AnimParam::ZoomY}) {
+                Keys::setKey(*c, a, t0, mv.zoom0);
+                Keys::setKey(*c, a, t1, mv.zoom1);
+            }
+            if (mv.x0 != mv.x1) {
+                Keys::setKey(*c, AnimParam::PosX, t0, mv.x0);
+                Keys::setKey(*c, AnimParam::PosX, t1, mv.x1);
+            }
+            if (mv.y0 != mv.y1) {
+                Keys::setKey(*c, AnimParam::PosY, t0, mv.y0);
+                Keys::setKey(*c, AnimParam::PosY, t1, mv.y1);
+            }
+        }
     });
     return ids;
 }

@@ -94,8 +94,9 @@ public:
     void addMediaAt(const QStringList& paths, int frame, int track = 0, PlaceParts parts = PlaceParts::Both);
     // Slideshow (core/Slideshow.h): the pictures (paths in the Media Pool, in this order; others are skipped) one after
     // another on V[track] from `frame`, each o.eachSeconds long, cross dissolves of o.transitionSeconds centred on the
-    // cuts between them, the motion as transform keyframes at each clip's first and last frame, filling the frame or
-    // fitted with a blurred background (o.fit). On the magnetic V1 the clips after `frame` make room, on other tracks
+    // cuts between them, the motion as transform keyframes at the first and last frame each picture is seen (the
+    // dissolves on its sides included: it moves on while it blends; `in` leaves room for those before its start),
+    // filling the frame or fitted with a blurred background (o.fit). On the magnetic V1 the clips after `frame` make room, on other tracks
     // the pictures overwrite. One undo step. Returns the new clip ids in order (empty = nothing placed: no pictures,
     // the track locked)
     QVector<int> addSlideshow(const QStringList& paths, int frame, int track, const Slideshow::Options& o);
