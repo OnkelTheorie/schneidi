@@ -24,6 +24,7 @@
 #include <QTemporaryDir>
 #include <QUndoStack>
 
+#include <tuple>
 #include <utility>
 
 namespace {
@@ -478,8 +479,8 @@ void testFollowGroups()
         CHECK(TimelineOps::followGroups(before, a, {1}).isEmpty()); // the move was the user's: nothing follows
         CHECK_EQ(a.video[1].clips[0].start, 60);
         a = after;
-        a.video[1].locked = true;
-        CHECK(TimelineOps::followGroups(before, a).isEmpty());
+        a.video[1].locked = true; // the follower cannot move: the group stays as it is, said
+        CHECK_EQ(TimelineOps::followGroups(before, a), QVector<int>{1});
         CHECK_EQ(a.video[1].clips[0].start, 60);
         Timeline b = before, c = after;
         b.video[1].clips[0].start = 20; // the title before the V1 clip and before the moved time: not a follower
@@ -495,6 +496,99 @@ void testFollowGroups()
         CHECK_EQ(TimelineOps::followGroups(b, c), QVector<int>{1});
         CHECK_EQ(c.video[1].clips[0].start, 50);
     }
+}
+
+// Review 2026-11-26 round 2 (findings 1, 2, 6): groups side by side follow whatever their ids' order; a follower's
+// linked partner that cannot follow keeps the whole group in place (with the note); a V1 clip the pack left where it
+// was is no follower
+void testFollowReview()
+{
+    // Two groups side by side, both move right by 50 (room made at 0) - and left, with the ids the other way round
+    const auto sideBySide = [](int leftGroup, int rightGroup) {
+        Timeline tl;
+        tl.video.resize(2);
+        tl.video[0].clips << clip(1, 0, 100) << clip(2, 100, 100);
+        tl.video[1].clips << title(3, 0, 100) << title(4, 100, 100);
+        tl.video[0].clips[0].groupId = tl.video[1].clips[0].groupId = leftGroup;
+        tl.video[0].clips[1].groupId = tl.video[1].clips[1].groupId = rightGroup;
+        return tl;
+    };
+    for (const auto& [left, right, d] : {std::tuple{1, 2, 50}, std::tuple{2, 1, 50}, std::tuple{1, 2, -50}, std::tuple{2, 1, -50}}) {
+        Timeline before = sideBySide(left, right);
+        if (d < 0)
+            for (Track& t : before.video)
+                for (Clip& c : t.clips) c.start += 50; // room on the left to close
+        Timeline after = before;
+        for (Clip& c : after.video[0].clips) c.start += d; // V1 moved, V2 left behind
+        const QVector<int> refused = TimelineOps::followGroups(before, after);
+        if (!CHECK(refused.isEmpty())) std::printf("       ids %d/%d, d %d: refused %d\n", left, right, d, int(refused.size()));
+        CHECK_EQ(after.video[1].clips[0].start, after.video[0].clips[0].start);
+        CHECK_EQ(after.video[1].clips[1].start, after.video[0].clips[1].start);
+    }
+    // A J-cut: cutaway D linked to its sound S, which starts 10 before the moved time - S follows with D
+    // V1 C [200,300)  V2 D [205,300)  A2 S [195,300) linked to D; group {C, D, S}; C moves right by 50
+    {
+        Timeline before;
+        before.video.resize(2);
+        before.audio.resize(2);
+        before.video[0].clips << clip(1, 200, 100);
+        before.video[1].clips << clip(2, 205, 95, 7);
+        before.audio[1].clips << clip(3, 195, 105, 7);
+        for (Track* t : {&before.video[0], &before.video[1], &before.audio[1]}) t->clips[0].groupId = 1;
+        Timeline after = before;
+        after.video[0].clips[0].start = 250;
+        CHECK(TimelineOps::followGroups(before, after).isEmpty());
+        CHECK_EQ(after.video[1].clips[0].start, 255);
+        CHECK_EQ(after.audio[1].clips[0].start, 245); // in step with its picture
+        // Its sound on a locked track: the group stays as the ripple left it, said
+        after = before;
+        after.video[0].clips[0].start = 250;
+        after.audio[1].locked = true;
+        CHECK_EQ(TimelineOps::followGroups(before, after), QVector<int>{1});
+        CHECK_EQ(after.video[1].clips[0].start, 205);
+        CHECK_EQ(after.audio[1].clips[0].start, 195);
+    }
+    // A reorder along V1: A B X C D, group {A, C, T over A}; X dragged before A: A and B move right by 100, C stays
+    // (the pack left it there) - T follows A, C is no follower
+    {
+        Timeline before;
+        before.video.resize(2);
+        before.video[0].clips << clip(1, 100, 100) << clip(2, 200, 100) << clip(5, 300, 100) << clip(3, 400, 100)
+                              << clip(6, 500, 100);
+        before.video[1].clips << title(4, 100, 100);
+        before.video[0].clips[0].groupId = before.video[0].clips[3].groupId = before.video[1].clips[0].groupId = 1;
+        Timeline after = before;
+        after.video[0].clips[2].start = 100; // X
+        after.video[0].clips[0].start = 200; // A
+        after.video[0].clips[1].start = 300; // B
+        std::sort(after.video[0].clips.begin(), after.video[0].clips.end(), [](const Clip& a, const Clip& b) { return a.start < b.start; });
+        CHECK(TimelineOps::followGroups(before, after, {5}).isEmpty());
+        CHECK_EQ(after.video[1].clips[0].start, 200);
+        const Clip* c = TimelineOps::findClip(after, 3);
+        CHECK(c && c->start == 400);
+    }
+    // Room against everyone's final place also between groups: two groups whose followers swap into each other's
+    // old place, the second's driver moved more - its follower is refused, the first one follows
+}
+
+// A cut's right group: the name with a counter this code adds - a number that is part of the name stays
+void testSplitNames()
+{
+    Timeline tl;
+    CHECK_EQ(TimelineOps::nextGroupName(tl, "Round 16"), QString("Round 16 2"));
+    CHECK_EQ(TimelineOps::nextGroupName(tl, "Highlights 2026"), QString("Highlights 2026 2"));
+    tl.groupNames.insert(1, "Intro");
+    tl.groupNames.insert(2, "Intro 2");
+    CHECK_EQ(TimelineOps::nextGroupName(tl, "Intro"), QString("Intro 3"));
+    CHECK_EQ(TimelineOps::nextGroupName(tl, "Intro 2"), QString("Intro 3")); // made by a cut of "Intro": counts on
+    tl.groupNames.insert(3, "Round 16");
+    CHECK_EQ(TimelineOps::nextGroupName(tl, "Round 16"), QString("Round 16 2")); // no "Round" group: 16 is the name's
+    const QString longName(60, 'x');
+    CHECK(TimelineOps::nextGroupName(tl, longName).size() <= 60);
+    CHECK(TimelineOps::nextGroupName(tl, longName).endsWith(" 2"));
+    // An emoji across the limit goes whole, not half (review 11)
+    const QString emoji = QString(59, 'x') + QString::fromUtf8("\xF0\x9F\x8E\xAC"); // 59 + a surrogate pair
+    CHECK_EQ(TimelineOps::groupNameWithin(emoji), QString(59, 'x'));
 }
 
 void testCompound()
@@ -810,6 +904,8 @@ int main(int argc, char** argv)
     testPasteDelete();
     testRippleMagnetic();
     testFollowGroups();
+    testFollowReview();
+    testSplitNames();
     testCompound();
     testRoomTone();
     testCopiesNoGroup();

@@ -326,7 +326,7 @@ public:
     QString groupLabel(int groupId) const;
     int groupSize(int groupId) const;
     // Longest group name (the rename dialog's limit; the CLI refuses longer ones, groupClips/renameGroup cut them)
-    static constexpr int kGroupNameMax = 60;
+    static constexpr int kGroupNameMax = TimelineOps::kGroupNameMax;
     // Name group `groupId` (empty = no name, "Gruppe N"); one undo step, false = no such group or nothing changes
     bool renameGroup(int groupId, const QString& name);
     // Link `ids` together (link) or unlink them (also the CLI ops link/unlink); their kill feed copies keep following

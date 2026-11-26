@@ -1031,7 +1031,7 @@ int Editor::groupClips(const QVector<int>& idsIn, const QString& name)
         if (!group) group = TimelineOps::newGroupId(tl);
         TimelineOps::changeClips(tl, [&](const Clip& c) { return set.contains(c.id) && c.groupId != group; },
                                  [&](Clip& c) { c.groupId = group; });
-        if (!name.trimmed().isEmpty()) tl.groupNames.insert(group, name.trimmed().left(kGroupNameMax));
+        if (!name.trimmed().isEmpty()) tl.groupNames.insert(group, TimelineOps::groupNameWithin(name));
     });
     return group;
 }
@@ -1060,7 +1060,7 @@ int Editor::groupSize(int groupId) const
 
 bool Editor::renameGroup(int groupId, const QString& nameIn)
 {
-    const QString name = nameIn.trimmed().left(kGroupNameMax);
+    const QString name = TimelineOps::groupNameWithin(nameIn);
     if (groupSize(groupId) < 2 || m_project->timeline().groupNames.value(groupId) == name) return false;
     m_project->edit(T("Gruppe umbenennen"), [&](Timeline& tl) {
         if (name.isEmpty()) tl.groupNames.remove(groupId);

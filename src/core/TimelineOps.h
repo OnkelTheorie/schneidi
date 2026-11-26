@@ -67,8 +67,13 @@ QVector<int> groupOf(const Timeline& tl, int clipId);
 QVector<int> groupsOf(const Timeline& tl, const QVector<int>& clipIds);
 // A group id no clip and no name of the timeline uses yet (ids are per timeline)
 int newGroupId(const Timeline& tl);
-// The name for the right group of a cut through group `name`: the name with the next free number ("Intro" -> "Intro 2";
-// "Intro 2" -> "Intro 3" when no group has that name yet)
+// Longest group name (the rename dialog's limit; the CLI refuses longer ones)
+constexpr int kGroupNameMax = 60;
+// `name` trimmed and cut to kGroupNameMax characters (never between the two halves of a surrogate pair)
+QString groupNameWithin(const QString& name);
+// The name for the right group of a cut through group `name`: the name with the next free number ("Intro" ->
+// "Intro 2"; "Intro 2" -> "Intro 3" while a group "Intro" exists - a number of the name itself, "Round 16", stays:
+// "Round 16 2"), shortened to stay within kGroupNameMax
 QString nextGroupName(const Timeline& tl, const QString& name);
 // A group left with one clip (the others deleted, moved into a compound clip, cut off) is none: the clip's groupId
 // goes back to 0; names of groups without clips go. Called by Project::edit/editSequences.
@@ -76,11 +81,13 @@ void dropLoneGroups(Timeline& tl);
 // After a ripple (`before` -> `after`: a ripple delete, an insert, a speed change moving the following clips, the
 // magnetic main track closing a gap): the clips of a group the ripple left behind follow the ones it moved, so a group
 // is never torn apart by clips moving that the user did not touch. Per group: its clips that only moved (same track,
-// same length, not in `ignore` - the clips the edit changed on purpose) by one offset d drive; the group's clips (and
-// their linked partners) that did not move and start at or after where the moved time begins (the drivers' first
-// start, minus |d| when they moved left) move by d too. Clips of a group the ripple moved by different offsets (time
-// taken out between them) and clips on locked tracks stay. Where a follower would go before frame 0 or onto another
-// clip, that group stays as the ripple left it: returns those groups' ids (sorted).
+// same length, not in `ignore` - the clips the edit changed on purpose) by one offset d drive; the group's clips that
+// did not move and start at or after where the moved time begins (the drivers' first start, minus |d| when they moved
+// left), on tracks where none of its clips moved (a clip the ripple left on the drivers' own track stays there on
+// purpose), move by d too, with all their linked partners wherever those start. A group the ripple moved by different
+// offsets (time taken out between its clips) stays. Where a follower or partner would go before frame 0 or onto
+// another clip (checked against where every follower of every group ends up), lies on a locked track or was changed
+// otherwise, that whole group stays as the ripple left it: returns those groups' ids (sorted).
 QVector<int> followGroups(const Timeline& before, Timeline& after, const QSet<int>& ignore = {});
 
 // The audio clips among `clipIds` whose sound already plays over their whole length: other enabled clips (not in

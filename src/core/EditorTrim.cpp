@@ -66,7 +66,9 @@ Timeline Editor::previewTrim(int clipId, TimelineOps::Edge edge, int delta, bool
     int nextId = -1; // a preview never keeps its ids (and an extended edge splits no neighbor)
     if (overwrite) TimelineOps::trimClipsOver(tl, ids, edge, delta, sourceLength(), [&nextId] { return nextId--; });
     else TimelineOps::trimClips(tl, ids, edge, delta, sourceLength());
-    m_project->magnetize(tl); // the magnetic main track: as the trim will leave it
+    const QSet<int> trimmed(ids.begin(), ids.end());
+    if (roomy) TimelineOps::followGroups(m_project->timeline(), tl, trimmed); // V1 made room: groups follow (as trimClip)
+    m_project->magnetize(tl, nullptr, trimmed); // the magnetic main track (and the groups it moves): as the trim leaves it
     return tl;
 }
 

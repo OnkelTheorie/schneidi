@@ -491,13 +491,7 @@ void Project::edit(const QString& text, const std::function<void(Timeline&)>& fn
     if (m_followIgnore) left = TimelineOps::followGroups(timeline(), after, ignore);
     // The magnetic main track closes what the edit opened on V1 (the same undo step); gaps that were there stay. The
     // groups its pack tore follow it too (their V2 title, a sound on A2 not linked to the V1 clip)
-    QString gapKept;
-    if (magnetActive()) {
-        const Timeline unpacked = after;
-        gapKept = magnetize(after);
-        for (int g : TimelineOps::followGroups(unpacked, after, ignore))
-            if (!left.contains(g)) left << g;
-    }
+    const QString gapKept = magnetize(after, &left, ignore);
     TimelineOps::unpairBrokenDissolves(timeline(), after);
     TimelineOps::keepFadesApart(timeline(), after);
     TimelineOps::forgetSlotLengths(timeline(), after); // (the fill itself goes through editSequences)
@@ -527,8 +521,8 @@ QString Project::groupsLeftNote(const Timeline& tl, const QVector<int>& groups)
         const QString name = tl.groupNames.value(g);
         names << (name.isEmpty() ? T("Gruppe %1").arg(g) : T("Gruppe „%1“").arg(name));
     }
-    return T("%1 nicht mitgerückt: Ein Clip der Gruppe käme auf einen anderen Clip oder vor den Anfang der Timeline – "
-             "ihre Clips liegen jetzt gegeneinander verschoben")
+    return T("%1 nicht mitgerückt: Ein Clip der Gruppe käme auf einen anderen Clip oder vor den Anfang der Timeline "
+             "oder liegt auf einer gesperrten Spur – ihre Clips liegen jetzt gegeneinander verschoben")
         .arg(names.join(", "));
 }
 
@@ -539,11 +533,14 @@ bool Project::magnetActive() const
     return !(s && s->multicam);
 }
 
-QString Project::magnetize(Timeline& after) const
+QString Project::magnetize(Timeline& after, QVector<int>* groupsLeft, const QSet<int>& ignore) const
 {
     if (!magnetActive() || !MainTrack::touched(timeline(), after, MainTrack::kMain)) return {};
     QString why;
+    const Timeline unpacked = after;
     MainTrack::pack(after, MainTrack::kMain, {}, &why, MainTrack::keptGaps(timeline(), after, MainTrack::kMain));
+    for (int g : TimelineOps::followGroups(unpacked, after, ignore)) // the groups the pack tore follow it
+        if (groupsLeft && !groupsLeft->contains(g)) *groupsLeft << g;
     return why;
 }
 

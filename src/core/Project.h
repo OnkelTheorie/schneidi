@@ -122,8 +122,9 @@ public:
     // The note for groups that could not follow (followGroups' answer), translated
     static QString groupsLeftNote(const Timeline& tl, const QVector<int>& groups);
     // What edit() does to `after` (an edit of the open timeline) when the magnetic main track is on; for previews.
-    // Returns why a gap stays (empty = packed or nothing to do).
-    QString magnetize(Timeline& after) const;
+    // The groups the pack tears follow it (TimelineOps::followGroups with `ignore`; those that cannot are added to
+    // *groupsLeft). Returns why a gap stays (empty = packed or nothing to do).
+    QString magnetize(Timeline& after, QVector<int>* groupsLeft = nullptr, const QSet<int>& ignore = {}) const;
     // During timelineChanged: this edit continues the undo step before it (a handle or slider dragged, many per second)
     bool inEditSeries() const { return m_editSeries; }
     // The undo steps after `fromIndex` (QUndoStack::index()) become one step called `text`, e.g. an AI chat turn the
@@ -325,9 +326,10 @@ signals:
     void stillsChanged();        // Color page stills changed, or another project loaded
     void watchFoldersChanged(); // the list of watch folders (also after load())
     void undoStackChanged(); // undoStack() is another one now (setHistoryAside)
-    void magneticGapKept(const QString& why);
-    // Clip groups a ripple moved part of that could not follow (before frame 0 or onto another clip): why, translated
-    void groupsLeft(const QString& why); // the magnetic main track could not close a gap (see setMagneticMain)
+    void magneticGapKept(const QString& why); // the magnetic main track could not close a gap (see setMagneticMain)
+    // Clip groups a ripple moved part of that could not follow (onto another clip, before frame 0, a locked track):
+    // why, translated
+    void groupsLeft(const QString& why);
     void loaded(); // another project (or a new empty one) replaced everything, after the other signals of load()
 
 private:

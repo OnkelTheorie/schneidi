@@ -269,15 +269,26 @@ int newGroupId(const Timeline& tl)
     return top + 1;
 }
 
+QString groupNameWithin(const QString& name)
+{
+    QString out = name.trimmed().left(kGroupNameMax);
+    if (!out.isEmpty() && out.back().isHighSurrogate()) out.chop(1); // never half an emoji
+    return out;
+}
+
 QString nextGroupName(const Timeline& tl, const QString& name)
 {
+    // A counter only when this function made it: "Intro 2" while a group "Intro" exists; "Round 16" stays whole
     QString base = name;
     static const QRegularExpression numbered(QStringLiteral("^(.*\\S) (\\d+)$"));
-    if (const QRegularExpressionMatch m = numbered.match(name); m.hasMatch()) base = m.captured(1);
     const QList<QString> taken = tl.groupNames.values();
-    int n = 2;
-    while (taken.contains(QStringLiteral("%1 %2").arg(base).arg(n))) ++n;
-    return QStringLiteral("%1 %2").arg(base).arg(n);
+    if (const QRegularExpressionMatch m = numbered.match(name); m.hasMatch() && taken.contains(m.captured(1)))
+        base = m.captured(1);
+    for (int n = 2;; ++n) {
+        const QString counter = QStringLiteral(" %1").arg(n);
+        const QString out = groupNameWithin(base.left(kGroupNameMax - int(counter.size()))) + counter;
+        if (!taken.contains(out)) return out;
+    }
 }
 
 void dropLoneGroups(Timeline& tl)
@@ -297,6 +308,14 @@ void dropLoneGroups(Timeline& tl)
 
 QVector<int> followGroups(const Timeline& before, Timeline& after, const QSet<int>& ignore)
 {
+    const auto grouped = [](const Timeline& tl) { // (most timelines have no group: nothing to build)
+        for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+            for (const Track& t : tl.tracks(k))
+                for (const Clip& c : t.clips)
+                    if (c.groupId) return true;
+        return false;
+    };
+    if (!grouped(after)) return {};
     struct Place {
         TrackRef ref;
         int start = 0, length = 0;
@@ -308,14 +327,16 @@ QVector<int> followGroups(const Timeline& before, Timeline& after, const QSet<in
     QMap<int, QVector<int>> groups; // group -> its clips in `after`
     QHash<int, QVector<int>> links;  // linkId -> clips in `after`
     QHash<int, Place> now;
-    QHash<int, const Clip*> clips;
+    QHash<int, int> linkOf;
     for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
         for (int i = 0; i < after.tracks(k).size(); ++i)
             for (const Clip& c : std::as_const(after).tracks(k)[i].clips) {
                 now.insert(c.id, Place{{k, i}, c.start, c.length()});
-                clips.insert(c.id, &c);
                 if (c.groupId) groups[c.groupId] << c.id;
-                if (c.linkId > 0) links[c.linkId] << c.id;
+                if (c.linkId > 0) {
+                    links[c.linkId] << c.id;
+                    linkOf.insert(c.id, c.linkId);
+                }
             }
     // The offset a clip only moved by (same track and length, not changed on purpose); nullopt = new, gone or changed
     const auto shiftOf = [&](int id) -> std::optional<int> {
@@ -325,51 +346,85 @@ QVector<int> followGroups(const Timeline& before, Timeline& after, const QSet<in
         if (!(a.ref == b.ref) || a.length != b.length) return std::nullopt;
         return b.start - a.start;
     };
-    QVector<int> refused;
-    QHash<int, int> moves; // clip -> offset, all groups that can follow
+    const auto locked = [&](int id) { return after.track(now[id].ref).locked; };
+    // 1. Per group the clips that should follow (with all their linked partners) and the offset
+    struct Follow {
+        int group = 0, d = 0;
+        QVector<int> clips;
+    };
+    QVector<Follow> wanted;
+    QSet<int> refused;
+    QHash<int, int> claimed; // clip -> offset some group wants it moved by
     for (auto g = groups.cbegin(); g != groups.cend(); ++g) {
         QSet<int> offsets;
+        QVector<TrackRef> driverTracks;
         int first = INT_MAX;
         for (int id : g.value())
             if (const std::optional<int> d = shiftOf(id); d && *d != 0) {
                 offsets.insert(*d);
                 first = std::min(first, was[id].start);
+                if (!driverTracks.contains(now[id].ref)) driverTracks << now[id].ref;
             }
         if (offsets.size() != 1) continue; // nothing moved, or time taken out between the group's clips
         const int d = *offsets.cbegin();
         const int from = first + std::min(d, 0); // where the moved time begins
-        QVector<int> follow;
-        const auto stayed = [&](int id) {
+        Follow f{g.key(), d, {}};
+        bool ok = true;
+        // The group's clips that stayed after `from` - not on a track where the edit moved some of them itself (a V1
+        // clip a reorder left in place stays there on purpose)
+        for (int id : g.value()) {
             const std::optional<int> s = shiftOf(id);
-            return s && *s == 0 && was[id].start >= from && !after.track(now[id].ref).locked && !moves.contains(id);
-        };
-        for (int id : g.value())
-            if (stayed(id) && !follow.contains(id)) {
-                follow << id;
-                if (const int link = clips[id]->linkId; link > 0) // its sound (or picture) and kill feed copies too
-                    for (int partner : links.value(link))
-                        if (stayed(partner) && !follow.contains(partner)) follow << partner;
-            }
-        if (follow.isEmpty()) continue;
-        // Room: not before frame 0, not onto a clip that does not move with them
-        const QSet<int> moving(follow.begin(), follow.end());
-        bool fits = true;
-        for (int id : follow) {
-            const Place& p = now[id];
-            const int s = p.start + d, e = s + p.length;
-            if (s < 0) fits = false;
-            for (const Clip& o : std::as_const(after).track(p.ref).clips) {
-                if (moving.contains(o.id)) continue;
-                const int os = o.start + moves.value(o.id); // (a clip of a group that follows already: where it goes)
-                if (os < e && s < os + o.length()) fits = false;
-            }
-            if (!fits) break;
+            if (s && *s == 0 && was[id].start >= from && !driverTracks.contains(now[id].ref)) f.clips << id;
         }
-        if (!fits) {
-            refused << g.key();
+        // Their linked partners go along wherever they start (a J-cut's sound before the moved time); one that cannot
+        // (changed on purpose, moved otherwise) keeps the whole group in place: never picture apart from its sound
+        for (qsizetype i = 0; i < f.clips.size() && ok; ++i)
+            if (const int link = linkOf.value(f.clips[i]))
+                for (int partner : links.value(link)) {
+                    if (f.clips.contains(partner)) continue;
+                    const std::optional<int> s = shiftOf(partner);
+                    if (s && *s == d) continue; // moved with the drivers already
+                    if (!s || *s != 0) ok = false;
+                    else f.clips << partner;
+                }
+        if (f.clips.isEmpty()) continue;
+        for (int id : std::as_const(f.clips))
+            if (locked(id) || (claimed.contains(id) && claimed.value(id) != d)) ok = false;
+        if (!ok) {
+            refused.insert(f.group);
             continue;
         }
-        for (int id : follow) moves.insert(id, d);
+        for (int id : std::as_const(f.clips)) claimed.insert(id, d);
+        wanted << f;
+    }
+    // 2. Room against where everything ends up: a group refused moves nothing, so the others are checked again
+    QHash<int, int> moves; // clip -> offset
+    for (bool changed = true; changed;) {
+        changed = false;
+        moves.clear();
+        for (const Follow& f : std::as_const(wanted))
+            for (int id : f.clips) moves.insert(id, f.d);
+        for (qsizetype w = 0; w < wanted.size(); ++w) {
+            const Follow& f = wanted[w];
+            bool fits = true;
+            for (int id : f.clips) {
+                const Place& p = now[id];
+                const int s = p.start + f.d, e = s + p.length;
+                if (s < 0) fits = false;
+                for (const Clip& o : std::as_const(after).track(p.ref).clips) {
+                    if (o.id == id || !fits) continue;
+                    const int os = o.start + moves.value(o.id);
+                    if (os < e && s < os + o.length()) fits = false;
+                }
+                if (!fits) break;
+            }
+            if (!fits) {
+                refused.insert(f.group);
+                wanted.removeAt(w);
+                changed = true;
+                break;
+            }
+        }
     }
     if (!moves.isEmpty()) {
         QVector<TrackRef> touched;
@@ -378,8 +433,9 @@ QVector<int> followGroups(const Timeline& before, Timeline& after, const QSet<in
         changeClips(after, [&](const Clip& c) { return moves.contains(c.id); }, [&](Clip& c) { c.start += moves.value(c.id); });
         for (const TrackRef& r : touched) sortTrack(after.track(r));
     }
-    std::sort(refused.begin(), refused.end());
-    return refused;
+    QVector<int> out(refused.begin(), refused.end());
+    std::sort(out.begin(), out.end());
+    return out;
 }
 
 QVector<int> repeatedSound(const Timeline& tl, const QVector<int>& clipIds)
