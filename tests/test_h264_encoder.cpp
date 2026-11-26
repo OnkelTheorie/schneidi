@@ -1139,6 +1139,65 @@ void testStandingStart()
     CHECK(std::abs(kbps - 600.0) < 30.0);
 }
 
+// Settings the stream cannot carry are refused with std::invalid_argument instead of being coded: an odd side came
+// out one sample larger (the crop counts in pairs), 1x1 read past its chroma, a QP outside 0..51 read past the
+// deblocking tables, more than 16 reference pictures made an SPS no decoder opens. The limits themselves still code.
+bool refusesInvalidConfigs()
+{
+    bool ok = true;
+    auto refused = [&](const EncoderConfig& c, const char* what) {
+        try {
+            Encoder e(c);
+        } catch (const std::invalid_argument&) {
+            return;
+        }
+        std::fprintf(stderr, "accepted: %s\n", what);
+        ok = false;
+    };
+    const EncoderConfig base = config(64, 64, IntraMode::Auto, 8);
+    const std::pair<int, int> sizes[] = {{1, 1}, {0, 0}, {-16, 16}, {17, 16}, {16, 17}, {15, 1080}, {33, 31}, {16896, 16}};
+    for (const auto& [w, h] : sizes) {
+        EncoderConfig c = base;
+        c.width = w;
+        c.height = h;
+        refused(c, "size");
+        try {
+            FirstPass fp(w, h);
+            std::fprintf(stderr, "first pass accepted %dx%d\n", w, h);
+            ok = false;
+        } catch (const std::invalid_argument&) {
+        }
+    }
+    for (const int qp : {-1, 52, 100}) {
+        EncoderConfig c = base;
+        c.qp = qp;
+        refused(c, "qp");
+    }
+    for (const int refs : {0, 17, 100}) {
+        EncoderConfig c = base;
+        c.refs = refs;
+        refused(c, "refs");
+    }
+    for (const double fps : {std::nan(""), HUGE_VAL, 1e7}) {
+        EncoderConfig c = base;
+        c.fps = fps;
+        refused(c, "fps");
+    }
+    {
+        EncoderConfig c = base;
+        c.crf = std::nan("");
+        refused(c, "crf");
+    }
+    // The limits: 2x2, QP 0 and 51
+    ok = roundTrip(config(2, 2, IntraMode::Auto, 4), 3) && ok;
+    for (const int qp : {0, 51}) {
+        EncoderConfig c = config(48, 32, IntraMode::Auto, 4);
+        c.qp = qp;
+        ok = roundTrip(c, 3) && ok;
+    }
+    return ok;
+}
+
 int main()
 {
     Check::initEnv();
@@ -1163,6 +1222,7 @@ int main()
         return Check::result();
     }
     CHECK(selfTestTables());
+    CHECK(refusesInvalidConfigs());
     CHECK(kernelsMatchReference());
     CHECK(vectorKernelsMatchReference());
     for (const bool cabac : {false, true}) {

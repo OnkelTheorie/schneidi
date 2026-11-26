@@ -26,6 +26,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <stdexcept>
 #include <system_error>
 #include <utility>
 #include <condition_variable>
@@ -755,6 +756,30 @@ std::atomic<bool>& v3Chosen()
     return chosen;
 }
 bool useV3() { return v3Chosen().load(std::memory_order_relaxed); }
+
+// A picture size the stream can carry: 4:2:0 crops in steps of two samples, so an odd side would come out one
+// sample larger (and its chroma short of a column); level 6.2 allows 1055 macroblocks on a side.
+void checkSize(int width, int height)
+{
+    constexpr int kMaxSide = 1055 * 16;
+    if (width < 2 || height < 2 || width > kMaxSide || height > kMaxSide || width % 2 || height % 2)
+        throw std::invalid_argument("s264: picture size " + std::to_string(width) + "x" + std::to_string(height) +
+                                    " not supported (even sides from 2 to " + std::to_string(kMaxSide) + ")");
+}
+
+// Settings the encoder cannot code and would otherwise turn into an invalid stream or an out-of-bounds read.
+void checkConfig(const EncoderConfig& c)
+{
+    checkSize(c.width, c.height);
+    if (c.qp < 0 || c.qp > 51)
+        throw std::invalid_argument("s264: qp " + std::to_string(c.qp) + " outside 0..51");
+    if (c.refs < 1 || c.refs > 16)
+        throw std::invalid_argument("s264: refs " + std::to_string(c.refs) + " outside 1..16");
+    if (!std::isfinite(c.fps) || c.fps > 100000.0)
+        throw std::invalid_argument("s264: frame rate " + std::to_string(c.fps) + " not supported");
+    if (std::isnan(c.crf))
+        throw std::invalid_argument("s264: crf is not a number");
+}
 } // namespace
 
 const char* cpuBuild() { return useV3() ? "x86-64-v3" : "generic"; }
@@ -789,6 +814,7 @@ void Encoder::takeAltState()
 Encoder::Encoder(const EncoderConfig& config)
     : cfg_(config)
 {
+    checkConfig(cfg_); // std::invalid_argument
     cfg_.chromaQpOffset = std::clamp(cfg_.chromaQpOffset, -12, 12);
     mbW_ = (cfg_.width + 15) / 16;
     mbH_ = (cfg_.height + 15) / 16;
@@ -1410,6 +1436,7 @@ FirstPass::FirstPass(int width, int height, int threads, int bframes, size_t kee
     : width_(width), height_(height), threads_(std::max(1, threads)), softCutKeys_(softCutKeys),
       bframes_(std::clamp(bframes, 0, 8)), keepBytes_(keepAnalysisBytes)
 {
+    checkSize(width, height); // std::invalid_argument
 #if defined(SCHNEIDI_S264_HAVE_V3) && !defined(SCHNEIDI_S264_V3_BUILD)
     if (useV3()) {
         alt_.reset(schneidi_s264_v3_first_pass(width, height, threads, bframes, keepAnalysisBytes, softCutKeys));

@@ -36,6 +36,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #ifndef _WIN32
@@ -145,7 +146,7 @@ static void encodeChunk(const EncoderConfig& cfg, const char* path, int start, i
     std::fclose(in);
 }
 
-int main(int argc, char** argv)
+static int run(int argc, char** argv)
 {
     if (argc >= 2 && std::strcmp(argv[1], "selftest") == 0) {
         const bool ok = selfTestTables();
@@ -511,4 +512,15 @@ int main(int argc, char** argv)
     std::printf("frames %d  bytes %zu (%.1f KB/frame)  %.2f fps  PSNR Y %.2f U %.2f V %.2f\n", frames, totalBytes,
                 totalBytes / 1024.0 / frames, frames / seconds, psnrY / frames, psnrU / frames, psnrV / frames);
     return 0;
+}
+
+int main(int argc, char** argv)
+{
+    // A setting the encoder refuses (std::invalid_argument) or any other failure: a message and exit code 2, not abort
+    try {
+        return run(argc, argv);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "h264-proto: %s\n", e.what());
+        return 2;
+    }
 }
