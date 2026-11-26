@@ -20,6 +20,7 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QButtonGroup>
+#include <QComboBox>
 #include <QFontInfo>
 #include <QFontMetricsF>
 #include <QScrollArea>
@@ -148,6 +149,13 @@ void checkPages(const QString& font, const QString& lang, int maxWidth)
                                   .arg(where)
                                   .arg(scroll->widget()->width())
                                   .arg(scroll->viewport()->width()));
+                // Choice boxes of the title's animation: as wide as their entries when there is room (they stayed at
+                // their minimum width and cut "Laufschrift" with a large font)
+                if (width == 380)
+                    for (const char* name : {"titleScroll"})
+                        if (auto* box = insp.findChild<QComboBox*>(name); box && box->isVisible())
+                            Check::report(box->width() >= box->sizeHint().width(), "choice box not cut", __FILE__, __LINE__,
+                                          QString("%1: %2 %3 px of %4").arg(where, name).arg(box->width()).arg(box->sizeHint().width()));
                 // ... but not wider than needed: long labels wrap, number fields and choice boxes give a little
                 Check::report(insp.minimumSizeHint().width() <= maxWidth, "Inspector not much wider", __FILE__,
                               __LINE__, QString("%1: needs %2 px").arg(where).arg(insp.minimumSizeHint().width()));

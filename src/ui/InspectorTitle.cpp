@@ -524,6 +524,9 @@ void Inspector::buildLookSections(QVBoxLayout* page)
                        const QString& key) {
         auto* box = combo();
         for (const auto& a : kTitleAnims) box->addItem(T(a.name), int(a.anim));
+        // Expanding: the value column takes the room, not the labels' (a Preferred box stayed at its minimum width, an
+        // entry cut: "Laufschrif" with a large font)
+        box->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         connect(box, &QComboBox::activated, this, [this, V, box, field, undo] {
             const auto a = TitleAnim(box->currentData().toInt());
             apply(V, {}, undo, [a, field](Clip& c) { c.title.*field = a; }, true);
@@ -549,6 +552,7 @@ void Inspector::buildLookSections(QVBoxLayout* page)
     auto* scrollBox = combo();
     scrollBox->setObjectName("titleScroll");
     for (const auto& sc : kTitleScrolls) scrollBox->addItem(T(sc.name), int(sc.scroll));
+    scrollBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); // (as Auftritt and Abgang)
     connect(scrollBox, &QComboBox::activated, this, [this, V, scrollBox] {
         const auto sc = TitleScroll(scrollBox->currentData().toInt());
         apply(V, {}, T("Bewegung"), [sc](Clip& c) {
