@@ -271,8 +271,23 @@ void MainWindow::collectProjectDialog()
             BackgroundJobs* jobs = guard->m_backgroundJobs;
             if (!ok) {
                 if (jobs) jobs->finishJob(id, code == "CANCELED" ? T("Sammeln abgebrochen") : T("Sammeln fehlgeschlagen"));
-                if (code != "CANCELED")
-                    QMessageBox::warning(guard, title, T("Das Projekt konnte nicht gesammelt werden:\n%1").arg(error));
+                if (code != "CANCELED") {
+                    // What happened in the user's language; the core's text (paths, the system's reason) as detail
+                    const QString why =
+                        code == "TOO_BIG"          ? T("Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.")
+                        : code == "TOO_MANY_FILES" ? T("Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in "
+                                                       "einen Ordner sammeln.")
+                        : code == "READ_FAILED"    ? T("Eine Datei ließ sich nicht ganz lesen (Laufwerk getrennt oder "
+                                                       "beschädigt?). Es wurde keine ZIP-Datei angelegt.")
+                        : code == "WRITE_FAILED"   ? T("Dort lässt sich nicht schreiben (Platte voll oder keine Rechte?). "
+                                                       "Die halb fertige Kopie wurde wieder entfernt.")
+                                                   : QString();
+                    QMessageBox box(QMessageBox::Warning, title,
+                                    T("Das Projekt konnte nicht gesammelt werden.") + (why.isEmpty() ? QString() : "\n\n" + why),
+                                    QMessageBox::Ok, guard);
+                    box.setDetailedText(error);
+                    box.exec();
+                }
                 return;
             }
             const QString where = QFileInfo(r.path).fileName();
