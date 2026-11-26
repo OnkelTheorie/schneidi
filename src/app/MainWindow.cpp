@@ -89,7 +89,12 @@
 #include <QScreen>
 #include <QActionGroup>
 #include <QApplication>
+#include <QKeyEvent>
+#include <QLineEdit>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
+#include <QTextDocument>
+#include <QTextEdit>
 #include <QButtonGroup>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -1267,9 +1272,29 @@ void MainWindow::onTimelineFormatChanged()
     m_inspector->setFrameSize(f.size());
 }
 
+bool MainWindow::fieldHasNoUndo(QObject* obj, const QKeyEvent* key) const
+{
+    const bool undo = key->matches(QKeySequence::Undo), redo = key->matches(QKeySequence::Redo);
+    auto* w = qobject_cast<QWidget*>(obj);
+    if ((!undo && !redo) || !w || w->window() != this) return false;
+    if (auto* line = qobject_cast<QLineEdit*>(w)) return !(undo ? line->isUndoAvailable() : line->isRedoAvailable());
+    const QTextDocument* doc = nullptr;
+    if (auto* text = qobject_cast<QTextEdit*>(w)) doc = text->document();
+    else if (auto* plain = qobject_cast<QPlainTextEdit*>(w)) doc = plain->document();
+    if (!doc) return false;
+    return !(undo ? doc->isUndoAvailable() : doc->isRedoAvailable());
+}
+
 bool MainWindow::eventFilter(QObject* obj, QEvent* event)
 {
     const QEvent::Type t = event->type();
+    // A text field with nothing of its own to undo (or redo) lets Ctrl+Z / Ctrl+Shift+Z go to the edit history: a
+    // Ctrl+G pressed while the Inspector's title box had the focus reached the timeline, the Ctrl+Z after it did
+    // nothing (the field kept it; click test 2026-11-26 F8). With own edits the field undoes them first.
+    if (t == QEvent::ShortcutOverride && fieldHasNoUndo(obj, static_cast<QKeyEvent*>(event))) {
+        event->ignore();
+        return true;
+    }
     // The timeline's "+ Videos hinzufügen" follows V1 and the lanes' edge
     if (t == QEvent::Resize && m_addMediaButton && obj == m_timeline->view()) updateAddMediaButton();
     // Double-click on a clip with a compositing graph in the timeline: open it on the Comp page (the press before

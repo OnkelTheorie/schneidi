@@ -12,6 +12,8 @@
 #include "app/KeyTrainer.h"
 #include "app/MainWindow.h"
 #include "app/Theme.h"
+#include "core/Editor.h"
+#include "core/Project.h"
 #include "core/I18n.h"
 #include "engine/Engine.h"
 
@@ -25,12 +27,14 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QUndoStack>
 #include <algorithm>
 #include <clocale>
 #include <functional>
@@ -817,6 +821,42 @@ void testEscapeModesWin(MainWindow& w)
     b.applyPreset("standard");
 }
 
+// Ctrl+Z in a text field with nothing of its own to undo goes to the edit history (click test 2026-11-26 F8: after
+// Ctrl+G with the focus in the Inspector's title box, Ctrl+Z did nothing); with own edits the field undoes them
+void testFieldUndo(MainWindow& w)
+{
+    InputBindings::instance().applyPreset("standard");
+    Editor* editor = w.editor();
+    QUndoStack* undo = editor->project()->undoStack();
+    auto* line = new QLineEdit(w.centralWidget());
+    line->show();
+    w.activateWindow();
+    if (!QTest::qWaitForWindowActive(&w)) {
+        std::printf("       (no active window: field undo not tried)\n");
+        delete line;
+        return;
+    }
+    editor->project()->edit("test step", [](Timeline& tl) { tl.markIn = 5; });
+    const int before = undo->index();
+    line->setFocus();
+    QApplication::processEvents();
+    if (!CHECK(line->hasFocus())) {
+        delete line;
+        return;
+    }
+    press(line, "Ctrl+Z"); // nothing typed: the edit's undo
+    CHECK_EQ(undo->index(), before - 1);
+    press(line, "Ctrl+Shift+Z"); // and redo
+    CHECK_EQ(undo->index(), before);
+    QTest::keyClicks(line, "ab");
+    press(line, "Ctrl+Z"); // typed: the field's own undo first
+    CHECK_EQ(undo->index(), before);
+    CHECK(line->text().isEmpty());
+    press(line, "Ctrl+Z"); // then the history again
+    CHECK_EQ(undo->index(), before - 1);
+    delete line;
+}
+
 void testTrainer(MainWindow& w)
 {
     InputBindings& b = InputBindings::instance();
@@ -1048,6 +1088,7 @@ int main(int argc, char** argv)
         testCaptureEscape();
         testPresetPreviewKeepsActions();
         testEscapeModesWin(w);
+        testFieldUndo(w);
         testTrainer(w);
     }
     testLanguages(engine);

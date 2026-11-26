@@ -48,6 +48,7 @@ class TranscriptPanel;
 class ScopesPanel;
 class Mixer;
 class TimelinePanel;
+class QKeyEvent;
 class QMenu;
 class QSplitter;
 struct Tour;
@@ -384,6 +385,8 @@ public:
 
 protected:
     bool eventFilter(QObject* obj, QEvent* event) override;
+    // A key press for Undo/Redo aimed at a text field of this window that has nothing of its own to undo/redo
+    bool fieldHasNoUndo(QObject* obj, const QKeyEvent* key) const;
     void closeEvent(QCloseEvent* event) override;
     void resizeEvent(QResizeEvent* event) override; // the layout form for the new size (a moment later)
     void showEvent(QShowEvent* event) override;     // (the desktop's splitter sizes, once laid out)
