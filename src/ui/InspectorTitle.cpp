@@ -166,27 +166,63 @@ void Inspector::buildTitlePage(QVBoxLayout* page)
     wideNote->setStyleSheet(QString("color: %1;").arg(Theme::textDim.name()));
     wideNote->hide();
     txt.grid->addWidget(wideNote, txt.rows++, 0, 1, Touch::modeActive() ? 4 : 3);
-    const auto updateWide = [this, wideNote, current] {
+    // A roll faster than one can read (ScrollTitle::kMaxLinesPerSecond): a note with the length that reads well. The
+    // length is the user's: nothing changes it by itself
+    auto* fastNote = new QLabel;
+    fastNote->setObjectName("titleTooFast");
+    fastNote->setWordWrap(true);
+    fastNote->setStyleSheet(QString("color: %1;").arg(Theme::textDim.name()));
+    fastNote->hide();
+    txt.grid->addWidget(fastNote, txt.rows++, 0, 1, Touch::modeActive() ? 4 : 3);
+    const auto updateNotes = [this, wideNote, fastNote, current] {
         const Clip* c = current();
-        bool wide = false;
+        bool wide = false, fast = false;
         if (c && c->title.kind == TitleKind::Text && c->title.scroll == TitleScroll::Roll && !c->title.text.isEmpty()) {
+            // Measured as the export lays it out (project pixels; Renderer scrollStrip)
             const TitleStyle& st = c->title;
             QFont font(st.fontFamily());
             font.setPixelSize(std::max(1, int(std::lround(st.size))));
             font.setWeight(st.bold ? QFont::Bold : QFont::Normal);
             font.setItalic(st.italic);
             const QFontMetricsF fm(font);
-            const double W = m_editor->project()->format().width, em = fm.horizontalAdvance(QLatin1Char('M'));
+            const ProjectFormat fmt = m_editor->project()->timelineFormat();
+            const double W = fmt.width, H = fmt.height, em = fm.horizontalAdvance(QLatin1Char('M'));
             const auto width = [&fm](const QString& t) { return fm.horizontalAdvance(t); };
             const ScrollTitle::Rooms room = ScrollTitle::rooms(W, W / 2.0 + st.posX, em * 1.2, em);
-            wide = ScrollTitle::tooWide(
-                ScrollTitle::wrapLines(ScrollTitle::rollLines(st.text), width, room.left, room.right, room.full), width,
-                room);
+            const QVector<ScrollTitle::Line> lines =
+                ScrollTitle::wrapLines(ScrollTitle::rollLines(st.text), width, room.left, room.right, room.full);
+            wide = ScrollTitle::tooWide(lines, width, room);
+            // Speed: the block (its lines) through the picture over the clip, as ScrollTitle::position moves it
+            const double ls = fm.lineSpacing(), lineH = fm.height();
+            const double extent = (lines.size() - 1) * ls + lineH + 4;
+            const int first = ScrollTitle::lastBlockStart(lines);
+            int last = int(lines.size()) - 1;
+            while (last > first && lines[last].blank()) --last;
+            const double stopAt = H / 2.0 - st.posY - (first * ls + last * ls + lineH) / 2;
+            const double fps = std::max(1.0, fmt.rate.fps());
+            const bool hold = st.scrollHold;
+            if (ScrollTitle::linesPerSecond(hold, c->length(), fps, extent, H, stopAt, ls) > ScrollTitle::kMaxLinesPerSecond) {
+                fast = true;
+                int count = 0;
+                for (const ScrollTitle::Line& l : ScrollTitle::rollLines(st.text)) count += l.blank() ? 0 : 1;
+                const auto timeText = [](double seconds) {
+                    const int s = int(std::ceil(seconds));
+                    if (s < 60) return T("%1 s").arg(s);
+                    return T("%1:%2 min").arg(s / 60).arg(s % 60, 2, 10, QLatin1Char('0'));
+                };
+                const int want = ScrollTitle::lengthFor(hold, fps, extent, H, stopAt, ls, ScrollTitle::kComfortLinesPerSecond);
+                // (the suggestion rounded up to 5 s)
+                const double wantSeconds = std::ceil(want / fps / 5.0) * 5.0;
+                fastNote->setText(T("Sehr schnell: %1 Zeilen in %2. Zum Mitlesen etwa %3 (Clip länger ziehen).")
+                                      .arg(count)
+                                      .arg(timeText(c->length() / fps), timeText(wantSeconds)));
+            }
         }
         wideNote->setVisible(wide);
+        fastNote->setVisible(fast);
     };
-    m_refreshers << updateWide;
-    connect(edit, &QPlainTextEdit::textChanged, wideNote, updateWide); // (while typing too: the field skips refreshes)
+    m_refreshers << updateNotes;
+    connect(edit, &QPlainTextEdit::textChanged, wideNote, updateNotes); // (while typing too: the field skips refreshes)
     const int fontRow = txt.rows;
 
     auto* fontBox = new LazyFontBox; // the real QFontComboBox on the first showing (start time)
