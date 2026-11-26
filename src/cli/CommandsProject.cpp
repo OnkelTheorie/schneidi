@@ -1337,6 +1337,8 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         // The marks drawn onto every frame after compositing; the timeline itself stays as it is
         es.overlay = Picture::reviewOverlay(marks);
         RenderQueue::makeReview(es);
+        // No chapter list next to a review video (the app's review render writes none; the answer names none)
+        es.chaptersPath.clear();
     }
     if (fastS264 && ExportWriter::isOwnH264(es.videoCodec)) es.codecOptions << QStringLiteral("speed=1"); // (not a review's H.264)
     const auto render = [&] {
