@@ -84,9 +84,9 @@ void makeCredits(TitleStyle& t, const ProjectFormat& f)
     t.size = std::max(12.0, std::round(std::min(f.width, f.height) / 22.0)); // 49 at 1080
     t.align = 1;
     t.posX = t.posY = 0;
-    const QString name = T("Name");
-    t.text = T("Abspann") + "\n\n" + T("Regie") + '\t' + name + '\n' + T("Kamera") + '\t' + name + '\n' + T("Schnitt")
-             + '\t' + name + '\n' + T("Musik") + '\t' + name + "\n\n" + T("Danke fürs Zuschauen");
+    // The whole example as one text: its words are roles here ("Schnitt" = film editing, "Regie" = directing), not the
+    // UI's "Schnitt" (split) or "Regie" (the Direct page) - single words would take those translations
+    t.text = T("Abspann\n\nRegie\t%1\nKamera\t%1\nSchnitt\t%1\nMusik\t%1\n\nDanke fürs Zuschauen").arg(T("Name"));
 }
 
 } // namespace ScrollTitle

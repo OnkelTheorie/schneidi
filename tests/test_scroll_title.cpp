@@ -392,6 +392,15 @@ void testCredits()
     CHECK_EQ(c->length(), ScrollTitle::kCreditsSeconds * 25);
     CHECK_EQ(c->start, 100);
     CHECK(c->title.text.contains('\t'));
+    // The roles in the UI language as roles: not the UI's "Split" (Schnitt) or "Direct" (the Regie page)
+    CHECK(c->title.text.contains("Regie\tName") && c->title.text.contains("Schnitt\tName"));
+    I18n::install("en");
+    TitleStyle english;
+    ScrollTitle::makeCredits(english, d.format);
+    if (!CHECK(english.text.contains("Director\tName") && english.text.contains("Editor\tName")))
+        std::printf("       credits text: %s\n", qPrintable(QString(english.text).replace('\t', "<tab>").replace('\n', "|")));
+    CHECK(!english.text.contains("Split") && !english.text.contains("Direct\t"));
+    I18n::install("de");
     // 3D letters do not scroll
     TitleStyle s = c->title;
     s.look.solidOn = true;
