@@ -80,7 +80,10 @@ void MainWindow::insertSlideshow(const QStringList& pictures)
     QStringList files;
     if (o.order == Slideshow::Order::Time) {
         const auto times = readCaptureTimes(pictures, this);
-        if (!times) return; // canceled: nothing inserted
+        if (!times) { // canceled: nothing inserted, and said so
+            statusBar()->showMessage(T("Diashow abgebrochen – nichts eingefügt."), 5000);
+            return;
+        }
         files = Slideshow::orderedByTime(pictures, *times);
     } else {
         files = Slideshow::ordered(pictures, o.order);

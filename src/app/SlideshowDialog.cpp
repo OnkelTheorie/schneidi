@@ -54,7 +54,7 @@ SlideshowDialog::SlideshowDialog(int pictures, QWidget* parent) : QDialog(parent
     m_transition = new QComboBox;
     m_transition->setObjectName("slideshow_transition");
     m_transition->addItem(T("Kein Übergang"), "none");
-    m_transition->addItem(T("Überblenden"), "dissolve");
+    m_transition->addItem(T("Überblendung"), "dissolve"); // not "Überblenden": that one is frame blending
     m_transition->setCurrentIndex(settings.value("slideshow/transition", "dissolve").toString() == "none" ? 0 : 1);
     form->addRow(T("Übergang:"), m_transition);
     m_transitionLength = new QDoubleSpinBox;
@@ -75,13 +75,13 @@ SlideshowDialog::SlideshowDialog(int pictures, QWidget* parent) : QDialog(parent
     m_order->setToolTip(T("Aufnahmezeit: aus den EXIF-Daten des Fotos, sonst die Zeit der Datei"));
     form->addRow(T("Reihenfolge:"), m_order);
     root->addLayout(form);
-    auto* hint = new QLabel(T("Die Bewegung sind normale Keyframes (Zoom, Position) am Anfang und Ende jedes Bildes: im "
-                              "Inspector änderbar."));
+    auto* hint = new QLabel(T("Die Bewegung besteht aus normalen Keyframes (Zoom, Position) am Anfang und Ende jedes "
+                              "Bildes: im Inspector änderbar."));
     hint->setWordWrap(true);
     hint->setForegroundRole(QPalette::PlaceholderText);
     root->addWidget(hint);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Ok)->setText(T("Einfügen"));
+    buttons->button(QDialogButtonBox::Ok)->setText(T("Diashow einfügen")); // not "Einfügen": that one is Paste
     root->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, this, &SlideshowDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
