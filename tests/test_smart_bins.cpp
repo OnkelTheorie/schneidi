@@ -14,9 +14,13 @@
 #include "core/SmartBins.h"
 #include "engine/Engine.h"
 #include "ui/MediaPool.h"
+#include "ui/SmartBinDialog.h"
 
 #include <QAction>
 #include <QApplication>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QMenu>
 #include <QHelpEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -353,6 +357,9 @@ void testCli(const QString& dir)
     CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"Unused","rules":{"kind":["video"]}}])"), QString("BAD_ARGUMENT"));
     CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"Im Ordner","rename":"hochformat"}])"), QString("BAD_ARGUMENT"));
     CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"Gibtsnicht","remove":true}])"), QString("NOT_FOUND"));
+    // Renamed to another own one's name (any case): refused; to its own name in another case: fine
+    CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"Im Ordner","rename":"ton"}])"), QString("BAD_ARGUMENT"));
+    CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"Im Ordner","rename":"im ordner"}])"), QString("none"));
     run("edit", {{"project", path}, {"ops", R"([{"op":"smart_bin","name":"Ton","remove":true},{"op":"smart_bin","name":"Im Ordner","remove":true}])"}});
     CHECK(!run("info", {{"project", path}}).contains("smart_bins"));
     const QString help = QJsonDocument(run("help", {{"command", "edit"}, {"op", "smart_bin"}})).toJson();
@@ -515,7 +522,83 @@ void testWidget()
         std::printf("       tooltip of a cut name: %s\n", qPrintable(QToolTip::text().replace('\n', " | ")));
         CHECK(QToolTip::text().startsWith("B-Roll-Videos\n"));
     }
+    tree->setFixedWidth(200);
+    // Renamed in the tree to a built-in one's name (German or English, any case) or another own one's: kept, said why
+    const int other = p.addSmartBin("Zweiter", SmartRules{});
+    QApplication::processEvents();
+    for (const QString& taken : {QString("unbenutzt"), QString("Portrait"), QString("zweiter")}) {
+        status.clear();
+        if (QTreeWidgetItem* it = smartItem(tree, limited)) {
+            it->setText(0, taken);
+            QApplication::processEvents();
+            CHECK_EQ(p.smartBin(limited)->name, QString("B-Roll-Videos"));
+            if (QTreeWidgetItem* again = smartItem(tree, limited)) CHECK_EQ(again->text(0), QString("B-Roll-Videos"));
+            std::printf("       renamed to %s: %s\n", qPrintable(taken), qPrintable(status));
+            CHECK(status.contains(taken));
+        }
+    }
+    CHECK(SmartBins::nameClash("Unused", p.smartBins()) == SmartBins::NameClash::BuiltIn);
+    CHECK(SmartBins::nameClash("ZWEITER", p.smartBins()) == SmartBins::NameClash::Taken);
+    CHECK(SmartBins::nameClash("zweiter", p.smartBins(), other) == SmartBins::NameClash::None); // itself
+    CHECK(SmartBins::nameClash("Drittes", p.smartBins()) == SmartBins::NameClash::None);
+    // Offered for a new one (saving while one is shown, a built-in edited as a copy): a free name
+    CHECK_EQ(SmartBins::freeName("Unbenutzt", p.smartBins()), QString("Unbenutzt 2"));
+    CHECK_EQ(SmartBins::freeName("zweiter ", p.smartBins()), QString("zweiter 2"));
+    CHECK_EQ(SmartBins::freeName("Drittes", p.smartBins()), QString("Drittes"));
+    CHECK_EQ(SmartBins::freeName("", p.smartBins()), QString());
+    // A free name: renamed
+    if (QTreeWidgetItem* it = smartItem(tree, limited)) {
+        it->setText(0, "Videos im B-Roll");
+        QApplication::processEvents();
+        CHECK_EQ(p.smartBin(limited)->name, QString("Videos im B-Roll"));
+    }
+    // Saved under a taken name (the rule dialog says it and stays open; the tests' editor is refused): none added
+    const int count = int(p.smartBins().size());
+    status.clear();
+    pool.setSmartBinEditor([&](QString* name, SmartRules*) {
+        *name = "Zweiter";
+        return true;
+    });
+    pool.saveFilterAsSmartBin();
+    CHECK_EQ(int(p.smartBins().size()), count);
+    CHECK(status.contains("Zweiter"));
     CHECK(!pool.grab().isNull());
+}
+
+// The rule dialog: flags and clip colours are choice boxes like the others (ticked entries in a menu, the box names
+// them); a name the check refuses keeps it open and says why, a free one closes it
+void testDialog()
+{
+    std::printf("dialog\n");
+    SmartRules r;
+    r.flags = {"red"};
+    SmartBinDialog dialog("Rot", r);
+    dialog.show();
+    QApplication::processEvents();
+    auto* flags = dialog.findChild<QComboBox*>("smart_flags");
+    auto* colors = dialog.findChild<QComboBox*>("smart_colors");
+    if (!CHECK(flags && colors)) return;
+    CHECK(flags->currentText() != T("Egal") && !flags->currentText().isEmpty());
+    CHECK_EQ(colors->currentText(), T("Egal"));
+    CHECK(dialog.rules().flags == QSet<QString>{"red"});
+    QMenu* menu = flags->findChild<QMenu*>();
+    if (CHECK(menu && menu->actions().size() > 1)) {
+        QAction* second = nullptr;
+        for (QAction* a : menu->actions())
+            if (a->data().toString() != "red") second = a;
+        if (CHECK(second)) {
+            second->setChecked(true);
+            CHECK_EQ(dialog.rules().flags.size(), qsizetype(2));
+            CHECK(flags->currentText().contains(", "));
+        }
+    }
+    dialog.setNameCheck([](const QString& n) { return n == "Rot" ? QString("taken") : QString(); });
+    dialog.accept();
+    CHECK(dialog.isVisible() && dialog.result() != QDialog::Accepted);
+    if (auto* name = dialog.findChild<QLineEdit*>("smart_name"); CHECK(name)) name->setText("Blau");
+    CHECK_EQ(dialog.name(), QString("Blau"));
+    dialog.accept();
+    CHECK_EQ(dialog.result(), int(QDialog::Accepted));
 }
 
 } // namespace
@@ -533,5 +616,6 @@ int main(int argc, char** argv)
     testProject(tmp.path());
     testCli(tmp.path());
     testWidget();
+    testDialog();
     return Check::result();
 }

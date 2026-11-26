@@ -36,20 +36,38 @@ QIcon swatch(const QColor& c)
     return QIcon(pm);
 }
 
-// A button with a menu of ticked entries (they stay ticked while the menu is open); its text names the ticked ones
-QToolButton* tickMenu(QWidget* parent, const QList<std::tuple<QString, QString, QColor>>& entries, const QSet<QString>& on,
-                      const std::function<void()>& changed)
+// A choice box whose list is a menu of ticked entries (they stay ticked while the menu is open); it shows the ticked
+// ones' names. A combo box, not a tool button: it looks like the dialog's other choices (frame, text left, arrow)
+class TickBox : public QComboBox {
+public:
+    explicit TickBox(QWidget* parent) : QComboBox(parent), m_menu(new QMenu(this)) {}
+    QMenu* menu() const { return m_menu; }
+    void showPopup() override
+    {
+        m_menu->setMinimumWidth(width());
+        m_menu->popup(mapToGlobal(QPoint(0, height())));
+    }
+    void hidePopup() override { m_menu->hide(); }
+
+private:
+    QMenu* m_menu;
+};
+
+QComboBox* tickMenu(QWidget* parent, const QList<std::tuple<QString, QString, QColor>>& entries, const QSet<QString>& on,
+                    const std::function<void()>& changed)
 {
-    auto* b = new QToolButton(parent);
-    b->setPopupMode(QToolButton::InstantPopup);
-    b->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    auto* b = new TickBox(parent);
+    b->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    b->setMinimumContentsLength(8);
     b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto* menu = new QMenu(b);
+    QMenu* menu = b->menu();
     const auto label = [b, menu] {
         QStringList names;
         for (QAction* a : menu->actions())
             if (a->isChecked()) names << a->text();
-        b->setText(names.isEmpty() ? T("Egal") : names.join(", "));
+        b->clear();
+        b->addItem(names.isEmpty() ? T("Egal") : names.join(", "));
+        b->setToolTip(names.size() > 1 ? names.join(", ") : QString());
     };
     for (const auto& [id, name, color] : entries) {
         QAction* a = menu->addAction(color.isValid() ? swatch(color) : QIcon(), name);
@@ -61,15 +79,14 @@ QToolButton* tickMenu(QWidget* parent, const QList<std::tuple<QString, QString, 
             changed();
         });
     }
-    b->setMenu(menu);
     label();
     return b;
 }
 
-QSet<QString> ticked(QToolButton* b)
+QSet<QString> ticked(QComboBox* b)
 {
     QSet<QString> ids;
-    for (QAction* a : b->menu()->actions())
+    for (QAction* a : static_cast<TickBox*>(b)->menu()->actions())
         if (a->isChecked()) ids.insert(a->data().toString());
     return ids;
 }

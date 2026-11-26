@@ -76,6 +76,8 @@ enum class NameClash { None, BuiltIn, Taken };
 NameClash nameClash(const QString& name, const QVector<SmartBin>& own, int self = 0);
 // The clash said to the user (translated); empty for None
 QString nameClashText(NameClash clash, const QString& name);
+// A name a new own smart bin can take as offered: the name, or with " 2", " 3" … when that one clashes
+QString freeName(const QString& name, const QVector<SmartBin>& own);
 
 // The current search and filter of the pool as rules (Als Smart Bin speichern…)
 SmartRules fromFilter(const PoolFilter& filter, const QString& search);

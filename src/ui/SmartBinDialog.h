@@ -43,8 +43,8 @@ private:
     QLabel* m_note;
     QLineEdit* m_words;
     QHash<unsigned, QToolButton*> m_kinds;
-    QToolButton* m_flags;
-    QToolButton* m_colors;
+    QComboBox* m_flags;  // (ticked entries: a menu)
+    QComboBox* m_colors;
     QComboBox* m_used;
     QComboBox* m_shape;
     QComboBox* m_size;

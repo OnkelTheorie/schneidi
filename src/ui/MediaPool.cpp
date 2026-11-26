@@ -1181,7 +1181,9 @@ void MediaPool::saveFilterAsSmartBin()
     bool exact = true;
     SmartRules rules = SmartBins::narrowed(shown ? shown->rules : SmartRules{}, m_filterBtn->filter(), search,
                                            inBin ? m_currentBin : 0, &exact);
-    QString name = shown ? smartName(*shown) + (search.isEmpty() ? QString() : ' ' + search) : search;
+    // (offered free: not the shown one's or a built-in's own name)
+    QString name = SmartBins::freeName(shown ? smartName(*shown) + (search.isEmpty() ? QString() : ' ' + search) : search,
+                                       m_project->smartBins());
     if (!askSmartBin(&name, &rules,
                      exact ? QString()
                            : T("Die Regeln zeigen nicht genau dasselbe wie der Smart Bin mit Suche und Filter – "
@@ -1206,7 +1208,8 @@ void MediaPool::editSmartBin(int id)
 {
     const SmartBin* b = m_project->smartBin(id);
     if (!b) return;
-    QString name = b->builtIn() ? smartName(*b) : b->name;
+    // (a built-in one is edited as a copy: offered under a free name, "Unbenutzt 2")
+    QString name = b->builtIn() ? SmartBins::freeName(smartName(*b), m_project->smartBins()) : b->name;
     SmartRules rules = b->rules;
     const bool copy = b->builtIn();
     if (!askSmartBin(&name, &rules, {}, copy ? 0 : id)) return;

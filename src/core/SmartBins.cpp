@@ -142,6 +142,14 @@ QString nameClashText(NameClash clash, const QString& name)
     return {};
 }
 
+QString freeName(const QString& name, const QVector<SmartBin>& own)
+{
+    const QString n = name.trimmed();
+    if (nameClash(n, own) == NameClash::None) return n;
+    for (int i = 2;; ++i)
+        if (const QString next = QString("%1 %2").arg(n).arg(i); nameClash(next, own) == NameClash::None) return next;
+}
+
 SmartRules fromFilter(const PoolFilter& filter, const QString& search)
 {
     SmartRules r;
