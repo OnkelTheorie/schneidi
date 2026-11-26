@@ -14,6 +14,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QPushButton>
 #include <QToolButton>
@@ -24,16 +25,38 @@
 
 namespace {
 
+// A colour square; ticked (the icon's On state, which a menu shows for a checked entry): a bold check mark over it.
+// With an icon the style draws no check box of its own, only a faint frame - the chosen ones could not be told apart
 QIcon swatch(const QColor& c)
 {
-    QPixmap pm(14, 14);
-    pm.fill(Qt::transparent);
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QColor(0, 0, 0, 120));
-    p.setBrush(c);
-    p.drawRoundedRect(QRectF(1, 1, 12, 12), 3, 3);
-    return QIcon(pm);
+    const auto draw = [&c](bool ticked) {
+        QPixmap pm(32, 32);
+        pm.setDevicePixelRatio(2);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QColor(0, 0, 0, 120));
+        p.setBrush(c);
+        p.drawRoundedRect(QRectF(1.5, 1.5, 13, 13), 3, 3);
+        if (ticked) {
+            QPainterPath check;
+            check.moveTo(4, 8.3);
+            check.lineTo(6.8, 11);
+            check.lineTo(12.2, 4.8);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(QColor(0, 0, 0, 200), 3.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawPath(check);
+            p.setPen(QPen(Qt::white, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawPath(check);
+        }
+        return pm;
+    };
+    QIcon icon;
+    icon.addPixmap(draw(false), QIcon::Normal, QIcon::Off);
+    icon.addPixmap(draw(true), QIcon::Normal, QIcon::On);
+    icon.addPixmap(draw(false), QIcon::Active, QIcon::Off);
+    icon.addPixmap(draw(true), QIcon::Active, QIcon::On);
+    return icon;
 }
 
 // A choice box whose list is a menu of ticked entries (they stay ticked while the menu is open); it shows the ticked

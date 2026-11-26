@@ -6,6 +6,8 @@
 // and out again, "Als Smart Bin speichern…" from the filter, no drop into a smart bin.
 #include "check.h"
 
+#include "app/Theme.h"
+
 #include "cli/Commands.h"
 #include "cli/CommandsDetail.h"
 #include "core/I18n.h"
@@ -570,9 +572,12 @@ void testWidget()
 void testDialog()
 {
     std::printf("dialog\n");
+    // (pictures to look at: in the app's look)
+    if (qEnvironmentVariableIsSet("SMART_BINS_DUMP")) Theme::apply(*qApp);
     SmartRules r;
     r.flags = {"red"};
-    SmartBinDialog dialog("Rot", r);
+    r.bin = 6;
+    SmartBinDialog dialog("Rot", r, {{5, "Clips"}, {6, "Clips / B-Roll"}});
     dialog.show();
     QApplication::processEvents();
     auto* flags = dialog.findChild<QComboBox*>("smart_flags");
@@ -591,6 +596,31 @@ void testDialog()
             CHECK_EQ(dialog.rules().flags.size(), qsizetype(2));
             CHECK(flags->currentText().contains(", "));
         }
+    }
+    // A ticked entry shows a check mark on its swatch (the icon's On state differs from Off); an entry without colour
+    // keeps the style's own check
+    if (menu) {
+        for (QAction* a : menu->actions()) {
+            const QImage off = a->icon().pixmap(QSize(16, 16), 2, QIcon::Normal, QIcon::Off).toImage();
+            const QImage on = a->icon().pixmap(QSize(16, 16), 2, QIcon::Normal, QIcon::On).toImage();
+            CHECK(!off.isNull() && off != on);
+        }
+    }
+    // The opened lists (SMART_BINS_DUMP=<folder>: pictures to look at)
+    if (const QString dump = qEnvironmentVariable("SMART_BINS_DUMP"); !dump.isEmpty()) {
+        if (QMenu* cm = colors->findChild<QMenu*>()) {
+            for (QAction* a : cm->actions())
+                if (a->text() == T("Blau") || a->text() == T("Ohne Clipfarbe")) a->setChecked(true);
+        }
+        for (QComboBox* box : {flags, colors}) {
+            box->showPopup();
+            QApplication::processEvents();
+            if (QMenu* m = box->findChild<QMenu*>(); m && m->isVisible()) {
+                m->grab().save(dump + "/" + box->objectName() + "-menu.png");
+                m->hide();
+            }
+        }
+        dialog.grab().save(dump + "/smart-dialog.png");
     }
     dialog.setNameCheck([](const QString& n) { return n == "Rot" ? QString("taken") : QString(); });
     dialog.accept();
