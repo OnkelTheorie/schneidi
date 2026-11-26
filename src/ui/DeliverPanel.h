@@ -143,6 +143,9 @@ private:
     QComboBox* m_threads; // threads for rendering (data: count, 0 = all)
     QComboBox* m_range; // whole timeline / In-Out range
     QCheckBox* m_smart; // smart render (H.264/H.265 only)
+    // The user's choice of smart render: shown unchecked while a size limit is set (it encodes everything), back with
+    // the limit at 0
+    bool m_smartWanted = true;
     QCheckBox* m_embed = nullptr; // embed the subtitle tracks as text streams
     // Chapters from named markers (RenderSettings::chapters/chaptersFile) and the copy button for YouTube's list
     QCheckBox* m_chapters = nullptr;

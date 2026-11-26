@@ -401,7 +401,7 @@ set_tests_properties(test_av_sync test_preview_audio test_play_end test_play_loo
 # builds, a game, a parallel ctest), not when the code is wrong. tools/run_tests.py runs everything else in parallel,
 # then these one by one, and once more what failed (ctest -LE timing / -L timing work by hand too).
 set_tests_properties(test_av_sync test_preview_audio test_play_end test_play_loop test_play_start test_audio_player test_speed test_serve
-                     test_watch_folders test_voiceover test_voiceover_app test_handover
+                     test_watch_folders test_voiceover test_voiceover_app test_handover test_shape_drag_app
                      PROPERTIES LABELS timing)
 
 # Server/container without a display: titles (Qt's fonts) and the renderer still work
@@ -582,6 +582,8 @@ schneidi_test(test_chapters) # 0.27: chapters from named markers (MP4/MKV via ff
 target_link_libraries(test_chapters PRIVATE schneidi_cli_lib)
 schneidi_test(test_scenes_app) # 0.27: "Szenen erkennen…": split a clip at its scenes (undo), Media Pool -> clips/markers
 target_link_libraries(test_scenes_app PRIVATE schneidi_cli_lib)
+schneidi_test(test_caption_check) # 25.11.: short captions: voice streams heard in the played parts, model in the cache key, check rules
+target_link_libraries(test_caption_check PRIVATE schneidi_cli_lib)
 
 # Every test_*.cpp without a schneidi_test() line above (CONFIGURE_DEPENDS: a new file is picked up by the next build)
 file(GLOB _schneidi_test_sources CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/test_*.cpp)
