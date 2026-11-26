@@ -840,6 +840,56 @@ void testGroupDragPreview()
     CHECK(said.size() == 1 && said.value(0).startsWith("Nicht tiefer"));
 }
 
+// The same drag grabbed by the group's top member (the usual way): pulled above the top row (over the ruler), the
+// room for the new track appears and the drop makes it; a lone clip on the top track pulled up stays where it is
+void testGroupDragFromTop()
+{
+    const auto ghost = [](const TimelineView& tv, int id) {
+        for (const auto& [gid, r] : tv.ghostRects())
+            if (gid == id) return r;
+        return QRect();
+    };
+    {
+        Fixture f;
+        if (!CHECK(f.editor.groupClips({1, 3}) > 0)) return;
+        const QPoint from{f.x(85), 60}; // clip 3 on V2 [50, 120)
+        mouse(f.tv, QEvent::MouseButtonPress, from, Qt::LeftButton);
+        mouse(f.tv, QEvent::MouseMove, {f.x(85), 45}, Qt::LeftButton);
+        mouse(f.tv, QEvent::MouseMove, {f.x(85), 15}, Qt::LeftButton); // over the ruler
+        (void)f.tv.grab();
+        const QRect one = ghost(f.tv, 1), three = ghost(f.tv, 3);
+        CHECK(!three.isNull() && three.top() >= 30 && three.bottom() < 94); // in the room "V3 (neu)"
+        CHECK(!one.isNull() && one.top() >= 94 && one.bottom() < 158);     // on V2 (the rows lie lower)
+        mouse(f.tv, QEvent::MouseMove, {f.x(85), 20}, Qt::LeftButton); // stays (no flicker back)
+        (void)f.tv.grab();
+        CHECK(ghost(f.tv, 3) == three);
+        mouse(f.tv, QEvent::MouseButtonRelease, {f.x(85), 20}, Qt::NoButton);
+        TrackRef r1, r3;
+        CHECK(TimelineOps::findClip(f.project.timeline(), 1, &r1) && TimelineOps::findClip(f.project.timeline(), 3, &r3));
+        CHECK(r1.index == 1 && r3.index == 2 && f.project.timeline().video.size() == 3);
+        CHECK(TimelineOps::findClip(f.project.timeline(), 3)->start == 50); // only up, not in time
+        // The rows are back where they were: V3 from 30 now (a real track), V2 94, V1 158 - and nothing shifted
+        // while no drag runs
+        f.project.undoStack()->undo();
+        CHECK(f.project.timeline().video.size() == 2);
+    }
+    {
+        Fixture f; // a lone clip on the top track: no new track, as before
+        f.sel.set({3});
+        mouse(f.tv, QEvent::MouseButtonPress, {f.x(85), 60}, Qt::LeftButton);
+        mouse(f.tv, QEvent::MouseMove, {f.x(85), 45}, Qt::LeftButton);
+        mouse(f.tv, QEvent::MouseMove, {f.x(85), 15}, Qt::LeftButton);
+        (void)f.tv.grab();
+        const QRect three = ghost(f.tv, 3);
+        CHECK(!three.isNull() && three.top() >= 30 && three.bottom() < 94); // on V2, the rows where they are
+        mouse(f.tv, QEvent::MouseButtonRelease, {f.x(85), 15}, Qt::NoButton);
+        TrackRef r3;
+        CHECK(TimelineOps::findClip(f.project.timeline(), 3, &r3) && r3.index == 1);
+        CHECK(f.project.timeline().video.size() == 2);
+        CHECK_EQ(f.project.undoStack()->count(), 0); // nothing moved
+    }
+}
+
 void testGroups()
 {
     Fixture f;
@@ -1506,6 +1556,7 @@ int main(int argc, char** argv)
     testStoryBand();
     testGroups();
     testGroupDragPreview();
+    testGroupDragFromTop();
     testWheelZoomAnchor();
     testWheelSideways();
     testMiddleDragPans();

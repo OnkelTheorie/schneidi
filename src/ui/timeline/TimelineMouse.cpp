@@ -578,9 +578,14 @@ void TimelineView::dragMove(const QPoint& pos, Qt::KeyboardModifiers mods)
                 wanted = row->ref.index - m_anchorRef.index;
             } else if (row) { // the other kind's rows (audio below the video, video above A1): as far as it goes
                 wanted = -(m_anchorRef.index + 1);
-            } else if (top && m_anchorRef.kind == TrackKind::Video && m_dragNewVideo > 0 && pos.y() < top->y
-                       && pos.y() >= top->y - m_dragNewVideo * top->h) { // the room for new tracks above the top
-                wanted = int(tl.video.size()) - 1 + (top->y - pos.y() + top->h - 1) / top->h - m_anchorRef.index;
+            } else if (top && m_anchorRef.kind == TrackKind::Video && pos.y() < top->y) {
+                // Above the top video row - in the room for new tracks, or over the ruler/subtitles above it: that
+                // many tracks above the top one (the room appears for the clips that go there, whichever member was
+                // grabbed; clampTrackDelta keeps the lowest clip within the tracks there are, so a lone clip on the
+                // top track stays where it is)
+                const int room = m_dragNewVideo * top->h;
+                const int above = pos.y() >= top->y - room ? (top->y - pos.y() + top->h - 1) / top->h : m_dragNewVideo + 1;
+                wanted = int(tl.video.size()) - 1 + above - m_anchorRef.index;
             }
             if (wanted) {
                 m_dragTrackDelta = m_editor->clampTrackDelta(m_dragIds, m_anchorRef.kind, *wanted);
