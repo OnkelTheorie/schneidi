@@ -815,10 +815,17 @@ void opMove(Session& s, const QJsonObject& op)
         const QVector<int> moving = s.editor.withCopies(s.editor.editable(ids));
         const int dt = s.editor.clampTrackDelta(moving, TrackKind::Video, trackDelta);
         if (dt != trackDelta)
-            fail("BAD_ARGUMENT", QString("move: the group cannot move %1 tracks - its lowest clip would go below the "
-                                         "first track (at most %2 here); nothing moved")
-                                     .arg(trackDelta)
-                                     .arg(dt));
+            fail("BAD_ARGUMENT",
+                 trackDelta < 0
+                     ? QString("move: the group cannot move %1 tracks - its lowest clip would go below the first track "
+                               "(at most %2 here); nothing moved")
+                           .arg(trackDelta)
+                           .arg(dt)
+                     : QString("move: the group cannot move %1 tracks up - its lowest clip would go past the last "
+                               "track (clips above it get new tracks, the lowest one does not; add_track makes more; "
+                               "at most %2 here); nothing moved")
+                           .arg(trackDelta)
+                           .arg(dt));
         for (const TrackRef& r : TimelineOps::tracksOf(tl, moving))
             if (s.editor.isTrackLocked({r.kind, r.index + dt}))
                 fail("BAD_ARGUMENT", QString("move: track %1 is locked - the group cannot move onto it; nothing moved")
@@ -1306,7 +1313,11 @@ QVector<OpDef> makeOps()
              s.editor.deleteRanges(ranges, ripple, ripple ? "Delete ranges with ripple" : "Delete ranges");
          }},
         {"move", "{op:'move', clips, by|to, track_delta?, group?}",
-         "clips may hold subtitle ids too (they move in time only); 'to' places the first id given", {}, opMove,
+         "clips may hold subtitle ids too (they move in time only); 'to' places the first id given",
+         "track_delta: clips above the lowest one may get new tracks; with group:true a track_delta that cannot be "
+         "done whole (below the first track, the lowest clip past the last one, a locked target track) fails "
+         "instead of moving less, and a group move that cuts or removes other clips names them in a note.",
+         opMove,
          kClipKeys},
         {"fade", "{op:'fade', clips, in?, out?, linked?}", "fade handles (video: to the track below/black, audio: volume); "
          "a video clip's sound fades along unless linked:false; sound alone fades without its picture unless linked:true",

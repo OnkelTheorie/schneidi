@@ -1272,7 +1272,12 @@ void addEditOps(QVector<OpDef>& ops)
                  "group clips of any tracks (a click in the app selects the group; ops take it along with group:true)",
                  "The named clips (with their linked partners unless linked:false; at least two, no subtitles) become "
                  "one new group; a clip in another group leaves it (a group whose clips on unlocked tracks are all "
-                 "named grows instead and keeps its name). name: optional, `info` shows it. In `info` each "
+                 "named grows instead and keeps its name). name: optional, at most 60 characters, `info` shows it; "
+                 "clips on locked tracks are left out (a note names them). A cut's right group gets the name with "
+                 "the next free number (\"Intro 2\"). Ripples and the magnetic V1 (delete with ripple, insert, speed "
+                 "with ripple, a V1 gap closing) take the rest of a group along when they move part of it; when "
+                 "that cannot be done (onto another clip, before 0, a locked track) the group stays and a note says "
+                 "so. In `info` each "
                  "clip of a group has `group` (its id) and the timeline lists `groups` [{id, clips, name}]. Ops "
                  "move, delete, enable/disable and copy act on the named clips (and their links) unless group:true: "
                  "then the named clips' whole groups go along with all their linked partners (a note says which "
@@ -1283,7 +1288,10 @@ void addEditOps(QVector<OpDef>& ops)
                  "Copies get a group of their own.",
                  opGroup, kClipKeys}
         << OpDef{"ungroup", "{op:'ungroup', clips|group}",
-                 "dissolve the groups of the named clips (or group ids from `info`)", {}, opUngroup,
+                 "dissolve the groups of the named clips (or group ids from `info`)",
+                 "clips or group, not both. Clips in no group: nothing changes (ok, a note says so); a group id the "
+                 "timeline does not have fails NOT_FOUND.",
+                 opUngroup,
                  QStringList{"clip"}} // the named clips' own groups: no `linked` (it would change nothing)
         << OpDef{"speed", "{op:'speed', clips, speed?, reverse?, freeze?, keep_pitch?, interpolate?, ripple?:true}",
                  "clip speed (1 = normal, 0.01..100), reverse, freeze frame; ripple: length follows, later clips move",

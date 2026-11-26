@@ -2247,6 +2247,7 @@
  "Nicht ausgeführte Effekte bleiben im Projekt; im Inspektor kannst du sie später erlauben.": "Effects that are not run stay in the project; you can allow them later in the Inspector.",
  "Nicht eingefügt: %1": "Not added: %1",
  "Nicht gelöscht: %1": "Not deleted: %1",
+ "Nicht höher: Ein Clip der Auswahl liegt schon auf A1": "No higher: a clip of the selection is on A1 already",
  "Nicht im Gesagten gefunden: „{text}“": "Not found in what was said: “{text}”",
  "Nicht im Preset (Seite Farbe bzw. Plugin fehlt): %1": "Not in the preset (Color page or plugin missing): %1",
  "Nicht mehr fragen": "Don't ask again",

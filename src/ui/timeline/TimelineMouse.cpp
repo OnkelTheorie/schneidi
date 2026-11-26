@@ -575,7 +575,9 @@ void TimelineView::dragMove(const QPoint& pos, Qt::KeyboardModifiers mods)
         }
         // A selection or group over several tracks pointed lower than its lowest clip can go: said, not silently held
         if (held && !m_dragTrackHeld)
-            emit message(T("Nicht tiefer: Ein Clip der Auswahl liegt schon auf der untersten Spur"));
+            emit message(m_anchorRef.kind == TrackKind::Video // (A1 is the top audio row)
+                             ? T("Nicht tiefer: Ein Clip der Auswahl liegt schon auf der untersten Spur")
+                             : T("Nicht höher: Ein Clip der Auswahl liegt schon auf A1"));
         m_dragTrackHeld = held;
         for (TrackRef ref : TimelineOps::tracksOf(tl, m_dragIds)) // never onto a locked track
             if (m_editor->isTrackLocked({ref.kind, ref.index + m_dragTrackDelta})) m_dragTrackDelta = 0;

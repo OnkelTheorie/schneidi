@@ -866,6 +866,10 @@ void testCliTracks(const QString& dir)
         for (const QJsonValue& x : t["clips"].toArray()) on.insert(x["id"].toInt(), t["track"].toString());
     CHECK(on.value(a) == "V2" && on.value(c) == "V3" && on.value(d) == "V2");
     CHECK(!notesOf(r).contains("track_delta"));
+    // Further up: its lowest clip is on the last track now - refused with that reason (review 5)
+    edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{a}}, {"by", 0}, {"track_delta", 2}, {"group", true}}}, &error);
+    CHECK(error.startsWith("BAD_ARGUMENT") && error.contains("past the last track") && error.contains("add_track"));
+    error.clear();
     // Back down onto D's time: it overwrites D, and says so
     r = edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{a}}, {"by", 200}, {"track_delta", 0}, {"group", true}}});
     CHECK(notesOf(r).contains("overwrote clips [" + QString::number(d) + "]"));

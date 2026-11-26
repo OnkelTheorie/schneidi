@@ -311,6 +311,13 @@ void TimelineView::drawTracks(QPainter& p)
                 const int extra = ref.index - int(tl.audio.size());
                 row = Row{ref, last.y + last.h + extra * audioRowHeight(), audioRowHeight()};
             }
+            // A video track above the top one (a group over several tracks moved up): made on release, drawn above
+            // the top row (at most up to the ruler)
+            if (!row && ref.kind == TrackKind::Video && !tl.video.isEmpty())
+                if (const auto top = rowFor({TrackKind::Video, int(tl.video.size()) - 1})) {
+                    const int extra = ref.index - (int(tl.video.size()) - 1);
+                    row = Row{ref, std::max(kRulerH, top->y - extra * top->h), top->h};
+                }
             if (!row) continue;
             Clip moved = *c;
             TimelineOps::shiftFine(moved, m_dragFine);
