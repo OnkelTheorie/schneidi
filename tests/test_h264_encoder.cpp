@@ -1433,6 +1433,25 @@ bool cabacZeroWordsInStream()
     return true;
 }
 
+// FirstPass::stats() hands out the statistics an Encoder then reads: a picture added after it would change them
+// under the encoder, so add() throws from then on.
+bool firstPassFinalAfterStats()
+{
+    FirstPass fp(64, 64);
+    const Yuv src = synthFrame(64, 64, 0);
+    const Picture pic{src.y.data(), src.u.data(), src.v.data(), src.w, src.w / 2};
+    fp.add(pic);
+    fp.add(pic);
+    const auto st = fp.stats();
+    try {
+        fp.add(pic);
+    } catch (const std::logic_error&) {
+        return st->size() == 2 && fp.stats()->size() == 2;
+    }
+    std::fprintf(stderr, "FirstPass::add() after stats() accepted\n");
+    return false;
+}
+
 int main()
 {
     Check::initEnv();
@@ -1447,6 +1466,7 @@ int main()
         CHECK(expGolombLimits());
         CHECK(cabacZeroWordCount());
         CHECK(cabacZeroWordsInStream());
+        CHECK(firstPassFinalAfterStats());
         return Check::result();
     }
     if (std::getenv("H264_TEST_CPU")) { // only the two builds and the speed stage (debugging)
@@ -1474,6 +1494,7 @@ int main()
     CHECK(expGolombLimits());
     CHECK(cabacZeroWordCount());
     CHECK(cabacZeroWordsInStream());
+    CHECK(firstPassFinalAfterStats());
     CHECK(kernelsMatchReference());
     CHECK(vectorKernelsMatchReference());
     for (const bool cabac : {false, true}) {

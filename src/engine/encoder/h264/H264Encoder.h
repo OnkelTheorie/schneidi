@@ -405,6 +405,7 @@ public:
     FirstPass(int width, int height, int threads = 1, int bframes = 0, size_t keepAnalysisBytes = size_t(1) << 30,
               bool softCutKeys = false);
     ~FirstPass();
+    // After stats() the statistics are final (an Encoder may read them): add() throws std::logic_error.
     void add(const Picture& picture, bool forceKeyframe = false);
     std::shared_ptr<const FirstPassStats> stats() const;
 
@@ -429,6 +430,7 @@ private:
     int bframes_ = 0;
     size_t keepBytes_ = 0;
     mutable size_t keptBytes_ = 0;
+    mutable bool handedOut_ = false; // stats() was called
     std::shared_ptr<FirstPassStats> stats_;
 };
 

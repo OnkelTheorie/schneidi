@@ -1492,6 +1492,10 @@ void FirstPass::add(const Picture& pic, bool forceKeyframe)
 {
     if (alt_)
         return alt_->add(pic, forceKeyframe);
+    // The statistics handed out are shared, not copied (the analysis can take a gigabyte): a later picture would
+    // change them under an Encoder reading them on another thread.
+    if (handedOut_)
+        throw std::logic_error("s264: FirstPass::add() after stats()");
     LookaheadFrame f; // the analysis reads only the luma
     f.forceKeyframe = forceKeyframe;
     f.softKey = softCutKeys_;
@@ -1642,6 +1646,7 @@ std::shared_ptr<const FirstPassStats> FirstPass::stats() const
 {
     if (alt_)
         return alt_->stats();
+    handedOut_ = true;
     joinWorker();
     if (!batch_.empty()) {
         job_ = std::move(batch_);
