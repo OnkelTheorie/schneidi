@@ -231,7 +231,8 @@ public:
     int addSmartBin(const QString& name, const SmartRules& rules); // empty name: "Smart Bin 1" …; returns the id
     void setSmartBin(int id, const QString& name, const SmartRules& rules);
     void removeSmartBin(int id);
-    // Every file a clip of some timeline (or compound clip) uses: its media, a title's texture, a comp graph's media
+    // Every file the project reads besides its Media Pool list (ProjectFile::usedFiles: clips of every timeline and
+    // compound clip, titles' and subtitles' textures, wipes, effect files, compositing nodes, the brand kit)
     QSet<QString> usedMedia() const;
 
     // Deliver: render queue. No undo (like DaVinci), but counts as a change (saved in the project).

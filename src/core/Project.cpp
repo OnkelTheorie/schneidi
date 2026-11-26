@@ -1520,18 +1520,7 @@ void Project::removeSmartBin(int id)
 
 QSet<QString> Project::usedMedia() const
 {
-    QSet<QString> used;
-    for (const Sequence& s : m_sequences)
-        for (const auto* tracks : {&s.timeline.video, &s.timeline.audio})
-            for (const Track& t : *tracks)
-                for (const Clip& c : t.clips) {
-                    if (c.kind == ClipKind::Media && !c.mediaPath.isEmpty()) used.insert(c.mediaPath);
-                    if (c.isTitle() && !c.title.look.texture.isEmpty()) used.insert(c.title.look.texture);
-                    for (const EffectInstance& e : c.effects)
-                        if (e.effectId == QLatin1String(Comp::kEffectId))
-                            for (const QString& p : Comp::mediaPaths(e)) used.insert(p);
-                }
-    return used;
+    return ProjectFile::usedFiles(data()); // the same as "remove unused media" (ProjectFile::unusedMedia)
 }
 
 int Project::addBin(int parent, const QString& name)

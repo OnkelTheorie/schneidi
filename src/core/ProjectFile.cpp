@@ -1893,7 +1893,7 @@ QStringList missingMedia(const ProjectData& data)
     return missing;
 }
 
-QStringList unusedMedia(const ProjectData& data)
+QSet<QString> usedFiles(const ProjectData& data)
 {
     // Everything that renders or plays reads its files through the one list (core/ProjectRefs); brand kit files count
     // as used (an intro is no less needed for being outside the timelines)
@@ -1902,6 +1902,12 @@ QStringList unusedMedia(const ProjectData& data)
     ProjectRefs::forEach(copy, [&](QString& path, ProjectRefs::Kind kind) {
         if (kind != ProjectRefs::Kind::PoolMedia && kind != ProjectRefs::Kind::WatchFolder) used.insert(path);
     });
+    return used;
+}
+
+QStringList unusedMedia(const ProjectData& data)
+{
+    const QSet<QString> used = usedFiles(data);
     QStringList out;
     for (const MediaInfo& m : data.media)
         if (!used.contains(m.path)) out << m.path;

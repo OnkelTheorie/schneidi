@@ -218,6 +218,23 @@ void testProject(const QString& dir)
         tl.video[0].clips << c;
     });
     CHECK(p.usedMedia().contains("/x/a.mp4"));
+    // The same files count as used as for "remove unused media" (ProjectFile::unusedMedia): a wipe picture, a
+    // subtitle track's texture and the brand kit's logo too, only c.mp4 is unused
+    for (const char* name : {"wipe.png", "subtex.png", "logo.png", "c.mp4"}) p.addMedia(media(name, true, QString(name).endsWith(".png")));
+    p.edit("refs", [&](Timeline& tl) {
+        tl.video[0].clips[0].transInStyle.luma = "/x/wipe.png";
+        tl.subtitles.resize(1);
+        tl.subtitles[0].style.look.texture = "/x/subtex.png";
+    });
+    BrandKit brand;
+    brand.logo = "/x/logo.png";
+    p.setBrand(brand);
+    const QSet<QString> used = p.usedMedia();
+    const QStringList unused = ProjectFile::unusedMedia(p.data());
+    CHECK_EQ(unused, QStringList{"/x/c.mp4"});
+    for (const MediaInfo& m : p.media()) {
+        if (!CHECK(used.contains(m.path) != unused.contains(m.path))) std::printf("       disagree on %s\n", qPrintable(m.path));
+    }
 }
 
 QJsonObject run(const QString& name, QJsonObject raw)
