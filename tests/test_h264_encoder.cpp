@@ -1233,6 +1233,25 @@ bool bitrateWithoutFrameRate()
     return ok;
 }
 
+// Bit rate mode with every picture an I picture (gop 1): the rate control learned from P pictures only, so every
+// picture kept the probe's QP (320x240: 1832 kbit/s for a target of 300).
+bool allIntraBitrate()
+{
+    bool ok = true;
+    for (const int kbps : {200, 800}) {
+        EncoderConfig c = config(176, 144, IntraMode::Auto, 1);
+        c.bitrateKbps = kbps;
+        c.fps = 30;
+        size_t bytes = 0;
+        ok = roundTrip(c, 90, &bytes) && ok;
+        const double got = double(bytes) * 8.0 / 3.0 / 1000.0; // 90 pictures at 30 fps
+        std::fprintf(stderr, "all intra, %d kbit/s: %.0f kbit/s\n", kbps, got);
+        if (got < kbps * 0.75 || got > kbps * 1.25)
+            ok = false;
+    }
+    return ok;
+}
+
 int main()
 {
     Check::initEnv();
@@ -1259,6 +1278,7 @@ int main()
     CHECK(selfTestTables());
     CHECK(refusesInvalidConfigs());
     CHECK(bitrateWithoutFrameRate());
+    CHECK(allIntraBitrate());
     CHECK(kernelsMatchReference());
     CHECK(vectorKernelsMatchReference());
     for (const bool cabac : {false, true}) {

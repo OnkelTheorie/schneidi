@@ -3202,7 +3202,7 @@ void Encoder::applyRc(int upTo)
                     rcCostBin_[2][r.bin] += r.cost;
                 }
             }
-        } else if (r.type != 0) {
+        } else if (r.type != 0 || cfg_.gop <= 1) {
             rcCplxSum_ += r.bits * std::pow(2.0, r.qp / 6.0);
             rcCplxCount_ += 1.0;
             rcQp_ = r.qp;
@@ -4932,14 +4932,15 @@ FrameCoder* Encoder::startFrame(LookaheadFrame& frame)
             Encoder probe(pc);
             const double bits = double(probe.encode(picture).size()) * 8.0;
             const double qI = std::clamp((baseQp - 3) + 6.0 * std::log2(bits / (4.0 * perFrame)), 10.0, 48.0);
-            rcQp_ = qI + 3;
+            // All intra (gop <= 1): every picture an I picture of one budget, a quarter of the probe's aim
+            rcQp_ = cfg_.gop <= 1 ? std::min(51.0, qI + 12.0) : qI + 3;
             rcCplxSum_ = perFrame * std::pow(2.0, rcQp_ / 6.0);
             rcCplxCount_ = 1;
         }
         double qp = rcQp_;
-        if (idr) {
+        if (idr && cfg_.gop > 1) {
             qp = rcQp_ - 3;
-        } else if (rcCplxCount_ > 0) {
+        } else if (rcCplxCount_ > 0) { // (all intra: the I pictures are the ones it learns from)
             const double debt = rcBits_ - rcTarget_;
             const double overflow = std::clamp(1.0 + debt / (5.0 * perFrame * cfg_.fps), 0.5, 2.0);
             qp = 6.0 * std::log2(rcCplxSum_ / rcCplxCount_ / perFrame) + 6.0 * std::log2(overflow);
