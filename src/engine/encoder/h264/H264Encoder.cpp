@@ -996,8 +996,29 @@ std::vector<uint8_t> Encoder::headers() const
         // Frame rate = time_scale / (2 * num_units_in_tick); 1001-based rates stay exact.
         const double fps = cfg_.fps > 0 ? cfg_.fps : 60.0;
         const bool ntsc = std::abs(fps * 1.001 - std::round(fps * 1.001)) < 1e-3 && std::abs(fps - std::round(fps)) > 1e-3;
-        const uint32_t units = ntsc ? 1001u : 1000u;
-        const uint32_t scale = uint32_t(std::lround(fps * units * 2.0));
+        uint32_t units = ntsc ? 1001u : 1000u;
+        uint32_t scale = uint32_t(std::lround(fps * units * 2.0));
+        if (!ntsc && std::abs(scale / (2.0 * units) - fps) > 1e-7 * fps) {
+            // Neither n/1000 nor n/1001 (1000/3 fps came out as 666667/2000, so VUI timestamps drifted): the closest
+            // fraction p/q with q <= 100000 by continued fractions, time_scale = 2p within 32 bits. (Every rate the
+            // n/1000 and n/1001 grid carries, give or take rounding noise, keeps its fields.)
+            uint64_t p0 = 0, q0 = 1, p1 = 1, q1 = 0;
+            double x = fps;
+            for (int i = 0; i < 40; ++i) {
+                const double a = std::floor(x);
+                const uint64_t p2 = uint64_t(a) * p1 + p0, q2 = uint64_t(a) * q1 + q0;
+                if (q2 > 100000 || 2 * p2 > 0xffffffffull)
+                    break;
+                p0 = p1, q0 = q1, p1 = p2, q1 = q2;
+                if (x - a < 1e-12 || std::abs(double(p1) / double(q1) - fps) <= 1e-12 * fps)
+                    break;
+                x = 1.0 / (x - a);
+            }
+            if (q1 > 0 && p1 > 0 && std::abs(double(p1) / double(q1) - fps) < std::abs(scale / (2.0 * units) - fps)) {
+                units = uint32_t(q1);
+                scale = uint32_t(2 * p1);
+            }
+        }
         bw.u(units, 32); // num_units_in_tick
         bw.u(scale, 32); // time_scale
         bw.flag(true);   // fixed_frame_rate_flag

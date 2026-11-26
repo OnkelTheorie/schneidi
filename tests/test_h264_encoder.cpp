@@ -1452,6 +1452,54 @@ bool firstPassFinalAfterStats()
     return false;
 }
 
+// The frame rate as the decoder reads it from the VUI (time_scale / (2 * num_units_in_tick)) of a one-picture stream.
+AVRational vuiRate(double fps)
+{
+    EncoderConfig c = config(64, 64, IntraMode::Auto, 1);
+    c.fps = fps;
+    const std::vector<uint8_t> s = encodeClip(c, 1);
+    AVRational r{0, 1};
+    const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    AVCodecContext* ctx = codec ? avcodec_alloc_context3(codec) : nullptr;
+    if (!ctx || avcodec_open2(ctx, codec, nullptr) < 0) {
+        avcodec_free_context(&ctx);
+        return r;
+    }
+    AVPacket* pkt = av_packet_alloc();
+    AVFrame* frame = av_frame_alloc();
+    av_new_packet(pkt, int(s.size()));
+    std::memcpy(pkt->data, s.data(), s.size());
+    avcodec_send_packet(ctx, pkt);
+    avcodec_send_packet(ctx, nullptr);
+    while (avcodec_receive_frame(ctx, frame) == 0) {
+    }
+    r = ctx->framerate;
+    av_frame_free(&frame);
+    av_packet_free(&pkt);
+    avcodec_free_context(&ctx);
+    return r;
+}
+
+// Rates outside n/1000 and n/1001 are signalled exactly (1000/3 fps came out as 666667/2000); the ones on that grid
+// keep their fields (30, 25, 30000/1001, 24000/1001, and 29.97 as given, which means 30000/1001).
+bool exactVuiRates()
+{
+    const struct {
+        double fps;
+        int num, den;
+    } cases[] = {{1000.0 / 3.0, 1000, 3}, {30.0, 30, 1}, {25.0, 25, 1}, {30000.0 / 1001.0, 30000, 1001},
+                 {24000.0 / 1001.0, 24000, 1001}, {29.97, 30000, 1001}, {12.5, 25, 2}, {100.0 / 7.0, 100, 7}};
+    bool ok = true;
+    for (const auto& k : cases) {
+        const AVRational r = vuiRate(k.fps);
+        if (int64_t(r.num) * k.den != int64_t(k.num) * r.den) {
+            std::fprintf(stderr, "fps %.6f: the VUI says %d/%d, not %d/%d\n", k.fps, r.num, r.den, k.num, k.den);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 int main()
 {
     Check::initEnv();
@@ -1467,6 +1515,7 @@ int main()
         CHECK(cabacZeroWordCount());
         CHECK(cabacZeroWordsInStream());
         CHECK(firstPassFinalAfterStats());
+        CHECK(exactVuiRates());
         return Check::result();
     }
     if (std::getenv("H264_TEST_CPU")) { // only the two builds and the speed stage (debugging)
@@ -1495,6 +1544,7 @@ int main()
     CHECK(cabacZeroWordCount());
     CHECK(cabacZeroWordsInStream());
     CHECK(firstPassFinalAfterStats());
+    CHECK(exactVuiRates());
     CHECK(kernelsMatchReference());
     CHECK(vectorKernelsMatchReference());
     for (const bool cabac : {false, true}) {
