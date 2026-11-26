@@ -184,7 +184,7 @@ QString summary(const SmartRules& r, const QString& binName)
 {
     QStringList parts;
     if (r.bin > 0) parts << (binName.isEmpty() ? T("in einem gelöschten Ordner") : T("in „%1“").arg(binName));
-    if (!r.words.trimmed().isEmpty()) parts << QStringLiteral("„%1“").arg(r.words.trimmed());
+    if (!r.words.trimmed().isEmpty()) parts << T("„%1“").arg(r.words.trimmed()); // quotes of the UI language
     PoolFilter f;
     f.kinds = r.kinds;
     f.flags = r.flags;
