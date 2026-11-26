@@ -17,10 +17,12 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QHelpEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QListWidget>
 #include <QTemporaryDir>
+#include <QToolTip>
 #include <QTreeWidget>
 #include <QUndoStack>
 
@@ -501,6 +503,17 @@ void testWidget()
         QApplication::processEvents();
         CHECK(p.bin(bin) && p.smartBin(limited)->rules.bin == bin);
         if (QTreeWidgetItem* it = smartItem(tree, limited)) CHECK(it->toolTip(0).contains("B-Roll"));
+    }
+    // A name the narrow tree cuts: the tooltip starts with the whole name (then the rules)
+    tree->setFixedWidth(70);
+    QApplication::processEvents();
+    if (QTreeWidgetItem* it = smartItem(tree, limited)) {
+        tree->scrollToItem(it);
+        const QRect r = tree->visualItemRect(it);
+        QHelpEvent help(QEvent::ToolTip, r.center(), tree->viewport()->mapToGlobal(r.center()));
+        QApplication::sendEvent(tree->viewport(), &help);
+        std::printf("       tooltip of a cut name: %s\n", qPrintable(QToolTip::text().replace('\n', " | ")));
+        CHECK(QToolTip::text().startsWith("B-Roll-Videos\n"));
     }
     CHECK(!pool.grab().isNull());
 }

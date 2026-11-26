@@ -47,6 +47,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QHelpEvent>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -71,6 +72,7 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 #include <QTreeWidget>
 #include <QUndoStack>
 #include <QUrl>
@@ -149,6 +151,28 @@ public:
     }
 
 protected:
+    // The tooltip of a bin whose name the narrow tree cuts ("Smart Bi…"): the whole name first, then its own tooltip
+    bool viewportEvent(QEvent* e) override
+    {
+        if (e->type() == QEvent::ToolTip) {
+            const auto* help = static_cast<QHelpEvent*>(e);
+            if (QTreeWidgetItem* it = itemAt(help->pos()); it && elided(it)) {
+                const QString own = it->toolTip(0);
+                QToolTip::showText(help->globalPos(), own.isEmpty() ? it->text(0) : it->text(0) + '\n' + own, viewport(),
+                                   visualItemRect(it));
+                return true;
+            }
+        }
+        return QTreeWidget::viewportEvent(e);
+    }
+    bool elided(QTreeWidgetItem* it) const
+    {
+        const QRect r = visualItemRect(it);
+        const int icon = it->icon(0).isNull() ? 0 : iconSize().width() > 0 ? iconSize().width() : style()->pixelMetric(QStyle::PM_SmallIconSize);
+        const int room = std::min(r.right(), viewport()->width()) - r.left() - icon - 12; // icon gap and text margins
+        return QFontMetrics(it->font(0)).horizontalAdvance(it->text(0)) > room;
+    }
+
     QStringList mimeTypes() const override { return {MediaPool::BinMimeType, MediaPool::ListMimeType}; }
     QMimeData* mimeData(const QList<QTreeWidgetItem*>& items) const override
     {
