@@ -578,6 +578,8 @@ QVector<int> Editor::fileTimesInClip(int clipId, const QVector<double>& seconds,
     if (c->freeze) return no(T("Ein Standbild hat keine Szenen."));
     if (c->reverse) return no(T("Rückwärts laufende Clips werden nicht an Szenen geschnitten."));
     const MediaInfo* m = m_project->mediaInfo(c->mediaPath);
+    // A still image (or a file without picture) has no scenes: said before any analysis runs
+    if (m && (m->isImage || !m->hasVideo)) return no(T("Ein Bild hat keine Szenen."));
     const RetimeMap map(*c, m ? m->length : 0);
     const double fps = m_project->frameRate();
     QVector<int> out;

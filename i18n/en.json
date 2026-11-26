@@ -1139,6 +1139,7 @@
  "Ein Qualifier wählt Farben aus – etwa Haut oder Himmel – und die Räder wirken dann nur auf diese Farben.": "A qualifier selects colours – skin or sky, say – and the wheels then work on those colours only.",
  "Ein Rückgängig-Schritt im Mischpult: %1. Danach wird neu geprüft.": "One undo step in the mixer: %1. Then the check runs again.",
  "Ein Schritt zum Rückgängigmachen. Vorschläge ändern das Projekt nicht, bis man übernimmt.": "One step to undo. Suggestions do not change the project until you apply them.",
+ "Ein Bild hat keine Szenen.": "An image has no scenes.",
  "Ein Standbild hat keine Szenen.": "A freeze frame has no scenes.",
  "Ein anderes Programm hält die Datei gerade (Aufnahme, Kopie oder Virenprüfung?). Erneut versuchen?": "Another program is holding the file right now (recording, copy or virus scan?). Try again?",
  "Ein anderes schneidi ändert gerade die eigenen Vorlagen. Bitte gleich noch einmal versuchen.": "Another schneidi is changing the own templates right now. Please try again in a moment.",

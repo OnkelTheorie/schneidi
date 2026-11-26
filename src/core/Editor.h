@@ -246,7 +246,7 @@ public:
     void bladeAt(int clipId, int frame);
     // Scene detection (`scenes`, "Szenen erkennen…"): the timeline frames where the clip shows these moments of its
     // file (seconds from the file start, e.g. scene cuts) - those inside the clip, sorted, at most one per frame.
-    // Empty for a clip that is no media clip, a freeze frame or reversed (*why says so).
+    // Empty for a clip that is no media clip, a still image, a freeze frame or reversed (*why says so).
     QVector<int> fileTimesInClip(int clipId, const QVector<double>& seconds, QString* why = nullptr) const;
     // Splits the clip (with linked partners, like the blade) at these timeline frames: one undo step `text`.
     // Returns how many cuts were made (0 = nothing changed, e.g. a locked track)

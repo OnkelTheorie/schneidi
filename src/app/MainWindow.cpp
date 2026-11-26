@@ -614,7 +614,13 @@ void MainWindow::buildUi()
                 if (cacheState < 0) continue; // video clips only (no titles)
                 a->setChecked(cacheState == 1);
             }
-            if (QString(id) == "scene_detect" && !selectedVideoClip()) continue; // video clips only
+            if (QString(id) == "scene_detect") { // video clips only (no titles, stills, freeze frames)
+                QString why;
+                const int clip = selectedVideoClip();
+                if (!clip) continue;
+                m_editor->fileTimesInClip(clip, {}, &why);
+                if (!why.isEmpty()) continue;
+            }
             if (QString(id) == "crop_bars" || QString(id) == "stretched_43") {
                 const QVector<int> media = m_editor->reframeTargets(m_editor->clipIdsOf(m_selection->ids()));
                 if (media.isEmpty()) continue; // video clips only
