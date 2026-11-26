@@ -32,8 +32,8 @@
 namespace {
 
 // Increase when defaults or the format change (3: two slots per action; 4: layout-neutral second keys, see
-// secondKeysAdded())
-constexpr int kVersion = 4;
+// secondKeysAdded(); 5: the Kdenlive and Vegas sets group clips with their group keys, see applyJson)
+constexpr int kVersion = 5;
 
 // Second keys new in version 4 (the same as their defaults in MainWindowActions): Shift+[ / Shift+] and Ctrl+\ need
 // AltGr on most non-US layouts. A file from before gets them where its second slot is empty and nothing else has the key
@@ -633,6 +633,24 @@ void InputBindings::applyJson(const QJsonObject& root, bool withWheel)
             if (binds.value(0).isEmpty() || !binds.value(1).isEmpty() || used.contains(it.value())) continue;
             m_inputs[it.key()][1] = it.value();
             used.insert(it.value());
+        }
+    }
+    // Version 5: Kdenlive's Ctrl+G and Vegas' G (and its U) group clips (0.27) instead of linking them. A file whose
+    // link_clips still has the key the set gave it moves it to group_clips (link_clips back to its default); a key the
+    // user chose stays where it is
+    if (root.value("version").toInt() < 5 && (m_preset == "kdenlive" || m_preset == "vegas")
+        && !keys.contains("group_clips")) {
+        const QString key = normalizeInput(m_preset == "kdenlive" ? "Ctrl+G" : "G");
+        if (keys.contains("link_clips") && m_inputs.value("link_clips").value(0) == key) {
+            m_inputs.remove("link_clips");
+            m_inputs["group_clips"] = padded({key});
+            const QString u = normalizeInput("U");
+            if (m_preset == "vegas" && !keys.contains("ungroup_clips")
+                && (!keys.contains("edit_point_type") || m_inputs.value("edit_point_type").value(0) == u)) {
+                if (m_inputs.contains("edit_point_type")) m_inputs["edit_point_type"][0].clear();
+                else m_inputs["edit_point_type"] = padded({QString()});
+                m_inputs["ungroup_clips"] = padded({u});
+            }
         }
     }
     // Actions that became the second key of another one (0.13 test builds had Backspace in the bin list as an action of

@@ -219,6 +219,43 @@ void testLayoutNeutralKeys()
     b.applyPreset("standard");
 }
 
+// A keybindings.json of version 4 with the Kdenlive or Vegas set (review 2026-11-26 M3): their group key (Ctrl+G, G,
+// Vegas' U) was on link_clips and moves to the real clip groups; a key the user changed stays
+void testGroupKeysMigrated()
+{
+    InputBindings& b = InputBindings::instance();
+    const auto load = [&](const char* json) {
+        b.applyPreset("standard");
+        QFile f(b.filePath());
+        if (CHECK(f.open(QIODevice::WriteOnly))) f.write(json);
+        f.close();
+        b.load();
+    };
+    load(R"({"version": 4, "preset": "kdenlive", "shortcuts": {"link_clips": "Ctrl+G"}})");
+    CHECK_EQ(in("group_clips").value(0), QString("Ctrl+G"));
+    CHECK_EQ(in("ungroup_clips").value(0), QString("Ctrl+Shift+G"));
+    CHECK_EQ(in("link_clips").value(0), QString("Ctrl+Alt+L"));
+    CHECK(b.action("group_clips")->shortcuts().contains(QKeySequence("Ctrl+G")));
+    load(R"({"version": 4, "preset": "vegas", "shortcuts": {"link_clips": "G", "edit_point_type": "U"}})");
+    CHECK_EQ(in("group_clips").value(0), QString("G"));
+    CHECK_EQ(in("ungroup_clips").value(0), QString("U"));
+    CHECK_EQ(in("edit_point_type").value(0), QString());
+    // The user's own keys stay: link_clips on another key, Vegas' U given to something else
+    load(R"({"version": 4, "preset": "kdenlive", "shortcuts": {"link_clips": "Ctrl+K"}})");
+    CHECK_EQ(in("link_clips").value(0), QString("Ctrl+K"));
+    CHECK_EQ(in("group_clips").value(0), QString("Ctrl+G"));
+    load(R"({"version": 4, "preset": "vegas", "shortcuts": {"link_clips": "G", "edit_point_type": "Shift+U",
+             "go_start": "U"}})");
+    CHECK_EQ(in("group_clips").value(0), QString("G"));
+    CHECK_EQ(in("ungroup_clips").value(0), QString("Ctrl+Shift+G"));
+    CHECK_EQ(in("go_start").value(0), QString("U"));
+    // Another set (or none) is not touched
+    load(R"({"version": 4, "shortcuts": {"link_clips": "Ctrl+G"}})");
+    CHECK_EQ(in("link_clips").value(0), QString("Ctrl+G"));
+    CHECK_EQ(in("group_clips").value(0), QString()); // Ctrl+G is the user's link key
+    b.applyPreset("standard");
+}
+
 // The table row of an action in the key dialog
 int rowOf(QTableWidget* table, const QString& id)
 {
@@ -1006,6 +1043,7 @@ int main(int argc, char** argv)
         testKysContexts();
         testDuplicates();
         testLayoutNeutralKeys();
+        testGroupKeysMigrated();
         testCaptureLayouts();
         testCaptureEscape();
         testPresetPreviewKeepsActions();
