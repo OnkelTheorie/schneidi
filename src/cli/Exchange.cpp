@@ -81,7 +81,7 @@ QJsonObject cmdCollect(const QJsonObject& a, Context& ctx)
     if (a["dry_run"].toBool()) {
         const ProjectCollect::Plan p = ProjectCollect::plan(d, o);
         QJsonObject r{{"files", int(p.items.size())}, {"mb", qRound(double(p.bytes) / (1 << 20) * 10) / 10.0},
-                      {"out", ProjectCollect::freeName(out, !o.zip)},
+                      {"out", o.zip ? ProjectCollect::freeZipName(out) : ProjectCollect::freeName(out, true)},
                       {"zip", o.zip}};
         extras(r, p.missing, p.fonts, p.poolLeftOut);
         return r;

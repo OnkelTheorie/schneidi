@@ -11,6 +11,7 @@
 #include "core/AppPaths.h"
 #include "core/ProjectCollect.h"
 #include "core/ProjectFile.h"
+#include "core/ProjectRefs.h"
 #include "core/Zip.h"
 
 #include <QApplication>
@@ -68,6 +69,16 @@ void printFirstDifference(const QString& a, const QString& b)
             std::printf("       line %d:\n         %s\n         %s\n", i + 1, qPrintable(x[i]), qPrintable(y[i]));
             return;
         }
+}
+
+// Every file path the project names that is not inside `dir` (a collected project unpacked there names none)
+QStringList pathsOutside(ProjectData d, const QString& dir)
+{
+    QStringList out;
+    ProjectRefs::forEach(d, [&](QString& path, ProjectRefs::Kind kind) {
+        if (kind != ProjectRefs::Kind::WatchFolder && !path.startsWith(dir + '/')) out << path;
+    });
+    return out;
 }
 
 QStringList filesIn(const QString& dir)
@@ -231,6 +242,29 @@ int main(int argc, char* argv[])
         const ProjectData d = load(unpacked + "/trip/trip.schneidi");
         CHECK(ProjectFile::missingMedia(d).isEmpty());
         CHECK_EQ(d.timeline.video[0].clips[1].mediaPath, unpacked + "/trip/media/b/clip.mp4");
+        CHECK_EQ(pathsOutside(d, unpacked + "/trip"), QStringList());
+    }
+    // A folder named like the ZIP is there already (an older collect; here with the red clip under the first clip's
+    // name): the ZIP takes a free name whose folder is free too, so no absolute path in its project names a file of
+    // that folder (on loading, an existing absolute path wins over the right relative one)
+    {
+        QDir().mkpath(base + "/again/media");
+        CHECK(QFile::copy(clipB, base + "/again/media/clip.mp4"));
+        const QJsonObject dry = run("collect", {{"project", project}, {"out", base + "/again.zip"}, {"dry_run", true}});
+        CHECK_EQ(dry["out"].toString(), base + "/again-2.zip");
+        const QJsonObject za = run("collect", {{"project", project}, {"out", base + "/again.zip"}});
+        CHECK_EQ(za["out"].toString(), base + "/again-2.zip");
+        CHECK_EQ(za["project"].toString(), QString("again-2/trip.schneidi"));
+        QString err;
+        const QString unpacked = base + "/unzipped-again";
+        CHECK(Zip::extract(base + "/again-2.zip", unpacked, {}, &err));
+        const ProjectData d = load(unpacked + "/again-2/trip.schneidi");
+        CHECK(ProjectFile::missingMedia(d).isEmpty());
+        CHECK_EQ(pathsOutside(d, unpacked + "/again-2"), QStringList());
+        CHECK_EQ(d.timeline.video[0].clips[0].mediaPath, unpacked + "/again-2/media/clip.mp4");
+        // The folder's name is the ZIP's, not the project's
+        CHECK_EQ(ProjectCollect::zipFolderName(base + "/Trip (collected).zip"), QString("Trip (collected)"));
+        CHECK_EQ(ProjectCollect::freeZipName(base + "/again.zip"), base + "/again-3.zip");
     }
     // zip:true on a name without .zip
     const QJsonObject z2 = run("collect", {{"project", project}, {"out", base + "/trip"}, {"zip", true}});

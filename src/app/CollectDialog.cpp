@@ -109,7 +109,8 @@ void CollectDialog::update()
         lines << T("Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.");
         ok = false;
     }
-    if (QFileInfo::exists(target))
+    if (!target.isEmpty()
+        && (options().zip ? ProjectCollect::freeZipName(target) : ProjectCollect::freeName(target, true)) != target)
         lines << T("%1 gibt es schon: es wird ein neuer Name mit Nummer gewählt.").arg(QFileInfo(target).fileName());
     if (!plan.missing.isEmpty()) lines << T("%1 Dateien fehlen (offline) und kommen nicht mit.").arg(plan.missing.size());
     if (plan.poolLeftOut > 0 && !options().allPool)

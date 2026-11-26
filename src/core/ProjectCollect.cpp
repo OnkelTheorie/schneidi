@@ -184,6 +184,26 @@ QString freeName(const QString& path, bool folder)
     }
 }
 
+QString zipFolderName(const QString& zipPath)
+{
+    return portableName(QFileInfo(zipPath).completeBaseName());
+}
+
+QString freeZipName(const QString& path)
+{
+    const QFileInfo fi(path);
+    const QString base = fi.completeBaseName();
+    const QString suffix = fi.suffix().isEmpty() ? QString() : "." + fi.suffix();
+    const auto taken = [&](const QString& zip) {
+        return QFileInfo::exists(zip) || QFileInfo::exists(fi.dir().filePath(zipFolderName(zip)));
+    };
+    if (!taken(path)) return path;
+    for (int n = 2;; ++n) {
+        const QString candidate = fi.dir().filePath(QString("%1-%2%3").arg(base).arg(n).arg(suffix));
+        if (!taken(candidate)) return candidate;
+    }
+}
+
 Plan plan(const ProjectData& d, const Options& o)
 {
     Plan p;
@@ -240,7 +260,7 @@ bool collect(const ProjectData& d, const QString& name, const QString& outArg, c
     if (o.zip && QFileInfo(out).suffix().compare("zip", Qt::CaseInsensitive) != 0) out += ".zip";
     const QDir parent = QFileInfo(out).absoluteDir();
     if (!QDir().mkpath(parent.absolutePath())) return fail("WRITE_FAILED", "cannot create " + parent.absolutePath());
-    out = freeName(out, !o.zip);
+    out = o.zip ? freeZipName(out) : freeName(out, true);
 
     const Plan p = plan(d, o);
     Result r;
@@ -308,9 +328,12 @@ bool collect(const ProjectData& d, const QString& name, const QString& outArg, c
         if (p.bytes >= kLimit)
             return fail("TOO_BIG", QString("%1 MB of media do not fit into a ZIP (4 GiB at most): collect into a folder")
                                        .arg(p.bytes >> 20));
-        // Where the files land when the ZIP is unpacked next to it: the project's absolute paths (its relative
-        // ones find them anywhere else)
-        const QString root = parent.filePath(projectName);
+        // The ZIP holds one folder named like the ZIP ("Trip (collected).zip" -> "Trip (collected)/"), and where it
+        // lands when unpacked next to the ZIP is the project's absolute paths (its relative ones find the files
+        // anywhere else). freeZipName made sure no such folder exists now: an absolute path never names a file
+        // that is already there (an older collect, the original project's folder) - that one would win on loading.
+        const QString folder = zipFolderName(out);
+        const QString root = parent.filePath(folder);
         QVector<Zip::Source> sources;
         for (const Item& it : p.items) {
             QFile probe(it.source); // unreadable ones are left out before anything is written
@@ -318,7 +341,7 @@ bool collect(const ProjectData& d, const QString& name, const QString& outArg, c
                 r.unreadable << it.source;
                 continue;
             }
-            sources.append({projectName + '/' + it.name, it.source});
+            sources.append({folder + '/' + it.name, it.source});
             r.moved.insert(it.source, QDir(root).filePath(it.name));
             ++r.copied;
             r.bytes += it.size;
@@ -334,7 +357,7 @@ bool collect(const ProjectData& d, const QString& name, const QString& outArg, c
                 return fail("WRITE_FAILED", "cannot write in " + parent.absolutePath());
             }
         }
-        sources.prepend({projectName + '/' + projectName + "." + ProjectFile::Extension, projectTmp});
+        sources.prepend({folder + '/' + projectName + "." + ProjectFile::Extension, projectTmp});
         QString zipError, unreadable;
         bool canceled = false;
         const qint64 jsonSize = QFileInfo(projectTmp).size();
@@ -351,11 +374,11 @@ bool collect(const ProjectData& d, const QString& name, const QString& outArg, c
         // A file that broke off halfway: no ZIP with a part of it (the probe above found it readable)
         if (!ok && !unreadable.isEmpty()) return fail("READ_FAILED", zipError);
         if (!ok) return fail("WRITE_FAILED", zipError);
-        if (QFileInfo::exists(out)) out = freeName(out, false);
+        if (QFileInfo::exists(out)) out = freeZipName(out); // another collect took the name meanwhile (folder stays)
         if (!QFile::rename(staging, out)) return fail("WRITE_FAILED", "cannot create " + out);
         staging.clear();
         r.path = out;
-        r.project = projectName + '/' + projectName + "." + ProjectFile::Extension;
+        r.project = folder + '/' + projectName + "." + ProjectFile::Extension;
     }
     if (progress) progress(p.bytes, p.bytes);
     if (result) *result = r;

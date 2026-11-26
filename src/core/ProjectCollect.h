@@ -13,7 +13,9 @@
 // wipe images), brand/ (the brand kit's files). Two files of the same name from different folders: the second one in
 // a subfolder named after its folder ("media/b/a.mp4"; numbered only if that is taken too: "a-2.mp4"). A name Windows
 // cannot hold ("a: b?.png", "con.jpg") gets a portable one ("a_ b_.png", "_con.jpg").
-// Never overwrites: a folder or ZIP that exists already gets a free numbered name ("Trip-2"). Files that cannot be read
+// A ZIP holds the same layout in one folder named like the ZIP ("Trip.zip" -> "Trip/…").
+// Never overwrites: a folder or ZIP that exists already gets a free numbered name ("Trip-2"; a ZIP also when a folder
+// of its name is there, see freeZipName). Files that cannot be read
 // are left out and reported, the project keeps their old path; the rest is collected.
 
 #include "core/ProjectFile.h"
@@ -62,10 +64,16 @@ struct Result {
 
 // A path that does not exist yet: `path`, else "<base>-2<.suffix>", "-3" … (a folder: no suffix)
 QString freeName(const QString& path, bool folder);
+// The folder a collected ZIP holds (named like the ZIP, portable): "Trip (collected).zip" -> "Trip (collected)"
+QString zipFolderName(const QString& zipPath);
+// A ZIP path that is free and whose folder (zipFolderName, next to it) is free too: `path`, else "<base>-2.zip" …
+// (the folder is where the project's absolute paths point, so none of them names a file that is there already)
+QString freeZipName(const QString& path);
 
 // Collects `d` (its file name `name`, without ".schneidi") into `out`: a folder to make (zip: a .zip file; ".zip" is
-// added when missing). An `out` that exists gets a free numbered name (freeName). The copies are made in a hidden
-// folder next to `out` and moved into place at the end; a cancel (progress returns false) or a failure removes them.
+// added when missing). An `out` that exists gets a free numbered name (freeName; a ZIP: freeZipName). The copies are
+// made in a hidden folder next to `out` and moved into place at the end; a cancel (progress returns false) or a
+// failure removes them.
 // progress(done bytes, total bytes) is called from the calling thread. code: "CANCELED", "WRITE_FAILED" (cannot
 // write there, the disk full), "READ_FAILED" (ZIP: a file broke off while being packed - a drive gone; a folder
 // reports such a file in `unreadable` instead), "TOO_BIG" (ZIP: 4 GiB, a folder has no limit), "BAD_ARGUMENT" (no out)
