@@ -16,6 +16,7 @@
 #include "core/Project.h"
 #include "core/Selection.h"
 #include "core/Shapes.h"
+#include "core/ScrollTitle.h"
 #include "core/Subtitles.h"
 #include "core/Timecode.h"
 #include "core/TimelineOps.h"
@@ -27,6 +28,7 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QDir>
+#include <QFontMetricsF>
 #include <QComboBox>
 #include <QFileInfo>
 #include <QGridLayout>
@@ -155,6 +157,36 @@ void Inspector::buildTitlePage(QVBoxLayout* page)
         }
     };
     txt.grid->addWidget(edit, txt.rows++, 0, 1, Touch::modeActive() ? 4 : 3); // (touch: across the keys' column too)
+    // A roll wraps a line too wide for the picture (ScrollTitle::wrapLines); a word with nothing to break at cannot:
+    // a note says so (measured in project pixels, as the export lays it out)
+    auto* wideNote = new QLabel(T("Eine Zeile ist breiter als das Bild: ein Wort ohne Stelle zum Umbrechen ragt über "
+                                  "den Rand."));
+    wideNote->setObjectName("titleTooWide");
+    wideNote->setWordWrap(true);
+    wideNote->setStyleSheet(QString("color: %1;").arg(Theme::textDim.name()));
+    wideNote->hide();
+    txt.grid->addWidget(wideNote, txt.rows++, 0, 1, Touch::modeActive() ? 4 : 3);
+    const auto updateWide = [this, wideNote, current] {
+        const Clip* c = current();
+        bool wide = false;
+        if (c && c->title.kind == TitleKind::Text && c->title.scroll == TitleScroll::Roll && !c->title.text.isEmpty()) {
+            const TitleStyle& st = c->title;
+            QFont font(st.fontFamily());
+            font.setPixelSize(std::max(1, int(std::lround(st.size))));
+            font.setWeight(st.bold ? QFont::Bold : QFont::Normal);
+            font.setItalic(st.italic);
+            const QFontMetricsF fm(font);
+            const double W = m_editor->project()->format().width, em = fm.horizontalAdvance(QLatin1Char('M'));
+            const auto width = [&fm](const QString& t) { return fm.horizontalAdvance(t); };
+            const ScrollTitle::Rooms room = ScrollTitle::rooms(W, W / 2.0 + st.posX, em * 1.2, em);
+            wide = ScrollTitle::tooWide(
+                ScrollTitle::wrapLines(ScrollTitle::rollLines(st.text), width, room.left, room.right, room.full), width,
+                room);
+        }
+        wideNote->setVisible(wide);
+    };
+    m_refreshers << updateWide;
+    connect(edit, &QPlainTextEdit::textChanged, wideNote, updateWide); // (while typing too: the field skips refreshes)
     const int fontRow = txt.rows;
 
     auto* fontBox = new LazyFontBox; // the real QFontComboBox on the first showing (start time)

@@ -21,6 +21,7 @@
 #include "ui/Inspector.h"
 
 #include <QApplication>
+#include <QLabel>
 #include <QLineEdit>
 #include <QVBoxLayout>
 #include <QPlainTextEdit>
@@ -368,6 +369,17 @@ void testTabInText()
         QTest::keyClick(edit, Qt::Key_Backtab);
         CHECK(!edit->hasFocus());
         CHECK_EQ(textOf(rolled.id), QString("Regie\tAnna"));
+        // A word with nothing to break at, wider than the picture: a note under the field (gone again when it fits)
+        auto* note = insp.findChild<QLabel*>("titleTooWide");
+        if (CHECK(note)) {
+            CHECK(!note->isVisibleTo(&window));
+            edit->setPlainText("Regie\t" + QString(80, QLatin1Char('W')));
+            QApplication::processEvents();
+            CHECK(note->isVisibleTo(&window));
+            edit->setPlainText("Regie\tAnna Berg von und zu Hohenlohe-Waldenburg-Schillingsfürst und noch viel mehr");
+            QApplication::processEvents();
+            CHECK(!note->isVisibleTo(&window)); // (long, but it wraps)
+        }
     }
     if (auto* edit = field(plain.id); CHECK(edit && edit->hasFocus())) {
         CHECK(edit->tabChangesFocus());

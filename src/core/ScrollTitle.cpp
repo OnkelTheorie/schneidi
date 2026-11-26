@@ -100,6 +100,22 @@ QVector<Line> wrapLines(const QVector<Line>& lines, const std::function<double(c
     return out;
 }
 
+Rooms rooms(double frameWidth, double centreX, double gap, double em)
+{
+    const double margin = frameWidth * 0.05, least = 6 * em;
+    return {std::max(least, centreX - gap / 2 - margin), std::max(least, frameWidth - margin - centreX - gap / 2),
+            std::max(least, frameWidth - 2 * margin)};
+}
+
+bool tooWide(const QVector<Line>& wrapped, const std::function<double(const QString&)>& width, const Rooms& r)
+{
+    for (const Line& l : wrapped) {
+        if (l.blank()) continue;
+        if (l.columns ? width(l.left) > r.left || width(l.right) > r.right : width(l.text) > r.full) return true;
+    }
+    return false;
+}
+
 QString crawlText(const QString& text)
 {
     QStringList parts;

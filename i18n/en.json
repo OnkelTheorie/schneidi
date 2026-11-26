@@ -1177,6 +1177,7 @@
  "Eine Vorlage wählen, schneidi belegt ihre Felder mit Clips.": "Choose a template, schneidi fills its slots with clips.",
  "Eine Vorlage „%1“ gibt es schon.": "A template “%1” already exists.",
  "Eine Vorlage „%1“ gibt es schon. Ersetzen?": "A template “%1” already exists. Replace it?",
+ "Eine Zeile ist breiter als das Bild: ein Wort ohne Stelle zum Umbrechen ragt über den Rand.": "A line is wider than the picture: a word with no place to break runs past the edge.",
  "Eine andere Analyse läuft noch.": "Another analysis is still running.",
  "Eine gesperrte Spur hat Ton in einer Pause: die Spur entsperren oder unter „Spuren“ weglassen.": "A locked track has sound in a pause: unlock the track or leave it out under “Tracks”.",
  "Einen Smart Bin „%1“ gibt es schon – bitte einen anderen Namen wählen": "A smart bin “%1” exists already – please choose another name",

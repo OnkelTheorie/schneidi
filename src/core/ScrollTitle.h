@@ -36,6 +36,14 @@ QStringList wrapText(const QString& text, const std::function<double(const QStri
 // than fullRoom continues on the next lines (columns: in its column, the other one empty there). Blank lines stay
 QVector<Line> wrapLines(const QVector<Line>& lines, const std::function<double(const QString&)>& width, double leftRoom,
                         double rightRoom, double fullRoom);
+// The room wrapLines gives (frame px): a role left of the middle, a name right of it, a plain line; a 5 % margin each
+// side, at least six em wide (even with the title far to one side). centreX: the roll's middle, gap: between columns
+struct Rooms {
+    double left = 0, right = 0, full = 0;
+};
+Rooms rooms(double frameWidth, double centreX, double gap, double em);
+// Is a line of wrapLines' result still wider than its room (a word with nothing to break at)? The Inspector says so
+bool tooWide(const QVector<Line>& wrapped, const std::function<double(const QString&)>& width, const Rooms& r);
 // The one line a crawl shows: the text's lines without the empty ones, joined by a wide dot ("A   •   B")
 QString crawlText(const QString& text);
 // The first line of a roll's last block: the lines after its last empty line (that has text after it); 0 = one block
