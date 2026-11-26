@@ -7,14 +7,23 @@
 
 #include "check.h"
 
+#include "app/CollectDialog.h"
+
 #include "cli/Commands.h"
 #include "core/AppPaths.h"
+#include "core/I18n.h"
 #include "core/ProjectCollect.h"
 #include "core/ProjectFile.h"
 #include "core/ProjectRefs.h"
 #include "core/Zip.h"
 
 #include <QApplication>
+#include <QDialogButtonBox>
+#include <QElapsedTimer>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QThread>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -24,6 +33,7 @@
 #include <QTemporaryDir>
 
 #include <algorithm>
+#include <functional>
 
 namespace {
 
@@ -79,6 +89,18 @@ QStringList pathsOutside(ProjectData d, const QString& dir)
         if (kind != ProjectRefs::Kind::WatchFolder && !path.startsWith(dir + '/')) out << path;
     });
     return out;
+}
+
+// Runs events until `done` (or `ms` passed)
+bool waitFor(const std::function<bool()>& done, int ms = 10000)
+{
+    QElapsedTimer t;
+    t.start();
+    while (!done() && t.elapsed() < ms) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    return done();
 }
 
 QStringList filesIn(const QString& dir)
@@ -339,6 +361,37 @@ int main(int argc, char* argv[])
             CHECK_EQ(QDir(base).entryList({".canceled*"}, QDir::AllEntries | QDir::Hidden).size(), 0);
         }
     }
+    // ---- The dialog: files counted and the target looked at off the GUI thread, typing debounced, old answers dropped ----
+    {
+        const ProjectData d = load(project);
+        CollectDialog dlg(d, "trip-dialog", base);
+        auto* text = dlg.findChild<QLabel*>("collect_size");
+        auto* path = dlg.findChild<QLineEdit*>("path");
+        auto* box = dlg.findChild<QDialogButtonBox*>();
+        if (CHECK(text && path && box)) {
+            QPushButton* ok = box->button(QDialogButtonBox::Ok);
+            const QString fresh = base + "/dialog-fresh", taken = base + "/again"; // "again" exists (above)
+            const auto takenLine = [](const QString& name) {
+                return T("%1 gibt es schon: es wird ein neuer Name mit Nummer gewählt.").arg(name);
+            };
+            path->setText(fresh);
+            CHECK(!ok->isEnabled()); // nothing known yet for this text: never a Collect on a stale answer
+            CHECK(waitFor([&] { return ok->isEnabled(); }));
+            CHECK(text->text().contains(T("%1 Dateien, %2").arg(4).section(',', 0, 0)));
+            CHECK(!text->text().contains(takenLine("dialog-fresh")));
+            path->setText(taken);
+            CHECK(!ok->isEnabled());
+            CHECK(waitFor([&] { return ok->isEnabled(); }));
+            CHECK(text->text().contains(takenLine("again")));
+            // Two texts in a row: only the last one is looked at and shown
+            path->setText(taken);
+            path->setText(fresh);
+            CHECK(waitFor([&] { return ok->isEnabled(); }));
+            CHECK(!text->text().contains(takenLine("again")));
+            CHECK_EQ(dlg.path(), fresh);
+        }
+    }
+
     // ---- Fonts: those of the titles and those the project's brand kit names (no files: to install there) ----
     {
         ProjectData d = load(project);

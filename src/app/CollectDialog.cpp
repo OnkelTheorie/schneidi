@@ -3,6 +3,7 @@
 
 #include "core/I18n.h"
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -13,13 +14,19 @@
 #include <QLineEdit>
 #include <QLocale>
 #include <QPushButton>
+#include <QPointer>
 #include <QRadioButton>
 #include <QSettings>
 #include <QStorageInfo>
+#include <QThreadPool>
+#include <QTimer>
 #include <QVBoxLayout>
 
+#include <array>
+#include <memory>
+
 CollectDialog::CollectDialog(const ProjectData& data, const QString& name, const QString& dir, QWidget* parent)
-    : QDialog(parent), m_data(data), m_name(name)
+    : QDialog(parent), m_name(name)
 {
     setWindowTitle(T("Projekt mit Medien sammeln"));
     QSettings settings;
@@ -66,10 +73,22 @@ CollectDialog::CollectDialog(const ProjectData& data, const QString& name, const
     connect(buttons, &QDialogButtonBox::accepted, this, &CollectDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(browseButton, &QPushButton::clicked, this, &CollectDialog::browse);
-    connect(m_used, &QRadioButton::toggled, this, &CollectDialog::update);
-    connect(m_zip, &QCheckBox::toggled, this, &CollectDialog::update);
-    connect(m_path, &QLineEdit::textChanged, this, &CollectDialog::update);
-    update();
+    // Typing waits a moment before the place is looked at; until then (and until that answer) Collect stays off
+    m_typing = new QTimer(this);
+    m_typing->setSingleShot(true);
+    m_typing->setInterval(250);
+    connect(m_typing, &QTimer::timeout, this, &CollectDialog::checkTarget);
+    connect(m_used, &QRadioButton::toggled, this, &CollectDialog::refresh);
+    connect(m_zip, &QCheckBox::toggled, this, &CollectDialog::checkTarget); // the ZIP's free name differs
+    connect(m_path, &QLineEdit::textChanged, this, [this] {
+        ++m_targetGeneration; // an answer on its way is for the old text
+        m_target.reset();
+        refresh();
+        m_typing->start();
+    });
+    refresh();
+    startPlans(data);
+    checkTarget();
 }
 
 QString CollectDialog::path() const
@@ -87,23 +106,71 @@ ProjectCollect::Options CollectDialog::options() const
     return o;
 }
 
-void CollectDialog::update()
+void CollectDialog::startPlans(const ProjectData& data)
 {
-    const ProjectCollect::Plan plan = ProjectCollect::plan(m_data, options());
-    const QLocale locale;
-    QStringList lines{T("%1 Dateien, %2").arg(plan.items.size()).arg(locale.formattedDataSize(plan.bytes))};
+    // Both plans at once (they differ only in the unused pool items): toggling the choice needs no second walk
+    QThreadPool::globalInstance()->start([guard = QPointer<CollectDialog>(this), data] {
+        ProjectCollect::Options used, all;
+        all.allPool = true;
+        auto plans = std::make_shared<std::array<ProjectCollect::Plan, 2>>(
+            std::array<ProjectCollect::Plan, 2>{ProjectCollect::plan(data, used), ProjectCollect::plan(data, all)});
+        QMetaObject::invokeMethod(qApp, [guard, plans] {
+            if (!guard) return; // the dialog closed meanwhile
+            guard->m_plans[0] = std::move((*plans)[0]);
+            guard->m_plans[1] = std::move((*plans)[1]);
+            guard->refresh(); // the free space is compared with the size
+        }, Qt::QueuedConnection);
+    });
+}
+
+void CollectDialog::checkTarget()
+{
+    // The place the name points at (does it exist, how much room is there) off the GUI thread: a network drive or a
+    // sleeping disk can take seconds. Each check has a number; an answer for an older text is dropped.
+    const int generation = ++m_targetGeneration;
     const QString target = path();
-    bool ok = !target.isEmpty() && QFileInfo(target).isAbsolute();
-    if (ok) {
+    const bool zip = options().zip;
+    m_target.reset();
+    refresh();
+    if (target.isEmpty() || !QFileInfo(target).isAbsolute()) return;
+    QThreadPool::globalInstance()->start([guard = QPointer<CollectDialog>(this), generation, target, zip] {
+        Target t;
+        t.path = target;
+        t.zip = zip;
         // The free space of the nearest folder that exists
         QString existing = QFileInfo(target).absolutePath();
         while (!existing.isEmpty() && !QFileInfo(existing).isDir() && QFileInfo(existing).absolutePath() != existing)
             existing = QFileInfo(existing).absolutePath();
         const QStorageInfo disk(existing);
-        if (disk.isValid() && disk.bytesAvailable() >= 0 && disk.bytesAvailable() < plan.bytes + (16 << 20)) {
-            lines << T("Nicht genug Platz: frei sind %1.").arg(locale.formattedDataSize(disk.bytesAvailable()));
-            ok = false;
-        }
+        t.free = disk.isValid() ? disk.bytesAvailable() : -1;
+        t.taken = (zip ? ProjectCollect::freeZipName(target) : ProjectCollect::freeName(target, true)) != target;
+        QMetaObject::invokeMethod(qApp, [guard, generation, t] {
+            if (!guard || generation != guard->m_targetGeneration) return; // closed, or the text changed since
+            guard->m_target = t;
+            guard->refresh();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void CollectDialog::refresh()
+{
+    const QLocale locale;
+    const std::optional<ProjectCollect::Plan>& known = m_plans[options().allPool ? 1 : 0];
+    const QString target = path();
+    if (!known) {
+        m_size->setText(T("Dateien werden gezählt…"));
+        m_ok->setEnabled(false);
+        return;
+    }
+    const ProjectCollect::Plan& plan = *known;
+    QStringList lines{T("%1 Dateien, %2").arg(plan.items.size()).arg(locale.formattedDataSize(plan.bytes))};
+    bool ok = !target.isEmpty() && QFileInfo(target).isAbsolute();
+    // Free space and taken names: only from the check of this very text and choice (else still being looked at)
+    const bool checked = m_target && m_target->path == target && m_target->zip == options().zip;
+    if (ok && !checked) ok = false;
+    if (checked && m_target->free >= 0 && m_target->free < plan.bytes + (16 << 20)) {
+        lines << T("Nicht genug Platz: frei sind %1.").arg(locale.formattedDataSize(m_target->free));
+        ok = false;
     }
     if (QString code; options().zip && !ProjectCollect::fitsZip(plan.bytes, plan.items.size(), &code)) {
         lines << (code == QLatin1String("TOO_MANY_FILES")
@@ -111,8 +178,7 @@ void CollectDialog::update()
                       : T("Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln."));
         ok = false;
     }
-    if (!target.isEmpty()
-        && (options().zip ? ProjectCollect::freeZipName(target) : ProjectCollect::freeName(target, true)) != target)
+    if (checked && m_target->taken)
         lines << T("%1 gibt es schon: es wird ein neuer Name mit Nummer gewählt.").arg(QFileInfo(target).fileName());
     if (!plan.missing.isEmpty()) lines << T("%1 Dateien fehlen (offline) und kommen nicht mit.").arg(plan.missing.size());
     if (plan.poolLeftOut > 0 && !options().allPool)
