@@ -1284,6 +1284,9 @@ struct Renderer::Impl {
         QColor color;
         int W = 0, H = 0;
         double PW = 0, PH = 0;
+        // Keyframed position across the axis (roll: x, crawl: y): how far the keyframes move it from the static place,
+        // in frame px (the strip keeps what can come into the picture over that range)
+        double moveMin = 0, moveMax = 0;
         // Layout
         bool roll = true;
         double extent = 0;  // the padded text along the axis: what ScrollTitle::position moves
@@ -1308,11 +1311,28 @@ struct Renderer::Impl {
         const TitleStyle& st = c.title;
         const QColor color = Keys::animated(c, AnimParam::TitleColor) ? Keys::toColor(Keys::valueAt(c, AnimParam::TitleColor, t))
                                                                       : st.color;
+        // The keyframes of the position across the axis: the range they move the text by (a margin for a Bézier's
+        // overshoot)
+        double moveMin = 0, moveMax = 0;
+        {
+            const bool roll = st.scroll == TitleScroll::Roll;
+            const AnimParam across = roll ? AnimParam::TitlePosX : AnimParam::TitlePosY;
+            if (Keys::animated(c, across)) {
+                const double base = roll ? st.posX : st.posY, scale = roll ? ctx.W / ctx.PW : -ctx.H / ctx.PH;
+                for (const Keyframe& k : c.keys.value(across)) {
+                    moveMin = std::min(moveMin, (k.value - base) * scale);
+                    moveMax = std::max(moveMax, (k.value - base) * scale);
+                }
+                const double margin = 0.25 * (roll ? ctx.W : ctx.H);
+                moveMin -= margin;
+                moveMax += margin;
+            }
+        }
         thread_local std::vector<std::shared_ptr<ScrollStrip>> cache; // newest last
         for (auto it = cache.begin(); it != cache.end(); ++it) {
             const ScrollStrip& s = **it;
             if (s.size == size && s.color == color && s.W == ctx.W && s.H == ctx.H && s.PW == ctx.PW && s.PH == ctx.PH
-                && s.style == st) {
+                && s.moveMin == moveMin && s.moveMax == moveMax && s.style == st) {
                 auto hit = *it;
                 cache.erase(it);
                 cache.push_back(hit);
@@ -1327,6 +1347,8 @@ struct Renderer::Impl {
         s->H = ctx.H;
         s->PW = ctx.PW;
         s->PH = ctx.PH;
+        s->moveMin = moveMin;
+        s->moveMax = moveMax;
         s->roll = st.scroll == TitleScroll::Roll;
         const double sx = ctx.W / ctx.PW, sy = ctx.H / ctx.PH;
         const double grow = st.size > 0 ? size / st.size : 1.0;
@@ -1440,8 +1462,9 @@ struct Renderer::Impl {
             hi = std::max(hi, s->roll ? r.right() : r.bottom());
         }
         const int frameAcross = s->roll ? ctx.W : ctx.H;
-        s->crossAt = std::max(-2, int(std::floor(lo)));
-        s->across = std::max(0, std::min(frameAcross + 2, int(std::ceil(hi))) - s->crossAt);
+        // (moved by keyframes: what the moves can bring into the frame)
+        s->crossAt = std::max(int(std::floor(-2 - moveMax)), int(std::floor(lo)));
+        s->across = std::max(0, std::min(int(std::ceil(frameAcross + 2 - moveMin)), int(std::ceil(hi))) - s->crossAt);
         s->lead = std::ceil(-first);
         s->along = int(std::ceil(end + s->lead));
         for (Text::Params& p : draws) {
@@ -1492,13 +1515,21 @@ struct Renderer::Impl {
         ScrollStrip& s = *strip;
         if (s.along <= 0) return;
         const int frameLen = s.roll ? ctx.H : ctx.W;
+        // Keyframed position (as a still title's): across the axis it moves the strip (roll: x, crawl: y up); a held
+        // roll's stop follows y
+        const TitleStyle& st = c.title;
+        const double sx = ctx.W / ctx.PW, sy = ctx.H / ctx.PH;
+        const auto moved = [&](AnimParam p, double base) { return Keys::animated(c, p) ? Keys::valueAt(c, p, t) - base : 0.0; };
+        const double across = s.roll ? moved(AnimParam::TitlePosX, st.posX) * sx : -moved(AnimParam::TitlePosY, st.posY) * sy;
+        const double stopMove = s.roll ? -moved(AnimParam::TitlePosY, st.posY) * sy : 0.0;
         // The leading edge of the padded text -> the strip's start in the frame
-        const double padded = ScrollTitle::position(c.title.scroll, c.title.scrollHold, t, c.length(), ctx.fps, s.extent,
-                                                    frameLen, s.stopAt - s.pad);
+        const double padded = ScrollTitle::position(st.scroll, st.scrollHold, t, c.length(), ctx.fps, s.extent, frameLen,
+                                                    s.stopAt + stopMove - s.pad);
         const double at = padded + s.pad - s.lead;
         const int r0 = std::max(0, int(std::floor(-at)) - 1), r1 = std::min(s.along, int(std::ceil(frameLen - at)) + 1);
         if (r1 <= r0) return;
-        const QRectF placedRect = s.roll ? QRectF(s.crossAt, at + r0, s.across, r1 - r0) : QRectF(at + r0, s.crossAt, r1 - r0, s.across);
+        const QRectF placedRect = s.roll ? QRectF(s.crossAt + across, at + r0, s.across, r1 - r0)
+                                         : QRectF(at + r0, s.crossAt + across, r1 - r0, s.across);
         if (bounds) {
             *bounds = placedRect.toAlignedRect().adjusted(-1, -1, 1, 1) & QRect(0, 0, ctx.W, ctx.H);
             return;

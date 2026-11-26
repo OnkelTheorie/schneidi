@@ -232,6 +232,39 @@ void testCrawl()
     CHECK(y > 360 * 0.75);
 }
 
+// Keyframed position: a roll moves sideways by its X keyframes, a crawl up by its Y keyframes (as a still title), and a
+// line wider than the picture moved sideways still reaches the edge (the strip keeps what the move brings in)
+void testKeyframedPosition()
+{
+    std::printf("keyframed position\n");
+    const auto keyed = [](Clip c, AnimParam p, double v) {
+        c.keys[p] = KeyTrack{Keyframe{0, v}, Keyframe{c.length() - 1, v}};
+        return c;
+    };
+    const Clip still = titleClip(roll("Mitte"), 100);
+    const Mass a = massOf(render(still, 50, "key-still")), b = massOf(render(keyed(still, AnimParam::TitlePosX, 100), 50, "key-x"));
+    std::printf("       roll x %.1f -> %.1f (y %.1f -> %.1f)\n", a.x, b.x, a.y, b.y);
+    CHECK_NEAR(b.x - a.x, 100, 1);
+    CHECK_NEAR(b.y, a.y, 0.5);
+    TitleStyle line = roll("Eilmeldung");
+    line.scroll = TitleScroll::Crawl;
+    line.size = 30;
+    const Clip crawl = titleClip(line, 120);
+    const Mass c = massOf(render(crawl, 50, "key-crawl")), d = massOf(render(keyed(crawl, AnimParam::TitlePosY, 40), 50, "key-crawl-y"));
+    std::printf("       crawl y %.1f -> %.1f\n", c.y, d.y);
+    CHECK_NEAR(c.y - d.y, 40, 1);
+    CHECK_NEAR(d.x, c.x, 0.5);
+    // Wider than the picture, moved left by 150: still drawn up to the right edge
+    const Clip wide = keyed(titleClip(roll(QString(60, QLatin1Char('W'))), 100), AnimParam::TitlePosX, -150);
+    const QImage img = render(wide, 50, "key-wide").convertToFormat(QImage::Format_RGBA8888);
+    int right = -1;
+    for (int y = 0; y < img.height(); ++y)
+        for (int x = img.width() - 1; x > right; --x)
+            if (img.constScanLine(y)[4 * x + 3] > 0) right = x;
+    std::printf("       wide line moved left: content up to x %d of %d\n", right, img.width());
+    CHECK(right >= img.width() - 12);
+}
+
 void testLongText()
 {
     std::printf("200 lines\n");
@@ -422,6 +455,7 @@ int main(int argc, char** argv)
     testPositions();
     testRollRender();
     testCrawl();
+    testKeyframedPosition();
     testLongText();
     testProjectFileAndCli(tmp.path());
     testCredits();
