@@ -9,19 +9,27 @@
 #include "cli/Commands.h"
 #include "cli/CommandsDetail.h"
 #include "core/Chapters.h"
+#include "core/Editor.h"
 #include "core/ExportCheck.h"
+#include "core/Project.h"
 #include "core/RenderJob.h"
+#include "core/Selection.h"
 #include "core/TimelineOps.h"
+#include "ui/DeliverPanel.h"
+#include "ui/RenderQueuePanel.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QUndoStack>
 #include <clocale>
 
 namespace {
@@ -113,6 +121,76 @@ void testNamesFollow()
     // A name without its marker counts as none
     tl.markerNames.insert(99, "verwaist");
     CHECK_EQ(TimelineOps::markerName(tl, 99), QString());
+}
+
+// The editor: a name sets the marker when there is none, one undo step each; M on a named marker takes the name along
+// and undo brings both back; a still image has no scenes (refused before any analysis)
+void testEditorMarks()
+{
+    Project project;
+    Selection sel;
+    Editor editor(&project, &sel);
+    QUndoStack* undo = project.undoStack();
+    const int steps = undo->index();
+    editor.setMarkerName(100, "  Gameplay ");
+    CHECK_EQ(project.timeline().markers, (QVector<int>{100}));
+    CHECK_EQ(TimelineOps::markerName(project.timeline(), 100), QString("Gameplay"));
+    CHECK_EQ(undo->index(), steps + 1);
+    editor.setMarkerName(100, "Gameplay"); // the same name: no step
+    CHECK_EQ(undo->index(), steps + 1);
+    editor.setMarkerName(100, "");
+    CHECK_EQ(project.timeline().markers, (QVector<int>{100})); // the marker stays, without a name
+    CHECK(TimelineOps::markerName(project.timeline(), 100).isEmpty());
+    CHECK_EQ(undo->index(), steps + 2);
+    undo->undo();
+    CHECK_EQ(TimelineOps::markerName(project.timeline(), 100), QString("Gameplay"));
+    editor.toggleMarker(100); // the marker goes with its name
+    CHECK(project.timeline().markers.isEmpty());
+    CHECK(project.timeline().markerNames.isEmpty());
+    editor.toggleMarker(100); // a new marker there has no name
+    CHECK(TimelineOps::markerName(project.timeline(), 100).isEmpty());
+    undo->undo();
+    undo->undo();
+    CHECK_EQ(project.timeline().markers, (QVector<int>{100}));
+    CHECK_EQ(TimelineOps::markerName(project.timeline(), 100), QString("Gameplay"));
+    undo->undo();
+    CHECK(project.timeline().markers.isEmpty());
+    CHECK(project.timeline().markerNames.isEmpty());
+
+    // A clip of a still image: no scenes, and why
+    const QString still = "/x/logo.png"; // the file does not have to exist
+    MediaInfo info{still, "logo.png", 125, true, false, true};
+    info.isImage = true;
+    project.addMedia(info);
+    Timeline tl;
+    tl.video.resize(1);
+    Clip c;
+    c.id = project.newClipId();
+    c.mediaPath = still;
+    c.out = 124;
+    tl.video[0].clips << c;
+    project.edit("clip", [&](Timeline& t) { t = tl; });
+    QString why;
+    CHECK(editor.fileTimesInClip(c.id, {2.0}, &why).isEmpty());
+    CHECK(!why.isEmpty());
+}
+
+// Presets carry no chapter choice: the panel saves the defaults, and `render preset:` ignores what an older saved
+// preset says (here: chapters off and the text list on)
+void testPresetsKeepChapters()
+{
+    Project project;
+    DeliverPanel panel(&project);
+    if (auto* chapters = panel.findChild<QCheckBox*>("renderChapters")) chapters->setChecked(false);
+    CHECK(!panel.settings().chapters);
+    CHECK(panel.savePreset("Ohne Kapitel"));
+    bool found = false;
+    for (const RenderPreset& p : RenderPresets::loadUser())
+        if (p.name == "Ohne Kapitel") {
+            found = true;
+            CHECK(p.settings.chapters && !p.settings.chaptersFile);
+        }
+    CHECK(found);
 }
 
 void testSettings()
@@ -229,6 +307,38 @@ void testRender(const QString& dir)
         CHECK(near(p.starts[0], 0) && near(p.starts[1], 13));
         CHECK_EQ(p.titles, (QStringList{"Gameplay", "Ende"}));
     }
+    // A range behind the timeline end (40 s) whose only named marker lies behind the end: the video renders, without
+    // a list and with a note (it failed with "Keine Kapitel" when the range was not cut to the end)
+    run("edit", {{"project", project}, {"ops", R"([{"op":"marker","at":"50s","name":"Danach"}])"}});
+    const QString behind = QDir(dir).filePath("behind.mp4");
+    o = run("render", {{"project", project}, {"out", behind}, {"from", "26s"}, {"to", "60s"}, {"chapters", "txt"}});
+    CHECK(QFileInfo::exists(behind));
+    CHECK(!o.contains("chapters") && !o.contains("chapters_txt"));
+    CHECK(!QFileInfo::exists(QDir(dir).filePath("behind.chapters.txt")));
+    CHECK(QJsonDocument(o["notes"].toArray()).toJson().contains("no chapters"));
+    run("edit", {{"project", project}, {"ops", R"([{"op":"marker","at":"50s","remove":true}])"}});
+    // A user preset saved before presets left chapters alone (chapters off, the text list on): ignored
+    {
+        RenderPreset old{"Alt mit Liste", {}, false};
+        old.settings.format = "h264";
+        old.settings.chapters = false;
+        old.settings.chaptersFile = true;
+        if (CHECK(RenderPresets::saveUser(RenderPresets::loadUser() << old))) {
+            const QString viaPreset = QDir(dir).filePath("preset.mp4");
+            o = run("render", {{"project", project}, {"out", viaPreset}, {"preset", "Alt mit Liste"}});
+            CHECK_EQ(o["chapters"].toArray().size(), 3); // in the file, as by default
+            CHECK(!o.contains("chapters_txt"));
+            CHECK(!QFileInfo::exists(QDir(dir).filePath("preset.chapters.txt")));
+            CHECK_EQ(chaptersOf(viaPreset).starts.size(), 3);
+        }
+    }
+    // A format without chapters while there are named markers: the note says the format is the reason
+    o = run("render", {{"project", project}, {"out", QDir(dir).filePath("sound.wav")}, {"format", "wav"}, {"chapters", true}});
+    CHECK(QJsonDocument(o["notes"].toArray()).toJson().contains("takes none"));
+    // The MCP schema takes the boolean the docs show, and "txt"
+    if (const Cli::Command* render = Cli::find("render"))
+        CHECK(Cli::inputSchema(*render)["properties"].toObject()["chapters"].toObject()["type"].toArray().contains("boolean"));
+
     // Off: none in the file, none in the answer
     const QString off = QDir(dir).filePath("off.mp4");
     o = run("render", {{"project", project}, {"out", off}, {"chapters", false}});
@@ -258,6 +368,8 @@ int main(int argc, char** argv)
     testNamesFollow();
     testSettings();
     testCheck();
+    testEditorMarks();
+    testPresetsKeepChapters();
     if (!Check::haveFfmpeg() || QStandardPaths::findExecutable("ffprobe").isEmpty())
         return Check::skip("ffmpeg/ffprobe nicht gefunden");
     Check::initEngine();
