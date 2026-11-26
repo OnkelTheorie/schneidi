@@ -1256,7 +1256,8 @@ void addEditOps(QVector<OpDef>& ops)
                  "Copies get a group of their own.",
                  opGroup, kClipKeys}
         << OpDef{"ungroup", "{op:'ungroup', clips|group}",
-                 "dissolve the groups of the named clips (or group ids from `info`)", {}, opUngroup, kClipKeys}
+                 "dissolve the groups of the named clips (or group ids from `info`)", {}, opUngroup,
+                 QStringList{"clip"}} // the named clips' own groups: no `linked` (it would change nothing)
         << OpDef{"speed", "{op:'speed', clips, speed?, reverse?, freeze?, keep_pitch?, interpolate?, ripple?:true}",
                  "clip speed (1 = normal, 0.01..100), reverse, freeze frame; ripple: length follows, later clips move",
                  "interpolate = what fills the time between two source frames when slower than the source: 'repeat' "

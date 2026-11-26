@@ -447,6 +447,9 @@ void testCli(const QString& dir)
     CHECK(!std::as_const(r)["timeline"].toObject().contains("groups"));
     edit({QJsonObject{{"op", "ungroup"}, {"clips", QJsonArray{copy}}}}, &error);
     CHECK(error.startsWith("BAD_ARGUMENT"));
+    error.clear(); // ungroup takes no `linked` (review 2026-11-26 M4): refused, not ignored
+    edit({QJsonObject{{"op", "ungroup"}, {"clips", QJsonArray{copy}}, {"linked", true}}}, &error);
+    CHECK(!error.isEmpty() && error.contains("linked"));
     // delete: one grouped clip alone, with group:true the group (also as a ripple delete)
     edit({QJsonObject{{"op", "group"}, {"clips", QJsonArray{a, b}}}});
     r = edit({QJsonObject{{"op", "delete"}, {"clips", QJsonArray{b}}}});
