@@ -7,6 +7,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <utility>
 
 class Project;
 struct Timeline;
@@ -100,7 +101,8 @@ private:
     void updateFormat(); // resolutions matching the project settings
     void updateRateLabel(); // timeline entry of the frame rate, with the preset's cap
     void updateControls(); // fields depending on the format (audio only, quality)
-    void updateChapters(); // chapter row: named markers there?, a container with chapters?
+    void updateChapters(); // chapter rows: named markers in the range?, a container with chapters?
+    std::pair<int, int> chapterRange() const; // [from, to) the export renders: the whole timeline or In/Out
     void setStatus(const QString& text, const QString& tip = {}); // the status line below the buttons (tip: details)
     void updateSourceBitrate(); // quality "like source": its target in the choice ("Wie Quelle (≈ 30 Mbit/s)")
     void reloadPresets(const QString& select = {});

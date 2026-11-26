@@ -1423,6 +1423,9 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
             s.notes << QString("no chapters in the file: %1 takes none (MP4, MOV, MKV, WebM, M4A do); chapters \"txt\" "
                                "writes YouTube's list next to it")
                            .arg(QFileInfo(out).suffix().toUpper());
+        else if (Chapters::hasNamed(tl)) // as the app's Deliver page says it: one before the range alone is no list
+            s.notes << QString("no chapters: no named marker inside the range (the one before it alone makes no "
+                               "chapter list)");
         else
             s.notes << QString("no chapters: the timeline has no named markers in the range (edit op marker with name)");
     }

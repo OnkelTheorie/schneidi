@@ -11,6 +11,7 @@
 #include "core/Chapters.h"
 #include "core/Editor.h"
 #include "core/ExportCheck.h"
+#include "core/I18n.h"
 #include "core/Project.h"
 #include "core/RenderJob.h"
 #include "core/Selection.h"
@@ -26,9 +27,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QComboBox>
+#include <QFormLayout>
 #include <QLabel>
 #include <QLocale>
 #include <QProcess>
+#include <QPushButton>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QUndoStack>
@@ -204,6 +209,73 @@ void testCopySummary()
     CHECK(status->toolTip().contains(QLocale().toString(4.0, 'f', 1)));
 }
 
+// The chapter rows of the Deliver page: never the widest row of the form (on one line with the copy button they made
+// the panel ~45 px wider); a format without chapters greys out the box (the text list still goes); a range inside a
+// chapter with no named marker in it has no chapters - the boxes say so, like `render`'s note
+int widestOtherRow(QFormLayout* form, const QSet<QWidget*>& skip)
+{
+    int widest = 0;
+    for (int r = 0; r < form->rowCount(); ++r)
+        for (auto role : {QFormLayout::FieldRole, QFormLayout::SpanningRole})
+            if (QLayoutItem* item = form->itemAt(r, role); item && !skip.contains(item->widget()))
+                widest = std::max(widest, item->minimumSize().width());
+    return widest;
+}
+
+void testDeliverRows(const QString& lang)
+{
+    I18n::switchTo(lang);
+    Project project;
+    Timeline tl = named({{250, "Gameplay"}, {1000, "Ende"}});
+    tl.video.resize(1);
+    Clip c;
+    c.id = project.newClipId();
+    c.mediaPath = "/x/a.mp4";
+    c.out = 1499;
+    tl.video[0].clips << c;
+    project.edit("clip", [&](Timeline& t) { t = tl; });
+    DeliverPanel panel(&project);
+    auto* chapters = panel.findChild<QCheckBox*>("renderChapters");
+    auto* file = panel.findChild<QCheckBox*>("renderChaptersFile");
+    auto* copy = panel.findChild<QPushButton*>("renderCopyChapters");
+    auto* row = panel.findChild<QWidget*>("renderChaptersRow");
+    auto* copyRow = panel.findChild<QWidget*>("renderCopyChaptersRow");
+    auto* format = panel.findChild<QComboBox*>("renderFormat");
+    QFormLayout* form = nullptr;
+    for (QFormLayout* f : panel.findChildren<QFormLayout*>())
+        if (f->indexOf(row) >= 0) form = f;
+    if (!CHECK(chapters && file && copy && row && copyRow && format && form)) return;
+    panel.ensurePolished();
+    const int other = widestOtherRow(form, {row, copyRow});
+    CHECK(row->minimumSizeHint().width() <= other);
+    CHECK(copyRow->minimumSizeHint().width() <= other);
+    CHECK(chapters->isEnabled() && copy->isEnabled());
+
+    // GIF: no chapters in the file - the box greyed out with the reason, the text list and the copy button stay
+    const int mp4 = format->currentIndex();
+    format->setCurrentIndex(format->findData("gif"));
+    CHECK(!chapters->isEnabled() && !chapters->toolTip().isEmpty());
+    CHECK(file->isEnabled() && copy->isEnabled());
+    format->setCurrentIndex(mp4);
+    CHECK(chapters->isEnabled());
+
+    // In/Out 20 s - 35 s: inside "Gameplay", no named marker in it - no chapters, as the export and `render` see it
+    project.edit("marks", [](Timeline& t) {
+        t.markIn = 500;
+        t.markOut = 874;
+    });
+    CHECK(!chapters->isEnabled() && !copy->isEnabled());
+    CHECK_EQ(chapters->toolTip(), T("Keine Kapitelliste: im Bereich liegt kein benannter Marker."));
+    CHECK(!panel.copyChapters());
+    if (auto* status = panel.findChild<QLabel*>("renderStatus"))
+        CHECK_EQ(status->text(), T("Keine Kapitelliste: im Bereich liegt kein benannter Marker."));
+    // The whole timeline again: its chapters
+    panel.findChild<QComboBox*>("renderRange")->setCurrentIndex(0);
+    CHECK(chapters->isEnabled() && copy->isEnabled());
+    CHECK(panel.copyChapters());
+    I18n::switchTo("de");
+}
+
 // Presets carry no chapter choice: the panel saves the defaults, and `render preset:` ignores what an older saved
 // preset says (here: chapters off and the text list on)
 void testPresetsKeepChapters()
@@ -346,6 +418,12 @@ void testRender(const QString& dir)
     CHECK(!QFileInfo::exists(QDir(dir).filePath("behind.chapters.txt")));
     CHECK(QJsonDocument(o["notes"].toArray()).toJson().contains("no chapters"));
     run("edit", {{"project", project}, {"ops", R"([{"op":"marker","at":"50s","remove":true}])"}});
+    // A range inside "Ende" (from 25 s) without a named marker in it: no chapters, and the note says why (the app's
+    // Deliver page greys the boxes out with the same reason)
+    o = run("render", {{"project", project}, {"out", QDir(dir).filePath("inside.mp4")}, {"from", "27s"}, {"to", "31s"},
+                       {"chapters", true}});
+    CHECK(!o.contains("chapters"));
+    CHECK(QJsonDocument(o["notes"].toArray()).toJson().contains("no named marker inside the range"));
     // A user preset saved before presets left chapters alone (chapters off, the text list on): ignored
     {
         RenderPreset old{"Alt mit Liste", {}, false};
@@ -400,6 +478,8 @@ int main(int argc, char** argv)
     testEditorMarks();
     testPresetsKeepChapters();
     testCopySummary();
+    testDeliverRows("de");
+    testDeliverRows("ru");
     if (!Check::haveFfmpeg() || QStandardPaths::findExecutable("ffprobe").isEmpty())
         return Check::skip("ffmpeg/ffprobe nicht gefunden");
     Check::initEngine();

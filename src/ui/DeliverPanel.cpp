@@ -338,13 +338,22 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     m_copyChapters->setObjectName("renderCopyChapters");
     m_copyChapters->setToolTip(T("Kopiert die Kapitelliste im Format von YouTube in die Zwischenablage – für die "
                                  "Videobeschreibung"));
+    // Two short lines without a row label (the box says "Kapitel"): the box, then the text list and the copy button.
+    // On one line the row made the panel wider than every other row (Russian, scale 1.25: the window grew past
+    // 1600 px, the queue was cut off)
     auto* chaptersRow = new QWidget;
+    chaptersRow->setObjectName("renderChaptersRow");
     auto* chaptersLay = new QHBoxLayout(chaptersRow);
     chaptersLay->setContentsMargins(0, 0, 0, 0);
     chaptersLay->addWidget(m_chapters);
-    chaptersLay->addWidget(m_chaptersFile);
     chaptersLay->addStretch(1);
-    chaptersLay->addWidget(m_copyChapters);
+    auto* copyRow = new QWidget;
+    copyRow->setObjectName("renderCopyChaptersRow");
+    auto* copyLay = new QHBoxLayout(copyRow);
+    copyLay->setContentsMargins(0, 0, 0, 0);
+    copyLay->addWidget(m_chaptersFile);
+    copyLay->addWidget(m_copyChapters);
+    copyLay->addStretch(1);
     m_smart = new QCheckBox(T("Unveränderte Stellen kopieren"));
     m_smart->setObjectName("renderSmart");
     m_smart->setChecked(true);
@@ -426,7 +435,8 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     form->addRow(T("Audio-Bittiefe"), m_audioBits);
     form->addRow(T("Untertitel"), m_subtitles);
     form->addRow(QString(), m_embed);
-    form->addRow(T("Kapitel"), chaptersRow);
+    form->addRow(QString(), chaptersRow);
+    form->addRow(QString(), copyRow);
     form->addRow(T("Schnellexport"), m_smart);
     form->addRow(T("Prüfen"), m_review);
     form->addRow(T("Bereich"), m_range);
@@ -500,6 +510,7 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     connect(m_smart, &QCheckBox::toggled, this, [this] { syncPresetToSettings(); });
     connect(m_embed, &QCheckBox::toggled, this, [this] { syncPresetToSettings(); });
     connect(m_chapters, &QCheckBox::toggled, this, &DeliverPanel::updateChapters);
+    connect(m_range, qOverload<int>(&QComboBox::currentIndexChanged), this, &DeliverPanel::updateChapters);
     connect(m_copyChapters, &QPushButton::clicked, this, [this] { copyChapters(); });
     connect(m_project, &Project::timelineChanged, this, &DeliverPanel::updateChapters);
     connect(m_project, &Project::currentSequenceChanged, this, &DeliverPanel::updateChapters);
@@ -941,21 +952,42 @@ void DeliverPanel::refreshTimes()
     if (m_queuePanel) m_queuePanel->refreshTimes();
 }
 
+std::pair<int, int> DeliverPanel::chapterRange() const
+{
+    // The range as the export renders it (makeJob, cut to the timeline end)
+    const Timeline& tl = m_project->timeline();
+    const int end = TimelineOps::endFrame(tl);
+    if (!m_range || m_range->currentIndex() != 1) return {0, end};
+    return {std::max(0, tl.markIn), tl.markOut >= 0 ? std::min(end, tl.markOut + 1) : end};
+}
+
 void DeliverPanel::updateChapters()
 {
     if (!m_chapters) return;
-    const bool named = Chapters::hasNamed(m_project->timeline());
+    // Like the export and `render`: chapters come only from named markers inside the range (one before it alone
+    // makes no chapter list), and only some containers hold them
+    const Timeline& tl = m_project->timeline();
+    const bool named = Chapters::hasNamed(tl);
+    const auto [from, to] = chapterRange();
+    const bool inRange = named && Chapters::hasNamed(tl, from, to);
     RenderSettings s;
     s.format = m_format->currentData().toString();
     const bool container = s.canChapters();
-    m_chapters->setEnabled(named);
-    m_chaptersFile->setEnabled(named && m_chapters->isChecked());
-    m_copyChapters->setEnabled(named);
-    m_chapters->setToolTip(!named ? T("Keine benannten Marker: Rechtsklick ins Zeitlineal › „Marker benennen…“ – jeder "
-                                      "benannte Marker wird ein Kapitel")
-                           : container ? T("Benannte Marker werden Kapitel der Datei (MP4, MOV, MKV, WebM); das erste "
-                                           "beginnt bei 0:00")
-                                       : T("Dieses Format hat keine Kapitel – nur die Textdatei geht"));
+    m_chapters->setEnabled(inRange && container);
+    m_chaptersFile->setEnabled(inRange && m_chapters->isChecked());
+    m_copyChapters->setEnabled(inRange);
+    const QString why = !named ? T("Keine benannten Marker: Rechtsklick ins Zeitlineal › „Marker benennen…“ – jeder "
+                                   "benannte Marker wird ein Kapitel")
+                        : !inRange ? T("Keine Kapitelliste: im Bereich liegt kein benannter Marker.")
+                                   : QString();
+    m_chapters->setToolTip(!why.isEmpty() ? why
+                           : container    ? T("Benannte Marker werden Kapitel der Datei (MP4, MOV, MKV, WebM); das "
+                                              "erste beginnt bei 0:00")
+                                          : T("Dieses Format kann keine Kapitel enthalten – die Liste geht als "
+                                              "Textdatei daneben oder mit „Kapitel kopieren“"));
+    m_copyChapters->setToolTip(!why.isEmpty() ? why
+                                              : T("Kopiert die Kapitelliste im Format von YouTube in die "
+                                                  "Zwischenablage – für die Videobeschreibung"));
 }
 
 void DeliverPanel::setStatus(const QString& text, const QString& tip)
@@ -966,14 +998,12 @@ void DeliverPanel::setStatus(const QString& text, const QString& tip)
 
 bool DeliverPanel::copyChapters()
 {
-    const RenderJob job = makeJob();
     const Timeline& tl = m_project->timeline();
-    const int end = TimelineOps::endFrame(tl);
-    const int from = job.inOut ? job.from : 0;
-    const int to = job.inOut && job.to >= 0 ? std::min(end, job.to + 1) : end;
+    const auto [from, to] = chapterRange();
     const QVector<Chapters::Chapter> list = Chapters::forRange(tl, from, to, m_project->frameRate());
-    if (list.isEmpty()) {
-        setStatus(T("Keine Kapitel: benenne Marker in der Timeline (Rechtsklick ins Lineal)."));
+    if (list.isEmpty()) { // named markers only outside the range: say that, not "name some"
+        setStatus(Chapters::hasNamed(tl) ? T("Keine Kapitelliste: im Bereich liegt kein benannter Marker.")
+                                         : T("Keine Kapitel: benenne Marker in der Timeline (Rechtsklick ins Lineal)."));
         return false;
     }
     QGuiApplication::clipboard()->setText(Chapters::youtubeText(list));
