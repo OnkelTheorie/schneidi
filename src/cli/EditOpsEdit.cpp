@@ -10,6 +10,7 @@
 #include "core/Generators.h"
 #include "core/I18n.h"
 #include "core/Retime.h"
+#include "core/ScrollTitle.h"
 #include "core/SmartBins.h"
 #include "core/Subtitles.h"
 #include "core/TitleLookJson.h"
@@ -184,7 +185,8 @@ const QString kScrollFields =
     "block, the lines after its last empty line, stops in the middle for the last 2 s). The title's length sets the "
     "speed: the text passes exactly once, a longer title scrolls slower (about 1 s per 50-80 px at 1080p reads well: "
     "20 lines of size 50 want 15-25 s). x/y move it (roll: sideways, crawl: up from the bottom), enter/exit fade it. "
-    "Text titles only, not with text3d";
+    "A NEW title with a scroll starts with a thin black outline (readable over bright video; outline:false or "
+    "outline_width set it yourself). Text titles only, not with text3d";
 
 void applyScroll(Session& s, TitleStyle& t, const QJsonObject& op)
 {
@@ -398,6 +400,11 @@ void opTitle(Session& s, const QJsonObject& op)
     applyLook(style.look, op);
     applyAnim(s, style, op);
     applyScroll(s, style, op);
+    // A new roll or crawl starts with the thin outline (ScrollTitle::newScrollLook), unless the op sets the outline
+    if (created && style.scroll != TitleScroll::None && !op.contains("outline") && !op.contains("outline_width")
+        && !op.contains("outline_color")) {
+        ScrollTitle::newScrollLook(style, s.project.timelineFormat());
+    }
     s.editor.modifyClips({id}, "Title", [&](Clip& c) {
         c.title = style;
         Brand::resolve(c, s.project.effectiveBrand()); // a brand text colour ends a colour animation

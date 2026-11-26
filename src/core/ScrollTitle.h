@@ -62,6 +62,20 @@ double position(TitleScroll scroll, bool hold, double t, int length, double fps,
 // Pixels the text moves per frame (unheld; 0 for a clip of one frame)
 double speed(int length, double extent, double frame);
 
+// The look a NEW roll or crawl starts with: a thin black outline (3.5 px at 1080p, scaled with the picture's height),
+// so white letters read over a bright or busy picture. Only for newly made ones (the credits, op title creating one
+// with a scroll): an existing title switched to a roll and projects keep what they have
+void newScrollLook(TitleStyle& t, const ProjectFormat& f);
+// Reading speed of a roll: lines of text (lineSpacing apart) passing per second as it moves - the picture plus the
+// block over the clip, held: from below the picture to its stop over the moving part only (as position() moves it)
+double linesPerSecond(bool hold, int length, double fps, double extent, double frame, double stopAt, double lineSpacing);
+// The clip length (frames) at which it moves `rate` lines per second (held: plus the 2 s it stands)
+int lengthFor(bool hold, double fps, double extent, double frame, double stopAt, double lineSpacing, double rate);
+// Faster than this is hard to read (credits are usually rolled at about 2-3 lines per second); the Inspector then
+// suggests the length for kComfortLinesPerSecond
+constexpr double kMaxLinesPerSecond = 3.0;
+constexpr double kComfortLinesPerSecond = 2.5;
+
 // The built-in credits ("Abspann" in the Effects Library, Titles): a rolling title with example roles and names in
 // two columns, a size for the format; the length it is placed with
 void makeCredits(TitleStyle& t, const ProjectFormat& f);

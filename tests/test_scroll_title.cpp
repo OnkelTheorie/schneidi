@@ -25,6 +25,7 @@
 #include <QLineEdit>
 #include <QVBoxLayout>
 #include <QPlainTextEdit>
+#include <QRegularExpression>
 #include <QTest>
 #include <QElapsedTimer>
 #include <QFile>
@@ -389,6 +390,58 @@ void testTabInText()
     }
 }
 
+// A roll too fast to read (more than ScrollTitle::kMaxLinesPerSecond): a note under the text field with the length that
+// reads well; the length itself stays. 300 lines in 15 s: note; 20 lines in 15 s: none
+void testFastNote()
+{
+    std::printf("too fast to read\n");
+    QStringList many, few;
+    for (int i = 0; i < 300; ++i) many << QString("Rolle %1\tName %1").arg(i);
+    for (int i = 0; i < 20; ++i) few << QString("Rolle %1\tName %1").arg(i);
+    Project project;
+    Selection sel;
+    Editor editor(&project, &sel);
+    Timeline tl;
+    tl.video.resize(1);
+    TitleStyle st = roll(many.join('\n'));
+    st.size = 49;
+    Clip fast = titleClip(st, 15 * 25);
+    fast.id = project.newClipId();
+    Clip calm = fast;
+    calm.id = project.newClipId();
+    calm.start = 1000;
+    calm.title.text = few.join('\n');
+    tl.video[0].clips << fast << calm;
+    project.load(ProjectData{ProjectFormat{1920, 1080, {25, 1}}, 0, {}, {}, tl, fast.id, 0});
+    Inspector insp(&editor);
+    insp.resize(380, 900);
+    insp.show();
+    const auto note = [&](int id) {
+        sel.set({id});
+        for (int i = 0; i < 3; ++i) {
+            QTest::qWait(20);
+            QApplication::processEvents();
+        }
+        return insp.findChild<QLabel*>("titleTooFast");
+    };
+    if (QLabel* n = note(fast.id); CHECK(n)) {
+        std::printf("       300 lines in 15 s: %s\n", qPrintable(n->text()));
+        CHECK(n->isVisibleTo(&insp));
+        CHECK(n->text().contains("300 Zeilen") && n->text().contains("15 s"));
+        // About 2.5 lines per second through the picture: 2 to 3 minutes for these 300 lines
+        CHECK(n->text().contains(QRegularExpression("etwa 2:\\d\\d min")));
+        if (const QString dump = qEnvironmentVariable("SCHNEIDI_PICTURE_DUMP"); !dump.isEmpty())
+            insp.grab().save(dump + "/inspector-too-fast.png");
+    }
+    if (QLabel* n = note(calm.id); CHECK(n)) CHECK(!n->isVisibleTo(&insp));
+    // Pure: the speed and the length for a rate
+    CHECK_NEAR(ScrollTitle::linesPerSecond(false, 101, 25, 900, 100, 0, 50), (1000 / 50.0) / 4.0, 1e-9);
+    CHECK_EQ(ScrollTitle::lengthFor(false, 25, 900, 100, 0, 50, 5), 101);
+    // Held: only the moving part counts (2 s standing at the end)
+    CHECK_NEAR(ScrollTitle::linesPerSecond(true, 151, 25, 900, 100, -400, 50), (500 / 50.0) / 4.0, 1e-9);
+    CHECK_EQ(ScrollTitle::lengthFor(true, 25, 900, 100, -400, 50, 2.5), 151);
+}
+
 void testLongText()
 {
     std::printf("200 lines\n");
@@ -491,6 +544,7 @@ void testProjectFileAndCli(const QString& dir)
         CHECK(ProjectFile::load(g_path, &back, &error));
         CHECK(back.timeline == p.timeline());
         CHECK(back.timeline.video[0].clips[0].title.scroll == TitleScroll::Roll);
+        CHECK(!back.timeline.video[0].clips[0].title.outlineOn); // a saved roll without an outline gains none
         // A kind of motion a newer version knows: still
         QFile f(g_path);
         CHECK(f.open(QIODevice::ReadOnly));
@@ -513,6 +567,7 @@ void testProjectFileAndCli(const QString& dir)
     run("edit", {{"project", g_path}, {"ops", R"([{"op":"title","text":"Credits\n\nRegie\tAnna","scroll":"roll","duration":"10s"}])"}});
     Clip t = savedTitle();
     CHECK(t.title.scroll == TitleScroll::Roll && !t.title.scrollHold);
+    CHECK(t.title.outlineOn && t.title.outlineWidth > 0); // a new roll: the thin outline (op title creating it)
     CHECK_EQ(t.length(), 250);
     const QString id = QString::number(t.id);
     run("edit", {{"project", g_path}, {"ops", QString(R"([{"op":"title","clip":%1,"scroll":{"hold":true}}])").arg(id)}});
@@ -524,6 +579,26 @@ void testProjectFileAndCli(const QString& dir)
     CHECK(!savedTitle().title.scrollHold); // the roll's hold does not stay with a crawl
     CHECK(!QJsonDocument(run("info", {{"project", g_path}})).toJson(QJsonDocument::Compact).contains(R"("hold":true)"));
     run("edit", {{"project", g_path}, {"ops", QString(R"([{"op":"title","clip":%1,"scroll":"none"}])").arg(id)}});
+    // An existing plain title made a roll keeps its look; a new one with its own outline setting keeps that
+    run("edit", {{"project", g_path}, {"ops", R"([{"op":"title","text":"Plain","at":"20s","duration":"2s"}])"}});
+    {
+        ProjectData d;
+        QString error;
+        ProjectFile::load(g_path, &d, &error);
+        int plainId = 0;
+        for (const Clip& c : d.timeline.video[0].clips)
+            if (c.isTitle() && c.title.text == "Plain") plainId = c.id;
+        if (CHECK(plainId > 0)) {
+            run("edit", {{"project", g_path}, {"ops", QString(R"([{"op":"title","clip":%1,"scroll":"roll"}])").arg(plainId)}});
+            ProjectFile::load(g_path, &d, &error);
+            for (const Clip& c : d.timeline.video[0].clips)
+                if (c.id == plainId) CHECK(c.title.scroll == TitleScroll::Roll && !c.title.outlineOn);
+        }
+        run("edit", {{"project", g_path}, {"ops", R"([{"op":"title","text":"Own","at":"30s","duration":"2s","scroll":"crawl","outline":false}])"}});
+        ProjectFile::load(g_path, &d, &error);
+        for (const Clip& c : d.timeline.video[0].clips)
+            if (c.isTitle() && c.title.text == "Own") CHECK(c.title.scroll == TitleScroll::Crawl && !c.title.outlineOn);
+    }
     CHECK(savedTitle().title.scroll == TitleScroll::None && !savedTitle().title.scrollHold);
     CHECK_EQ(errorOf(QString(R"([{"op":"title","clip":%1,"scroll":"spiral"}])").arg(id)), QString("BAD_ARGUMENT"));
     CHECK_EQ(errorOf(QString(R"([{"op":"title","clip":%1,"scroll":{"hold":true}}])").arg(id)), QString("BAD_ARGUMENT"));
@@ -560,6 +635,50 @@ void testCredits()
         std::printf("       credits text: %s\n", qPrintable(QString(english.text).replace('\t', "<tab>").replace('\n', "|")));
     CHECK(!english.text.contains("Split") && !english.text.contains("Direct\t"));
     I18n::install("de");
+    // A new roll starts with a thin black outline (3.5 px at 1080p, scaled with the height): white letters read over a
+    // bright picture. Over white: dark pixels around the letters; the same title without the outline has none
+    CHECK(c->title.outlineOn && c->title.outlineColor == QColor(Qt::black));
+    CHECK_NEAR(c->title.outlineWidth, 3.5, 1e-9);
+    TitleStyle small;
+    ScrollTitle::makeCredits(small, ProjectFormat{1280, 720, {25, 1}});
+    CHECK_NEAR(small.outlineWidth, 2.5, 1e-9);
+    {
+        const ProjectFormat hd{1920, 1080, {25, 1}};
+        Clip credits = *c;
+        credits.start = 0;
+        Timeline tl;
+        tl.video.resize(1);
+        tl.video[0].clips << credits;
+        const int frame = credits.length() / 2;
+        const QImage on = Check::renderFrame(tl, hd, frame, {}, true).convertToFormat(QImage::Format_RGBA8888);
+        tl.video[0].clips[0].title.outlineOn = false;
+        const QImage off = Check::renderFrame(tl, hd, frame, {}, true).convertToFormat(QImage::Format_RGBA8888);
+        // Over white (premultiplied RGBA: over white = rgb + (255 - a))
+        const auto overWhite = [](const QImage& img, int* dark, int* letters) {
+            *dark = *letters = 0;
+            const QImage pm = img.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+            for (int y = 0; y < pm.height(); ++y) {
+                const uchar* row = pm.constScanLine(y);
+                for (int x = 0; x < pm.width(); ++x) {
+                    const int a = row[4 * x + 3];
+                    if (a < 128) continue;
+                    const double lum = 0.2126 * (row[4 * x] + 255 - a) + 0.7152 * (row[4 * x + 1] + 255 - a)
+                                       + 0.0722 * (row[4 * x + 2] + 255 - a);
+                    if (lum < 60) ++*dark;
+                    else if (lum > 230) ++*letters;
+                }
+            }
+        };
+        int darkOn = 0, lettersOn = 0, darkOff = 0, lettersOff = 0;
+        overWhite(on, &darkOn, &lettersOn);
+        overWhite(off, &darkOff, &lettersOff);
+        std::printf("       new credits over white: %d dark outline px around %d letter px (without outline: %d dark)\n",
+                    darkOn, lettersOn, darkOff);
+        CHECK(lettersOn > 1000);
+        CHECK(darkOn > lettersOn / 3); // a ring around every letter
+        CHECK_EQ(darkOff, 0);
+        if (const QString dump = qEnvironmentVariable("SCHNEIDI_PICTURE_DUMP"); !dump.isEmpty()) on.save(dump + "/credits-new-default.png");
+    }
     // 3D letters do not scroll
     TitleStyle s = c->title;
     s.look.solidOn = true;
@@ -584,6 +703,7 @@ int main(int argc, char** argv)
     testKeyframedPosition();
     testWrap();
     testTabInText();
+    testFastNote();
     testLongText();
     testProjectFileAndCli(tmp.path());
     testCredits();

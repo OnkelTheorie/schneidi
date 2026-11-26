@@ -157,6 +157,31 @@ double position(TitleScroll scroll, bool hold, double t, int length, double fps,
     return frame - (frame + extent) * (t / last);
 }
 
+double linesPerSecond(bool hold, int length, double fps, double extent, double frame, double stopAt, double lineSpacing)
+{
+    if (length <= 1 || lineSpacing <= 0 || fps <= 0) return 0;
+    const double moving = hold ? length - 1 - holdFrames(length, fps) : length - 1;
+    const double distance = hold ? frame - stopAt : frame + extent;
+    if (moving <= 0) return distance > 0 ? 1e9 : 0;
+    return distance / lineSpacing / (moving / fps);
+}
+
+int lengthFor(bool hold, double fps, double extent, double frame, double stopAt, double lineSpacing, double rate)
+{
+    if (lineSpacing <= 0 || fps <= 0 || rate <= 0) return 0;
+    const double distance = hold ? frame - stopAt : frame + extent;
+    const double moving = std::max(1.0, distance / lineSpacing / rate * fps);
+    return int(std::ceil(moving)) + 1 + (hold ? int(std::lround(2 * fps)) : 0);
+}
+
+void newScrollLook(TitleStyle& t, const ProjectFormat& f)
+{
+    t.outlineOn = true;
+    t.outlineColor = Qt::black;
+    t.outlineRef = 0;
+    t.outlineWidth = std::max(1.0, std::round(3.5 * f.height / 1080.0 * 2) / 2); // 3.5 at 1080, 2.5 at 720, 7 at 2160
+}
+
 void makeCredits(TitleStyle& t, const ProjectFormat& f)
 {
     t.kind = TitleKind::Text;
@@ -165,6 +190,7 @@ void makeCredits(TitleStyle& t, const ProjectFormat& f)
     t.size = std::max(12.0, std::round(std::min(f.width, f.height) / 22.0)); // 49 at 1080
     t.align = 1;
     t.posX = t.posY = 0;
+    newScrollLook(t, f);
     // The whole example as one text: its words are roles here ("Schnitt" = film editing, "Regie" = directing), not the
     // UI's "Schnitt" (split) or "Regie" (the Direct page) - single words would take those translations
     t.text = T("Abspann\n\nRegie\t%1\nKamera\t%1\nSchnitt\t%1\nMusik\t%1\n\nDanke fürs Zuschauen").arg(T("Name"));
