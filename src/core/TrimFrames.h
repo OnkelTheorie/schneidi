@@ -31,6 +31,7 @@ struct View {
     QVector<Pane> main;  // two large panes (left, right); empty = no trim view
     QVector<Pane> small; // slip/slide only: two small panes above (left, right)
     int delta = 0;       // current trim amount (frames) for the readout
+    bool plainTrim = false; // the selection tool's edge trim (kind Ripple stands in): labelled "Trimmen"
     bool isNull() const { return main.isEmpty(); }
     bool operator==(const View&) const = default;
 };

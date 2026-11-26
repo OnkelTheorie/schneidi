@@ -1283,12 +1283,21 @@ bool MainWindow::fieldHasNoUndo(QObject* obj, const QKeyEvent* key) const
     // A spin box or an editable combo box is the focus widget itself (its line edit has it as focus proxy)
     if (!line && (qobject_cast<QAbstractSpinBox*>(w) || qobject_cast<QComboBox*>(w)))
         if (!(line = w->findChild<QLineEdit*>())) return false;
-    if (line) return !(undo ? line->isUndoAvailable() : line->isRedoAvailable());
-    const QTextDocument* doc = nullptr;
-    if (auto* text = qobject_cast<QTextEdit*>(w)) doc = text->document();
-    else if (auto* plain = qobject_cast<QPlainTextEdit*>(w)) doc = plain->document();
-    if (!doc) return false;
-    return !(undo ? doc->isUndoAvailable() : doc->isRedoAvailable());
+    bool own = false;
+    if (line) {
+        own = undo ? line->isUndoAvailable() : line->isRedoAvailable();
+    } else {
+        const QTextDocument* doc = nullptr;
+        if (auto* text = qobject_cast<QTextEdit*>(w)) doc = text->document();
+        else if (auto* plain = qobject_cast<QPlainTextEdit*>(w)) doc = plain->document();
+        if (!doc) return false;
+        own = undo ? doc->isUndoAvailable() : doc->isRedoAvailable();
+    }
+    // Redo mirrors undo: after an undo that went to the history from this field, the redo goes there too (else it
+    // redid the field's stale typing, which the field then committed on leaving it)
+    if (undo) m_undoPassedFrom = own ? nullptr : w;
+    else if (m_undoPassedFrom == w) return true;
+    return !own;
 }
 
 bool MainWindow::eventFilter(QObject* obj, QEvent* event)
