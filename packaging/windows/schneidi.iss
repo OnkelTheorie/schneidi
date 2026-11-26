@@ -20,6 +20,14 @@ AppName=schneidi
 AppVersion={#Version}
 AppVerName=schneidi {#Version}
 AppPublisher=schneidi
+AppPublisherURL=https://github.com/OnkelTheorie/schneidi
+; Version resource of the setup .exe (Explorer details; virus scanners trust an unsigned installer without one less)
+VersionInfoVersion={#Version}
+VersionInfoCompany=schneidi
+VersionInfoDescription=schneidi Setup
+VersionInfoProductName=schneidi
+VersionInfoProductVersion={#Version}
+VersionInfoCopyright=AGPL-3.0-only
 DefaultDirName={autopf}\schneidi
 ; Startmenü-Eintrag direkt unter „Alle Apps“, ohne eigenen Ordner
 DisableProgramGroupPage=yes
