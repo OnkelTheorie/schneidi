@@ -307,10 +307,7 @@ void TimelineView::drawTracks(QPainter& p)
                 for (int k = 1; k <= m_dragNewVideo; ++k) {
                     const QRect band(0, top->y - k * top->h, width(), top->h);
                     p.fillRect(band, QColor(Theme::primary.red(), Theme::primary.green(), Theme::primary.blue(), 28));
-                    p.setPen(Theme::textDim);
-                    p.drawText(QRect(8, band.top(), kHeaderW - 16, band.height()), Qt::AlignLeft | Qt::AlignVCenter,
-                               T("V%1 (neu)").arg(int(tl.video.size()) + k));
-                }
+                } // (their headers: drawHeaders)
         for (int id : m_dragIds) {
             TrackRef ref;
             const Clip* c = TimelineOps::findClip(tl, id, &ref);
@@ -1048,6 +1045,16 @@ void TimelineView::drawHeaders(QPainter& p)
     p.save();
     p.setClipRect(0, kRulerH, kHeaderW, height() - kRulerH);
     p.fillRect(QRect(0, kRulerH, kHeaderW, height() - kRulerH), Theme::window);
+    // The tracks a move drag will make above the top one (m_dragNewVideo): a header saying so
+    if (m_dragNewVideo > 0 && !tl.video.isEmpty())
+        if (const auto top = rowFor({TrackKind::Video, int(tl.video.size()) - 1}))
+            for (int k = 1; k <= m_dragNewVideo; ++k) {
+                const QRect r(0, top->y - k * top->h, kHeaderW - 1, top->h - 1);
+                p.fillRect(r, QColor(Theme::primary.red(), Theme::primary.green(), Theme::primary.blue(), 40));
+                p.setPen(Theme::text);
+                p.drawText(r.adjusted(10, 0, -6, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                           T("V%1 (neu)").arg(int(tl.video.size()) + k));
+            }
     for (const Row& row : rows()) {
         const Track& t = tl.track(row.ref);
         const QRect r(0, row.y, kHeaderW - 1, row.h - 1);
