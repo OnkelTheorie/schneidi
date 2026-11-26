@@ -257,6 +257,40 @@ void testPasteDelete()
     CHECK(f.c(1)->start == 30 && f.c(3)->start == 80 && f.c(4)->start == 30 && f.c(2)->start == 150);
 }
 
+// Ripple delete and the magnetic main track (review 2026-11-26 S5): a selected group goes as one ripple, a group
+// keeps its clips when others ripple or the magnet moves them; moving a group along V1 keeps its clips in step
+void testRippleMagnetic()
+{
+    {
+        Fixture f;
+        const int h = f.editor.groupClips({2, 3});
+        f.sel.set({1, 4}); // in no group: 2 moves up, the group stays a group
+        f.editor.rippleDeleteSelection();
+        CHECK(!f.c(1) && f.c(2) && f.c(2)->start == 50 && f.group(2) == h && f.group(3) == h);
+        f.sel.set(f.set(f.editor.withGroups({3})));
+        CHECK(f.sel.ids() == (QSet<int>{2, 3}));
+        f.editor.rippleDeleteSelection();
+        CHECK(!f.c(2) && !f.c(3));
+        f.project.undoStack()->undo();
+        CHECK(f.group(2) == h && f.group(3) == h);
+    }
+    {
+        Fixture f;
+        f.editor.setMagneticMain(true);
+        const int g = f.editor.groupClips({1, 3, 4});
+        f.editor.moveClips(f.editor.withGroups({1}), 200, TrackKind::Video, 0); // a reorder on V1: 2 first
+        if (!CHECK(f.c(1) && f.c(3) && f.c(4))) return;
+        CHECK(f.c(1)->start > f.c(2)->start);
+        CHECK_EQ(f.c(3)->start - f.c(1)->start, 50); // the title on V2 moved as far as its group's V1 clip
+        CHECK_EQ(f.c(4)->start, f.c(1)->start);
+        CHECK(f.group(1) == g && f.group(3) == g && f.group(4) == g);
+        const int before = f.c(1)->start;
+        f.sel.set({2});
+        f.editor.deleteSelection(); // the magnet closes the gap: the group moves up, still a group
+        CHECK(f.c(1) && f.c(1)->start < before && f.group(1) == g && f.group(3) == g && f.group(4) == g);
+    }
+}
+
 void testCompound()
 {
     Fixture f;
@@ -500,6 +534,7 @@ int main(int argc, char** argv)
     testLockedMembers();
     testInsertKeepsGroup();
     testPasteDelete();
+    testRippleMagnetic();
     testCompound();
     testRoomTone();
     testCopiesNoGroup();
