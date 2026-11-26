@@ -1291,6 +1291,48 @@ bool noEncodeAfterFlush()
     return false;
 }
 
+// Exp-Golomb at the ends of its range: ue(0xFFFFFFFF) wrote 33 zero bits for its 33-bit value (u() takes 32), and
+// se() doubled the value in int (signed overflow above 2^30). Read back with a plain Exp-Golomb reader.
+bool expGolombLimits()
+{
+    BitWriter bw;
+    const uint32_t ues[] = {0, 1, 2, 0x7FFFFFFEu, 0x7FFFFFFFu, 0x80000000u, 0xFFFFFFFEu, 0xFFFFFFFFu, 5};
+    const int32_t ses[] = {0, 1, -1, (1 << 30) + 1, -(1 << 30) - 5, INT32_MAX, INT32_MIN + 1, INT32_MIN, 7};
+    for (const uint32_t v : ues)
+        bw.ue(v);
+    for (const int32_t v : ses)
+        bw.se(v);
+    bw.rbspTrailing();
+    const std::vector<uint8_t>& b = bw.bytes();
+    size_t pos = 0;
+    auto bit = [&]() -> uint64_t { return pos < b.size() * 8 ? (b[pos / 8] >> (7 - pos % 8)) & 1 : (pos = SIZE_MAX / 2, 0); };
+    auto code = [&]() -> uint64_t {
+        int len = 0;
+        while (len < 40 && bit() == 0)
+            ++len, ++pos;
+        ++pos; // the 1
+        uint64_t x = 1;
+        for (int i = 0; i < len; ++i, ++pos)
+            x = x << 1 | bit();
+        return x - 1;
+    };
+    bool ok = true;
+    for (const uint32_t v : ues)
+        if (code() != v) {
+            std::fprintf(stderr, "ue(%u) does not read back\n", v);
+            ok = false;
+        }
+    for (const int32_t v : ses) {
+        const uint64_t k = code();
+        const int64_t got = k & 1 ? int64_t((k + 1) / 2) : -int64_t(k / 2);
+        if (got != v) {
+            std::fprintf(stderr, "se(%d) reads back as %lld\n", v, static_cast<long long>(got));
+            ok = false;
+        }
+    }
+    return ok && bit() == 1;
+}
+
 int main()
 {
     Check::initEnv();
@@ -1302,6 +1344,7 @@ int main()
         CHECK(bitrateWithoutFrameRate());
         CHECK(allIntraBitrate());
         CHECK(noEncodeAfterFlush());
+        CHECK(expGolombLimits());
         return Check::result();
     }
     if (std::getenv("H264_TEST_CPU")) { // only the two builds and the speed stage (debugging)
@@ -1326,6 +1369,7 @@ int main()
     CHECK(bitrateWithoutFrameRate());
     CHECK(allIntraBitrate());
     CHECK(noEncodeAfterFlush());
+    CHECK(expGolombLimits());
     CHECK(kernelsMatchReference());
     CHECK(vectorKernelsMatchReference());
     for (const bool cabac : {false, true}) {
