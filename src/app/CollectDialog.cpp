@@ -105,8 +105,10 @@ void CollectDialog::update()
             ok = false;
         }
     }
-    if (options().zip && plan.bytes >= 0xFFFFFFFFLL - (64ll << 20)) {
-        lines << T("Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.");
+    if (QString code; options().zip && !ProjectCollect::fitsZip(plan.bytes, plan.items.size(), &code)) {
+        lines << (code == QLatin1String("TOO_MANY_FILES")
+                      ? T("Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.")
+                      : T("Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln."));
         ok = false;
     }
     if (!target.isEmpty()

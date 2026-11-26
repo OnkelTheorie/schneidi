@@ -339,6 +339,37 @@ int main(int argc, char* argv[])
             CHECK_EQ(QDir(base).entryList({".canceled*"}, QDir::AllEntries | QDir::Hidden).size(), 0);
         }
     }
+    // ---- ZIP limits (no ZIP64), refused before anything is written: sizes given, no 4 GB file needed ----
+    {
+        QString code;
+        CHECK(ProjectCollect::fitsZip(qint64(4000) << 20, 65534, &code));
+        CHECK(!ProjectCollect::fitsZip(qint64(4) << 30, 10, &code));
+        CHECK_EQ(code, QString("TOO_BIG"));
+        CHECK(!ProjectCollect::fitsZip(1000, 65535, &code)); // with the project 65536 entries
+        CHECK_EQ(code, QString("TOO_MANY_FILES"));
+        // collect itself: 65535 (empty, unused) pool items with all:true
+        const QString many = base + "/many";
+        QDir().mkpath(many);
+        ProjectData d;
+        for (int i = 0; i < 65535; ++i) {
+            const QString f = QString("%1/%2.png").arg(many).arg(i);
+            QFile(f).open(QIODevice::WriteOnly);
+            MediaInfo m;
+            m.path = f;
+            d.media << m;
+        }
+        ProjectCollect::Options o;
+        o.zip = true;
+        o.allPool = true;
+        ProjectCollect::Result res;
+        QString err;
+        code.clear();
+        CHECK(!ProjectCollect::collect(d, "many", base + "/many.zip", o, &res, &err, &code));
+        CHECK_EQ(code, QString("TOO_MANY_FILES"));
+        CHECK(!QFileInfo::exists(base + "/many.zip"));
+        CHECK_EQ(QDir(base).entryList({".many*"}, QDir::AllEntries | QDir::Hidden).size(), 0);
+        QDir(many).removeRecursively();
+    }
     // freeName
     CHECK_EQ(ProjectCollect::freeName(base + "/nothing.zip", false), base + "/nothing.zip");
     CHECK_EQ(ProjectCollect::freeName(base + "/trip.zip", false), base + "/trip-3.zip");

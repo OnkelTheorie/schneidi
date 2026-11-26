@@ -184,6 +184,26 @@ QString freeName(const QString& path, bool folder)
     }
 }
 
+bool fitsZip(qint64 bytes, qint64 files, QString* code, QString* why)
+{
+    // Every file and the whole archive below 4 GiB, room left for headers and the project
+    constexpr qint64 kLimit = 0xFFFFFFFFLL - (64ll << 20);
+    // Entries: the files and the project, at most 65535
+    constexpr qint64 kMaxEntries = 0xFFFF;
+    if (bytes >= kLimit) {
+        if (code) *code = QStringLiteral("TOO_BIG");
+        if (why)
+            *why = QString("%1 MB of media do not fit into a ZIP (4 GiB at most): collect into a folder").arg(bytes >> 20);
+        return false;
+    }
+    if (files + 1 > kMaxEntries) {
+        if (code) *code = QStringLiteral("TOO_MANY_FILES");
+        if (why) *why = QString("%1 files do not fit into a ZIP (65534 at most): collect into a folder").arg(files);
+        return false;
+    }
+    return true;
+}
+
 QString zipFolderName(const QString& zipPath)
 {
     return portableName(QFileInfo(zipPath).completeBaseName());
@@ -323,11 +343,8 @@ bool collect(const ProjectData& d, const QString& name, const QString& outArg, c
         if (const QStringList codes = CodeTrust::codes(collected); !codes.isEmpty() && CodeTrust::allTrusted(codes))
             CodeTrust::remember(r.project, codes);
     } else {
-        // A ZIP without ZIP64: every file and the whole archive below 4 GiB
-        constexpr qint64 kLimit = 0xFFFFFFFFLL - (64ll << 20); // room for headers and the project
-        if (p.bytes >= kLimit)
-            return fail("TOO_BIG", QString("%1 MB of media do not fit into a ZIP (4 GiB at most): collect into a folder")
-                                       .arg(p.bytes >> 20));
+        // A ZIP without ZIP64: refused before anything is written
+        if (QString c, why; !fitsZip(p.bytes, p.items.size(), &c, &why)) return fail(qPrintable(c), why);
         // The ZIP holds one folder named like the ZIP ("Trip (collected).zip" -> "Trip (collected)/"), and where it
         // lands when unpacked next to the ZIP is the project's absolute paths (its relative ones find the files
         // anywhere else). freeZipName made sure no such folder exists now: an absolute path never names a file

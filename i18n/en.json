@@ -3631,6 +3631,7 @@
  "Zu lang für %1: %2 s, höchstens %3 s": "Too long for %1: %2 s, at most %3 s",
  "Zu lange verloren: die Spur endet dort": "Lost for too long: the track ends there",
  "Zu viele Anfragen (Limit des Anbieters erreicht).": "Too many requests (the provider's limit was reached).",
+ "Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.": "Too many files for a ZIP file (65534 at most) – please collect into a folder.",
  "Zu wenig Material": "Insufficient Handles",
  "Zuletzt benutzt": "Recently Used",
  "Zuletzt geöffnet": "Recent Projects",
