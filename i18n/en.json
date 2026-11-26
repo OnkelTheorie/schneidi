@@ -1807,7 +1807,7 @@
  "Keine Füllung": "No fill",
  "Keine KI verbunden. Eine KI (schneidi-cli, MCP) kann das offene Projekt bearbeiten; jede Änderung ist ein Rückgängig-Schritt.": "No AI connected. An AI (schneidi-cli, MCP) can edit the open project; every change is one undo step.",
  "Keine Kapitel: benenne Marker in der Timeline (Rechtsklick ins Lineal).": "No chapters: name markers in the timeline (right-click in the ruler).",
- "Keine Kapitel: die Timeline hat im Bereich keine benannten Marker.": "No chapters: the timeline has no named markers in the range.",
+ "Keine Kapitelliste: im Bereich liegt kein benannter Marker.": "No chapter list: there is no named marker in the range.",
  "Keine Medien fehlen.": "No media are missing.",
  "Keine Musik ausgewählt: zuerst die Audioclips der Musik in der Timeline auswählen.": "No music selected: first select the music's audio clips in the timeline.",
  "Keine Musik: leg sie auf %1 oder wähl ihre Clips aus": "No music: put it on %1 or select its clips",

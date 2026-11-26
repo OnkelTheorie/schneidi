@@ -128,7 +128,9 @@ ExportSettings RenderQueue::exportSettings(const RenderJob& job, const Project& 
     if (job.settings.chaptersFile && !job.review) {
         const Timeline tl = project.renderTimeline(job.sequence);
         const int end = TimelineOps::endFrame(tl);
-        if (Chapters::hasNamed(tl, s.from, s.to >= 0 ? s.to + 1 : end)) s.chaptersPath = chaptersFilePath(job.path);
+        // The range as the Exporter renders it: cut to the timeline end (a named marker behind it is no chapter)
+        if (Chapters::hasNamed(tl, s.from, s.to >= 0 ? std::min(s.to + 1, end) : end))
+            s.chaptersPath = chaptersFilePath(job.path);
     }
     for (const MediaInfo& m : project.media()) s.mediaLengths.insert(m.path, m.length);
     if (job.settings.hasMaxMb() && !job.review)

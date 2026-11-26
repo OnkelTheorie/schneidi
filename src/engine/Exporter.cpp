@@ -478,11 +478,12 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
     m_chapters.clear();
     if ((s.chapters && s.output == ExportSettings::Output::File) || !s.chaptersPath.isEmpty())
         m_chapters = Chapters::forRange(tl, m_from, m_from + m_length, s.format.rate.fps());
-    if (!s.chaptersPath.isEmpty()) {
-        if (m_chapters.isEmpty()) {
-            if (error) *error = T("Keine Kapitel: die Timeline hat im Bereich keine benannten Marker.");
-            return false;
-        }
+    QString chaptersNote; // (into the note below)
+    if (!s.chaptersPath.isEmpty() && m_chapters.isEmpty()) {
+        // No named marker in the range as rendered (e.g. only behind the timeline end): the video still goes, without
+        // an empty list
+        chaptersNote = T("Keine Kapitelliste: im Bereich liegt kein benannter Marker.");
+    } else if (!s.chaptersPath.isEmpty()) {
         auto f = std::make_unique<QSaveFile>(s.chaptersPath);
         if (!f->open(QIODevice::WriteOnly) || f->write(Chapters::youtubeText(m_chapters).toUtf8() + '\n') < 0) {
             if (error) *error = T("Kapiteldatei kann nicht geschrieben werden: %1").arg(s.chaptersPath);
@@ -573,6 +574,7 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
         break;
     }
     m_note = s.encoderNote;
+    if (!chaptersNote.isEmpty()) m_note = m_note.isEmpty() ? chaptersNote : m_note + ' ' + chaptersNote;
     // Channels of the file: asked for, else the mix's format (the project's: stereo, 5.1, 7.1). An encoder without
     // that many gets the 5.1 downmix of a 7.1 mix if it has 5.1 (AC-3, ALAC), else the stereo one (MP3); the note
     // says so.
