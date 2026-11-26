@@ -31,6 +31,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QSpinBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -855,6 +856,17 @@ void testFieldUndo(MainWindow& w)
     press(line, "Ctrl+Z"); // then the history again
     CHECK_EQ(undo->index(), before - 1);
     delete line;
+    // A spin box (the Inspector's number fields): the same (review 2026-11-26 round 2, finding 7)
+    undo->redo();
+    auto* spin = new QSpinBox(w.centralWidget());
+    spin->show();
+    spin->setFocus();
+    QApplication::processEvents();
+    if (CHECK(spin->hasFocus())) {
+        press(spin, "Ctrl+Z");
+        CHECK_EQ(undo->index(), before - 1);
+    }
+    delete spin;
 }
 
 void testTrainer(MainWindow& w)

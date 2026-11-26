@@ -89,6 +89,8 @@
 #include <QScreen>
 #include <QActionGroup>
 #include <QApplication>
+#include <QAbstractSpinBox>
+#include <QComboBox>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -1277,7 +1279,11 @@ bool MainWindow::fieldHasNoUndo(QObject* obj, const QKeyEvent* key) const
     const bool undo = key->matches(QKeySequence::Undo), redo = key->matches(QKeySequence::Redo);
     auto* w = qobject_cast<QWidget*>(obj);
     if ((!undo && !redo) || !w || w->window() != this) return false;
-    if (auto* line = qobject_cast<QLineEdit*>(w)) return !(undo ? line->isUndoAvailable() : line->isRedoAvailable());
+    QLineEdit* line = qobject_cast<QLineEdit*>(w);
+    // A spin box or an editable combo box is the focus widget itself (its line edit has it as focus proxy)
+    if (!line && (qobject_cast<QAbstractSpinBox*>(w) || qobject_cast<QComboBox*>(w)))
+        if (!(line = w->findChild<QLineEdit*>())) return false;
+    if (line) return !(undo ? line->isUndoAvailable() : line->isRedoAvailable());
     const QTextDocument* doc = nullptr;
     if (auto* text = qobject_cast<QTextEdit*>(w)) doc = text->document();
     else if (auto* plain = qobject_cast<QPlainTextEdit*>(w)) doc = plain->document();
