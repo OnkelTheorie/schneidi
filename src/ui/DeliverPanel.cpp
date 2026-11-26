@@ -957,6 +957,12 @@ void DeliverPanel::updateChapters()
                                        : T("Dieses Format hat keine Kapitel – nur die Textdatei geht"));
 }
 
+void DeliverPanel::setStatus(const QString& text, const QString& tip)
+{
+    m_status->setText(text);
+    m_status->setToolTip(tip);
+}
+
 bool DeliverPanel::copyChapters()
 {
     const RenderJob job = makeJob();
@@ -966,15 +972,15 @@ bool DeliverPanel::copyChapters()
     const int to = job.inOut && job.to >= 0 ? std::min(end, job.to + 1) : end;
     const QVector<Chapters::Chapter> list = Chapters::forRange(tl, from, to, m_project->frameRate());
     if (list.isEmpty()) {
-        m_status->setText(T("Keine Kapitel: benenne Marker in der Timeline (Rechtsklick ins Lineal)."));
+        setStatus(T("Keine Kapitel: benenne Marker in der Timeline (Rechtsklick ins Lineal)."));
         return false;
     }
     QGuiApplication::clipboard()->setText(Chapters::youtubeText(list));
-    const QStringList problems = Chapters::youtubeProblems(list);
-    m_status->setText(problems.isEmpty() ? T("%1 Kapitel kopiert.").arg(list.size())
-                                         : T("%1 Kapitel kopiert. YouTube zeigt sie so nicht an: %2")
-                                               .arg(list.size())
-                                               .arg(problems.join(' ')));
+    // One short line (the form keeps its height), every reason in the tooltip
+    const QString summary = Chapters::youtubeSummary(list);
+    setStatus(summary.isEmpty() ? T("%1 Kapitel kopiert.").arg(list.size())
+                                : T("%1 Kapitel kopiert. %2").arg(list.size()).arg(summary),
+              Chapters::youtubeProblems(list).join('\n'));
     return true;
 }
 
@@ -1104,7 +1110,7 @@ bool DeliverPanel::addToQueue(bool confirm)
                     addToQueue(confirm);
                     return;
                 }
-                m_status->setText(QString());
+                setStatus(QString());
                 QMessageBox::warning(this, T("Zur Render-Warteschlange hinzufügen"),
                                      T("Ohne die Erlaubnis für Dateien kann schneidi auf diesem Android (9 oder 10) "
                                        "nichts in %1 speichern. Erlauben lässt sie sich beim nächsten Versuch oder in "
@@ -1112,7 +1118,7 @@ bool DeliverPanel::addToQueue(bool confirm)
                                          .arg(androidFolder(settings())));
             });
             watch->setFuture(QtAndroidPrivate::requestPermission(perm));
-            m_status->setText(T("Erlaubnis zum Speichern wird angefragt …"));
+            setStatus(T("Erlaubnis zum Speichern wird angefragt …"));
             return false;
         }
     }
@@ -1136,7 +1142,7 @@ bool DeliverPanel::addToQueue(bool confirm)
     }
     q << job;
     m_project->setRenderQueue(q);
-    m_status->setText(T("Job %1 hinzugefügt: %2").arg(job.id).arg(file));
+    setStatus(T("Job %1 hinzugefügt: %2").arg(job.id).arg(file));
     return true;
 }
 
@@ -1171,7 +1177,7 @@ bool DeliverPanel::runCheck()
     m_fixBtn->hide();
     if (to <= from) {
         m_checkList->hide();
-        m_status->setText(T("Die Timeline ist leer."));
+        setStatus(T("Die Timeline ist leer."));
         return true;
     }
     QVector<ExportCheck::Issue> issues = ExportCheck::timeline(tl, from, to, f) + ExportCheck::layout(tl, from, to, f);
@@ -1267,6 +1273,6 @@ bool DeliverPanel::runCheck()
                                                     : T("Prüfung: %1 Fehler, %2 Warnungen.").arg(errors).arg(warnings);
     if (!sound.isEmpty()) summary += ' ' + sound;
     if (canceled) summary += ' ' + T("Ton nicht geprüft (abgebrochen).");
-    m_status->setText(summary);
+    setStatus(summary);
     return !canceled;
 }

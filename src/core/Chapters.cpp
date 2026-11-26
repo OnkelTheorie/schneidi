@@ -4,6 +4,8 @@
 #include "core/I18n.h"
 #include "core/TimelineOps.h"
 
+#include <QLocale>
+
 #include <algorithm>
 #include <cmath>
 
@@ -72,8 +74,22 @@ QStringList youtubeProblems(const QVector<Chapter>& chapters)
         if (c.endMs - c.startMs < kYoutubeMinMs)
             out << T("Kapitel „%1“ (%2) ist nur %3 s lang, YouTube verlangt mindestens 10 s.")
                        .arg(c.title, clock(c.startMs, hours))
-                       .arg(QString::number((c.endMs - c.startMs) / 1000.0, 'f', 1));
+                       .arg(QLocale().toString((c.endMs - c.startMs) / 1000.0, 'f', 1)); // "2,0" in German
     return out;
+}
+
+QString youtubeSummary(const QVector<Chapter>& chapters)
+{
+    if (youtubeProblems(chapters).isEmpty()) return {};
+    if (chapters.isEmpty()) return T("Keine Kapitel");
+    const auto shortOnes = std::count_if(chapters.cbegin(), chapters.cend(),
+                                         [](const Chapter& c) { return c.endMs - c.startMs < kYoutubeMinMs; });
+    const bool few = chapters.size() < kYoutubeMinChapters;
+    if (few && shortOnes > 0)
+        return T("%1 Kapitel, %2 kürzer als 10 s – YouTube nimmt die Liste so nicht an").arg(chapters.size()).arg(shortOnes);
+    if (few) return T("Nur %1 Kapitel – YouTube nimmt erst ab 3 eine Liste an").arg(chapters.size());
+    if (shortOnes > 0) return T("%1 Kapitel kürzer als 10 s – YouTube nimmt die Liste so nicht an").arg(shortOnes);
+    return T("YouTube nimmt die Liste so nicht an");
 }
 
 } // namespace Chapters

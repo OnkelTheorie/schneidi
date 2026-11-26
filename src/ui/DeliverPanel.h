@@ -101,6 +101,7 @@ private:
     void updateRateLabel(); // timeline entry of the frame rate, with the preset's cap
     void updateControls(); // fields depending on the format (audio only, quality)
     void updateChapters(); // chapter row: named markers there?, a container with chapters?
+    void setStatus(const QString& text, const QString& tip = {}); // the status line below the buttons (tip: details)
     void updateSourceBitrate(); // quality "like source": its target in the choice ("Wie Quelle (≈ 30 Mbit/s)")
     void reloadPresets(const QString& select = {});
     void syncPresetToSettings(); // setting changed -> matching preset or "Eigene Einstellungen"
