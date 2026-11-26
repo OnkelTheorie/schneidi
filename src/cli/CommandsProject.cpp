@@ -1416,8 +1416,16 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
             s.notes << QString("still %1 MB over max_mb after a second try: render again with a lower max_mb")
                            .arg(mb(bytes - sizePlan.limitBytes));
     }
-    if (a.contains("chapters") && job.settings.chapters && ex.chapters().isEmpty() && !srtOnly && !marks)
-        s.notes << QString("no chapters: the timeline has no named markers in the range (edit op marker with name)");
+    if (a.contains("chapters") && job.settings.chapters && ex.chapters().isEmpty() && !srtOnly && !marks) {
+        // Why: the format takes none (GIF, WAV, AVI …) while the range has named markers, or there are none
+        const int rangeFrom = job.inOut ? job.from : 0, rangeTo = job.inOut ? std::min(job.to + 1, end) : end;
+        if (!es.chapters && Chapters::hasNamed(tl, rangeFrom, rangeTo))
+            s.notes << QString("no chapters in the file: %1 takes none (MP4, MOV, MKV, WebM, M4A do); chapters \"txt\" "
+                               "writes YouTube's list next to it")
+                           .arg(QFileInfo(out).suffix().toUpper());
+        else
+            s.notes << QString("no chapters: the timeline has no named markers in the range (edit op marker with name)");
+    }
     if (!s.notes.isEmpty()) o["notes"] = s.notes;
     o["threads"] = ex.threads();
     if (ex.threadsLowMemory()) o["threads_reason"] = "low memory"; // fewer than the processors: little RAM free
