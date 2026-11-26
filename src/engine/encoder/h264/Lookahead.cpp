@@ -345,13 +345,13 @@ std::vector<uint8_t> Lookahead::halfPicture(const LookaheadFrame& f) const
 // trying the start points cost the animation +1.4 %. H264_LASTILL overrides, 0 = off.
 S264_DEV(int, gLaStill, devEnv("H264_LASTILL") ? std::max(0, std::atoi(devEnv("H264_LASTILL"))) : 16);
 S264_DEV(bool, gLaSubpel, !devEnv("H264_LASUBPEL") || std::atoi(devEnv("H264_LASUBPEL")) != 0);
-// How far the search follows motion, in pixels of the half picture (H264_LARANGE for measuring; 31 = 62 picture
-// samples, the reach until 26.11.2026). A turn in a game moves the picture further than that between two pictures,
+// How far the search follows motion, in pixels of the half picture (H264_LARANGE for measuring): 128 = 256 picture
+// samples; 31 = 62 picture samples until 26.11.2026. A turn in a game moves the picture further than that between two pictures,
 // and the pictures of a run of B pictures are searched over several: beyond the reach every block looked as costly
 // as intra - to the macroblock tree, the B planner and, through the start points it hands on, to the encoder's own
 // search. The start points alone do not find such motion (a block's neighbours and the picture before know nothing
 // of a turn that begins), so the picture's shift as a whole is measured first (globalShift) and tried as one more.
-S264_DEV(int, gLaRange, std::clamp(devEnv("H264_LARANGE") ? std::atoi(devEnv("H264_LARANGE")) : 31, 8, kMargin - 8));
+S264_DEV(int, gLaRange, std::clamp(devEnv("H264_LARANGE") ? std::atoi(devEnv("H264_LARANGE")) : 128, 8, kMargin - 8));
 S264_DEV(bool, gLaGlobal, !devEnv("H264_LAGLOBAL") || std::atoi(devEnv("H264_LAGLOBAL")) != 0);
 
 // The shift (in pixels of the tiny pictures, an eighth of the half picture) at which cur's middle matches ref best:

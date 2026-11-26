@@ -107,13 +107,21 @@ std::atomic<int64_t> gHintStatBits[3] = {}, gHintStatMbs[3] = {}; // [0] not bac
 // differences - and residual), for comparisons with other encoders' per-picture statistics.
 S264_DEV(bool, gFrameStat, devEnv("H264_FRAMESTAT") && std::atoi(devEnv("H264_FRAMESTAT")) != 0);
 // The motion search's reach in quarter samples, horizontal and vertical (H264_MERANGE / H264_MERANGEV in samples
-// for measuring). 64 samples both ways until 26.11.2026: a turn in a game moves the picture further than that from
-// one picture to the next, and a P picture behind three B pictures is four pictures away from its reference -
-// beyond the reach nothing was found and the macroblocks went intra. Vertically the reach also sets how many rows
-// of a reference picture a row waits for (frame threads, FrameCoder::refRowsReady) and is bound by the level
-// (FrameCoder::mvRangeY_). A vector never points further than kMvOutside samples outside the picture.
-S264_DEV(int, gMvRangeX, 4 * std::clamp(devEnv("H264_MERANGE") ? std::atoi(devEnv("H264_MERANGE")) : 64, 16, 512));
-S264_DEV(int, gMvRangeY, 4 * std::clamp(devEnv("H264_MERANGEV") ? std::atoi(devEnv("H264_MERANGEV")) : 64, 16, 128));
+// for measuring): 256 and 128 samples. 64 samples both ways until 26.11.2026: a turn in a game moves the picture
+// further than that from one picture to the next, and a P picture behind three B pictures is four pictures away
+// from its reference - beyond the reach nothing was found and the macroblocks went intra. The reach is where the
+// start points may lie (the lookahead's vector, the neighbours'), not an area that is searched: calm pictures cost
+// the same work as before. Vertically the reach also sets how many rows of a reference picture a row waits for
+// (frame threads, FrameCoder::refRowsReady) and is bound by the level (FrameCoder::mvRangeY_). A vector never
+// points further than kMvOutside samples outside the picture.
+// Measured 26.11.2026 together with the lookahead's reach and the P start point below (four CRFs, 300 pictures
+// of 1080p, BD-rate PSNR-Y / SSIM-Y against the reach of 64; instructions at CRF 22): two game clips with turns
+// -6.8 / -6.7 and -8.2 / -8.9 % (cuts of the turns alone -14.0 / -13.3 and -10.0 / -10.9), two game clips
+// without -0.4 / -0.3 and 0.0 / 0.0, camera +0.1 / +0.3, animation 0.0 / +0.1; instructions -2.1 % (game
+// with turns, -10.4 % on a cut of turns), +1.3 % (camera, animation: the lookahead's wider border and the
+// picture's shift).
+S264_DEV(int, gMvRangeX, 4 * std::clamp(devEnv("H264_MERANGE") ? std::atoi(devEnv("H264_MERANGE")) : 256, 16, 512));
+S264_DEV(int, gMvRangeY, 4 * std::clamp(devEnv("H264_MERANGEV") ? std::atoi(devEnv("H264_MERANGEV")) : 128, 16, 128));
 constexpr int kMvOutside = 64;
 // Per thread (rows of a picture run on several threads): intra try in a P picture without Intra
 // 8x8 / 16x16 (experiments).
@@ -239,9 +247,9 @@ S264_DEV(int, gBEstEnv, devEnv("H264_BEST") ? std::atoi(devEnv("H264_BEST")) : -
 // measurements).
 S264_DEV(int, gLaStart, std::clamp(devEnv("H264_LASTART") ? std::atoi(devEnv("H264_LASTART")) : 2, 0, 8));
 S264_DEV(bool, gLaStartForce, devEnv("H264_LASTART") && std::atoi(devEnv("H264_LASTART")) > 0);
-// ... and for a P picture right behind its reference picture (H264_LASTARTP1; the lookahead's vector is then the
-// only start point that knows of a turn the picture before did not make).
-S264_DEV(bool, gLaStartP1, devEnv("H264_LASTARTP1") && std::atoi(devEnv("H264_LASTARTP1")) != 0);
+// ... and for a P picture right behind its reference picture (H264_LASTARTP1=0 switches that off; the lookahead's
+// vector is then the only start point that knows of a turn the picture before did not make).
+S264_DEV(bool, gLaStartP1, !devEnv("H264_LASTARTP1") || std::atoi(devEnv("H264_LASTARTP1")) != 0);
 double gPhaseMs[8] = {};
 double gWaitMs = 0; // summed over threads
 int gPhaseFrames = 0;
@@ -618,7 +626,7 @@ FrameCoder::FrameCoder(const EncoderConfig& config)
     extW_ = padW_ + 2 * kMargin;
     extH_ = padH_ + 2 * kMargin;
     // Vertical vectors by level (Table A-1, MaxVmvR: -64 .. +63.75 samples at level 1, -128 .. +127.75 up to
-    // level 2, more above), less the two samples a joint refinement of both lists' vectors may add (refineBi).
+    // level 2, more above), less the three samples a joint refinement of both lists' vectors may add (refineBi).
     mvRangeX_ = gMvRangeX;
     const int level = levelIdcFor(cfg_);
     mvRangeY_ = std::min(gMvRangeY, 4 * (level <= 10 ? 64 : level <= 20 ? 128 : 256) - (level <= 20 ? 12 : 0));

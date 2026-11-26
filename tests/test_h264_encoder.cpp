@@ -41,8 +41,10 @@ struct Yuv {
 
 // > 0: the synthetic clip fades in from black over this many pictures (weighted prediction).
 int gFadeFrames = 0;
-// Picture kind of synthFrame: 0 = the moving pictures below, 1 = still (only the noise changes), 2 = a slow zoom.
+// Picture kind of synthFrame: 0 = the moving pictures below, 1 = still (only the noise changes), 2 = a slow zoom,
+// 3 = the zoom's texture moving gSynthPanX / gSynthPanY samples per picture (a fast pan, a turn in a game).
 int gSynthKind = 0;
+int gSynthPanX = 0, gSynthPanY = 0;
 // > 1: every picture of the synthetic clip is shown this many times (a recording at a higher frame rate than the game's).
 int gSynthHold = 0;
 // > 0: the synthetic clip stands for this many pictures (only a faint noise changes) before it starts to move.
@@ -68,6 +70,24 @@ int zoomSample(int x, int y, int w, int h, int t)
     return (top * (256 - fy) + bottom * fy) >> 16;
 }
 
+// A texture with large and small features (lattice cells of 64 and of 6 pixels) for the fast pan (gSynthKind 3):
+// the small ones alone look the same grey to anything that measures a shrunk picture.
+int panSample(int x, int y)
+{
+    auto lattice = [](int ix, int iy) {
+        uint32_t s = uint32_t(ix) * 73856093u ^ uint32_t(iy) * 19349663u;
+        s = (s ^ (s >> 13)) * 1274126177u;
+        return int((s >> 16) & 255);
+    };
+    auto octave = [&](int cell) {
+        const int ix = x / cell, iy = y / cell, fx = (x % cell) * 256 / cell, fy = (y % cell) * 256 / cell;
+        const int top = lattice(ix, iy) * (256 - fx) + lattice(ix + 1, iy) * fx;
+        const int bottom = lattice(ix, iy + 1) * (256 - fx) + lattice(ix + 1, iy + 1) * fx;
+        return (top * (256 - fy) + bottom * fy) >> 16;
+    };
+    return (octave(64) * 5 + octave(6) * 2) / 8;
+}
+
 Yuv synthFrame(int w, int h, int t)
 {
     if (gSynthHold > 1)
@@ -88,6 +108,8 @@ Yuv synthFrame(int w, int h, int t)
             const int sx = (tm * 3) % w, sy = (tm * 2) % h;
             if (gSynthKind == 2)
                 v = 16 + zoomSample(x, y, w, h, moved) * 7 / 8 + int(seed >> (t < gSynthStart ? 31 : 30)); // (standing: the faintest noise)
+            else if (gSynthKind == 3)
+                v = 16 + panSample(x + moved * gSynthPanX, y + moved * gSynthPanY) + int(seed >> 30);
             else if (x >= sx && x < sx + 48 && y >= sy && y < sy + 40)
                 v = ((x / 4 + y / 4) & 1) ? 220 : 40;
             f.y[size_t(y) * w + x] = uint8_t(std::clamp(v, 0, 255));
@@ -1139,9 +1161,51 @@ void testStandingStart()
     CHECK(std::abs(kbps - 600.0) < 30.0);
 }
 
+void testFastPan()
+{
+    // A fast pan (a turn in a game): the whole picture moves 100 / 40 samples from one picture to the next, further
+    // than the motion search reached until 26.11.2026 (64 samples per reference distance, the lookahead 62) - nothing
+    // was found, the macroblocks went intra and a P picture cost as much as an I picture. Now the lookahead measures
+    // the picture's shift, the search starts there, and a P picture pays for the strip that comes into view.
+    gSynthKind = 3;
+    gSynthPanX = 100;
+    gSynthPanY = 40;
+    for (const int bframes : {0, 3}) {
+        EncoderConfig c = config(640, 352, IntraMode::Auto, 60, 2);
+        c.bframes = bframes;
+        c.sceneCut = false;
+        size_t bytes = 0;
+        StreamInfo info;
+        CHECK(roundTrip(c, 10, &bytes, -1, nullptr, &info));
+        size_t iBytes = 0, pBytes = 0, pCount = 0;
+        for (size_t i = 0; i < info.types.size(); ++i) {
+            if (info.types[i] == 'I')
+                iBytes = info.sizes[i];
+            else if (info.types[i] == 'P') {
+                pBytes += info.sizes[i];
+                ++pCount;
+            }
+        }
+        CHECK(iBytes > 0 && pCount > 0);
+        if (bframes == 0 && pCount > 0) {
+            if (pBytes * 2 >= iBytes * pCount || std::getenv("H264_TEST_PAN"))
+                std::fprintf(stderr, "fast pan: I %zu bytes, %zu P pictures of %zu bytes on average (%s)\n", iBytes, pCount,
+                             pBytes / pCount, info.types.c_str());
+            CHECK(pBytes * 2 < iBytes * pCount);
+        }
+    }
+    gSynthKind = 0;
+    gSynthPanX = gSynthPanY = 0;
+}
+
 int main()
 {
     Check::initEnv();
+    if (std::getenv("H264_TEST_PAN")) { // only the fast pan (debugging)
+        gCabac = true;
+        testFastPan();
+        return Check::result();
+    }
     // The cases below run the encoder's build for every CPU: the failure injection (ThreadErrors.h) and other
     // hooks reach only that one. testCpuBuilds compares the x86-64-v3 build against it.
     selectCpuBuild(false);
@@ -2121,5 +2185,7 @@ int main()
     testVbv();
     testCpuBuilds();
     testHints();
+    gCabac = true;
+    testFastPan();
     return Check::result();
 }
