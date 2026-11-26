@@ -201,11 +201,13 @@ void applyScroll(Session& s, TitleStyle& t, const QJsonObject& op)
         fail("BAD_ARGUMENT", "scroll needs a type (roll, crawl or none)");
     }
     if (o.contains("hold")) t.scrollHold = o.value("hold").toBool();
-    if (t.scroll == TitleScroll::None) t.scrollHold = false;
+    // Only a roll holds (as the Inspector: another motion clears it, also one kept from an earlier roll)
+    if (t.scrollHold && t.scroll == TitleScroll::Crawl && o.value("hold").toBool())
+        s.notes << "hold is for a roll: a crawl runs out of the picture (hold left off)";
+    if (t.scroll != TitleScroll::Roll) t.scrollHold = false;
     if (t.scroll == TitleScroll::None) return;
     if (t.kind != TitleKind::Text) fail("BAD_ARGUMENT", "scroll is for text titles (not counters or progress bars)");
     if (t.look.solidOn) fail("BAD_ARGUMENT", "3D letters (text3d) cannot scroll: switch text3d off or use scroll 'none'");
-    if (t.scrollHold && t.scroll == TitleScroll::Crawl) s.notes << "hold is for a roll: a crawl runs out of the picture";
 }
 
 // Counter and progress bar titles (TitleKind): their own settings on top of the style

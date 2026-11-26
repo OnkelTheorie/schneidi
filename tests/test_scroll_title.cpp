@@ -397,6 +397,8 @@ void testProjectFileAndCli(const QString& dir)
     CHECK(info.contains(R"("scroll":{"hold":true,"type":"roll"})"));
     run("edit", {{"project", g_path}, {"ops", QString(R"([{"op":"title","clip":%1,"scroll":"crawl"}])").arg(id)}});
     CHECK(savedTitle().title.scroll == TitleScroll::Crawl);
+    CHECK(!savedTitle().title.scrollHold); // the roll's hold does not stay with a crawl
+    CHECK(!QJsonDocument(run("info", {{"project", g_path}})).toJson(QJsonDocument::Compact).contains(R"("hold":true)"));
     run("edit", {{"project", g_path}, {"ops", QString(R"([{"op":"title","clip":%1,"scroll":"none"}])").arg(id)}});
     CHECK(savedTitle().title.scroll == TitleScroll::None && !savedTitle().title.scrollHold);
     CHECK_EQ(errorOf(QString(R"([{"op":"title","clip":%1,"scroll":"spiral"}])").arg(id)), QString("BAD_ARGUMENT"));
