@@ -15,6 +15,7 @@
 #include "engine/Engine.h"
 #include "ui/MediaPool.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -254,7 +255,7 @@ void testProject(const QString& dir)
     SmartRules inBin;
     inBin.bin = inner;
     p.setSmartBin(id, "In B-Roll", inBin);
-    p.removeBin(inner);
+    CHECK_EQ(p.removeBin(inner), QStringList{"In B-Roll"}); // the smart bins whose scope changed, by name
     CHECK_EQ(p.smartBin(id)->rules.bin, outer);
     undo->undo();
     CHECK_EQ(p.smartBin(id)->rules.bin, inner);
@@ -470,6 +471,37 @@ void testWidget()
     pool.setFilter(audio);
     pool.saveFilterAsSmartBin();
     CHECK(saved.used == 0 && saved.kinds == PoolFilter::Audio && saved.bin == 0);
+    // The bin "B-Roll-Videos" looks in is removed (emptied first: no question): the smart bin looks in the whole
+    // project now, and says so - in the status line and its tooltip; undo brings both back
+    const int limited = [&] {
+        for (const SmartBin& b : p.smartBins())
+            if (b.name == "B-Roll-Videos") return b.id;
+        return 0;
+    }();
+    CHECK(limited > 0 && p.smartBin(limited)->rules.bin == bin);
+    p.moveMediaToBin({"/x/b.mp4"}, 0);
+    QApplication::processEvents();
+    QString status;
+    QObject::connect(&pool, &MediaPool::statusMessage, [&](const QString& text) { status = text; });
+    QAction* remove = nullptr;
+    for (QAction* a : pool.findChildren<QAction*>())
+        if (a->text() == T("Ausgewählten Ordner entfernen")) remove = a;
+    QTreeWidgetItem* binItem = nullptr;
+    for (QTreeWidgetItemIterator it(tree); *it; ++it)
+        if ((*it)->data(0, Qt::UserRole).toInt() == bin) binItem = *it;
+    if (CHECK(remove && binItem)) {
+        tree->setCurrentItem(binItem);
+        remove->trigger();
+        QApplication::processEvents();
+        CHECK(!p.bin(bin));
+        CHECK(status.contains("B-Roll-Videos") && status.contains("ganzen Projekt"));
+        CHECK_EQ(p.smartBin(limited)->rules.bin, 0);
+        if (QTreeWidgetItem* it = smartItem(tree, limited)) CHECK(it->toolTip(0).startsWith(T("Sucht im ganzen Projekt")));
+        p.undoStack()->undo();
+        QApplication::processEvents();
+        CHECK(p.bin(bin) && p.smartBin(limited)->rules.bin == bin);
+        if (QTreeWidgetItem* it = smartItem(tree, limited)) CHECK(it->toolTip(0).contains("B-Roll"));
+    }
     CHECK(!pool.grab().isNull());
 }
 

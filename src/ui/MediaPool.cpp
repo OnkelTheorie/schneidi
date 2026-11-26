@@ -1353,8 +1353,14 @@ void MediaPool::rebuildBins()
         it->setData(0, kSmartRole, b->id);
         it->setIcon(0, smartIcon);
         it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | (b->builtIn() ? Qt::NoItemFlags : Qt::ItemIsEditable));
-        const QString rules = SmartBins::summary(b->rules, m_project->bin(b->rules.bin) ? m_project->binName(b->rules.bin) : QString());
-        it->setToolTip(0, rules.isEmpty() ? T("Alle Clips") : rules);
+        // Where it looks now (a removed bin moves the scope to its parent) and what it shows there
+        SmartRules shown = b->rules;
+        shown.bin = 0;
+        const QString rules = SmartBins::summary(shown);
+        const QString scope = b->rules.bin > 0 && m_project->bin(b->rules.bin)
+                                  ? T("Sucht nur in „%1“").arg(m_project->binName(b->rules.bin))
+                                  : T("Sucht im ganzen Projekt");
+        it->setToolTip(0, scope + '\n' + (rules.isEmpty() ? T("Alle Clips") : rules));
         if (b->id == m_smartBin) current = it;
     }
     smartHeader->setExpanded(!collapsed.contains(-1));
@@ -2115,7 +2121,12 @@ void MediaPool::removeBin(int id)
                                  QMessageBox::Ok | QMessageBox::Cancel) != QMessageBox::Ok)
         return;
     if (m_currentBin != 0 && m_project->binInside(m_currentBin, id)) m_currentBin = parent;
-    m_project->removeBin(id);
+    // Smart bins that looked only in it look where its clips went: said, not silently wider
+    if (const QStringList widened = m_project->removeBin(id); !widened.isEmpty())
+        emit statusMessage(parent == 0 ? T("Smart Bins, die nur in „%1“ suchten, suchen jetzt im ganzen Projekt: %2")
+                                             .arg(name, widened.join(", "))
+                                       : T("Smart Bins, die nur in „%1“ suchten, suchen jetzt in „%2“: %3")
+                                             .arg(name, m_project->binName(parent), widened.join(", ")));
 }
 
 void MediaPool::dragEnterEvent(QDragEnterEvent* e)

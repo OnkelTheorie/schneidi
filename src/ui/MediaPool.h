@@ -177,6 +177,7 @@ public slots:
 
 signals:
     void probingChanged(bool probing); // see probing()
+    void statusMessage(const QString& text); // a short notice for the status line (e.g. smart bins whose scope changed)
     void sourceRequested(const QString& path);
     // double-click on a hit of the material search: that file in the source viewer at that source frame
     void sourceRequestedAt(const QString& path, int frame);

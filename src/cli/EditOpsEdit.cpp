@@ -984,7 +984,12 @@ void opBin(Session& s, const QJsonObject& op)
     if (bin == 0) fail("BAD_ARGUMENT", "the root bin (Master) cannot be renamed, removed or moved");
     if (bin < 0) fail("NOT_FOUND", "no bin " + path + " (`info` lists the bins of the media)");
     if (op.value("remove").toBool()) {
-        s.project.removeBin(bin); // its media and sub-bins move up into the parent
+        const int parent = s.project.bin(bin)->parent;
+        // its media and sub-bins move up into the parent, a smart bin limited to it too
+        if (const QStringList widened = s.project.removeBin(bin); !widened.isEmpty())
+            s.notes << QString("smart bins that looked only in %1 now look in %2: %3")
+                           .arg(path, parent == 0 ? QStringLiteral("the whole project") : binPath(s.project, parent),
+                                widened.join(", "));
         return;
     }
     if (op.contains("into")) {

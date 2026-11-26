@@ -431,6 +431,7 @@ void MainWindow::buildUi()
         ext.exec();
     });
     connect(m_mediaPool, &MediaPool::sourceRequested, this, &MainWindow::showSource);
+    connect(m_mediaPool, &MediaPool::statusMessage, this, [this](const QString& text) { statusBar()->showMessage(text, 10000); });
     connect(m_mediaPool, &MediaPool::sourceRequestedAt, this, [this](const QString& path, int frame) {
         m_sourcePos.insert(path, frame); // a hit of the material search: the source viewer opens there
         showSource(path);

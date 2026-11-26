@@ -214,7 +214,9 @@ public:
     bool binInside(int id, int ancestor) const;   // id == ancestor or below
     int addBin(int parent, const QString& name = {}); // default name "Bin 1", "Bin 2" ...; returns the id
     void renameBin(int id, const QString& name);
-    void removeBin(int id);                       // content (clips, sub-bins) moves into the parent bin
+    // Content (clips, sub-bins) moves into the parent bin, and so does a smart bin's "only in" rule naming it
+    // (SmartRules::bin; the parent is the Master = the whole project): returns those smart bins' names
+    QStringList removeBin(int id);
     void moveBin(int id, int parent);
     void moveMediaToBin(const QStringList& paths, int bin, const QVector<int>& sequences = {}); // also sequences
     void setClipColor(const QStringList& paths, const QString& colorId); // empty = no clip color

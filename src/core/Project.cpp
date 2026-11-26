@@ -1552,11 +1552,14 @@ void Project::renameBin(int id, const QString& name)
     });
 }
 
-void Project::removeBin(int id)
+QStringList Project::removeBin(int id)
 {
     const MediaBin* b = bin(id);
-    if (!b) return;
+    if (!b) return {};
     const int parent = b->parent;
+    QStringList widened;
+    for (const SmartBin& x : m_smartBins)
+        if (x.rules.bin == id) widened << x.name;
     editPool(T("Ordner entfernen"), [&](PoolState& s) {
         s.bins.erase(std::remove_if(s.bins.begin(), s.bins.end(), [&](const MediaBin& x) { return x.id == id; }),
                      s.bins.end());
@@ -1569,6 +1572,7 @@ void Project::removeBin(int id)
         for (SmartBin& x : s.smartBins) // a smart bin limited to it looks where its media went
             if (x.rules.bin == id) x.rules.bin = parent;
     });
+    return widened;
 }
 
 void Project::moveBin(int id, int parent)
