@@ -224,9 +224,10 @@ void MainWindow::showScenesDialog(const QString& path, int clipId, const QVector
         for (double s : std::as_const(*cuts))
             if (const int f = int(std::lround(s * fps)); f > 0 && f < m->length && !markers.contains(f)) markers << f;
         std::sort(markers.begin(), markers.end());
+        const int added = int(markers.size() - m->markers.size()); // (cuts already marked are not counted again)
         m_project->setMediaMarkers(path, markers);
         statusBar()->showMessage(T("%1 Marker in der Quelle gesetzt (Quellvorschau: zum nächsten Marker springen)")
-                                     .arg(cuts->size()), 6000);
+                                     .arg(added), 6000);
         return;
     }
     // One clip per scene at the end of the timeline: placed as Shift+F12 does, then cut - one undo step
