@@ -125,8 +125,9 @@ QString TimelineView::storyToolTip(const QPoint& pos) const
 
 QColor TimelineView::groupColor(int groupId)
 {
-    // Eight hues far enough apart to tell neighbouring groups apart, all dark enough for the white badge glyph
-    static const QRgb palette[] = {0xd8614c, 0xc98a2e, 0x4d9e5f, 0x3a9cbc, 0x5a77d6, 0x9466d4, 0xc85c9f, 0x7f8f35};
+    // Eight hues, neighbouring ids far apart (cool and warm in turn), none the orange of the selection outline, all
+    // dark enough for the white badge glyph
+    static const QRgb palette[] = {0x3d7be0, 0xc9a227, 0x3a9f57, 0xc4479c, 0x22a3bf, 0xd24545, 0x8a5bd8, 0x86a12c};
     constexpr int n = int(sizeof(palette) / sizeof(palette[0]));
     return QColor(palette[(std::max(1, groupId) - 1) % n]);
 }
@@ -135,9 +136,13 @@ QString TimelineView::groupToolTip(int clipId) const
 {
     const Clip* c = TimelineOps::findClip(m_editor->project()->timeline(), clipId);
     if (!c || !c->groupId) return {};
+    // Counted like the Inspector's "(+N)": a picture with its linked sound is one clip
+    QSet<int> clips;
+    for (int id : TimelineOps::groupOf(m_editor->project()->timeline(), clipId))
+        if (const Clip* m = TimelineOps::findClip(m_editor->project()->timeline(), id)) clips.insert(m->linkId > 0 ? -m->linkId : m->id);
     return T("Gruppe „%1“ · %2 Clips · Klick wählt die Gruppe, Alt-Klick nur diesen Clip")
         .arg(m_editor->groupLabel(c->groupId))
-        .arg(m_editor->groupSize(c->groupId));
+        .arg(clips.size());
 }
 
 bool TimelineView::event(QEvent* e)

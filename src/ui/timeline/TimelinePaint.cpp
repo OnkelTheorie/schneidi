@@ -716,10 +716,11 @@ void TimelineView::drawClip(QPainter& p, const QRect& r, const Clip& c, TrackKin
     }
     // Clip group (Ctrl+G): a stripe along the bottom and a small badge of two overlapping frames before "fx", both in
     // the group's colour (which clips belong together at a glance; the tooltip names the group)
-    if (c.groupId && r.height() >= 8) {
-        QColor stripe = groupColor(c.groupId);
-        stripe.setAlpha(230);
-        p.fillRect(QRect(r.left(), r.bottom() - 1, r.width(), 2), stripe);
+    if (c.groupId && r.height() >= 12 && r.width() > 6) {
+        // Inside the selection outline (2 px), a dark line above it: it stays visible on a selected clip too
+        const QRect stripe(r.left() + 2, r.bottom() - 4, r.width() - 4, 3);
+        p.fillRect(stripe.adjusted(0, -1, 0, -stripe.height()), QColor(0, 0, 0, 150));
+        p.fillRect(stripe, groupColor(c.groupId));
     }
     if (c.groupId && r.width() > 44 + fxW && barH >= 10) {
         const int h = std::max(8, barH - 4), w = h + 4;

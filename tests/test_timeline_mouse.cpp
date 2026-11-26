@@ -880,6 +880,15 @@ void testGroups()
     CHECK(f.tv.groupToolTip(1).contains(f.editor.groupLabel(g)) && f.tv.groupToolTip(1).contains("2 Clips"));
     CHECK(f.tv.groupToolTip(2).isEmpty());
     CHECK(TimelineView::groupColor(1) != TimelineView::groupColor(2) && TimelineView::groupColor(1) == TimelineView::groupColor(9));
+    // Neighbouring ids differ strongly in hue, none is the selection outline's orange (click test round 2, D)
+    const auto hueGap = [](const QColor& a, const QColor& b) {
+        const int d = std::abs(a.hsvHue() - b.hsvHue());
+        return std::min(d, 360 - d);
+    };
+    for (int id = 1; id <= 8; ++id) {
+        CHECK(hueGap(TimelineView::groupColor(id), TimelineView::groupColor(id + 1)) >= 60);
+        CHECK(hueGap(TimelineView::groupColor(id), Theme::primary) >= 15);
+    }
     // Dragged up a track as a whole (F3): V1 -> V2 and V2 -> a new V3, one step; back with undo
     const int tracks = int(f.project.timeline().video.size());
     drag(f.tv, {f.x(one ? one->start + 5 : 25), 120}, {f.x(one ? one->start + 5 : 25), 60});

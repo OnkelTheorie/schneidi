@@ -511,6 +511,8 @@ void MainWindow::buildActions()
         if (!g) return;
         QInputDialog dialog(this);
         dialog.setWindowTitle(T("Gruppe umbenennen"));
+        // Wide enough for its title in the window frame (else "Gruppe ...enennen")
+        dialog.setMinimumWidth(dialog.fontMetrics().horizontalAdvance(dialog.windowTitle()) * 2 + 160);
         dialog.setLabelText(T("Name der Gruppe (leer: „%1“):").arg(T("Gruppe %1").arg(g)));
         dialog.setTextValue(m_editor->project()->timeline().groupNames.value(g));
         if (auto* line = dialog.findChild<QLineEdit*>()) line->setMaxLength(Editor::kGroupNameMax);
