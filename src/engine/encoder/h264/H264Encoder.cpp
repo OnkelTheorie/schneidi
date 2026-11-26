@@ -783,13 +783,25 @@ void checkConfig(const EncoderConfig& c)
 
 // max_num_ref_frames of the SPS for the encoder's (adjusted) configuration: bframes > 0 only where B pictures are
 // coded. B pictures keep the reference pictures on both sides (two frames at least), the B pyramid one more.
+bool spsPyramid(const EncoderConfig& c) { return c.bframes >= 3 && c.bPyramid && c.refs < 16; }
 uint32_t spsRefFrames(const EncoderConfig& c)
 {
-    return uint32_t(std::max(c.bframes > 0 ? 2 : 1, c.refs) + (c.bframes >= 3 && c.bPyramid && c.refs < 16 ? 1 : 0));
+    return uint32_t(std::max(c.bframes > 0 ? 2 : 1, c.refs) + (spsPyramid(c) ? 1 : 0));
 }
-// log2(MaxFrameNum): frame_num must tell the reference pictures in the buffer and the new one apart, so with 16 of
-// them 4 bits are not enough (FFmpeg: "illegal short term buffer state"); 4 bits otherwise, as before.
-int log2MaxFrameNum(const EncoderConfig& c) { return spsRefFrames(c) >= 16 ? 5 : 4; }
+// log2(MaxFrameNum): the frame_num of every short-term reference picture in the buffer must differ from the new
+// picture's (7.4.3), so MaxFrameNum must exceed the span of frame numbers they cover. Every reference picture counts
+// one; with the B pyramid each P picture's run may add its reference B picture (marked unused again by the next P
+// picture, its frame_num stays taken), so the P references span up to twice as many. 4 bits wherever that fits (every
+// stream with up to 4 references keeps its bytes); before, 16 references without, or 8 with the pyramid, broke
+// the decoder's buffer ("illegal short term buffer state") or made ref_idx 0 decode from the oldest picture.
+int log2MaxFrameNum(const EncoderConfig& c)
+{
+    const uint32_t refs = spsRefFrames(c), span = spsPyramid(c) ? 2 * refs + 2 : refs + 1;
+    int bits = 4;
+    while ((1u << bits) <= span)
+        ++bits;
+    return bits;
+}
 } // namespace
 
 const char* cpuBuild() { return useV3() ? "x86-64-v3" : "generic"; }

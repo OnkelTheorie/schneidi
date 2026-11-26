@@ -1320,16 +1320,19 @@ int main()
         c.refs = refs;
         CHECK(roundTrip(c, 12));
     }
-    { // 16 reference pictures in the buffer (refs 16; with the B pyramid refs 15 and its reference B picture):
-      // frame_num needs a fifth bit to tell them from the new picture (FFmpeg: "illegal short term buffer state")
+    { // Many reference pictures: their frame numbers must not wrap onto the new picture's (refs 16 P only; with the B
+      // pyramid every run's reference B picture takes a frame number too, so refs 8 already spans 16; FFmpeg stopped
+      // with "illegal short term buffer state")
         EncoderConfig c = config(96, 64, IntraMode::Auto, 120);
         c.refs = 16;
         CHECK(roundTrip(c, 24));
         if (gCabac) {
-            c.refs = 15;
             c.bframes = 3;
             c.bAdaptive = false;
-            CHECK(roundTrip(c, 80));
+            for (const int refs : {8, 15}) {
+                c.refs = refs;
+                CHECK(roundTrip(c, 100));
+            }
         }
     }
     for (int qp : {12, 40, 51}) {
