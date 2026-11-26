@@ -182,6 +182,15 @@ int main(int argc, char* argv[])
     CHECK_EQ(r["project"].toString(), collected);
     CHECK_EQ(filesIn(out), (QStringList{"luts/warm.cube", "media/b/clip.mp4", "media/clip.mp4", "media/photo.png",
                                         "trip.schneidi"}));
+    // No folder of this machine in the collected project: its paths are relative only (and the target's absolute
+    // path never leaks into a project meant for someone else)
+    {
+        QFile f(collected);
+        CHECK(f.open(QIODevice::ReadOnly));
+        const QByteArray json = f.readAll();
+        CHECK(!json.contains(base.toUtf8()));
+        CHECK(json.contains("\"media/b/clip.mp4\""));
+    }
     // No staging folder left next to it
     CHECK_EQ(QDir(base).entryList({"*.collecting"}, QDir::AllEntries | QDir::Hidden).size(), 0);
     // The equal names: the first clip (a/) keeps its place, b/'s goes into media/b/ - each copy has its own bytes
@@ -265,10 +274,30 @@ int main(int argc, char* argv[])
         CHECK(ProjectFile::missingMedia(d).isEmpty());
         CHECK_EQ(d.timeline.video[0].clips[1].mediaPath, unpacked + "/trip/media/b/clip.mp4");
         CHECK_EQ(pathsOutside(d, unpacked + "/trip"), QStringList());
+        QFile f(unpacked + "/trip/trip.schneidi");
+        CHECK(f.open(QIODevice::ReadOnly));
+        CHECK(!f.readAll().contains(base.toUtf8())); // relative paths only in the ZIP's project too
+    }
+    // A relative path in a project file is relative to the project's folder, never to the working directory: a
+    // file of the same name in the working directory is not taken
+    {
+        const QString cwdBefore = QDir::currentPath();
+        QDir().mkpath(base + "/cwd/media/b");
+        CHECK(QFile::copy(clipA, base + "/cwd/media/b/clip.mp4"));
+        QDir::setCurrent(base + "/cwd");
+        const ProjectData d = load(base + "/unzipped/trip/trip.schneidi");
+        CHECK_EQ(d.timeline.video[0].clips[1].mediaPath, base + "/unzipped/trip/media/b/clip.mp4");
+        QDir::setCurrent(cwdBefore);
+        // Missing there too: an absolute path in the project's folder (offline), not a relative one
+        CHECK(QDir().rename(base + "/unzipped/trip/media", base + "/unzipped/trip/media-away"));
+        const ProjectData gone = load(base + "/unzipped/trip/trip.schneidi");
+        CHECK_EQ(gone.timeline.video[0].clips[1].mediaPath, base + "/unzipped/trip/media/b/clip.mp4");
+        CHECK(!ProjectFile::missingMedia(gone).isEmpty());
+        CHECK(QDir().rename(base + "/unzipped/trip/media-away", base + "/unzipped/trip/media"));
     }
     // A folder named like the ZIP is there already (an older collect; here with the red clip under the first clip's
-    // name): the ZIP takes a free name whose folder is free too, so no absolute path in its project names a file of
-    // that folder (on loading, an existing absolute path wins over the right relative one)
+    // name): the ZIP takes a free name whose folder is free too (unpacked there it never mixes into that folder), and
+    // target() says that the folder is what is taken
     {
         QDir().mkpath(base + "/again/media");
         CHECK(QFile::copy(clipB, base + "/again/media/clip.mp4"));
@@ -287,6 +316,44 @@ int main(int argc, char* argv[])
         // The folder's name is the ZIP's, not the project's
         CHECK_EQ(ProjectCollect::zipFolderName(base + "/Trip (collected).zip"), QString("Trip (collected)"));
         CHECK_EQ(ProjectCollect::freeZipName(base + "/again.zip"), base + "/again-3.zip");
+        const ProjectCollect::Target t = ProjectCollect::target(base + "/again", true);
+        CHECK_EQ(t.path, base + "/again-3.zip");
+        CHECK_EQ(t.taken, base + "/again"); // the folder, not a ZIP (none called again.zip exists)
+        CHECK(!t.renamed);
+        CHECK_EQ(ProjectCollect::target(base + "/again-2.zip", true).taken, base + "/again-2.zip");
+        CHECK(ProjectCollect::target(base + "/fresh.zip", true).taken.isEmpty());
+        CHECK_EQ(dry["taken"].toString(), base + "/again");
+    }
+    // Names Windows cannot hold: the ZIP's and the folder's own name made portable too (moved there, they must open)
+    {
+        const ProjectCollect::Target zt = ProjectCollect::target(base + "/odd: name?.zip", true);
+        CHECK_EQ(zt.path, base + "/odd_ name_.zip");
+        CHECK(zt.renamed);
+        CHECK_EQ(ProjectCollect::target(base + "/odd <dir>", false).path, base + "/odd _dir_");
+        const QJsonObject oz = run("collect", {{"project", project}, {"out", base + "/odd: name?.zip"}});
+        CHECK_EQ(oz["out"].toString(), base + "/odd_ name_.zip");
+        CHECK(!QFileInfo::exists(base + "/odd: name?.zip"));
+    }
+    // A target where nothing can be made: said before (target, dry_run), not only by the failure
+    {
+        const QString ro = base + "/readonly";
+        QDir().mkpath(ro);
+        if (QFile::setPermissions(ro, QFileDevice::ReadOwner | QFileDevice::ExeOwner) && !QFileInfo(ro).isWritable()) {
+            CHECK_EQ(ProjectCollect::target(ro + "/x/y", false).notWritable, ro);
+            const Cli::Command* cmd = Cli::find("collect");
+            Cli::Context ctx;
+            QString code;
+            try {
+                Cli::execute(*cmd, Cli::normalize(*cmd, {{"project", project}, {"out", ro + "/x"}, {"dry_run", true}}), ctx);
+            } catch (const Cli::Error& e) {
+                code = e.code;
+            }
+            CHECK_EQ(code, QString("WRITE_FAILED"));
+        } else {
+            std::printf("       (read-only folder not testable here: running as root)\n");
+        }
+        QFile::setPermissions(ro, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        CHECK(ProjectCollect::target(ro + "/x", false).notWritable.isEmpty());
     }
     // zip:true on a name without .zip
     const QJsonObject z2 = run("collect", {{"project", project}, {"out", base + "/trip"}, {"zip", true}});
@@ -372,7 +439,7 @@ int main(int argc, char* argv[])
             QPushButton* ok = box->button(QDialogButtonBox::Ok);
             const QString fresh = base + "/dialog-fresh", taken = base + "/again"; // "again" exists (above)
             const auto takenLine = [](const QString& name) {
-                return T("%1 gibt es schon: es wird ein neuer Name mit Nummer gewählt.").arg(name);
+                return T("%1 gibt es schon: der neue Ordner heißt %2.").arg(name, QString()).section(':', 0, 0) + ':';
             };
             path->setText(fresh);
             CHECK(!ok->isEnabled()); // nothing known yet for this text: never a Collect on a stale answer

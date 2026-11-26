@@ -60,7 +60,9 @@ struct Result {
     QStringList missing;    // as Plan::missing
     QStringList fonts;      // as Plan::fonts
     int poolLeftOut = 0;    // as Plan::poolLeftOut
-    QHash<QString, QString> moved; // old path -> its copy (ZIP: where it lands when unpacked next to the ZIP)
+    QHash<QString, QString> moved; // old path -> its copy (ZIP: where it lands when unpacked next to the ZIP); the
+                                   // project itself stores the copies' paths relative to it only (no folder of this
+                                   // machine in it; ProjectFile reads a relative path against the project's folder)
 };
 
 // A path that does not exist yet: `path`, else "<base>-2<.suffix>", "-3" … (a folder: no suffix)
@@ -71,11 +73,22 @@ bool fitsZip(qint64 bytes, qint64 files, QString* code = nullptr, QString* why =
 // The folder a collected ZIP holds (named like the ZIP, portable): "Trip (collected).zip" -> "Trip (collected)"
 QString zipFolderName(const QString& zipPath);
 // A ZIP path that is free and whose folder (zipFolderName, next to it) is free too: `path`, else "<base>-2.zip" …
-// (the folder is where the project's absolute paths point, so none of them names a file that is there already)
+// (unpacked next to it, the ZIP's folder never mixes into one that is there already)
 QString freeZipName(const QString& path);
 
+// Where collect() puts `out` now and why that is not `out` as given (the Collect dialog, `collect dry_run`)
+struct Target {
+    QString path;        // ".zip" added for a ZIP, the name made portable, numbered when taken (freeName/freeZipName)
+    QString taken;       // what is there already and made it numbered: `out` itself, or (ZIP) the folder of its name
+                         // next to it; empty = the name is free
+    bool renamed = false; // the name had characters Windows cannot hold ("a: b?" -> "a_ b_")
+    QString notWritable; // the nearest folder that exists, when nothing can be made in it (empty: it can, or unknown)
+};
+Target target(const QString& out, bool zip);
+
 // Collects `d` (its file name `name`, without ".schneidi") into `out`: a folder to make (zip: a .zip file; ".zip" is
-// added when missing). An `out` that exists gets a free numbered name (freeName; a ZIP: freeZipName). The copies are
+// added when missing; its name made portable). An `out` that exists gets a free numbered name (freeName; a ZIP:
+// freeZipName), see target(). The copies are
 // made in a hidden folder next to `out` and moved into place at the end; a cancel (progress returns false) or a
 // failure removes them.
 // progress(done bytes, total bytes) is called from the calling thread. code: "CANCELED", "WRITE_FAILED" (cannot

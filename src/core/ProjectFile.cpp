@@ -1651,6 +1651,24 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
         d.templateInfo = t;
     }
 
+    // A path stored relative ("media/a.mp4": a collected project, core/ProjectCollect.h, writes no absolute paths of
+    // the machine it was made on) is relative to the project file, never to the working directory. Absolute paths of
+    // any system ("C:/…" on Linux, "//server/…") stay as they are.
+    if (!projectPath.isEmpty()) {
+        const auto relativeHere = [](const QString& p) {
+            const bool windows = (p.size() > 2 && p[0].isLetter() && p[1] == ':' && (p[2] == '\\' || p[2] == '/'))
+                                 || p.startsWith("\\\\") || p.startsWith("//");
+            return !p.isEmpty() && !windows && !p.startsWith(':') && QDir::isRelativePath(p);
+        };
+        const auto here = [&](const QString& p) { return QDir::cleanPath(projectDir.absoluteFilePath(p)); };
+        ProjectRefs::forEach(d, [&](QString& path, ProjectRefs::Kind) {
+            if (relativeHere(path)) path = here(path);
+        });
+        QHash<QString, QString> keyed;
+        for (auto it = missingAt.cbegin(); it != missingAt.cend(); ++it)
+            keyed.insert(relativeHere(it.key()) ? here(it.key()) : it.key(), it.value());
+        missingAt = keyed;
+    }
     d.missingAt = missingAt;
     *data = d;
     // Told, not silent: media paths with such characters point nowhere, and the next save keeps the replacement

@@ -1116,7 +1116,9 @@ const QVector<Command>& commands()
           {"zip", T::Boolean, "one .zip file instead of a folder (stored, at most 4 GiB)"},
           {"all", T::Boolean, "every Media Pool item, also unused ones (default: only what the timelines and the brand "
                               "kit use)"},
-          {"dry_run", T::Boolean, "only tell how many files and MB it would copy, copy nothing"}},
+          {"dry_run", T::Boolean, "only tell how many files and MB it would copy and where ('out'; 'taken' = what made "
+                                  "it numbered), copy nothing; refused like the real run when nothing can be written "
+                                  "there or it is too much for a ZIP"}},
          cmdCollect},
         {"edit", "Apply edit operations to a project and save it (a backup of the previous state is kept). If the "
                  "project is open in the schneidi app, the app's project changes instead (one undo step, not saved). "

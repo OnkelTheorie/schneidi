@@ -82,10 +82,14 @@ QJsonObject cmdCollect(const QJsonObject& a, Context& ctx)
         if (left > 0) r["pool_left_out"] = left;
     };
     if (a["dry_run"].toBool()) {
+        // What the real run would refuse, refused here too: nothing can be made there, too much for a ZIP
+        const ProjectCollect::Target t = ProjectCollect::target(out, o.zip);
+        if (!t.notWritable.isEmpty()) fail("WRITE_FAILED", "cannot write in " + t.notWritable);
         const ProjectCollect::Plan p = ProjectCollect::plan(d, o);
+        if (QString c, why; o.zip && !ProjectCollect::fitsZip(p.bytes, p.items.size(), &c, &why)) fail(c, why);
         QJsonObject r{{"files", int(p.items.size())}, {"mb", qRound(double(p.bytes) / (1 << 20) * 10) / 10.0},
-                      {"out", o.zip ? ProjectCollect::freeZipName(out) : ProjectCollect::freeName(out, true)},
-                      {"zip", o.zip}};
+                      {"out", t.path}, {"zip", o.zip}};
+        if (!t.taken.isEmpty()) r["taken"] = t.taken; // why 'out' got a number
         extras(r, p.missing, p.fonts, p.poolLeftOut);
         return r;
     }

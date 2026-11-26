@@ -228,6 +228,30 @@ QString freeZipName(const QString& path)
     }
 }
 
+Target target(const QString& outArg, bool zip)
+{
+    Target t;
+    if (outArg.trimmed().isEmpty()) return t;
+    QString out = QDir::cleanPath(QFileInfo(outArg).absoluteFilePath());
+    if (zip && QFileInfo(out).suffix().compare("zip", Qt::CaseInsensitive) != 0) out += ".zip";
+    // The folder (or ZIP) moves to other systems too: its own name portable like every name inside
+    const QFileInfo fi(out);
+    const QString wanted = fi.fileName();
+    const QString portable = zip ? portableName(fi.completeBaseName()) + "." + fi.suffix() : portableName(wanted);
+    if (portable != wanted) {
+        t.renamed = true;
+        out = fi.dir().filePath(portable);
+    }
+    t.path = zip ? freeZipName(out) : freeName(out, true);
+    if (t.path != out) t.taken = QFileInfo::exists(out) ? out : QFileInfo(out).dir().filePath(zipFolderName(out));
+    // Can anything be made there? The nearest folder that exists (the rest is made on the way)
+    QString existing = QFileInfo(out).absolutePath();
+    while (!QFileInfo::exists(existing) && QFileInfo(existing).absolutePath() != existing)
+        existing = QFileInfo(existing).absolutePath();
+    if (const QFileInfo e(existing); e.exists() && (!e.isDir() || !e.isWritable())) t.notWritable = existing;
+    return t;
+}
+
 Plan plan(const ProjectData& d, const Options& o)
 {
     Plan p;
@@ -280,11 +304,10 @@ bool collect(const ProjectData& d, const QString& name, const QString& outArg, c
         projectName.chop(int(qstrlen(ProjectFile::Extension)) + 1);
     projectName = portableName(projectName);
     if (projectName.isEmpty()) projectName = QStringLiteral("Project");
-    QString out = QDir::cleanPath(QFileInfo(outArg).absoluteFilePath());
-    if (o.zip && QFileInfo(out).suffix().compare("zip", Qt::CaseInsensitive) != 0) out += ".zip";
+    QString out = target(outArg, o.zip).path;
     const QDir parent = QFileInfo(out).absoluteDir();
     if (!QDir().mkpath(parent.absolutePath())) return fail("WRITE_FAILED", "cannot create " + parent.absolutePath());
-    out = o.zip ? freeZipName(out) : freeName(out, true);
+    out = o.zip ? freeZipName(out) : freeName(out, true); // made just now: still free
 
     const Plan p = plan(d, o);
     Result r;
@@ -297,6 +320,7 @@ bool collect(const ProjectData& d, const QString& name, const QString& outArg, c
         for (const MediaInfo& m : d.media)
             if (o.allPool || w.used.contains(m.path)) keepPool.insert(m.path);
     }
+    QHash<QString, QString> relative; // old path -> its copy relative to the collected project file
     const QString random = QUuid::createUuid().toString(QUuid::Id128).left(8);
     qint64 done = 0;
     if (progress && !progress(0, p.bytes)) return fail("CANCELED", "canceled");
@@ -320,27 +344,25 @@ bool collect(const ProjectData& d, const QString& name, const QString& outArg, c
                 continue;
             }
             r.moved.insert(it.source, QDir(out).filePath(it.name));
+            relative.insert(it.source, it.name);
             ++r.copied;
             r.bytes += it.size;
         }
-        r.path = out;
-        r.project = QDir(out).filePath(projectName + "." + ProjectFile::Extension);
-        const ProjectData collected = redirected(d, r.moved, keepPool);
-        QSaveFile f(stage.filePath(projectName + "." + ProjectFile::Extension));
-        const QByteArray json = ProjectFile::toJson(collected, r.project); // paths as they are once in place
-        if (!f.open(QIODevice::WriteOnly) || f.write(json) != json.size() || !f.commit())
-            return fail("WRITE_FAILED", "cannot write the project: " + f.errorString());
-        // Another collect may have taken the name meanwhile
+        // Another collect may have taken the name meanwhile: a free one (the project's paths are relative to it)
         if (QFileInfo::exists(out)) {
             const QString again = freeName(out, true);
             for (QString& to : r.moved) to = QDir(again).filePath(QDir(out).relativeFilePath(to));
-            r.project = QDir(again).filePath(projectName + "." + ProjectFile::Extension);
-            r.path = out = again;
-            QSaveFile g(stage.filePath(projectName + "." + ProjectFile::Extension));
-            const QByteArray j = ProjectFile::toJson(redirected(d, r.moved, keepPool), r.project);
-            if (!g.open(QIODevice::WriteOnly) || g.write(j) != j.size() || !g.commit())
-                return fail("WRITE_FAILED", "cannot write the project: " + g.errorString());
+            out = again;
         }
+        r.path = out;
+        r.project = QDir(out).filePath(projectName + "." + ProjectFile::Extension);
+        // Paths relative to the project file only ("media/a.mp4"): no folder of this machine is written into a
+        // project meant for another one, and it opens wherever the folder goes
+        const ProjectData collected = redirected(d, relative, keepPool);
+        QSaveFile f(stage.filePath(projectName + "." + ProjectFile::Extension));
+        const QByteArray json = ProjectFile::toJson(collected, r.project);
+        if (!f.open(QIODevice::WriteOnly) || f.write(json) != json.size() || !f.commit())
+            return fail("WRITE_FAILED", "cannot write the project: " + f.errorString());
         if (!QDir().rename(staging, out)) return fail("WRITE_FAILED", "cannot create " + out);
         staging.clear();
         // Custom code the user trusts here renders in the copy too (on this machine)
@@ -349,10 +371,9 @@ bool collect(const ProjectData& d, const QString& name, const QString& outArg, c
     } else {
         // A ZIP without ZIP64: refused before anything is written
         if (QString c, why; !fitsZip(p.bytes, p.items.size(), &c, &why)) return fail(qPrintable(c), why);
-        // The ZIP holds one folder named like the ZIP ("Trip (collected).zip" -> "Trip (collected)/"), and where it
-        // lands when unpacked next to the ZIP is the project's absolute paths (its relative ones find the files
-        // anywhere else). freeZipName made sure no such folder exists now: an absolute path never names a file
-        // that is already there (an older collect, the original project's folder) - that one would win on loading.
+        // The ZIP holds one folder named like the ZIP ("Trip (collected).zip" -> "Trip (collected)/"); the project's
+        // paths are relative to it, so it opens wherever it is unpacked. freeZipName made sure no such folder is next
+        // to the ZIP now: unpacking it there never mixes it into an older collect.
         const QString folder = zipFolderName(out);
         const QString root = parent.filePath(folder);
         QVector<Zip::Source> sources;
@@ -364,10 +385,11 @@ bool collect(const ProjectData& d, const QString& name, const QString& outArg, c
             }
             sources.append({folder + '/' + it.name, it.source});
             r.moved.insert(it.source, QDir(root).filePath(it.name));
+            relative.insert(it.source, it.name); // the project is in the same folder: relative paths only
             ++r.copied;
             r.bytes += it.size;
         }
-        const ProjectData collected = redirected(d, r.moved, keepPool);
+        const ProjectData collected = redirected(d, relative, keepPool);
         staging = parent.filePath(QString(".%1.%2.collecting").arg(QFileInfo(out).fileName(), random));
         const QString projectTmp = staging + ".schneidi";
         {
