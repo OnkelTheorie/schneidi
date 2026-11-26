@@ -13,8 +13,8 @@ class QProgressBar;
 class QPushButton;
 
 // Timeline → Sprechertext…: text, voice, speed and pause -> a spoken voice clip (engine/Tts, Piper). "Anhören" makes
-// the file and asks the window to play it (preview()); "Einfügen" makes it (or takes the one made for the preview)
-// and accepts: result() is the file, the window puts it at the playhead on a free audio track.
+// the file and asks the window to play it (preview()); "Sprechertext einfügen" makes it (or takes the one made for the
+// preview) and accepts: result() is the file, the window puts it at the playhead on a free audio track.
 class SpeechDialog : public QDialog {
     Q_OBJECT
 public:

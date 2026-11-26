@@ -16,7 +16,7 @@
 // - "Aufnahme": voice-over from this page (the app's VoiceoverRecorder): track (auto or armed), input device (the
 //   Sound menu's choice), record/stop, input level.
 // - "Effektklänge": the effect sounds (EffectsLibrary::soundEntries) with search; double-click / Anhören plays it in
-//   the player, "Einfügen" puts it at the playhead, dragging it onto a lane puts it there. The list follows the
+//   the player, "Klang einfügen" puts it at the playhead, dragging it onto a lane puts it there. The list follows the
 //   own sounds' and the packs' folders.
 // While the page is hidden, timeline changes are only noted; the combos and the target follow when it shows.
 

@@ -786,7 +786,7 @@ void opBroll(Session& s, const QJsonObject& op)
         b.pictureAspect = m.pictureAspect;
         if (b.out < b.in) continue;
         b.id = s.project.newClipId();
-        s.project.edit(T("Einfügen"), [&](Timeline& tl) {
+        s.project.edit(T("B-Roll einfügen"), [&](Timeline& tl) { // not "Einfügen": Paste
             TimelineOps::ensureTracks(tl, TrackKind::Video, vt + 1);
             TimelineOps::placeClip(tl.video[vt], b, [&s] { return s.project.newClipId(); }, tl.frameRate);
         });

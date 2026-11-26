@@ -507,7 +507,7 @@ struct SpeedPoint {
 enum class FrameInterp { Repeat, Blend, Flow };
 struct FrameInterpInfo { FrameInterp mode; const char* id; const char* name; };
 inline constexpr FrameInterpInfo kFrameInterps[] = {{FrameInterp::Repeat, "repeat", N_("Bildwiederholung")},
-                                                    {FrameInterp::Blend, "blend", N_("Überblenden")},
+                                                    {FrameInterp::Blend, "blend", N_("Bilder überblenden")},
                                                     {FrameInterp::Flow, "flow", N_("Bewegung berechnen")}};
 inline const char* frameInterpId(FrameInterp m)
 {

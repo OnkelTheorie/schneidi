@@ -458,7 +458,7 @@ StudioTools::StudioTools(Editor* editor, QWidget* parent) : QWidget(parent), m_e
         auto* row = new QHBoxLayout;
         row->setSpacing(6);
         auto* play = button(T("Anhören"), "studio_sound_play", T("Den Klang im Player anhören (es wird nichts eingefügt)"));
-        auto* place = button(T("Einfügen"), "studio_sound_place", T("Den Klang am Abspielkopf einfügen (eigene Spur)"), true);
+        auto* place = button(T("Klang einfügen"), "studio_sound_place", T("Den Klang am Abspielkopf einfügen (eigene Spur)"), true);
         row->addWidget(play);
         row->addWidget(place);
         row->addStretch(1);
