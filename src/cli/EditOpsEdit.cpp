@@ -1244,7 +1244,8 @@ void addEditOps(QVector<OpDef>& ops)
         << OpDef{"group", "{op:'group', clips, name?}",
                  "group clips of any tracks (a click in the app selects the group; ops take it along with group:true)",
                  "The named clips (with their linked partners unless linked:false; at least two, no subtitles) become "
-                 "one new group; a clip in another group leaves it. name: optional, `info` shows it. In `info` each "
+                 "one new group; a clip in another group leaves it (a group whose clips on unlocked tracks are all "
+                 "named grows instead and keeps its name). name: optional, `info` shows it. In `info` each "
                  "clip of a group has `group` (its id) and the timeline lists `groups` [{id, clips, name}]. Ops "
                  "move, delete, enable/disable and copy act on the named clips (and their links) unless group:true: "
                  "then the named clips' whole groups go along with all their linked partners (a note says which "

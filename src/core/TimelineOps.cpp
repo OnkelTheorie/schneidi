@@ -685,7 +685,13 @@ QVector<int> splitAt(Timeline& tl, const QVector<int>& clipIds, int frame,
     if (!groupMap.isEmpty()) {
         // The group's clips after the cut go with the right pieces (new ids are above all old ones: no right piece
         // matches an old group)
-        changeClips(tl, [&](const Clip& c) { return c.start >= frame && groupMap.contains(c.groupId); },
+        QSet<int> later; // (a clip on a locked track stays as it is: in the old group)
+        for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+            for (const Track& t : std::as_const(tl).tracks(k))
+                if (!t.locked)
+                    for (const Clip& c : t.clips)
+                        if (c.start >= frame && groupMap.contains(c.groupId)) later.insert(c.id);
+        changeClips(tl, [&](const Clip& c) { return later.contains(c.id); },
                     [&](Clip& c) { c.groupId = groupMap.value(c.groupId); });
         for (auto it = groupMap.cbegin(); it != groupMap.cend(); ++it)
             if (const QString name = tl.groupNames.value(it.key()); !name.isEmpty()) tl.groupNames.insert(it.value(), name);

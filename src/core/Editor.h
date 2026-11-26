@@ -307,10 +307,12 @@ public:
     // selects (Alt-click: the one clip). Moving, deleting, copying, enabling act on the selection, so on the group.
     QVector<int> withGroups(const QVector<int>& ids) const;
     // Group the clips among `ids` (at least two; subtitles, kill feed copies and locked tracks left out) as one new
-    // group; clips in another group leave it. name: optional (CLI). One undo step; returns the group id (0 = nothing
-    // grouped).
+    // group; clips in another group leave it. A group all of whose clips on unlocked tracks are among `ids` grows
+    // instead (its clips on locked tracks and its name stay). name: optional (CLI). One undo step; returns the group
+    // id (0 = nothing grouped).
     int groupClips(const QVector<int>& ids, const QString& name = {});
-    // Dissolve the groups `groups` (all their clips on unlocked tracks). One undo step; returns how many groups.
+    // Dissolve the groups `groups` (all their clips on unlocked tracks; clips on locked tracks stay grouped, with the
+    // name). One undo step; returns how many groups.
     int ungroup(const QVector<int>& groups);
     // Group the selected clips (Ctrl+G) / dissolve the groups of the selection (Ctrl+Shift+G)
     void groupSelection();

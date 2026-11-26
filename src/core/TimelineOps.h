@@ -150,8 +150,9 @@ RippleResult rippleDelete(Timeline& tl, const QVector<int>& clipIds);
 // right part only - an L-cut's sound starting after `frame` - goes with it, see resolvePendingLinks).
 // Grouped clips: the right parts stay in their clip's group, unless cutGroups (the user's own cut through the clips:
 // blade, split at the playhead): then the right parts of a group's clips form a new group (with the group's name)
-// together with the group's clips that start at or after `frame`; the left parts stay in the old group with the
-// clips before. Edits that only cut to make room (an insert, a multicam angle cut) keep groups whole.
+// together with the group's clips on unlocked tracks that start at or after `frame`; the left parts stay in the old
+// group with the clips before (and those on locked tracks). Edits that only cut to make room (an insert, a multicam
+// angle cut) keep groups whole.
 // Returns the IDs of the new right parts.
 QVector<int> splitAt(Timeline& tl, const QVector<int>& clipIds, int frame,
                      const IdGen& newClipId, const IdGen& newLinkId, bool cutGroups = false);

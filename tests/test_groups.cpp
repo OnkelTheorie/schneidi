@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Clip groups (Clip::groupId, Ctrl+G): grouping and ungrouping as one undo step each, a group of one clip being none,
 // the selection a click makes (withGroups: the group with the members' linked partners), a split cutting a group into
-// a left and a right group (an insert keeping it whole), paste giving the copies a group of their own, room tone
-// pieces and kill feed copies in none, delete taking the group, compound clips keeping their inner groups apart, the
-// project file (optional "group" and "groupNames": a file without groups is written as before) and the CLI ops
-// group/ungroup with `info`, move/delete/copy/enable acting on the named clips and with group:true on their groups.
+// a left and a right group (an insert keeping it whole, clips on locked tracks staying in their group), paste giving
+// the copies a group of their own, room tone pieces and kill feed copies in none, delete taking the group, compound
+// clips keeping their inner groups apart, the project file (optional "group" and "groupNames": a file without groups
+// is written as before) and the CLI ops group/ungroup with `info`, move/delete/copy/enable acting on the named clips
+// and with group:true on their groups.
 #include "check.h"
 #include "timeline_guard.h"
 
@@ -107,6 +108,44 @@ void testGroupUngroup()
     f.editor.toggleTrackLock({TrackKind::Video, 1});
     CHECK_EQ(f.editor.groupClips({1, 3}), 0);
     CHECK_EQ(f.editor.ungroup({g, h}), 0);
+}
+
+// Clips on locked tracks (review 2026-11-26 M2) stay in their group: grouping all its other clips with more lets the
+// group grow, ungroup leaves them grouped with the name, a cut through the group leaves them in the old group
+void testLockedMembers()
+{
+    {
+        Fixture f;
+        const int g = f.editor.groupClips({1, 3, 4}, "Intro");
+        f.editor.toggleTrackLock({TrackKind::Audio, 0});
+        f.sel.set({1, 3});
+        CHECK(!f.editor.canGroupSelection()); // all of the group that can change
+        f.sel.set({1, 2, 3});
+        CHECK(f.editor.canGroupSelection());
+        CHECK_EQ(f.editor.groupClips({1, 2, 3}), g);
+        CHECK(f.group(1) == g && f.group(2) == g && f.group(3) == g && f.group(4) == g);
+        CHECK_EQ(f.project.timeline().groupNames.value(g), QString("Intro"));
+    }
+    {
+        Fixture f;
+        const int g = f.editor.groupClips({1, 2, 3, 4}, "Intro");
+        f.editor.toggleTrackLock({TrackKind::Video, 1});
+        f.editor.toggleTrackLock({TrackKind::Audio, 0});
+        CHECK_EQ(f.editor.ungroup({g}), 1);
+        CHECK(f.group(1) == 0 && f.group(2) == 0 && f.group(3) == g && f.group(4) == g);
+        CHECK_EQ(f.project.timeline().groupNames.value(g), QString("Intro"));
+    }
+    {
+        Fixture f;
+        const int g = f.editor.groupClips({1, 2, 3});
+        f.editor.toggleTrackLock({TrackKind::Video, 1});
+        f.editor.bladeAt(1, 40);
+        const Timeline& tl = f.project.timeline();
+        if (!CHECK_EQ(tl.video[0].clips.size(), 3)) return;
+        const int right = tl.video[0].clips[1].id;
+        CHECK(f.group(1) == g && f.group(3) == g); // 3 starts after the cut, but its track is locked
+        CHECK(f.group(right) > 0 && f.group(right) != g && f.group(2) == f.group(right));
+    }
 }
 
 void testSplit()
@@ -455,6 +494,7 @@ int main(int argc, char** argv)
     Check::initApp("groups");
     testGroupUngroup();
     testSplit();
+    testLockedMembers();
     testInsertKeepsGroup();
     testPasteDelete();
     testCompound();

@@ -1001,19 +1001,23 @@ int Editor::groupClips(const QVector<int>& idsIn, const QString& name)
     QVector<int> ids = groupable(now, editable(clipIdsOf(QSet<int>(idsIn.begin(), idsIn.end()))));
     if (ids.size() < 2) return 0;
     std::sort(ids.begin(), ids.end());
-    // Already one group of exactly these clips: it stays (only the name may change)
-    int group = 0;
-    if (const QVector<int> groups = TimelineOps::groupsOf(now, ids); groups.size() == 1) {
-        QVector<int> members = TimelineOps::groupOf(now, ids.first());
-        std::sort(members.begin(), members.end());
-        if (members == ids && TimelineOps::findClip(now, ids.first())->groupId == groups.first()) group = groups.first();
-    }
     const QSet<int> set(ids.begin(), ids.end());
-    m_project->edit(T("Clips gruppieren"), [&](Timeline& tl) {
-        if (!group) {
-            group = TimelineOps::newGroupId(tl);
-            TimelineOps::changeClips(tl, [&](const Clip& c) { return set.contains(c.id); }, [&](Clip& c) { c.groupId = group; });
+    // A group whose clips on unlocked tracks are all among `ids` takes the others in: its clips on locked tracks stay
+    // in it (they cannot change), its name too. Exactly that group already: nothing changes but the name
+    int group = 0;
+    for (int id : ids) {
+        const Clip* c = TimelineOps::findClip(now, id);
+        if (!c || !c->groupId) continue;
+        const QVector<int> members = editable(TimelineOps::groupOf(now, id));
+        if (std::all_of(members.begin(), members.end(), [&](int m) { return set.contains(m); })) {
+            group = c->groupId;
+            break;
         }
+    }
+    m_project->edit(T("Clips gruppieren"), [&](Timeline& tl) {
+        if (!group) group = TimelineOps::newGroupId(tl);
+        TimelineOps::changeClips(tl, [&](const Clip& c) { return set.contains(c.id) && c.groupId != group; },
+                                 [&](Clip& c) { c.groupId = group; });
         if (!name.trimmed().isEmpty()) tl.groupNames.insert(group, name.trimmed());
     });
     return group;
@@ -1034,7 +1038,14 @@ int Editor::ungroup(const QVector<int>& groupsIn)
     const QSet<int> set(members.begin(), members.end());
     m_project->edit(T("Gruppierung aufheben"), [&](Timeline& tl) {
         TimelineOps::changeClips(tl, [&](const Clip& c) { return set.contains(c.id); }, [](Clip& c) { c.groupId = 0; });
-        for (int g : groups) tl.groupNames.remove(g);
+        // A group that keeps clips on locked tracks keeps its name (dropLoneGroups ends a group of one clip)
+        QSet<int> kept;
+        for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+            for (const Track& t : std::as_const(tl).tracks(k))
+                for (const Clip& c : t.clips)
+                    if (c.groupId) kept.insert(c.groupId);
+        for (int g : groups)
+            if (!kept.contains(g)) tl.groupNames.remove(g);
     });
     return int(groups.size());
 }
@@ -1056,9 +1067,9 @@ bool Editor::canGroupSelection() const
     if (ids.size() < 2) return false;
     const QVector<int> groups = TimelineOps::groupsOf(tl, ids);
     if (groups.size() != 1) return true;
-    // One group: only when the selection is more than it or has clips outside any group
+    // One group: only when the selection is more than its clips on unlocked tracks or has clips outside any group
     return std::any_of(ids.begin(), ids.end(), [&](int id) { return TimelineOps::findClip(tl, id)->groupId == 0; })
-           || TimelineOps::groupOf(tl, ids.first()).size() != ids.size();
+           || editable(TimelineOps::groupOf(tl, ids.first())).size() != ids.size();
 }
 
 bool Editor::selectionHasGroup() const
