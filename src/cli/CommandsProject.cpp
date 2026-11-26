@@ -1049,6 +1049,10 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
             fail("NOT_FOUND", QString("no preset '%1' (there are: %2)").arg(name, names.join(", ")));
         }
         job.settings = p->settings;
+        // Chapters are about the timeline, not the format: a preset (also one saved before this rule) does not change
+        // them - the `chapters` argument does
+        job.settings.chapters = RenderSettings{}.chapters;
+        job.settings.chaptersFile = RenderSettings{}.chaptersFile;
         job.preset = p->name;
     }
     // Format ids are lower case ("H264" from an AI is h264)

@@ -623,6 +623,10 @@ bool DeliverPanel::savePreset(const QString& rawName)
         if (p.name == name) return false; // do not overwrite built-in ones
     QVector<RenderPreset> user = RenderPresets::loadUser();
     RenderPreset preset{name, settings(), false};
+    // Chapters are about the timeline, not the format: a preset never carries them (applyPreset keeps the boxes, the
+    // command line's `render preset:` the defaults)
+    preset.settings.chapters = RenderSettings{}.chapters;
+    preset.settings.chaptersFile = RenderSettings{}.chaptersFile;
     const auto it = std::find_if(user.begin(), user.end(), [&](const RenderPreset& p) { return p.name == name; });
     if (it != user.end()) *it = preset;
     else user << preset;
