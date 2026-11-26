@@ -843,6 +843,7 @@ Encoder::Encoder(const EncoderConfig& config)
     : cfg_(config)
 {
     checkConfig(cfg_); // std::invalid_argument
+    inFlight_.reserve(kCoders);
     // No frame rate: 60 (the VUI's fallback) everywhere - the rate control divides the bit rate by it, and with 0 it
     // spent 3.7 times the target at QP 10
     if (!(cfg_.fps > 0))
@@ -2410,6 +2411,7 @@ struct Encoder::Pool {
 
     explicit Pool(int count)
     {
+        active.reserve(kCoders); // add() never allocates (see inFlight_)
         spin = spinFor(count);
         try {
             for (int t = 0; t < count; ++t)
@@ -3176,7 +3178,7 @@ std::vector<uint8_t> Encoder::step(LookaheadFrame* next)
     const int keep = started ? inFlightAt(frameIndex_) - 1 : 0;
     if (int(inFlight_.size()) > keep) {
         FrameCoder* oldest = inFlight_.front();
-        inFlight_.pop_front();
+        inFlight_.erase(inFlight_.begin());
         out = finishFrame(*oldest); // throws: the destructor ends the others
     }
     return out;

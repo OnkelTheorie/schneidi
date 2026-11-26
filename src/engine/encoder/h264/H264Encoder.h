@@ -501,7 +501,9 @@ private:
     // (its vectors are start points).
     static constexpr int kCoders = kInFlight + 1;
     int inFlightAt(int index) const;
-    std::deque<FrameCoder*> inFlight_;         // started, not finished (frame threading), oldest first
+    // Started, not finished (frame threading), oldest first. Room for all of them is reserved up front: an allocation
+    // failing between waveBegin (the writer thread runs) and this push_back left a joinable thread behind (terminate).
+    std::vector<FrameCoder*> inFlight_;
     const FrameCoder* lastStarted_ = nullptr;  // the picture before the next one (search start points)
     // Rate control learns from a picture inFlightAt() pictures later (the ones between may still be
     // coded), with or without frame threading, so the stream does not depend on the thread count.
