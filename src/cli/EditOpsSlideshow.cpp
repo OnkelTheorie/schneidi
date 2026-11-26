@@ -69,7 +69,10 @@ void opSlideshow(Session& s, const QJsonObject& op)
         const MediaInfo& m = s.media(f); // imported into the pool when it is not there yet
         if (!m.isImage) fail("BAD_ARGUMENT", QFileInfo(f).fileName() + " is no picture (slideshow takes photos and images)");
     }
-    const int track = op.contains("track") ? parseTrack(op.value("track")) : 0;
+    TrackKind kind = TrackKind::Video;
+    const int track = op.contains("track") ? parseTrack(op.value("track"), &kind) : 0;
+    if (kind != TrackKind::Video)
+        fail("BAD_ARGUMENT", "track is a video track for pictures (V1, V2 …), not " + op.value("track").toString());
     const int at = timeOf(s, op, "at", TimelineOps::endFrame(s.project.timeline()));
     const QVector<int> ids = s.editor.addSlideshow(files, at, track, o);
     if (ids.isEmpty()) fail("BAD_ARGUMENT", QString("nothing placed (track V%1 locked?)").arg(track + 1));

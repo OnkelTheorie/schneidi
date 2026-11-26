@@ -250,6 +250,12 @@ int main(int argc, char* argv[])
     run("edit", {{"project", project}, {"ops", QString(R"([{"op":"slideshow","folder":"%1","motion":"spin"}])").arg(dir)}},
         &code);
     CHECK_EQ(code, QString("BAD_ARGUMENT"));
+    // Pictures go on a video track: "A2" is refused, not placed on V2
+    code.clear();
+    run("edit", {{"project", project}, {"ops", QString(R"([{"op":"slideshow","files":["%1"],"track":"A2"}])").arg(wide)}},
+        &code);
+    CHECK_EQ(code, QString("BAD_ARGUMENT"));
+    CHECK_EQ(load(project).timeline.video[0].clips.size(), 5);
 
     // ---- A big photo (24 MP) is decoded at most at 4x the timeline's pixels, in reasonable time ----
     {
