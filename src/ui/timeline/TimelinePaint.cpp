@@ -695,12 +695,18 @@ void TimelineView::drawClip(QPainter& p, const QRect& r, const Clip& c, TrackKin
         p.drawText(fx, Qt::AlignCenter, "fx");
         fxW += 4;
     }
-    // Clip group (Ctrl+G): a small badge of two overlapping frames before "fx", in the same quiet look
+    // Clip group (Ctrl+G): a stripe along the bottom and a small badge of two overlapping frames before "fx", both in
+    // the group's colour (which clips belong together at a glance; the tooltip names the group)
+    if (c.groupId && r.height() >= 8) {
+        QColor stripe = groupColor(c.groupId);
+        stripe.setAlpha(230);
+        p.fillRect(QRect(r.left(), r.bottom() - 1, r.width(), 2), stripe);
+    }
     if (c.groupId && r.width() > 44 + fxW && barH >= 10) {
         const int h = std::max(8, barH - 4), w = h + 4;
         const QRect g(r.right() - fxW - w - 2, r.top() + 2, w, h);
         p.setPen(Qt::NoPen);
-        p.setBrush(QColor(0, 0, 0, 110));
+        p.setBrush(groupColor(c.groupId).darker(115));
         p.drawRoundedRect(g, 2, 2);
         p.setBrush(Qt::NoBrush);
         p.setPen(QPen(QColor(0xf0, 0xf0, 0xf0), 1));

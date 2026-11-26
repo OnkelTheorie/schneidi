@@ -532,6 +532,8 @@ int Editor::sourceEdit(SourceEditMode mode, const QString& path, int srcPos, int
     case M::FitToFill: text = T("Einpassen: %1"); break;
     }
     bool refused = false;
+    std::optional<Project::GroupFollow> follow; // a ripple: a group whose later clips move follows them
+    if (mode == M::Insert || mode == M::RippleOverwrite) follow.emplace(p, QVector<int>{});
     p->edit(text.arg(m.name), [&](Timeline& tl) {
         const Timeline before = tl;
         auto newId = [p] { return p->newClipId(); };
@@ -589,6 +591,8 @@ int Editor::placeSourceRange(const QString& path, int in, int out, int frame, in
     // The magnetic main track: onto V1 the later clips make room (at the nearest cut) instead of being overwritten
     bool room = false;
     if (m2.hasVideo && track == 0 && !mainInsert(frame, len, &room)) return 0;
+    std::optional<Project::GroupFollow> follow; // V1 makes room: a group whose V1 clips move aside follows them
+    if (room) follow.emplace(m_project, QVector<int>{});
     m_project->edit(T("Clip überschreiben: %1").arg(m.name), [&](Timeline& tl) {
         if (room) MainTrack::openGap(tl, MainTrack::kMain, frame, len);
         const int at = std::max(0, frame);

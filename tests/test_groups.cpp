@@ -162,17 +162,54 @@ void testSplit()
     const int r = f.group(right1);
     CHECK(f.group(1) == g && f.group(3) == g);
     CHECK(r > 0 && r != g && f.group(right3) == r && f.group(2) == r);
-    CHECK(tl.groupNames.value(g) == "Act" && tl.groupNames.value(r) == "Act");
+    // (F4: the right group gets the next free number - two groups of one name could not be told apart)
+    CHECK(tl.groupNames.value(g) == "Act" && tl.groupNames.value(r) == "Act 2");
     CHECK(f.group(4) == 0 && f.group(tl.audio[0].clips[1].id) == 0); // the partner stays in no group
     // Without the group (Alt + blade): only that clip; its right piece and clip 2 become a group, the left one with 3'
     f.editor.bladeAt(right1, 80, false);
     CHECK_EQ(f.project.timeline().video[1].clips.size(), 2);
     const int piece = f.project.timeline().video[0].clips[2].id;
     CHECK(f.group(piece) > 0 && f.group(piece) == f.group(2) && f.group(right1) == f.group(right3) && f.group(right1) != f.group(2));
+    CHECK_EQ(f.project.timeline().groupNames.value(f.group(piece)), QString("Act 3"));
+    CHECK_EQ(f.project.timeline().groupNames.value(f.group(right1)), QString("Act 2"));
+    CHECK_EQ(TimelineOps::nextGroupName(f.project.timeline(), "Act 3"), QString("Act 4"));
+    CHECK_EQ(TimelineOps::nextGroupName(f.project.timeline(), "Outro"), QString("Outro 2"));
     // Undo brings the group back as it was
     f.project.undoStack()->undo();
     f.project.undoStack()->undo();
     CHECK(f.group(1) == g && f.group(2) == g && f.group(3) == g);
+}
+
+// What a group shows (findings 2026-11-26 F1): its name or "Gruppe N", its size, renaming as one undo step (empty =
+// the plain label again, long names cut), the one group of a selection
+void testNames()
+{
+    Fixture f;
+    QUndoStack* undo = f.project.undoStack();
+    const int g = f.editor.groupClips({1, 3});
+    CHECK_EQ(f.editor.groupLabel(g), QString("Gruppe %1").arg(g));
+    CHECK_EQ(f.editor.groupSize(g), 2);
+    CHECK_EQ(f.editor.groupSize(0), 0);
+    f.sel.set(f.set(f.editor.withGroups({1})));
+    CHECK_EQ(f.editor.selectionGroup(), g);
+    f.sel.set({1, 2}); // a clip in no group beside it: still that one group
+    CHECK_EQ(f.editor.selectionGroup(), g);
+    const int h = f.editor.groupClips({2, 4});
+    f.sel.set({1, 2});
+    CHECK_EQ(f.editor.selectionGroup(), 0); // two groups
+    const int steps = undo->count();
+    CHECK(f.editor.renameGroup(g, "  Intro "));
+    CHECK_EQ(f.editor.groupLabel(g), QString("Intro"));
+    CHECK_EQ(undo->count(), steps + 1);
+    CHECK(!f.editor.renameGroup(g, "Intro")); // the same name: no step
+    CHECK(!f.editor.renameGroup(99, "x"));     // no such group
+    CHECK_EQ(undo->count(), steps + 1);
+    CHECK(f.editor.renameGroup(h, QString(200, 'x')));
+    CHECK_EQ(f.editor.groupLabel(h).size(), Editor::kGroupNameMax);
+    CHECK(f.editor.renameGroup(g, ""));
+    CHECK(!f.project.timeline().groupNames.contains(g));
+    undo->undo();
+    CHECK_EQ(f.editor.groupLabel(g), QString("Intro"));
 }
 
 // Cuts that only make room keep a group whole (review 2026-11-26 S4): an Insert edit into a grouped clip, splitAt
@@ -288,6 +325,175 @@ void testRippleMagnetic()
         f.sel.set({2});
         f.editor.deleteSelection(); // the magnet closes the gap: the group moves up, still a group
         CHECK(f.c(1) && f.c(1)->start < before && f.group(1) == g && f.group(3) == g && f.group(4) == g);
+    }
+}
+
+// A ripple or the magnet moving part of a group (findings 2026-11-26 F2): the group's other clips follow in the same
+// undo step (TimelineOps::followGroups); where they cannot (onto another clip, before 0) they stay and a note says so.
+// Two groups side by side: V1 a1 [0,100) a2 [100,200), V2 t1 [0,100) t2 [100,200); One = {a1, t1}, Two = {a2, t2}
+struct SideBySide : Fixture {
+    int one = 0, two = 0;
+    SideBySide()
+    {
+        Timeline tl;
+        tl.video.resize(2);
+        tl.audio.resize(1);
+        tl.video[0].clips << clip(1, 0, 100) << clip(2, 100, 100);
+        for (int id : {3, 4}) {
+            Clip t = clip(id, id == 3 ? 0 : 100, 100);
+            t.kind = ClipKind::Title;
+            t.mediaPath.clear();
+            tl.video[1].clips << t;
+        }
+        project.load(ProjectData{ProjectFormat{}, 0, project.media(), {}, tl, 4, 1});
+        project.undoStack()->clear();
+        one = editor.groupClips({1, 3}, "One");
+        two = editor.groupClips({2, 4}, "Two");
+        project.undoStack()->clear();
+    }
+};
+
+Clip title(int id, int start, int length)
+{
+    Clip t = clip(id, start, length);
+    t.kind = ClipKind::Title;
+    t.mediaPath.clear();
+    return t;
+}
+
+void testFollowGroups()
+{
+    // The magnet: group One deleted, Two moves up as one (its title too), one undo step
+    {
+        SideBySide f;
+        f.editor.setMagneticMain(true);
+        f.sel.set(f.set(f.editor.withGroups({1})));
+        f.editor.deleteSelection();
+        if (!CHECK(f.c(2) && f.c(4))) return;
+        CHECK_EQ(f.c(2)->start, 0);
+        CHECK_EQ(f.c(4)->start, 0);
+        CHECK(f.group(2) == f.two && f.group(4) == f.two);
+        CHECK_EQ(f.project.undoStack()->count(), 1);
+        f.project.undoStack()->undo();
+        CHECK(f.c(1) && f.c(3) && f.c(2)->start == 100 && f.c(4)->start == 100);
+    }
+    // The magnet, only One's V1 clip deleted (Alt-click): Two's title would land on One's title - it stays, told
+    {
+        SideBySide f;
+        f.editor.setMagneticMain(true);
+        f.editor.takeNotice();
+        f.sel.set({1});
+        f.editor.deleteSelection();
+        if (!CHECK(f.c(2) && f.c(4))) return;
+        CHECK_EQ(f.c(2)->start, 0);
+        CHECK_EQ(f.c(4)->start, 100);
+        CHECK(f.editor.takeNotice().text.contains("Two"));
+    }
+    // The magnet, a reorder along V1: group Two dragged before One - One's V1 clip moves aside, its title goes with
+    // it (before Two's title lands where it was); Alt-drag of a2 alone: One's title would land on Two's, it stays
+    {
+        SideBySide f;
+        f.editor.setMagneticMain(true);
+        f.editor.moveClips({2, 4}, -100, TrackKind::Video, 0);
+        if (!CHECK(f.c(1) && f.c(2) && f.c(3) && f.c(4))) return;
+        CHECK_EQ(f.c(2)->start, 0);
+        CHECK_EQ(f.c(4)->start, 0);
+        CHECK_EQ(f.c(1)->start, 100);
+        CHECK_EQ(f.c(3)->start, 100);
+        CHECK(f.group(1) == f.one && f.group(3) == f.one && f.group(2) == f.two && f.group(4) == f.two);
+        CHECK_EQ(f.project.undoStack()->count(), 1);
+        f.project.undoStack()->undo();
+        f.editor.takeNotice();
+        f.editor.moveClips({2}, -100, TrackKind::Video, 0);
+        if (!CHECK(f.c(1) && f.c(2) && f.c(3) && f.c(4))) return;
+        CHECK(f.c(2)->start == 0 && f.c(1)->start == 100 && f.c(3)->start == 0 && f.c(4)->start == 100);
+        CHECK(f.editor.takeNotice().text.contains("One"));
+    }
+    // Ripple delete: V2 stays (its clip y would run into x there), Two's title follows a2 anyway, it has room
+    // V1 a1 [0,100) a2 [100,200)  V2 x [30,50) y [120,140) t2 [160,200), Two = {a2, t2}
+    {
+        Fixture f;
+        Timeline tl;
+        tl.video.resize(2);
+        tl.video[0].clips << clip(1, 0, 100) << clip(2, 100, 100);
+        tl.video[1].clips << title(3, 30, 20) << title(5, 120, 20) << title(4, 160, 40);
+        f.project.load(ProjectData{ProjectFormat{}, 0, f.project.media(), {}, tl, 5, 1});
+        const int two = f.editor.groupClips({2, 4});
+        f.project.undoStack()->clear();
+        f.sel.set({1});
+        f.editor.rippleDeleteSelection();
+        if (!CHECK(f.c(2) && f.c(4) && f.c(5))) return;
+        CHECK_EQ(f.c(2)->start, 0);
+        CHECK_EQ(f.c(5)->start, 120); // the track stayed
+        CHECK_EQ(f.c(4)->start, 60);  // the group's title followed
+        CHECK(f.group(2) == two && f.group(4) == two);
+        CHECK_EQ(f.project.undoStack()->count(), 1);
+        f.project.undoStack()->undo();
+        CHECK(f.c(1) && f.c(2)->start == 100 && f.c(4)->start == 160);
+    }
+    // A ripple between two clips of one group on the same track is no tear: the first stays where it is
+    {
+        Fixture f;
+        const int g = f.editor.groupClips({1, 2}); // V1 [0,100) and [150,250)
+        f.editor.deleteRanges({{110, 140}}, true, "x");
+        CHECK(f.c(1)->start == 0 && f.c(2)->start == 120 && f.group(1) == g && f.group(2) == g);
+    }
+    // Speed with "move following clips": a sped up, b moves up, V2 stays (y would run into x), b's title follows
+    // V1 a [0,100) b [100,200)  V2 x [30,90) y [100,110) tb [160,200), {b, tb}
+    {
+        Fixture f;
+        Timeline tl;
+        tl.video.resize(2);
+        tl.video[0].clips << clip(1, 0, 100) << clip(2, 100, 100);
+        tl.video[1].clips << title(3, 30, 60) << title(5, 100, 10) << title(4, 160, 40);
+        f.project.load(ProjectData{ProjectFormat{}, 0, f.project.media(), {}, tl, 5, 1});
+        const int g = f.editor.groupClips({2, 4});
+        f.project.undoStack()->clear();
+        f.editor.setClipSpeed({1}, Editor::Retime{2.0, false, false, true}, true);
+        if (!CHECK(f.c(1) && f.c(2) && f.c(4))) return;
+        CHECK_EQ(f.c(1)->length(), 50);
+        CHECK_EQ(f.c(2)->start, 50);
+        CHECK_EQ(f.c(5)->start, 100);
+        CHECK_EQ(f.c(4)->start, 110);
+        CHECK(f.group(2) == g && f.group(4) == g);
+        CHECK_EQ(f.project.undoStack()->count(), 1);
+        // Without ripple nothing moves
+        f.project.undoStack()->undo();
+        f.editor.setClipSpeed({1}, Editor::Retime{2.0, false, false, true}, false);
+        CHECK(f.c(2)->start == 100 && f.c(4)->start == 160);
+    }
+    // followGroups itself: before frame 0 refused; locked tracks and clips changed on purpose stay
+    {
+        Timeline before;
+        before.video.resize(2);
+        before.video[0].clips << clip(1, 50, 50);
+        before.video[1].clips << title(2, 60, 20);
+        before.video[0].clips[0].groupId = before.video[1].clips[0].groupId = 1;
+        Timeline after = before;
+        after.video[0].clips[0].start = 0; // moved left by 50
+        Timeline a = after;
+        CHECK(TimelineOps::followGroups(before, a).isEmpty());
+        CHECK_EQ(a.video[1].clips[0].start, 10);
+        a = after;
+        CHECK(TimelineOps::followGroups(before, a, {1}).isEmpty()); // the move was the user's: nothing follows
+        CHECK_EQ(a.video[1].clips[0].start, 60);
+        a = after;
+        a.video[1].locked = true;
+        CHECK(TimelineOps::followGroups(before, a).isEmpty());
+        CHECK_EQ(a.video[1].clips[0].start, 60);
+        Timeline b = before, c = after;
+        b.video[1].clips[0].start = 20; // the title before the V1 clip and before the moved time: not a follower
+        c.video[1].clips[0].start = 20;
+        b.video[0].clips[0].start = 50; // the V1 clip moved left by 10 only: the moved time begins at 40, after it
+        c.video[0].clips[0].start = 40;
+        CHECK(TimelineOps::followGroups(b, c).isEmpty());
+        CHECK_EQ(c.video[1].clips[0].start, 20);
+        b.video[1].clips[0].start = c.video[1].clips[0].start = 10; // [10,30) after moving left by 100 would be < 0
+        b.video[0].clips[0].start = 100;
+        c.video[0].clips[0].start = 0;
+        b.video[1].clips[0].start = c.video[1].clips[0].start = 50;
+        CHECK_EQ(TimelineOps::followGroups(b, c), QVector<int>{1});
+        CHECK_EQ(c.video[1].clips[0].start, 50);
     }
 }
 
@@ -531,10 +737,12 @@ int main(int argc, char** argv)
     Check::initApp("groups");
     testGroupUngroup();
     testSplit();
+    testNames();
     testLockedMembers();
     testInsertKeepsGroup();
     testPasteDelete();
     testRippleMagnetic();
+    testFollowGroups();
     testCompound();
     testRoomTone();
     testCopiesNoGroup();

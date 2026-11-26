@@ -66,6 +66,10 @@ public:
     static constexpr int kSubtitleTrackH = 34; // Subtitle track (fixed, narrow like DaVinci)
     // DaVinci "Insufficient handles": ask whether to trim the clips so a transition fits
     static bool confirmTrimForTransition(QWidget* parent);
+    // The colour of clip group `groupId` (badge and stripe on its clips): a small fixed palette, by id
+    static QColor groupColor(int groupId);
+    // The tooltip of a grouped clip: the group's name, how many clips, what a click and Alt-click do (empty: none)
+    QString groupToolTip(int clipId) const;
     // The thumbnail tiles of a video clip starting at clipX (widget x) between left and right: their x from the
     // clip's start and the clip frame each shows (TimelineOptions::Thumbnails; a filmstrip only where it is visible)
     static QVector<QPair<double, int>> thumbnailTiles(TimelineOptions::Thumbnails mode, double clipX, int clipFrames,

@@ -7,6 +7,7 @@
 #include "core/Subtitles.h"
 
 #include <QHash>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
 #include <algorithm>
@@ -268,6 +269,17 @@ int newGroupId(const Timeline& tl)
     return top + 1;
 }
 
+QString nextGroupName(const Timeline& tl, const QString& name)
+{
+    QString base = name;
+    static const QRegularExpression numbered(QStringLiteral("^(.*\\S) (\\d+)$"));
+    if (const QRegularExpressionMatch m = numbered.match(name); m.hasMatch()) base = m.captured(1);
+    const QList<QString> taken = tl.groupNames.values();
+    int n = 2;
+    while (taken.contains(QStringLiteral("%1 %2").arg(base).arg(n))) ++n;
+    return QStringLiteral("%1 %2").arg(base).arg(n);
+}
+
 void dropLoneGroups(Timeline& tl)
 {
     QHash<int, int> count; // group -> clips
@@ -281,6 +293,93 @@ void dropLoneGroups(Timeline& tl)
     const QList<int> named = std::as_const(tl).groupNames.keys();
     for (int g : named)
         if (count.value(g) < 2) tl.groupNames.remove(g);
+}
+
+QVector<int> followGroups(const Timeline& before, Timeline& after, const QSet<int>& ignore)
+{
+    struct Place {
+        TrackRef ref;
+        int start = 0, length = 0;
+    };
+    QHash<int, Place> was;
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (int i = 0; i < before.tracks(k).size(); ++i)
+            for (const Clip& c : before.tracks(k)[i].clips) was.insert(c.id, Place{{k, i}, c.start, c.length()});
+    QMap<int, QVector<int>> groups; // group -> its clips in `after`
+    QHash<int, QVector<int>> links;  // linkId -> clips in `after`
+    QHash<int, Place> now;
+    QHash<int, const Clip*> clips;
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (int i = 0; i < after.tracks(k).size(); ++i)
+            for (const Clip& c : std::as_const(after).tracks(k)[i].clips) {
+                now.insert(c.id, Place{{k, i}, c.start, c.length()});
+                clips.insert(c.id, &c);
+                if (c.groupId) groups[c.groupId] << c.id;
+                if (c.linkId > 0) links[c.linkId] << c.id;
+            }
+    // The offset a clip only moved by (same track and length, not changed on purpose); nullopt = new, gone or changed
+    const auto shiftOf = [&](int id) -> std::optional<int> {
+        if (ignore.contains(id) || !was.contains(id) || !now.contains(id)) return std::nullopt;
+        const Place& a = was[id];
+        const Place& b = now[id];
+        if (!(a.ref == b.ref) || a.length != b.length) return std::nullopt;
+        return b.start - a.start;
+    };
+    QVector<int> refused;
+    QHash<int, int> moves; // clip -> offset, all groups that can follow
+    for (auto g = groups.cbegin(); g != groups.cend(); ++g) {
+        QSet<int> offsets;
+        int first = INT_MAX;
+        for (int id : g.value())
+            if (const std::optional<int> d = shiftOf(id); d && *d != 0) {
+                offsets.insert(*d);
+                first = std::min(first, was[id].start);
+            }
+        if (offsets.size() != 1) continue; // nothing moved, or time taken out between the group's clips
+        const int d = *offsets.cbegin();
+        const int from = first + std::min(d, 0); // where the moved time begins
+        QVector<int> follow;
+        const auto stayed = [&](int id) {
+            const std::optional<int> s = shiftOf(id);
+            return s && *s == 0 && was[id].start >= from && !after.track(now[id].ref).locked && !moves.contains(id);
+        };
+        for (int id : g.value())
+            if (stayed(id) && !follow.contains(id)) {
+                follow << id;
+                if (const int link = clips[id]->linkId; link > 0) // its sound (or picture) and kill feed copies too
+                    for (int partner : links.value(link))
+                        if (stayed(partner) && !follow.contains(partner)) follow << partner;
+            }
+        if (follow.isEmpty()) continue;
+        // Room: not before frame 0, not onto a clip that does not move with them
+        const QSet<int> moving(follow.begin(), follow.end());
+        bool fits = true;
+        for (int id : follow) {
+            const Place& p = now[id];
+            const int s = p.start + d, e = s + p.length;
+            if (s < 0) fits = false;
+            for (const Clip& o : std::as_const(after).track(p.ref).clips) {
+                if (moving.contains(o.id)) continue;
+                const int os = o.start + moves.value(o.id); // (a clip of a group that follows already: where it goes)
+                if (os < e && s < os + o.length()) fits = false;
+            }
+            if (!fits) break;
+        }
+        if (!fits) {
+            refused << g.key();
+            continue;
+        }
+        for (int id : follow) moves.insert(id, d);
+    }
+    if (!moves.isEmpty()) {
+        QVector<TrackRef> touched;
+        for (auto it = moves.cbegin(); it != moves.cend(); ++it)
+            if (!touched.contains(now[it.key()].ref)) touched << now[it.key()].ref;
+        changeClips(after, [&](const Clip& c) { return moves.contains(c.id); }, [&](Clip& c) { c.start += moves.value(c.id); });
+        for (const TrackRef& r : touched) sortTrack(after.track(r));
+    }
+    std::sort(refused.begin(), refused.end());
+    return refused;
 }
 
 QVector<int> repeatedSound(const Timeline& tl, const QVector<int>& clipIds)
@@ -693,8 +792,11 @@ QVector<int> splitAt(Timeline& tl, const QVector<int>& clipIds, int frame,
                         if (c.start >= frame && groupMap.contains(c.groupId)) later.insert(c.id);
         changeClips(tl, [&](const Clip& c) { return later.contains(c.id); },
                     [&](Clip& c) { c.groupId = groupMap.value(c.groupId); });
+        // The right group is named after the left one with the next free number ("Intro" -> "Intro 2", its own cut
+        // later -> "Intro 3"): two groups of one name could not be told apart
         for (auto it = groupMap.cbegin(); it != groupMap.cend(); ++it)
-            if (const QString name = tl.groupNames.value(it.key()); !name.isEmpty()) tl.groupNames.insert(it.value(), name);
+            if (const QString name = tl.groupNames.value(it.key()); !name.isEmpty())
+                tl.groupNames.insert(it.value(), nextGroupName(tl, name));
     }
     return created;
 }

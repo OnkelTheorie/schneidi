@@ -485,8 +485,19 @@ void Project::edit(const QString& text, const std::function<void(Timeline&)>& fn
     TimelineOps::resolvePendingLinks(after, [this] { return newLinkId(); }); // leftover pieces from clearRange
     TimelineOps::dropLoneGroups(after); // a group the edit left with one clip is none
     Shapes::keepFollowing(timeline(), after); // a shape following a cut clip whose left piece went: the right piece
-    // The magnetic main track closes what the edit opened on V1 (the same undo step); gaps that were there stay
-    const QString gapKept = magnetActive() ? magnetize(after) : QString();
+    // A ripple edit (GroupFollow): the groups it moved part of follow (TimelineOps::followGroups)
+    QVector<int> left;
+    const QSet<int> ignore = m_followIgnore.value_or(QSet<int>());
+    if (m_followIgnore) left = TimelineOps::followGroups(timeline(), after, ignore);
+    // The magnetic main track closes what the edit opened on V1 (the same undo step); gaps that were there stay. The
+    // groups its pack tore follow it too (their V2 title, a sound on A2 not linked to the V1 clip)
+    QString gapKept;
+    if (magnetActive()) {
+        const Timeline unpacked = after;
+        gapKept = magnetize(after);
+        for (int g : TimelineOps::followGroups(unpacked, after, ignore))
+            if (!left.contains(g)) left << g;
+    }
     TimelineOps::unpairBrokenDissolves(timeline(), after);
     TimelineOps::keepFadesApart(timeline(), after);
     TimelineOps::forgetSlotLengths(timeline(), after); // (the fill itself goes through editSequences)
@@ -504,6 +515,21 @@ void Project::edit(const QString& text, const std::function<void(Timeline&)>& fn
     m_undo->push(new SnapshotCommand(this, text, m_current, timeline(), after, key)); // push calls redo()
     m_editSeries = false;
     if (!gapKept.isEmpty()) emit magneticGapKept(gapKept);
+    if (!left.isEmpty()) emit groupsLeft(groupsLeftNote(after, left));
+}
+
+QString Project::groupsLeftNote(const Timeline& tl, const QVector<int>& groups)
+{
+    QVector<int> sorted = groups;
+    std::sort(sorted.begin(), sorted.end());
+    QStringList names;
+    for (int g : std::as_const(sorted)) {
+        const QString name = tl.groupNames.value(g);
+        names << (name.isEmpty() ? T("Gruppe %1").arg(g) : T("Gruppe „%1“").arg(name));
+    }
+    return T("%1 nicht mitgerückt: Ein Clip der Gruppe käme auf einen anderen Clip oder vor den Anfang der Timeline – "
+             "ihre Clips liegen jetzt gegeneinander verschoben")
+        .arg(names.join(", "));
 }
 
 bool Project::magnetActive() const

@@ -230,6 +230,8 @@ void Editor::setClipSpeed(const QVector<int>& ids, const Retime& r, bool ripple)
     // sound plays on in sync; a selection with the sound makes it silent); any other speed takes the partners along
     const QVector<int> all = r.freeze ? withCopies(editable(ids)) : withFollowers(ids);
     if (all.isEmpty() || r.speed <= 0) return;
+    std::optional<Project::GroupFollow> follow; // the following clips move: a group they move part of follows
+    if (ripple) follow.emplace(m_project, all);
     m_project->edit(T("Geschwindigkeit ändern"), [&](Timeline& tl) {
         const Timeline before = tl;
         QSet<int> touched;
@@ -437,6 +439,7 @@ void Editor::editRamp(const QString& text, int clipId, const std::function<bool(
     }
     fitTransitions(tl, touched, sourceLength());
     if (!keepsLinks(cur, tl, touched)) return;
+    const Project::GroupFollow follow(m_project, QVector<int>(touched.begin(), touched.end())); // (as setClipSpeed)
     m_project->edit(text, [&](Timeline& t) { t = tl; });
 }
 

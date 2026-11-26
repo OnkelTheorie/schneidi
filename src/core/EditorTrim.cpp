@@ -48,6 +48,8 @@ void Editor::trimClip(int clipId, TimelineOps::Edge edge, int delta, bool overwr
     const int clamped = TimelineOps::clampTrim(roomy ? *roomy : m_project->timeline(), ids, edge, delta, sourceLength(), overwrite);
     if (clamped == 0) return;
     if (roomy) delta = clamped;
+    std::optional<Project::GroupFollow> follow; // V1 makes room: a group whose V1 clips move aside follows them
+    if (roomy) follow.emplace(m_project, ids);
     m_project->edit(T("Trimmen"), [&](Timeline& tl) {
         if (roomy) MainTrack::openGap(tl, MainTrack::kMain, at, room); // (a gap left over closes in Project::edit)
         if (overwrite) TimelineOps::trimClipsOver(tl, ids, edge, delta, sourceLength(), [this] { return m_project->newClipId(); });
@@ -157,6 +159,8 @@ void Editor::applyTrimEdit(const TimelineOps::TrimEdit& e, int delta)
                          : e.kind == TrimKind::Roll ? T("Schnittpunkt verschieben")
                          : e.kind == TrimKind::Slip ? T("Inhalt im Clip verschieben")
                                                     : T("Clip zwischen den Nachbarn gleiten lassen");
+    std::optional<Project::GroupFollow> follow; // a ripple trim: a group the following clips move part of follows
+    if (e.kind == TrimKind::Ripple) follow.emplace(m_project, e.ids + e.rightIds);
     m_project->edit(text, [&](Timeline& tl) {
         const Timeline before = tl;
         TimelineOps::applyTrimEdit(tl, e, delta, sourceLength());

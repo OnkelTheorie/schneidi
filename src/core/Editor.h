@@ -320,6 +320,15 @@ public:
     // At least two clips selected that are not one group already / a selected clip is grouped (menu entries)
     bool canGroupSelection() const;
     bool selectionHasGroup() const;
+    // The one group of the selected clips (0 = none or several): rename it, the Inspector shows its name
+    int selectionGroup() const;
+    // What a group is called: its name, else "Gruppe N" (translated); its clips (on all tracks)
+    QString groupLabel(int groupId) const;
+    int groupSize(int groupId) const;
+    // Longest group name (the rename dialog's limit; the CLI refuses longer ones, groupClips/renameGroup cut them)
+    static constexpr int kGroupNameMax = 60;
+    // Name group `groupId` (empty = no name, "Gruppe N"); one undo step, false = no such group or nothing changes
+    bool renameGroup(int groupId, const QString& name);
     // Link `ids` together (link) or unlink them (also the CLI ops link/unlink); their kill feed copies keep following
     // them (Editor::followingCopies). One undo step, none when nothing changes.
     void setLinked(const QVector<int>& ids, bool link, const QString& text);

@@ -564,7 +564,7 @@ void MainWindow::buildUi()
         for (const char* id : {"clip_speed", "retime_controls", "clip_speed_reset", "curve_editor", "accents", "auto_reframe", "crop_bars", "stretched_43", "blur_names",
                                "normalize_audio", "audio_ducking", "fit_music", "stream_presets_learn", "",
                                "slot_mark", "slot_remove", "",
-                               "toggle_enabled", "link_clips", "group_clips", "ungroup_clips",
+                               "toggle_enabled", "link_clips", "group_clips", "ungroup_clips", "rename_group",
                                "render_cache_clip", "proxies", "save_effect_preset", "", "comp_open", "comp_from", "compound_create", "compound_open", "compound_decompose", "",
                                "delete", "ripple_delete"}) {
             if (!*id) {
@@ -597,6 +597,7 @@ void MainWindow::buildUi()
             // Only the group entry that fits the selection
             if (QString(id) == "group_clips" && !m_editor->canGroupSelection()) continue;
             if (QString(id) == "ungroup_clips" && !m_editor->selectionHasGroup()) continue;
+            if (QString(id) == "rename_group" && !m_editor->selectionGroup()) continue;
             if (QString(id) == "slot_mark" || QString(id) == "slot_remove") { // the one that fits the clips
                 const QVector<int> ids = m_editor->clipIdsOf(m_selection->ids());
                 const bool marked = std::any_of(ids.begin(), ids.end(), [this](int cid) {

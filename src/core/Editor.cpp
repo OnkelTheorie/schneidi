@@ -65,6 +65,7 @@ Editor::Editor(Project* project, Selection* selection, QObject* parent)
     connect(m_project, &Project::formatChanged, this, [this] { keepClipboardFitting(false); });
     // The magnetic main track could not close a gap: say why (the edit itself is done)
     connect(m_project, &Project::magneticGapKept, this, [this](const QString& why) { tell(why, false); });
+    connect(m_project, &Project::groupsLeft, this, [this](const QString& why) { tell(why, false); });
     m_clipboardRate = m_project->format().rate;
 }
 
@@ -176,6 +177,8 @@ void Editor::addMediaAt(const QStringList& paths, int frame, int track, PlacePar
         if (m.hasVideo) total += m.length; // (only what lands on V1 needs room there)
     const bool ontoMain = idx0 == 0 && videoOk && std::any_of(infos.begin(), infos.end(), [](const MediaInfo& m) { return m.hasVideo; });
     if (ontoMain && !mainInsert(frame, total, &room)) return;
+    std::optional<Project::GroupFollow> follow; // V1 makes room: a group whose V1 clips move aside follows them
+    if (room) follow.emplace(p, QVector<int>{});
     p->edit(text, [&](Timeline& tl) {
         auto newId = [p] { return p->newClipId(); };
         const int idx = std::max(0, track);
@@ -288,6 +291,8 @@ void Editor::addTitle(int frame, int track, int length, TitleKind kind, const st
         return;
     }
     c.id = p->newClipId();
+    std::optional<Project::GroupFollow> follow; // V1 makes room: a group whose V1 clips move aside follows them
+    if (room) follow.emplace(p, QVector<int>{});
     p->edit(kind == TitleKind::Drawing ? T("Zeichnen") : T("Titel einfügen"), [&](Timeline& tl) {
         if (room) MainTrack::openGap(tl, MainTrack::kMain, c.start, c.length());
         TimelineOps::ensureTracks(tl, TrackKind::Video, track + 1);
@@ -712,6 +717,8 @@ void Editor::deleteRanges(const QVector<QPair<int, int>>& input, bool ripple, co
     const QVector<QPair<int, int>> ranges = TranscriptCut::mergeRanges(input);
     if (ranges.isEmpty()) return;
     Project* p = m_project;
+    std::optional<Project::GroupFollow> follow; // a ripple: a group it moves part of follows
+    if (ripple) follow.emplace(p, QVector<int>{});
     p->edit(text, [&](Timeline& tl) {
         // From the last range back: earlier ranges keep their positions while later ones ripple
         for (auto r = ranges.crbegin(); r != ranges.crend(); ++r) {
@@ -739,6 +746,10 @@ void Editor::rippleDeleteSelection()
     bool refused = false;
     TimelineOps::RippleResult result;
     QString note;
+    const Project::GroupFollow follow(m_project, ids); // a group the ripple moves part of follows
+    QString groupNote; // (told with the notes below, which would replace it)
+    const QMetaObject::Connection heard =
+        connect(m_project, &Project::groupsLeft, this, [&groupNote](const QString& why) { groupNote = why; });
     m_project->edit(T("Löschen mit Nachrücken"), [&](Timeline& tl) {
         const Timeline before = tl;
         removeCues(tl, cues); // subtitles: without ripple (gap stays)
@@ -747,10 +758,12 @@ void Editor::rippleDeleteSelection()
         result = TimelineOps::rippleDelete(tl, ids);
         refused = !keepsLinks(before, tl, {}, &note);
     });
+    disconnect(heard);
     if (refused) return; // the selection stays: the user can change it or the other track
     // Time meant to go that stays because other clips lie in it (not a group's own J/L tail)
     QStringList says;
     if (!note.isEmpty()) says << note;
+    if (!groupNote.isEmpty()) says << groupNote;
     if (result.meantRemoved < result.meant)
         says << (result.meantRemoved == 0
                      ? T("Nicht nachgerückt: Auf einer anderen Spur liegt in der gelöschten Zeit noch ein Clip – sonst "
@@ -1018,9 +1031,42 @@ int Editor::groupClips(const QVector<int>& idsIn, const QString& name)
         if (!group) group = TimelineOps::newGroupId(tl);
         TimelineOps::changeClips(tl, [&](const Clip& c) { return set.contains(c.id) && c.groupId != group; },
                                  [&](Clip& c) { c.groupId = group; });
-        if (!name.trimmed().isEmpty()) tl.groupNames.insert(group, name.trimmed());
+        if (!name.trimmed().isEmpty()) tl.groupNames.insert(group, name.trimmed().left(kGroupNameMax));
     });
     return group;
+}
+
+int Editor::selectionGroup() const
+{
+    const QVector<int> groups = TimelineOps::groupsOf(m_project->timeline(), clipIdsOf(m_selection->ids()));
+    return groups.size() == 1 ? groups.first() : 0;
+}
+
+QString Editor::groupLabel(int groupId) const
+{
+    const QString name = m_project->timeline().groupNames.value(groupId);
+    return name.isEmpty() ? T("Gruppe %1").arg(groupId) : name;
+}
+
+int Editor::groupSize(int groupId) const
+{
+    int n = 0;
+    if (groupId)
+        for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+            for (const Track& t : m_project->timeline().tracks(k))
+                n += int(std::count_if(t.clips.begin(), t.clips.end(), [&](const Clip& c) { return c.groupId == groupId; }));
+    return n;
+}
+
+bool Editor::renameGroup(int groupId, const QString& nameIn)
+{
+    const QString name = nameIn.trimmed().left(kGroupNameMax);
+    if (groupSize(groupId) < 2 || m_project->timeline().groupNames.value(groupId) == name) return false;
+    m_project->edit(T("Gruppe umbenennen"), [&](Timeline& tl) {
+        if (name.isEmpty()) tl.groupNames.remove(groupId);
+        else tl.groupNames.insert(groupId, name);
+    });
+    return true;
 }
 
 int Editor::ungroup(const QVector<int>& groupsIn)
@@ -1267,6 +1313,8 @@ void Editor::paste(int frame)
         frame = at - lo;
     }
     QSet<int> pasted;
+    std::optional<Project::GroupFollow> follow; // V1 makes room: a group whose V1 clips move aside follows them
+    if (room) follow.emplace(p, QVector<int>{});
     p->edit(T("Einfügen"), [&](Timeline& tl) {
         if (room) MainTrack::openGap(tl, MainTrack::kMain, frame + lo, hi - lo);
         QHash<int, int> linkMap; // copy gets its own link
