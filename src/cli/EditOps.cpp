@@ -1641,7 +1641,8 @@ void applyOp(Session& s, const QJsonObject& given)
     def->run(s, op);
     // The editor refused (a ripple would take linked clips apart) or did not do all of it: an error the AI can act on,
     // resp. a note
-    if (const Editor::Notice n = s.editor.takeNotice(); !n.text.isEmpty()) {
+    if (Editor::Notice n = s.editor.takeNotice(); !n.text.isEmpty()) {
+        n.text.replace('\n', QStringLiteral(" – ")); // (a status line's short line and its tooltip: one note)
         if (n.refused) fail("OUT_OF_SYNC", QString("%1: %2").arg(name, n.text));
         s.notes << QString("%1: %2").arg(name, n.text);
     }

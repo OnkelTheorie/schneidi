@@ -119,7 +119,8 @@ public:
         Project* m_p;
         std::optional<QSet<int>> m_prev;
     };
-    // The note for groups that could not follow (followGroups' answer), translated
+    // The note for groups that could not follow (followGroups' answer), translated: a short first line, the reason
+    // after a line break
     static QString groupsLeftNote(const Timeline& tl, const QVector<int>& groups);
     // What edit() does to `after` (an edit of the open timeline) when the magnetic main track is on; for previews.
     // The groups the pack tears follow it (TimelineOps::followGroups with `ignore`; those that cannot are added to

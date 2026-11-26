@@ -519,11 +519,13 @@ QString Project::groupsLeftNote(const Timeline& tl, const QVector<int>& groups)
     QStringList names;
     for (int g : std::as_const(sorted)) {
         const QString name = tl.groupNames.value(g);
-        names << (name.isEmpty() ? T("Gruppe %1").arg(g) : T("Gruppe „%1“").arg(name));
+        names << (name.isEmpty() ? T("Gruppe %1").arg(g) : QStringLiteral("„%1“").arg(name));
     }
-    return T("%1 nicht mitgerückt: Ein Clip der Gruppe käme auf einen anderen Clip oder vor den Anfang der Timeline "
-             "oder liegt auf einer gesperrten Spur – ihre Clips liegen jetzt gegeneinander verschoben")
-        .arg(names.join(", "));
+    // The result first and short (the status line is narrow); after the line break the reason, which the status
+    // line shows as its tooltip (MainWindow::showStatusText)
+    return T("%1 nicht mitgerückt (Clip im Weg oder gesperrte Spur)").arg(names.join(", ")) + '\n'
+           + T("Ein Clip der Gruppe käme auf einen anderen Clip oder vor den Anfang der Timeline oder liegt auf einer "
+               "gesperrten Spur – ihre Clips liegen jetzt gegeneinander verschoben.");
 }
 
 bool Project::magnetActive() const

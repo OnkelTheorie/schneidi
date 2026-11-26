@@ -388,7 +388,10 @@ void testFollowGroups()
         if (!CHECK(f.c(2) && f.c(4))) return;
         CHECK_EQ(f.c(2)->start, 0);
         CHECK_EQ(f.c(4)->start, 100);
-        CHECK(f.editor.takeNotice().text.contains("Two"));
+        // The result first, short; the reason after a line break (the status line's tooltip; click test round 2 A)
+        const QString note = f.editor.takeNotice().text;
+        CHECK(note.section('\n', 0, 0).contains("Two") && note.section('\n', 0, 0).size() <= 70);
+        CHECK(note.contains('\n') && note.section('\n', 1).contains("gesperrten Spur"));
     }
     // The magnet, a reorder along V1: group Two dragged before One - One's V1 clip moves aside, its title goes with
     // it (before Two's title lands where it was); Alt-drag of a2 alone: One's title would land on Two's, it stays
