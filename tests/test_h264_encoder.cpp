@@ -1333,6 +1333,106 @@ bool expGolombLimits()
     return ok && bit() == 1;
 }
 
+// The bin bound of 7.4.2.10: 32/3 bins per byte of the picture's VCL NAL units plus 96 per macroblock, else
+// cabac_zero_words (3 bytes each, 32 bins of room).
+bool cabacZeroWordCount()
+{
+    bool ok = true;
+    auto expect = [&](uint64_t bins, uint64_t bytes, uint64_t mbs, uint64_t want) {
+        const uint64_t got = cabacZeroWords(bins, bytes, mbs);
+        if (got != want) {
+            std::fprintf(stderr, "cabacZeroWords(%llu, %llu, %llu) = %llu, not %llu\n", static_cast<unsigned long long>(bins),
+                         static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(mbs), static_cast<unsigned long long>(got),
+                         static_cast<unsigned long long>(want));
+            ok = false;
+        }
+    };
+    expect(0, 0, 0, 0);
+    expect(96 * 99 + 1056, 99, 99, 0); // 32/3 * 99 = 1056 bins of the bytes, 96 * 99 of the macroblocks: the bound
+    expect(96 * 99 + 1056 + 1, 99, 99, 1);
+    expect(96 * 99 + 1056 + 32, 99, 99, 1);
+    expect(96 * 99 + 1056 + 33, 99, 99, 2);
+    expect(100000, 0, 0, 3125); // 32 bins a word
+    for (uint64_t bins : {uint64_t(5000), uint64_t(123457), uint64_t(9999999)})
+        for (uint64_t bytes : {uint64_t(10), uint64_t(1000)})
+            for (uint64_t mbs : {uint64_t(1), uint64_t(40)}) {
+                const uint64_t w = cabacZeroWords(bins, bytes, mbs);
+                auto fits = [&](uint64_t words) { return 3 * bins <= 32 * (bytes + 3 * words) + 288 * mbs; };
+                if (!fits(w) || (w > 0 && fits(w - 1))) {
+                    std::fprintf(stderr, "cabacZeroWords(%llu, %llu, %llu): %llu words is not the least that fits\n",
+                                 static_cast<unsigned long long>(bins), static_cast<unsigned long long>(bytes),
+                                 static_cast<unsigned long long>(mbs), static_cast<unsigned long long>(w));
+                    ok = false;
+                }
+            }
+    return ok;
+}
+
+// A picture that breaks the bin bound for real: a 4x4 tile of strong random samples repeated over the picture, at
+// QP 0, all intra. The contexts learn the repeated levels, so the bins far outnumber 32/3 per byte (the 320x240
+// version of the pattern needed about 9500 zero words per picture). It still decodes to the reconstruction, with the words.
+bool cabacZeroWordsInStream()
+{
+    for (const bool threads : {false, true}) {
+        EncoderConfig c = config(64, 64, IntraMode::Auto, 1, threads ? 3 : 1);
+        c.cabac = true;
+        c.qp = 0;
+        Yuv src;
+        src.w = 64, src.h = 64;
+        uint32_t seed = 7;
+        int tile[16];
+        for (int& t : tile) {
+            seed = seed * 1103515245u + 12345u;
+            t = 88 + int((seed >> 16) % 81);
+        }
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                src.y.push_back(uint8_t(tile[(y % 4) * 4 + x % 4]));
+        src.u.assign(32 * 32, 128);
+        src.v.assign(32 * 32, 128);
+        Encoder enc(c);
+        std::vector<uint8_t> s = enc.headers();
+        const std::vector<uint8_t> au = enc.encode(Picture{src.y.data(), src.u.data(), src.v.data(), 64, 32});
+        s.insert(s.end(), au.begin(), au.end());
+        for (std::vector<uint8_t> a = enc.flush(); !a.empty(); a = enc.flush())
+            s.insert(s.end(), a.begin(), a.end());
+        size_t words = 0;
+        while (s.size() >= 3 * (words + 1) && s[s.size() - 3 * words - 3] == 0 && s[s.size() - 3 * words - 2] == 0 &&
+               s[s.size() - 3 * words - 1] == 3)
+            ++words;
+        bool same = false;
+        const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+        AVCodecContext* ctx = codec ? avcodec_alloc_context3(codec) : nullptr;
+        if (ctx)
+            ctx->err_recognition = AV_EF_EXPLODE;
+        if (ctx && avcodec_open2(ctx, codec, nullptr) >= 0) {
+            AVPacket* pkt = av_packet_alloc();
+            AVFrame* frame = av_frame_alloc();
+            av_new_packet(pkt, int(s.size()));
+            std::memcpy(pkt->data, s.data(), s.size());
+            const bool sent = avcodec_send_packet(ctx, pkt) == 0;
+            avcodec_send_packet(ctx, nullptr);
+            if (sent && avcodec_receive_frame(ctx, frame) == 0) {
+                same = true;
+                for (int y = 0; y < 64; ++y)
+                    same = same && std::memcmp(frame->data[0] + size_t(y) * frame->linesize[0], enc.reconY().data() + size_t(y) * 64, 64) == 0;
+                for (int y = 0; y < 32; ++y)
+                    same = same && std::memcmp(frame->data[1] + size_t(y) * frame->linesize[1], enc.reconU().data() + size_t(y) * 32, 32) == 0 &&
+                           std::memcmp(frame->data[2] + size_t(y) * frame->linesize[2], enc.reconV().data() + size_t(y) * 32, 32) == 0;
+            }
+            av_frame_free(&frame);
+            av_packet_free(&pkt);
+        }
+        avcodec_free_context(&ctx);
+        std::fprintf(stderr, "tiled picture at QP 0 (%s): %zu bytes, %zu cabac_zero_words\n", threads ? "3 threads" : "1 thread", s.size(), words);
+        if (words == 0 || !same) {
+            std::fprintf(stderr, "  %s\n", words == 0 ? "no cabac_zero_words" : "does not decode to the reconstruction");
+            return false;
+        }
+    }
+    return true;
+}
+
 int main()
 {
     Check::initEnv();
@@ -1345,6 +1445,8 @@ int main()
         CHECK(allIntraBitrate());
         CHECK(noEncodeAfterFlush());
         CHECK(expGolombLimits());
+        CHECK(cabacZeroWordCount());
+        CHECK(cabacZeroWordsInStream());
         return Check::result();
     }
     if (std::getenv("H264_TEST_CPU")) { // only the two builds and the speed stage (debugging)
@@ -1370,6 +1472,8 @@ int main()
     CHECK(allIntraBitrate());
     CHECK(noEncodeAfterFlush());
     CHECK(expGolombLimits());
+    CHECK(cabacZeroWordCount());
+    CHECK(cabacZeroWordsInStream());
     CHECK(kernelsMatchReference());
     CHECK(vectorKernelsMatchReference());
     for (const bool cabac : {false, true}) {

@@ -26,6 +26,7 @@ public:
         free_ = 23;
         heldByte_ = 0xff;
         held_ = 0;
+        bins_ = 0;
         const int qp = sliceQp < 0 ? 0 : sliceQp > 51 ? 51 : sliceQp;
         for (int i = 0; i < kCabacContexts; ++i) {
             const int8_t* mn = cabacInitIdc < 0 ? kCabacInitI[i] : kCabacInitP[cabacInitIdc][i];
@@ -42,6 +43,8 @@ public:
         cost_ = 0;
     }
     double countedBits() const { return cost_ / 256.0; }
+    // Bins written since start() (decision, bypass and terminate alike): the bound of 7.4.2.10 (cabac_zero_words).
+    uint64_t bins() const { return bins_; }
     // Cost of one bin in the current state, in 1/256 bits (no adaptation).
     uint32_t binCost(int ctx, int bin) const { return kFast.cost[ctx_[ctx]][bin]; }
 
@@ -54,6 +57,7 @@ public:
             cost_ += kFast.cost[c][bin];
             return;
         }
+        ++bins_;
         const uint32_t lps = kRangeTabLps[c >> 1][(range_ >> 6) & 3];
         range_ -= lps;
         if (bin != (c & 1)) {
@@ -79,6 +83,7 @@ public:
             cost_ += 256;
             return;
         }
+        ++bins_;
         low_ <<= 1;
         if (bin)
             low_ += range_;
@@ -93,6 +98,7 @@ public:
             cost_ += bin ? 7 * 256 : 0;
             return;
         }
+        ++bins_;
         range_ -= 2;
         if (bin) {
             low_ = (low_ + range_) << 7;
@@ -196,6 +202,7 @@ private:
 
     bool counting_ = false;
     uint64_t cost_ = 0;
+    uint64_t bins_ = 0;
     BitWriter* out_ = nullptr;
     uint32_t low_ = 0, range_ = 510;
     int free_ = 23;                // unused bits of low_ (the first bit PutBit would write is dropped: 9.3.4.2)

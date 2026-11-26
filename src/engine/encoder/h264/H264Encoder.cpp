@@ -3940,6 +3940,7 @@ void FrameCoder::waveWrite()
         bw.u(1, 1); // cabac_alignment_one_bit
     CabacEncoder eng;
     eng.start(&bw, cfg_.qp, pSlice_ ? 0 : -1);
+    cabacBins_ = 0;
     int pred = cfg_.qp;
     bool prevNz = false;
     const size_t count = size_t(mbW_) * mbH_;
@@ -3974,6 +3975,7 @@ void FrameCoder::waveWrite()
         wakeRow(r + 1); // it may filter row r now
     }
     bw.alignZero();
+    cabacBins_ = eng.bins();
 }
 
 // After every row is decided: the writer's last row, the last row's deblocking and the rest of
@@ -4014,6 +4016,13 @@ std::vector<uint8_t> FrameCoder::assemble(PhaseClock& clock)
             appendNal(out, 3, 5, bw.bytes());
         else
             appendNal(out, refPic_ ? 2 : 0, 1, bw.bytes());
+    }
+    if (useCabac()) {
+        // Very many bins per byte (very low QP, strongly skewed contexts): cabac_zero_words after the last slice's
+        // trailing bits, as the emulation-prevented 0x000003 each (the bytes of 4-byte start codes do not count).
+        const uint64_t words = cabacZeroWords(cabacBins_, out.size() - 4 * slices_.size(), uint64_t(mbW_) * mbH_);
+        for (uint64_t i = 0; i < words; ++i)
+            out.insert(out.end(), {0, 0, 3});
     }
     if (gStats && bSlice_) {
         std::fprintf(stderr, "statsCalls: plan8 %ld plan4 %ld search %ld satd %ld sad(sub) %ld intra %ld mbBits %ld P mbs %ld chroma %ld\n", gStatCalls[0].load(),
