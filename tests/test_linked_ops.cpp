@@ -2,7 +2,8 @@
 // Ops on linked clips (AI test run 2026-11-07, a recording with five sound streams): naming clip ids acts on exactly
 // those. 'delete' of sound clips removes only them (their picture and the other streams stay, still linked), a picture
 // takes its sound along as before; 'speed' with freeze:true stops the named picture and its linked sound plays on in
-// sync (linked:true: silent too), each with a note saying what happened to the partners.
+// sync (linked:true: silent too), each with a note saying what happened to the partners. A sound clip in a clip group
+// named alone stays alone too; group:true takes the group with the sound's picture.
 #include "check.h"
 #include "timeline_guard.h"
 
@@ -87,6 +88,30 @@ void testDeleteSoundOnly(const QString& file)
     edit({QJsonObject{{"op", "delete"}, {"clips", QJsonArray{c[2]}}, {"linked", true}}});
     tl = load();
     for (int id : c) CHECK(!TimelineOps::findClip(tl, id));
+}
+
+// Clip groups (review 2026-11-26 S1): a sound clip named alone stays alone in a group too (the group's title and the
+// picture stay); group:true takes the whole group, the sound's own picture with it
+void testGroupSoundAlone(const QString& file)
+{
+    setUp(file);
+    edit({QJsonObject{{"op", "title"}, {"text", "T"}, {"at", 0}, {"duration", 25}, {"track", "V2"}}});
+    Timeline tl = load();
+    const QVector<int> c = ids(tl);
+    if (!CHECK_EQ(c.size(), 4) || !CHECK(tl.video.size() > 1 && !tl.video[1].clips.isEmpty())) return;
+    const int title = tl.video[1].clips[0].id;
+    edit({QJsonObject{{"op", "group"}, {"clips", QJsonArray{c[0], title}}}});
+    tl = load();
+    for (int id : c) CHECK(TimelineOps::findClip(tl, id)->groupId > 0); // the picture brought its sound
+    QJsonObject r = edit({QJsonObject{{"op", "delete"}, {"clips", QJsonArray{c[1]}}}});
+    tl = load();
+    CHECK(!TimelineOps::findClip(tl, c[1]));
+    for (int id : {c[0], c[2], c[3], title}) CHECK(TimelineOps::findClip(tl, id));
+    CHECK(notesOf(r).contains("group:true"));
+    r = edit({QJsonObject{{"op", "disable"}, {"clips", QJsonArray{c[2]}}, {"group", true}}});
+    tl = load();
+    for (int id : {c[0], c[2], c[3], title}) CHECK(!TimelineOps::findClip(tl, id)->enabled);
+    CHECK(notesOf(r).contains("groups went along"));
 }
 
 void testFreezePictureOnly(const QString& file)
@@ -201,6 +226,7 @@ int main(int argc, char** argv)
     Check::initEngine();
     g_project = dir.filePath("p.schneidi");
     testDeleteSoundOnly(file);
+    testGroupSoundAlone(file);
     testFreezePictureOnly(file);
     testNextPieceKeepsTheTracks(file);
     testFreezeLockedTrack(file);

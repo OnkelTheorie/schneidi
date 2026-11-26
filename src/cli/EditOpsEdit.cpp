@@ -1086,7 +1086,8 @@ void opRemoveMedia(Session& s, const QJsonObject& op)
 
 void opCopy(Session& s, const QJsonObject& op)
 {
-    const QVector<int> ids = withGroups(s, op, clipIds(s, op), "copy"); // the copies form a group of their own
+    // group:true: the clips' groups too, the copies form a group of their own
+    const QVector<int> ids = withGroups(s, op, clipIds(s, op), "copy");
     const int at = timeOf(s, op, "at");
     qint64 first = kMaxFrame, last = 0;
     for (int id : ids)
@@ -1241,13 +1242,13 @@ void addEditOps(QVector<OpDef>& ops)
                  [](Session& s, const QJsonObject& op) { opLink(s, op, true); }}
         << OpDef{"unlink", {}, {}, {}, [](Session& s, const QJsonObject& op) { opLink(s, op, false); }}
         << OpDef{"group", "{op:'group', clips, name?}",
-                 "group clips of any tracks: move, delete, copy and enable/disable then act on the whole group",
+                 "group clips of any tracks (a click in the app selects the group; ops take it along with group:true)",
                  "The named clips (with their linked partners unless linked:false; at least two, no subtitles) become "
                  "one new group; a clip in another group leaves it. name: optional, `info` shows it. In `info` each "
                  "clip of a group has `group` (its id) and the timeline lists `groups` [{id, clips, name}]. Ops "
-                 "move, delete, enable/disable and copy take a named clip's whole group along (a note says which "
-                 "clips; linked:false = only the named clips); trim, fade, speed, effects act on the named clips "
-                 "only. A split cuts a group in two: the pieces before the cut stay one group, those after become "
+                 "move, delete, enable/disable and copy act on the named clips (and their links) unless group:true: "
+                 "then the named clips' whole groups go along with all their linked partners (a note says which "
+                 "clips; clips on locked tracks stay); trim, fade, speed, effects act on the named clips only. A split cuts a group in two: the pieces before the cut stay one group, those after become "
                  "another. Copies get a group of their own.",
                  opGroup, kClipKeys}
         << OpDef{"ungroup", "{op:'ungroup', clips|group}",
@@ -1295,7 +1296,8 @@ void addEditOps(QVector<OpDef>& ops)
                  "remove:true deletes the bin; its media and sub-bins move into its parent bin (nothing is deleted "
                  "from disk). `info` media show their bin as a path.",
                  opBin}
-        << OpDef{"copy", "{op:'copy', clips, at}", "copy clips to `at` (same tracks, overwrites)", {}, opCopy, kClipKeys}
+        << OpDef{"copy", "{op:'copy', clips, at, group?}", "copy clips to `at` (same tracks, overwrites)", {}, opCopy,
+                 kClipKeys}
         << OpDef{"insert", "{op:'insert'|'replace'|'place_on_top'|'ripple_overwrite', media, at, in?, out?, track?}",
                  "source edits like F9–F12: insert (later clips move right), replace (the clip under `at`, keeps its "
                  "length), place_on_top (first free track above), ripple_overwrite (replace, the rest moves by the "

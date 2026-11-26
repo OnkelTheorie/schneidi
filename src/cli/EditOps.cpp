@@ -89,24 +89,39 @@ QVector<int> clipIds(Session& s, const QJsonObject& op, bool cues)
 
 QVector<int> withGroups(Session& s, const QJsonObject& op, const QVector<int>& ids, const QString& what)
 {
-    if (!op.value("linked").toBool(true)) return ids;
+    const Timeline& tl = s.project.timeline();
     QVector<int> clips;
     for (int id : ids)
         if (!s.editor.isSubtitle(id)) clips << id;
-    QVector<int> out = ids;
-    if (TimelineOps::groupsOf(s.project.timeline(), clips).isEmpty()) return out;
-    // Only what the groups add: the named clips' own partners stay as the op chose them (a sound clip named alone)
-    const QVector<int> partners = s.editor.withLinked(clips);
-    QJsonArray along;
-    for (int id : s.editor.withGroups(clips))
-        if (!out.contains(id) && !partners.contains(id)) {
+    const QVector<int> groups = TimelineOps::groupsOf(tl, clips);
+    if (groups.isEmpty()) return ids;
+    const auto list = [](const QVector<int>& v) {
+        QJsonArray a;
+        for (int id : v) a << id;
+        return QString::fromUtf8(QJsonDocument(a).toJson(QJsonDocument::Compact));
+    };
+    // Without group:true the op acts on what it named (and the links it chose): a sound clip named alone stays alone
+    if (!op.value("group").toBool(false)) {
+        s.notes << QString("%1: clips in groups %2 - only the named clips (and their links) were taken; group:true "
+                           "takes the whole groups")
+                       .arg(what, list(groups));
+        return ids;
+    }
+    // The groups' clips on unlocked tracks (a locked one stays where it is), with the linked partners of all of them
+    // unless linked:false: a sound clip named alone brings its own picture too, as a click on it in the app does
+    QVector<int> members;
+    for (int id : clips)
+        for (int m : TimelineOps::groupOf(tl, id))
+            if (!members.contains(m)) members << m;
+    members = s.editor.editable(members);
+    QVector<int> out = ids, along;
+    for (int id : op.value("linked").toBool(true) ? s.editor.withLinked(clips + members) : members)
+        if (!out.contains(id)) {
             out << id;
             along << id;
         }
     if (!along.isEmpty())
-        s.notes << QString("%1: the clips' groups went along: %2 (linked:false = only the named clips; ungroup "
-                           "dissolves a group)")
-                       .arg(what, QString::fromUtf8(QJsonDocument(along).toJson(QJsonDocument::Compact)));
+        s.notes << QString("%1: the clips' groups went along: %2 (ungroup dissolves a group)").arg(what, list(along));
     return out;
 }
 
@@ -767,8 +782,8 @@ void opMove(Session& s, const QJsonObject& op)
 {
     const QJsonValue by = op.value("by");
     int delta = parseSignedTime(by, s.format(), "by");
-    // Subtitle ids too: Editor::moveClips moves them along in time (clipIds puts them behind the clips); a clip's
-    // group moves with it
+    // Subtitle ids too: Editor::moveClips moves them along in time (clipIds puts them behind the clips); group:true
+    // moves the clips' groups along
     const QVector<int> ids = withGroups(s, op, clipIds(s, op, true), "move");
     const Timeline& tl = s.project.timeline();
     if (op.contains("to")) {
@@ -1213,7 +1228,7 @@ QVector<OpDef> makeOps()
              if (op.contains("clip")) s.editor.bladeAt(clipOf(s, op).id, at);
              else s.editor.splitAtPlayhead(at); // no selection: every clip under `at`
          }},
-        {"delete", "{op:'delete', clips:[ids], ripple?:false}", "clips or subtitles",
+        {"delete", "{op:'delete', clips:[ids], ripple?:false, group?}", "clips or subtitles",
          "A video clip takes its linked sound along; sound clips named alone go alone (the picture and the other "
          "streams stay, linked). linked:true = all partners, false = exactly the given clips. ripple:true closes the "
          "gap and takes the partners along unless linked:false; only the deleted time free on all affected tracks is "
@@ -1246,12 +1261,14 @@ QVector<OpDef> makeOps()
              const bool ripple = op.value("ripple").toBool(true);
              s.editor.deleteRanges(ranges, ripple, ripple ? "Delete ranges with ripple" : "Delete ranges");
          }},
-        {"move", "{op:'move', clips, by|to, track_delta?}", "clips may hold subtitle ids too (they move in time only); "
-         "'to' places the first id given", {}, opMove, kClipKeys},
+        {"move", "{op:'move', clips, by|to, track_delta?, group?}",
+         "clips may hold subtitle ids too (they move in time only); 'to' places the first id given", {}, opMove,
+         kClipKeys},
         {"fade", "{op:'fade', clips, in?, out?, linked?}", "fade handles (video: to the track below/black, audio: volume); "
          "a video clip's sound fades along unless linked:false; sound alone fades without its picture unless linked:true",
          {}, opFade, kClipKeys},
-        {"enable", "{op:'enable'|'disable', clips, linked?}", "switch clips on or off (an off clip is not seen or heard)",
+        {"enable", "{op:'enable'|'disable', clips, linked?, group?}",
+         "switch clips on or off (an off clip is not seen or heard)",
          "A video clip takes its linked sound along; sound clips named alone go alone (the Mix stream of a game "
          "clip off while its picture and the single streams play on). linked:true = all partners, false = exactly "
          "the given clips. A disabled picture leaves black (or the track below) where it was.",

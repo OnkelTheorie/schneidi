@@ -288,8 +288,10 @@ void applyOp(Session& s, const QJsonObject& op);
 const Clip& clipOf(Session& s, const QJsonObject& op, const char* key = "clip");
 // Clip ids of `clips` (or `clip`) with linked partners unless linked:false; cues = subtitle ids allowed too
 QVector<int> clipIds(Session& s, const QJsonObject& op, bool cues = false);
-// Ops that act on whole clip groups (move, delete, enable/disable, copy): `ids` plus the other clips of their groups
-// (with their linked partners), like a click in the app, unless linked:false; a note names the clips that went along
+// Ops that can act on whole clip groups (move, delete, enable/disable, copy): with group:true `ids` plus the other
+// clips of their groups on unlocked tracks and the linked partners of all of them (unless linked:false), like a click
+// in the app; a note names the clips that went along. Without group:true `ids` as they are (a note says the named
+// clips are grouped)
 QVector<int> withGroups(Session& s, const QJsonObject& op, const QVector<int>& ids, const QString& what);
 // Only the clips on video (or audio) tracks; fails if none is left
 QVector<int> onTracks(Session& s, const QVector<int>& ids, TrackKind kind, const char* what);

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Clip groups (Clip::groupId, Ctrl+G): grouping and ungrouping as one undo step each, a group of one clip being none,
 // the selection a click makes (withGroups: the group with the members' linked partners), a split cutting a group into
-// a left and a right group, paste giving the copies a group of their own, room tone pieces in none, delete taking the group, compound clips
-// keeping their inner groups apart, the project file (optional "group" and "groupNames": a file without groups is
-// written as before) and the CLI ops group/ungroup with `info` and move/delete/copy/enable taking the group along.
+// a left and a right group, paste giving the copies a group of their own, room tone pieces in none, delete taking the
+// group, compound clips keeping their inner groups apart, the project file (optional "group" and "groupNames": a file
+// without groups is written as before) and the CLI ops group/ungroup with `info`, move/delete/copy/enable acting on the
+// named clips and with group:true on their groups.
 #include "check.h"
 #include "timeline_guard.h"
 
@@ -311,18 +312,23 @@ void testCli(const QString& dir)
     const QJsonArray groups = std::as_const(r)["timeline"]["groups"].toArray();
     CHECK(groups.size() == 1 && groups[0]["id"].toInt() == g && groups[0]["name"].toString() == "Intro"
           && groups[0]["clips"].toArray() == (QJsonArray{std::min(a, c), std::max(a, c)}));
-    // move takes the group along (a note says so); linked:false moves only the named clip
-    r = edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{a}}, {"by", 200}}});
-    CHECK(clipIn(r, a).value("start").toInt() == 200 && clipIn(r, c).value("start").toInt() == 200);
+    // move: only the named clip unless group:true (a note says the clip is grouped / which clips went along)
+    r = edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{a}}, {"by", 10}}});
+    CHECK(clipIn(r, a).value("start").toInt() == 10 && clipIn(r, c).value("start").toInt() == 0);
+    CHECK(notesOf(r).contains("group:true"));
+    r = edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{a}}, {"by", 190}, {"group", true}}});
+    CHECK(clipIn(r, a).value("start").toInt() == 200 && clipIn(r, c).value("start").toInt() == 190);
     CHECK(notesOf(r).contains("groups went along"));
-    r = edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{c}}, {"by", 10}, {"linked", false}}});
-    CHECK(clipIn(r, a).value("start").toInt() == 200 && clipIn(r, c).value("start").toInt() == 210);
-    // disable: the whole group
+    r = edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{c}}, {"by", 10}}});
+    CHECK(clipIn(r, a).value("start").toInt() == 200 && clipIn(r, c).value("start").toInt() == 200);
+    // disable: the named clip, or the whole group with group:true
     r = edit({QJsonObject{{"op", "disable"}, {"clips", QJsonArray{c}}}});
+    CHECK(clipIn(r, a).value("enabled").toBool(true) && !clipIn(r, c).value("enabled").toBool(true));
+    r = edit({QJsonObject{{"op", "disable"}, {"clips", QJsonArray{c}}, {"group", true}}});
     CHECK(!clipIn(r, a).value("enabled").toBool(true) && !clipIn(r, c).value("enabled").toBool(true)
           && !clipIn(r, b).contains("enabled"));
-    // copy: the copies are a group of their own
-    r = edit({QJsonObject{{"op", "copy"}, {"clips", QJsonArray{a}}, {"at", 400}}});
+    // copy with group:true: the copies are a group of their own
+    r = edit({QJsonObject{{"op", "copy"}, {"clips", QJsonArray{a}}, {"at", 400}, {"group", true}}});
     const QJsonArray after = std::as_const(r)["timeline"]["groups"].toArray();
     CHECK(after.size() == 2 && after[0]["clips"].toArray().size() == 2 && after[1]["clips"].toArray().size() == 2);
     // ungroup by group id, then by clip; nothing left to ungroup = an error
@@ -333,10 +339,14 @@ void testCli(const QString& dir)
     CHECK(!std::as_const(r)["timeline"].toObject().contains("groups"));
     edit({QJsonObject{{"op", "ungroup"}, {"clips", QJsonArray{copy}}}}, &error);
     CHECK(error.startsWith("BAD_ARGUMENT"));
-    // delete of one grouped clip deletes the group
+    // delete: one grouped clip alone, with group:true the group (also as a ripple delete)
     edit({QJsonObject{{"op", "group"}, {"clips", QJsonArray{a, b}}}});
     r = edit({QJsonObject{{"op", "delete"}, {"clips", QJsonArray{b}}}});
-    CHECK(clipIn(r, a).isEmpty() && clipIn(r, b).isEmpty() && !clipIn(r, c).isEmpty());
+    CHECK(!clipIn(r, a).isEmpty() && clipIn(r, b).isEmpty());
+    edit({QJsonObject{{"op", "group"}, {"clips", QJsonArray{a, c}}}});
+    r = edit({QJsonObject{{"op", "delete"}, {"clips", QJsonArray{a}}, {"group", true}, {"ripple", true}}});
+    CHECK(clipIn(r, a).isEmpty() && clipIn(r, c).isEmpty());
+    CHECK_EQ(clipIn(r, copy).value("start").toInt(), 350); // [200, 250) went on both tracks
     // help: both ops are described
     const QJsonObject help = run("help", {{"command", "edit"}, {"op", "group"}});
     CHECK(QString::fromUtf8(QJsonDocument(help).toJson()).contains("A split cuts a group in two"));
