@@ -434,6 +434,7 @@ void TimelineView::mousePressEvent(QMouseEvent* e)
     m_dragAnchorId = id;
     m_dragTrackDelta = 0;
     m_dragTrackHeld = false;
+    m_dragNewVideo = 0;
     m_drag = Drag::MaybeMove;
 }
 
@@ -568,10 +569,22 @@ void TimelineView::dragMove(const QPoint& pos, Qt::KeyboardModifiers mods)
 
         m_dragTrackDelta = 0;
         bool held = false;
-        if (const auto row = rowAt(pos.y()); row && row->ref.kind == m_anchorRef.kind) {
-            const int wanted = row->ref.index - m_anchorRef.index;
-            m_dragTrackDelta = m_editor->clampTrackDelta(m_dragIds, m_anchorRef.kind, wanted);
-            held = m_dragTrackDelta != wanted;
+        {
+            std::optional<int> wanted;
+            const auto row = rowAt(pos.y());
+            const auto top = tl.video.isEmpty() ? std::nullopt : rowFor({TrackKind::Video, int(tl.video.size()) - 1});
+            if (row && row->ref.kind == m_anchorRef.kind) {
+                wanted = row->ref.index - m_anchorRef.index;
+            } else if (row) { // the other kind's rows (audio below the video, video above A1): as far as it goes
+                wanted = -(m_anchorRef.index + 1);
+            } else if (top && m_anchorRef.kind == TrackKind::Video && m_dragNewVideo > 0 && pos.y() < top->y
+                       && pos.y() >= top->y - m_dragNewVideo * top->h) { // the room for new tracks above the top
+                wanted = int(tl.video.size()) - 1 + (top->y - pos.y() + top->h - 1) / top->h - m_anchorRef.index;
+            }
+            if (wanted) {
+                m_dragTrackDelta = m_editor->clampTrackDelta(m_dragIds, m_anchorRef.kind, *wanted);
+                held = m_dragTrackDelta > *wanted; // lower than the lowest clip can go (higher is simply the top)
+            }
         }
         // A selection or group over several tracks pointed lower than its lowest clip can go: said, not silently held
         if (held && !m_dragTrackHeld)
@@ -581,6 +594,12 @@ void TimelineView::dragMove(const QPoint& pos, Qt::KeyboardModifiers mods)
         m_dragTrackHeld = held;
         for (TrackRef ref : TimelineOps::tracksOf(tl, m_dragIds)) // never onto a locked track
             if (m_editor->isTrackLocked({ref.kind, ref.index + m_dragTrackDelta})) m_dragTrackDelta = 0;
+        // Tracks the drop will make above the top video track: room for their ghosts (the rows move down meanwhile)
+        int newVideo = 0;
+        for (TrackRef ref : TimelineOps::tracksOf(tl, m_dragIds))
+            if (ref.kind == TrackKind::Video)
+                newVideo = std::max(newVideo, ref.index + m_dragTrackDelta - (int(tl.video.size()) - 1));
+        m_dragNewVideo = newVideo;
         update();
         return;
     }
@@ -863,6 +882,7 @@ void TimelineView::mouseReleaseEvent(QMouseEvent* e)
             if (const auto row = rowFor(m_trackDragRef)) headerMenu(*row, mapToGlobal(e->position().toPoint()));
         return;
     }
+    m_dragNewVideo = 0; // the rows go back to their places (the drop makes the tracks)
     if (m_drag == Drag::Move && (m_dragFine != 0 || m_dragTrackDelta != 0)) {
         // (the magnetic main track is the Editor's: along V1 a reorder, onto it an insert, off it no gap)
         m_editor->moveClipsFine(m_dragIds, m_dragFine, m_anchorRef.kind, m_dragTrackDelta);

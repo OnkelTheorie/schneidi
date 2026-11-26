@@ -299,7 +299,18 @@ void TimelineView::drawTracks(QPainter& p)
     if (m_liveTake) drawLiveTake(p);
 
     // Moved clips at the target position
+    m_ghostRects.clear();
     if (moving) {
+        // The tracks the drop will make above the top one: a marked row each (the rows lie lower meanwhile)
+        if (m_dragNewVideo > 0 && !tl.video.isEmpty())
+            if (const auto top = rowFor({TrackKind::Video, int(tl.video.size()) - 1}))
+                for (int k = 1; k <= m_dragNewVideo; ++k) {
+                    const QRect band(0, top->y - k * top->h, width(), top->h);
+                    p.fillRect(band, QColor(Theme::primary.red(), Theme::primary.green(), Theme::primary.blue(), 28));
+                    p.setPen(Theme::textDim);
+                    p.drawText(QRect(8, band.top(), kHeaderW - 16, band.height()), Qt::AlignLeft | Qt::AlignVCenter,
+                               T("V%1 (neu)").arg(int(tl.video.size()) + k));
+                }
         for (int id : m_dragIds) {
             TrackRef ref;
             const Clip* c = TimelineOps::findClip(tl, id, &ref);
@@ -316,7 +327,7 @@ void TimelineView::drawTracks(QPainter& p)
             if (!row && ref.kind == TrackKind::Video && !tl.video.isEmpty())
                 if (const auto top = rowFor({TrackKind::Video, int(tl.video.size()) - 1})) {
                     const int extra = ref.index - (int(tl.video.size()) - 1);
-                    row = Row{ref, std::max(kRulerH, top->y - extra * top->h), top->h};
+                    row = Row{ref, top->y - extra * top->h, top->h}; // (rows() leaves that room: m_dragNewVideo)
                 }
             if (!row) continue;
             Clip moved = *c;
@@ -325,6 +336,7 @@ void TimelineView::drawTracks(QPainter& p)
                           QPoint(int(frameToX(moved.endPos())) - 1, row->y + row->h - row->lane - 3));
             const QColor col = clipColor(m_editor->project(), *c, ref.index < tl.tracks(ref.kind).size() ? &tl.track(ref) : nullptr);
             drawClip(p, r, moved, ref.kind, true, true, {}, col);
+            m_ghostRects << qMakePair(id, r);
         }
     }
 

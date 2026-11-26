@@ -229,6 +229,7 @@ QVector<TimelineView::Row> TimelineView::rows() const
     const Timeline& tl = m_editor->project()->timeline();
     QVector<Row> out;
     int y = kRulerH - m_view.scrollY + subtitlesHeight(); // subtitle tracks lie above
+    y += m_dragNewVideo * m_view.videoTrackHeight;          // room for the tracks a move drag would make
     // Track gets taller while a clip on it has its keyframe lane resp. curve editor expanded
     auto row = [&](TrackRef ref, int y, int h) {
         Row r{ref, y, h};
@@ -1033,7 +1034,8 @@ void TimelineView::cancelTouchDrag()
     m_drag = Drag::None;
     m_dragIds.clear();
     m_trimIds.clear();
-    m_dragFine = m_trimDelta = m_dragTrackDelta = 0;
+    m_dragFine = m_trimDelta = m_dragTrackDelta = m_dragNewVideo = 0;
+    m_ghostRects.clear();
     m_trimEditDelta = m_rampDelta = m_keyDelta = 0;
     m_cueIds.clear();
     m_cueDelta = m_cueTrackDelta = 0;

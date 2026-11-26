@@ -791,6 +791,55 @@ void testStoryBand()
 }
 
 // Alt+wheel (the default zoom binding) at x, one notch in (or out with in = false)
+// Click test round 2 (B, C): a group on V1+V2 dragged up a track - while dragging every member is drawn one row up,
+// the one going to the track the drop makes in the room above the top row (the rows lie lower meanwhile); dragged
+// down into the audio rows by its V1 clip, it says why it stays, as when grabbed by the upper clip
+void testGroupDragPreview()
+{
+    Fixture f;
+    if (!CHECK(f.editor.groupClips({1, 3}) > 0)) return;
+    QImage frame;
+    const auto paint = [&] { frame = f.tv.grab().toImage(); };
+    const auto ghost = [&](int id) {
+        for (const auto& [gid, r] : f.tv.ghostRects())
+            if (gid == id) return r;
+        return QRect();
+    };
+    const QPoint from{f.x(20), 120};
+    mouse(f.tv, QEvent::MouseButtonPress, from, Qt::LeftButton);
+    mouse(f.tv, QEvent::MouseMove, {f.x(20), 90}, Qt::LeftButton);
+    mouse(f.tv, QEvent::MouseMove, {f.x(20), 60}, Qt::LeftButton);
+    paint();
+    const QRect one = ghost(1), three = ghost(3);
+    if (!CHECK(!one.isNull() && !three.isNull())) {
+        mouse(f.tv, QEvent::MouseButtonRelease, {f.x(20), 60}, Qt::NoButton);
+        return;
+    }
+    // Rows: room for V3 from y 30, V2 from 94, V1 from 158 - clip 3's ghost in the room, clip 1's on V2
+    CHECK(three.top() >= 30 && three.bottom() < 94);
+    CHECK(one.top() >= 94 && one.bottom() < 158);
+    CHECK(!one.intersects(three));
+    // Painted there: the ghost's middle is not the room's empty band further right
+    const qreal dpr = frame.devicePixelRatio();
+    const auto at = [&](QPoint p) { return frame.pixelColor(QPoint(int(p.x() * dpr), int(p.y() * dpr))); };
+    CHECK(at(three.center()) != at(QPoint(f.tv.width() - 10, three.center().y())));
+    mouse(f.tv, QEvent::MouseButtonRelease, {f.x(20), 60}, Qt::NoButton);
+    TrackRef r1, r3;
+    CHECK(TimelineOps::findClip(f.project.timeline(), 1, &r1) && TimelineOps::findClip(f.project.timeline(), 3, &r3));
+    CHECK(r1.index == 1 && r3.index == 2);
+    f.project.undoStack()->undo();
+    // C: by the V1 clip down into the audio rows - the note, and the group stays on its tracks
+    QStringList said;
+    QObject::connect(&f.tv, &TimelineView::message, [&said](const QString& t) { said << t; });
+    f.sel.clear();
+    drag(f.tv, {f.x(20), 120}, {f.x(30), 180});
+    if (!CHECK(said.size() == 1 && said.value(0).startsWith("Nicht tiefer"))) std::printf("       said %s\n", qPrintable(said.join(" | ")));
+    CHECK(TimelineOps::findClip(f.project.timeline(), 1, &r1) && r1.kind == TrackKind::Video && r1.index == 0);
+    said.clear();
+    drag(f.tv, {f.x(95), 60}, {f.x(105), 120}); // by the upper clip (60..130 now) onto V1: the same note
+    CHECK(said.size() == 1 && said.value(0).startsWith("Nicht tiefer"));
+}
+
 void testGroups()
 {
     Fixture f;
@@ -1447,6 +1496,7 @@ int main(int argc, char** argv)
     testMagneticMain();
     testStoryBand();
     testGroups();
+    testGroupDragPreview();
     testWheelZoomAnchor();
     testWheelSideways();
     testMiddleDragPans();
