@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Clip groups (Clip::groupId, Ctrl+G): grouping and ungrouping as one undo step each, a group of one clip being none,
 // the selection a click makes (withGroups: the group with the members' linked partners), a split cutting a group into
-// a left and a right group, paste giving the copies a group of their own, delete taking the group, compound clips
+// a left and a right group, paste giving the copies a group of their own, room tone pieces in none, delete taking the group, compound clips
 // keeping their inner groups apart, the project file (optional "group" and "groupNames": a file without groups is
 // written as before) and the CLI ops group/ungroup with `info` and move/delete/copy/enable taking the group along.
 #include "check.h"
@@ -11,6 +11,7 @@
 #include "core/Editor.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
+#include "core/RoomTone.h"
 #include "core/Selection.h"
 #include "core/TimelineOps.h"
 
@@ -198,6 +199,29 @@ void testCompound()
     CHECK(!count.contains(outer) && count.value(count.keys().value(0)) == 2);
 }
 
+// Room tone (review 2026-11-26 S3): the pieces copy the take's sound, not its clip group
+void testRoomTone()
+{
+    Fixture f;
+    const int g = f.editor.groupClips({1, 3, 4});
+    if (!CHECK(g > 0)) return;
+    RoomTone::Fill fill;
+    fill.take = *f.c(4); // the sound of clip 1, in group g with its picture
+    if (!CHECK_EQ(fill.take.groupId, g)) return;
+    fill.from = 100;
+    fill.to = 150;
+    fill.quietIn = 10;
+    fill.quietLength = 20;
+    QVector<int> pieces;
+    Project* p = &f.project;
+    p->edit("room tone", [&](Timeline& tl) {
+        pieces = RoomTone::fill(tl, 0, fill, 3000, [p] { return p->newClipId(); });
+    });
+    if (!CHECK(!pieces.isEmpty())) return;
+    for (int id : pieces) CHECK_EQ(f.group(id), 0);
+    CHECK(f.group(1) == g && f.group(3) == g && f.group(4) == g);
+}
+
 void testFile()
 {
     Fixture f;
@@ -329,6 +353,7 @@ int main(int argc, char** argv)
     testSplit();
     testPasteDelete();
     testCompound();
+    testRoomTone();
     testFile();
     QTemporaryDir dir;
     testCli(dir.path());
