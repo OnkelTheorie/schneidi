@@ -826,6 +826,20 @@ void testGroups()
     three = TimelineOps::findClip(f.project.timeline(), 3);
     CHECK(one && one->end() < end);
     CHECK(three && three->start == threeStart && three->length() == threeLength);
+    // Its identity (F1): the tooltip names the group and its size, the colour comes from a fixed palette by id
+    const int g = one ? one->groupId : 0;
+    CHECK(f.tv.groupToolTip(1).contains(f.editor.groupLabel(g)) && f.tv.groupToolTip(1).contains("2 Clips"));
+    CHECK(f.tv.groupToolTip(2).isEmpty());
+    CHECK(TimelineView::groupColor(1) != TimelineView::groupColor(2) && TimelineView::groupColor(1) == TimelineView::groupColor(9));
+    // Dragged up a track as a whole (F3): V1 -> V2 and V2 -> a new V3, one step; back with undo
+    const int tracks = int(f.project.timeline().video.size());
+    drag(f.tv, {f.x(one ? one->start + 5 : 25), 120}, {f.x(one ? one->start + 5 : 25), 60});
+    TrackRef r1, r3;
+    CHECK(TimelineOps::findClip(f.project.timeline(), 1, &r1) && TimelineOps::findClip(f.project.timeline(), 3, &r3));
+    CHECK(r1.index == 1 && r3.index == 2 && int(f.project.timeline().video.size()) == tracks + 1);
+    f.project.undoStack()->undo();
+    one = TimelineOps::findClip(f.project.timeline(), 1);
+    CHECK(TimelineOps::findClip(f.project.timeline(), 1, &r1) && r1.index == 0);
     // Ungrouped: a click selects the one clip again
     f.editor.ungroupSelection();
     click({f.x(130), 120});

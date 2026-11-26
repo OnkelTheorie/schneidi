@@ -433,6 +433,7 @@ void TimelineView::mousePressEvent(QMouseEvent* e)
     m_dragFine = 0;
     m_dragAnchorId = id;
     m_dragTrackDelta = 0;
+    m_dragTrackHeld = false;
     m_drag = Drag::MaybeMove;
 }
 
@@ -566,8 +567,16 @@ void TimelineView::dragMove(const QPoint& pos, Qt::KeyboardModifiers mods)
         }
 
         m_dragTrackDelta = 0;
-        if (const auto row = rowAt(pos.y()); row && row->ref.kind == m_anchorRef.kind)
-            m_dragTrackDelta = m_editor->clampTrackDelta(m_dragIds, m_anchorRef.kind, row->ref.index - m_anchorRef.index);
+        bool held = false;
+        if (const auto row = rowAt(pos.y()); row && row->ref.kind == m_anchorRef.kind) {
+            const int wanted = row->ref.index - m_anchorRef.index;
+            m_dragTrackDelta = m_editor->clampTrackDelta(m_dragIds, m_anchorRef.kind, wanted);
+            held = m_dragTrackDelta != wanted;
+        }
+        // A selection or group over several tracks pointed lower than its lowest clip can go: said, not silently held
+        if (held && !m_dragTrackHeld)
+            emit message(T("Nicht tiefer: Ein Clip der Auswahl liegt schon auf der untersten Spur"));
+        m_dragTrackHeld = held;
         for (TrackRef ref : TimelineOps::tracksOf(tl, m_dragIds)) // never onto a locked track
             if (m_editor->isTrackLocked({ref.kind, ref.index + m_dragTrackDelta})) m_dragTrackDelta = 0;
         update();

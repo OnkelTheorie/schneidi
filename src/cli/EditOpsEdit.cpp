@@ -770,10 +770,23 @@ void opLink(Session& s, const QJsonObject& op, bool link)
 // dissolves the groups of the named clips or the group ids given
 void opGroup(Session& s, const QJsonObject& op)
 {
-    const QVector<int> ids = s.editor.editable(s.editor.clipIdsOf([&] {
+    if (op.contains("name") && !op.value("name").isString()) fail("BAD_ARGUMENT", "'name' must be a string");
+    if (const QString name = op.value("name").toString().trimmed(); name.size() > Editor::kGroupNameMax)
+        fail("BAD_ARGUMENT", QString("'name' is %1 characters long; at most %2 (as in the app)")
+                                 .arg(name.size())
+                                 .arg(Editor::kGroupNameMax));
+    const QVector<int> named = s.editor.clipIdsOf([&] {
         const QVector<int> v = clipIds(s, op, true);
         return QSet<int>(v.begin(), v.end());
-    }()));
+    }());
+    const QVector<int> ids = s.editor.editable(named);
+    QJsonArray locked; // the named clips on locked tracks: left out (a locked track does not change)
+    const QJsonValue given = op.contains("clips") ? op.value("clips") : op.value("clip");
+    for (const QJsonValue& v : given.isArray() ? given.toArray() : QJsonArray{given})
+        if (const int id = v.toInt(); v.isDouble() && TimelineOps::isLocked(s.project.timeline(), id)) locked << id;
+    if (!locked.isEmpty())
+        s.notes << QString("group: clips %1 lie on locked tracks and were left out (unlock the track to group them)")
+                       .arg(QString::fromUtf8(QJsonDocument(locked).toJson(QJsonDocument::Compact)));
     if (ids.size() < 2) fail("BAD_ARGUMENT", "group needs at least two clips (not subtitles, not on locked tracks)");
     const QVector<int> before = TimelineOps::groupsOf(s.project.timeline(), ids);
     const int group = s.editor.groupClips(ids, op.value("name").toString());
@@ -793,25 +806,39 @@ void opGroup(Session& s, const QJsonObject& op)
 
 void opUngroup(Session& s, const QJsonObject& op)
 {
+    const bool byClips = op.contains("clips") || op.contains("clip");
+    if (byClips && op.contains("group"))
+        fail("BAD_ARGUMENT", "give either 'clips' (their groups are dissolved) or 'group' (group ids), not both");
+    if (!byClips && !op.contains("group"))
+        fail("BAD_ARGUMENT", "missing 'clips' or 'group' (the clips whose groups to dissolve, or group ids)");
+    const Timeline& tl = s.project.timeline();
     QVector<int> groups;
     if (op.contains("group")) {
+        QSet<int> exist; // the timeline's groups
+        for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+            for (const Track& t : tl.tracks(k))
+                for (const Clip& c : t.clips)
+                    if (c.groupId) exist.insert(c.groupId);
         const QJsonValue v = op.value("group");
         for (const QJsonValue& g : v.isArray() ? v.toArray() : QJsonArray{v}) {
-            if (!g.isDouble() || g.toInt() <= 0)
+            if (!g.isDouble() || g.toInt() <= 0 || g.toDouble() != g.toInt())
                 fail("BAD_ARGUMENT", QString("'group' takes group ids (numbers, as `info` lists them), not %1")
                                          .arg(QString::fromUtf8(QJsonDocument(QJsonArray{g}).toJson(QJsonDocument::Compact))));
+            if (!exist.contains(g.toInt()))
+                fail("NOT_FOUND", QString("no such group: %1 (`info` lists the timeline's groups)").arg(g.toInt()));
             groups << g.toInt();
         }
-    }
-    if (op.contains("clips") || op.contains("clip")) {
+    } else {
         QJsonObject alone = op;
         alone["linked"] = false;
-        for (int g : TimelineOps::groupsOf(s.project.timeline(), clipIds(s, alone, true)))
-            if (!groups.contains(g)) groups << g;
-    } else if (!op.contains("group")) {
-        fail("BAD_ARGUMENT", "missing 'clips' or 'group' (the clips whose groups to dissolve, or group ids)");
+        groups = TimelineOps::groupsOf(tl, clipIds(s, alone, true));
+        if (groups.isEmpty()) { // nothing to dissolve: done, said (the clips are as asked)
+            s.notes << "ungroup: none of the clips is in a group - nothing changed";
+            return;
+        }
     }
-    if (s.editor.ungroup(groups) == 0) fail("BAD_ARGUMENT", "none of the clips is in a group (on an unlocked track)");
+    if (s.editor.ungroup(groups) == 0)
+        s.notes << "ungroup: the groups' clips all lie on locked tracks - nothing changed (unlock the tracks)";
 }
 
 // ---------- speed ----------

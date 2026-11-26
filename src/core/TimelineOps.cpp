@@ -903,12 +903,14 @@ RippleResult rippleDelete(Timeline& tl, const QVector<int>& clipIds)
 
 int clampTrackDelta(const Timeline& tl, const QVector<int>& clipIds, TrackKind anchorKind, int trackDelta)
 {
+    int lowest = INT_MAX; // the lowest clip of the anchor kind
     for (int id : clipIds) {
         TrackRef ref;
         if (!findClip(tl, id, &ref)) continue;
         trackDelta = std::max(trackDelta, -ref.index);
-        if (ref.kind == anchorKind) trackDelta = std::min(trackDelta, int(tl.tracks(ref.kind).size()) - 1 - ref.index);
+        if (ref.kind == anchorKind) lowest = std::min(lowest, ref.index);
     }
+    if (lowest != INT_MAX) trackDelta = std::min(trackDelta, int(tl.tracks(anchorKind).size()) - 1 - lowest);
     return trackDelta;
 }
 

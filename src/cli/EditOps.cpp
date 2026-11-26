@@ -87,8 +87,17 @@ QVector<int> clipIds(Session& s, const QJsonObject& op, bool cues)
     return s.editor.withLinked(clips) + subtitles;
 }
 
+bool groupFlag(const QJsonObject& op)
+{
+    if (!op.contains("group")) return false;
+    const QJsonValue v = op.value("group");
+    if (!v.isBool()) fail("BAD_ARGUMENT", "'group' must be true or false (true: the named clips' whole groups too)");
+    return v.toBool();
+}
+
 QVector<int> withGroups(Session& s, const QJsonObject& op, const QVector<int>& ids, const QString& what)
 {
+    const bool whole = groupFlag(op);
     const Timeline& tl = s.project.timeline();
     QVector<int> clips;
     for (int id : ids)
@@ -101,7 +110,7 @@ QVector<int> withGroups(Session& s, const QJsonObject& op, const QVector<int>& i
         return QString::fromUtf8(QJsonDocument(a).toJson(QJsonDocument::Compact));
     };
     // Without group:true the op acts on what it named (and the links it chose): a sound clip named alone stays alone
-    if (!op.value("group").toBool(false)) {
+    if (!whole) {
         s.notes << QString("%1: clips in groups %2 - only the named clips (and their links) were taken; group:true "
                            "takes the whole groups")
                        .arg(what, list(groups));
@@ -799,10 +808,41 @@ void opMove(Session& s, const QJsonObject& op)
         else if (const SubtitleCue* q = Subtitles::find(tl, id)) lastEnd = std::max<qint64>(lastEnd, q->end);
     checkFrameLimit(lastEnd + delta, "move: the last clip");
     const int trackDelta = op.value("track_delta").toInt();
+    // A whole group changes tracks as one or not at all (findings 2026-11-26 F3): a clamped track_delta or a locked
+    // target track is refused, never answered with a move that left the tracks as they were
+    const bool whole = groupFlag(op) && !TimelineOps::groupsOf(tl, ids).isEmpty();
+    if (whole && trackDelta != 0) {
+        const QVector<int> moving = s.editor.withCopies(s.editor.editable(ids));
+        const int dt = s.editor.clampTrackDelta(moving, TrackKind::Video, trackDelta);
+        if (dt != trackDelta)
+            fail("BAD_ARGUMENT", QString("move: the group cannot move %1 tracks - its lowest clip would go below the "
+                                         "first track (at most %2 here); nothing moved")
+                                     .arg(trackDelta)
+                                     .arg(dt));
+        for (const TrackRef& r : TimelineOps::tracksOf(tl, moving))
+            if (s.editor.isTrackLocked({r.kind, r.index + dt}))
+                fail("BAD_ARGUMENT", QString("move: track %1 is locked - the group cannot move onto it; nothing moved")
+                                         .arg(trackShortName({r.kind, r.index + dt})));
+    }
+    const Timeline before = tl; // (a group move that overwrites says so)
     TrackRef from;
     const Clip* first = TimelineOps::findClip(s.project.timeline(), ids.first(), &from);
     const int startBefore = first ? first->start : 0;
     s.editor.moveClips(ids, delta, TrackKind::Video, trackDelta);
+    if (whole) {
+        QJsonArray hit; // clips outside the move that it cut or removed
+        const QSet<int> moved(ids.begin(), ids.end());
+        for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+            for (const Track& t : before.tracks(k))
+                for (const Clip& c : t.clips) {
+                    if (moved.contains(c.id)) continue;
+                    const Clip* now = TimelineOps::findClip(s.project.timeline(), c.id);
+                    if (!now || now->length() != c.length()) hit << c.id; // (moved up by the magnet: no hit)
+                }
+        if (!hit.isEmpty())
+            s.notes << QString("move: the group overwrote clips %1 (cut or removed where it landed; undo brings them back)")
+                           .arg(QString::fromUtf8(QJsonDocument(hit).toJson(QJsonDocument::Compact)));
+    }
     // Less than asked (before the timeline start, past the first or last track): say so (12-B8)
     TrackRef to;
     const Clip* after = TimelineOps::findClip(s.project.timeline(), ids.first(), &to);
@@ -1211,6 +1251,7 @@ QVector<OpDef> makeOps()
          {},
          [](Session& s, const QJsonObject& op) {
              const int at = timeOf(s, op, "at");
+             const bool group = groupFlag(op); // (a wrong type fails before anything is cut)
              // A cut at a clip's edge or outside the clips changes nothing: say so (12-B8)
              const auto across = [at](const Clip& c) { return c.start < at && at < c.end(); };
              bool any = false;
@@ -1228,7 +1269,7 @@ QVector<OpDef> makeOps()
                                 .arg(tc(at, s.format()));
                  return;
              }
-             if (op.contains("clip")) s.editor.bladeAt(clipOf(s, op).id, at, op.value("group").toBool(false));
+             if (op.contains("clip")) s.editor.bladeAt(clipOf(s, op).id, at, group);
              else s.editor.splitAtPlayhead(at); // no selection: every clip under `at`
          }},
         {"delete", "{op:'delete', clips:[ids], ripple?:false, group?}", "clips or subtitles",

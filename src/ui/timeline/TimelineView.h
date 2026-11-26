@@ -625,6 +625,7 @@ private:
     int m_dragFine = 0; // Shift in 1/100 frame (audio clips fine, otherwise m_dragDelta * 100)
     int m_dragAnchorId = 0;
     int m_dragTrackDelta = 0;
+    bool m_dragTrackHeld = false; // the drag points at a track the clips cannot reach (told once, see message)
 
     // Trimming (drag edge)
     EdgeHit m_trim{0, TimelineOps::Edge::Start};

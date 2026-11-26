@@ -679,14 +679,21 @@ void testCli(const QString& dir)
     r = edit({QJsonObject{{"op", "copy"}, {"clips", QJsonArray{a}}, {"at", 400}, {"group", true}}});
     const QJsonArray after = std::as_const(r)["timeline"]["groups"].toArray();
     CHECK(after.size() == 2 && after[0]["clips"].toArray().size() == 2 && after[1]["clips"].toArray().size() == 2);
-    // ungroup by group id, then by clip; nothing left to ungroup = an error
+    // ungroup by group id, then by clip; nothing left to ungroup = done with a note (F5); a group id that is none,
+    // clips and group ids together: refused
+    edit({QJsonObject{{"op", "ungroup"}, {"group", 99}}}, &error);
+    CHECK(error.startsWith("NOT_FOUND") && error.contains("no such group"));
+    error.clear();
+    edit({QJsonObject{{"op", "ungroup"}, {"group", g}, {"clips", QJsonArray{a}}}}, &error);
+    CHECK(error.startsWith("BAD_ARGUMENT") && error.contains("not both"));
+    error.clear();
     r = edit({QJsonObject{{"op", "ungroup"}, {"group", g}}});
     CHECK(!clipIn(r, a).contains("group") && std::as_const(r)["timeline"]["groups"].toArray().size() == 1);
     const int copy = std::as_const(r)["timeline"]["groups"][0]["clips"][0].toInt();
     r = edit({QJsonObject{{"op", "ungroup"}, {"clips", QJsonArray{copy}}}});
     CHECK(!std::as_const(r)["timeline"].toObject().contains("groups"));
-    edit({QJsonObject{{"op", "ungroup"}, {"clips", QJsonArray{copy}}}}, &error);
-    CHECK(error.startsWith("BAD_ARGUMENT"));
+    r = edit({QJsonObject{{"op", "ungroup"}, {"clips", QJsonArray{copy}}}}, &error);
+    CHECK(error.isEmpty() && notesOf(r).contains("nothing changed"));
     error.clear(); // ungroup takes no `linked` (review 2026-11-26 M4): refused, not ignored
     edit({QJsonObject{{"op", "ungroup"}, {"clips", QJsonArray{copy}}, {"linked", true}}}, &error);
     CHECK(!error.isEmpty() && error.contains("linked"));
@@ -698,6 +705,16 @@ void testCli(const QString& dir)
     r = edit({QJsonObject{{"op", "delete"}, {"clips", QJsonArray{a}}, {"group", true}, {"ripple", true}}});
     CHECK(clipIn(r, a).isEmpty() && clipIn(r, c).isEmpty());
     CHECK_EQ(clipIn(r, copy).value("start").toInt(), 350); // [200, 250) went on both tracks
+    // group: a wrong type is refused like elsewhere (F6), a name longer than the app takes too (F7)
+    for (const QJsonValue& v : {QJsonValue("yes"), QJsonValue(QJsonValue::Null), QJsonValue(1)}) {
+        error.clear();
+        edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{copy}}, {"by", 1}, {"group", v}}}, &error);
+        CHECK(error.startsWith("BAD_ARGUMENT") && error.contains("true or false"));
+    }
+    error.clear();
+    edit({QJsonObject{{"op", "group"}, {"clips", QJsonArray{copy, c}}, {"name", QString(Editor::kGroupNameMax + 1, 'n')}}},
+         &error);
+    CHECK(error.startsWith("BAD_ARGUMENT") && error.contains("at most"));
     // help: both ops are described
     const QJsonObject help = run("help", {{"command", "edit"}, {"op", "group"}});
     CHECK(QString::fromUtf8(QJsonDocument(help).toJson()).contains("cuts the group in two"));
@@ -728,6 +745,56 @@ void testCliSplit(const QString& dir)
     CHECK_EQ(std::as_const(r)["timeline"]["groups"].toArray().size(), 2); // before and after the cut
 }
 
+// Groups over tracks in the CLI (F3, F7): a group on V1 and V2 moves up one track as a whole (V3 is made), down below
+// V1 is refused, so is a locked target track; a group move that overwrites says so; grouping names clips left out
+// on a locked track
+void testCliTracks(const QString& dir)
+{
+    g_project = dir + "/tracks.schneidi";
+    run("new", {{"project", g_project}, {"width", 320}, {"height", 180}, {"fps", 25}});
+    QJsonObject r = edit({QJsonObject{{"op", "title"}, {"text", "A"}, {"at", 0}, {"duration", 50}, {"track", "V1"}},
+                          QJsonObject{{"op", "title"}, {"text", "C"}, {"at", 0}, {"duration", 50}, {"track", "V2"}},
+                          QJsonObject{{"op", "title"}, {"text", "D"}, {"at", 200}, {"duration", 50}, {"track", "V2"}}});
+    const auto idOn = [](const QJsonObject& r, int track, int i) {
+        return std::as_const(r)["timeline"]["tracks"][track]["clips"][i]["id"].toInt();
+    };
+    const int a = idOn(r, 0, 0), c = idOn(r, 1, 0), d = idOn(r, 1, 1);
+    edit({QJsonObject{{"op", "group"}, {"clips", QJsonArray{a, c}}}});
+    QString error;
+    edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{a}}, {"by", 0}, {"track_delta", -1}, {"group", true}}}, &error);
+    CHECK(error.startsWith("BAD_ARGUMENT") && error.contains("below the first track"));
+    error.clear();
+    r = edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{a}}, {"by", 0}, {"track_delta", 1}, {"group", true}}}, &error);
+    if (!CHECK(error.isEmpty())) return;
+    const QJsonArray tracks = std::as_const(r)["timeline"]["tracks"].toArray();
+    QHash<int, QString> on; // clip -> track name
+    for (const QJsonValue& t : tracks)
+        for (const QJsonValue& x : t["clips"].toArray()) on.insert(x["id"].toInt(), t["track"].toString());
+    CHECK(on.value(a) == "V2" && on.value(c) == "V3" && on.value(d) == "V2");
+    CHECK(!notesOf(r).contains("track_delta"));
+    // Back down onto D's time: it overwrites D, and says so
+    r = edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{a}}, {"by", 200}, {"track_delta", 0}, {"group", true}}});
+    CHECK(notesOf(r).contains("overwrote clips [" + QString::number(d) + "]"));
+    // A locked target track: refused, nothing moved
+    edit({QJsonObject{{"op", "track"}, {"track", "V1"}, {"lock", true}}});
+    edit({QJsonObject{{"op", "move"}, {"clips", QJsonArray{a}}, {"by", 0}, {"track_delta", -1}, {"group", true}}}, &error);
+    CHECK(error.startsWith("BAD_ARGUMENT") && error.contains("locked"));
+    error.clear();
+    // Grouping a clip on a locked track: left out, named
+    r = edit({QJsonObject{{"op", "title"}, {"text", "E"}, {"at", 600}, {"duration", 50}, {"track", "V2"}}});
+    edit({QJsonObject{{"op", "track"}, {"track", "V1"}, {"lock", false}}});
+    r = edit({QJsonObject{{"op", "title"}, {"text", "F"}, {"at", 600}, {"duration", 50}, {"track", "V1"}}});
+    int e = 0, fId = 0;
+    for (const QJsonValue& t : std::as_const(r)["timeline"]["tracks"].toArray())
+        for (const QJsonValue& x : t["clips"].toArray())
+            if (x["start"].toInt() == 600) (t["track"].toString() == "V1" ? fId : e) = x["id"].toInt();
+    if (!CHECK(e && fId)) return;
+    edit({QJsonObject{{"op", "track"}, {"track", "V1"}, {"lock", true}}});
+    r = edit({QJsonObject{{"op", "group"}, {"clips", QJsonArray{e, fId, a}}}});
+    if (!CHECK(notesOf(r).contains("locked tracks and were left out")))
+        std::printf("       notes %s\n", qPrintable(notesOf(r)));
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -750,5 +817,6 @@ int main(int argc, char** argv)
     QTemporaryDir dir;
     testCli(dir.path());
     testCliSplit(dir.path());
+    testCliTracks(dir.path());
     return Check::result();
 }

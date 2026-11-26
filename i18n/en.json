@@ -2258,6 +2258,7 @@
  "Nicht möglich: Die ID gehört schon zu einem Platzhalter anderer Art, oder die Spur ist gesperrt.": "Not possible: the ID already belongs to a placeholder of another kind, or the track is locked.",
  "Nicht nachgerückt: Auf einer anderen Spur liegt in der gelöschten Zeit noch ein Clip – sonst liefen Bild und Ton auseinander": "Not moved up: a clip on another track still lies in the deleted time – otherwise picture and sound would come apart",
  "Nicht synchron (am Anfang platziert, in der Multicam-Timeline von Hand verschieben oder per Marker synchronisieren):\n%1": "Not synced (placed at the start; move it by hand in the multicam timeline or sync by marker):\n%1",
+ "Nicht tiefer: Ein Clip der Auswahl liegt schon auf der untersten Spur": "No lower: a clip of the selection is on the lowest track already",
  "Nicht unterstützt (ausgelassen): %1": "Not supported (left out): %1",
  "Nicht verfügbar – wird übersprungen. Der Effekt bleibt mit seinen Werten im Projekt.": "Not available – skipped. The effect stays in the project with its values.",
  "Nicht ändern": "Don't Change",

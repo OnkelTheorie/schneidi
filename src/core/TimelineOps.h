@@ -170,8 +170,8 @@ QVector<int> splitAt(Timeline& tl, const QVector<int>& clipIds, int frame,
                      const IdGen& newClipId, const IdGen& newLinkId, bool cutGroups = false);
 
 // Limits the track offset so that all clips move equally far (like DaVinci: V1->V2 takes A1->A2 along):
-// no track below V1/A1, tracks of kind `anchorKind` stay within the existing range,
-// the other kind may need new tracks (created when moving).
+// no track below V1/A1; the lowest clip of kind `anchorKind` stays within the existing tracks (clips above it - a
+// group or selection over several tracks moved up - and the other kind may need new tracks, created when moving).
 int clampTrackDelta(const Timeline& tl, const QVector<int>& clipIds, TrackKind anchorKind, int trackDelta);
 
 // Moves clips by deltaFrames and trackDelta tracks (see clampTrackDelta).

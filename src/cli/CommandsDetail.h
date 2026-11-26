@@ -293,6 +293,8 @@ QVector<int> clipIds(Session& s, const QJsonObject& op, bool cues = false);
 // in the app; a note names the clips that went along. Without group:true `ids` as they are (a note says the named
 // clips are grouped)
 QVector<int> withGroups(Session& s, const QJsonObject& op, const QVector<int>& ids, const QString& what);
+// The op's `group` switch (absent = false); anything but true/false fails (BAD_ARGUMENT)
+bool groupFlag(const QJsonObject& op);
 // Only the clips on video (or audio) tracks; fails if none is left
 QVector<int> onTracks(Session& s, const QVector<int>& ids, TrackKind kind, const char* what);
 // For ops on one kind of clip (effects, volume, color …): the given clips of that kind alone (Discord's volume must
