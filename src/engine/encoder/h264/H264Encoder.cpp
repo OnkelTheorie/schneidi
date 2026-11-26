@@ -617,9 +617,11 @@ FrameCoder::FrameCoder(const EncoderConfig& config)
     padH_ = mbH_ * 16;
     extW_ = padW_ + 2 * kMargin;
     extH_ = padH_ + 2 * kMargin;
-    // Vertical vectors by level (Table A-1, MaxVmvR): +-64 samples at level 1, +-128 up to level 2, more above.
+    // Vertical vectors by level (Table A-1, MaxVmvR: -64 .. +63.75 samples at level 1, -128 .. +127.75 up to
+    // level 2, more above), less the two samples a joint refinement of both lists' vectors may add (refineBi).
     mvRangeX_ = gMvRangeX;
-    mvRangeY_ = std::min(gMvRangeY, 4 * (levelIdcFor(cfg_) <= 10 ? 64 : 128));
+    const int level = levelIdcFor(cfg_);
+    mvRangeY_ = std::min(gMvRangeY, 4 * (level <= 10 ? 64 : level <= 20 ? 128 : 256) - (level <= 20 ? 12 : 0));
     srcY_.resize(size_t(padW_) * padH_);
     srcU_.resize(size_t(padW_ / 2) * (padH_ / 2));
     srcV_.resize(srcU_.size());
@@ -3551,7 +3553,7 @@ bool FrameCoder::refRowsReady(int r) const
 {
     if (!pSlice_)
         return true;
-    const int need = std::min(mbH_, r + 2 + mvRangeY_ / 64);
+    const int need = std::min(mbH_, r + 2 + (mvRangeY_ + 63) / 64);
     for (const auto& ref : refs_)
         if (ref->rowsReady.load(std::memory_order_acquire) < need)
             return false;
@@ -3697,7 +3699,7 @@ int FrameCoder::waveRowBody(int r, bool block)
 {
     WaveState& w = wave_;
     auto waitRef = [&](const RefPic& ref) {
-        const int need = std::min(mbH_, r + 2 + mvRangeY_ / 64);
+        const int need = std::min(mbH_, r + 2 + (mvRangeY_ + 63) / 64);
         if (ref.rowsReady.load(std::memory_order_acquire) >= need)
             return;
         const auto t0 = std::chrono::steady_clock::now();
@@ -10047,6 +10049,13 @@ void FrameCoder::mcLumaPlain(const RefPic& R, int x0, int y0, int fx, int fy, in
 {
     const int M = kMargin;
     const int W = extW_;
+    // A vector that was not searched but taken over (a skipped macroblock's, the direct prediction's) may point
+    // further outside the picture than a search goes: along a row of skipped macroblocks the same vector reaches
+    // the picture's edge. Out there every sample of a row (a column) is the edge's, at every quarter position, so
+    // the block is read from where the planes' margin still holds it - the same samples a decoder gets by
+    // clamping the coordinates (8.4.2.2.1).
+    x0 = std::clamp(x0, 8 - M, padW_ + M - w - 8);
+    y0 = std::clamp(y0, 8 - M, padH_ + M - h - 8);
     const size_t base = size_t(y0 + M) * W + size_t(x0 + M);
     // Each quarter position is one plane or the rounded average of two (table 8-12):
     // pick both sources once per block so the row loops stay simple.
