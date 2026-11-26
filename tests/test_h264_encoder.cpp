@@ -1230,6 +1230,7 @@ int main()
 
     // Intra only
     CHECK(roundTrip(config(176, 144, IntraMode::Pcm, 1), 2));
+    CHECK(roundTrip(config(176, 144, IntraMode::Pcm, 8), 4)); // I_PCM in P pictures (mb_skip_run, mb_type 30)
     CHECK(roundTrip(config(176, 144, IntraMode::Intra16, 1), 3));
     CHECK(roundTrip(config(176, 144, IntraMode::Intra4, 1), 3));
     CHECK(roundTrip(config(176, 144, IntraMode::Auto, 1), 3));

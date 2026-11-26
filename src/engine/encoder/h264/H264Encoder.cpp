@@ -3401,6 +3401,8 @@ void FrameCoder::encodeSlice(int s)
     for (int mby = sliceTop_[size_t(s)]; mby < sliceTop_[size_t(s) + 1]; ++mby) {
         for (int mbx = 0; mbx < mbW_; ++mbx) {
             if (cfg_.mode == IntraMode::Pcm) {
+                if (pSlice_)
+                    bw.ue(0); // mb_skip_run
                 encodeMbPcm(bw, mbx, mby);
                 continue;
             }
@@ -5168,7 +5170,7 @@ FrameCoder* Encoder::startFrame(LookaheadFrame& frame)
 
 void FrameCoder::encodeMbPcm(BitWriter& bw, int mbx, int mby)
 {
-    bw.ue(25); // mb_type I_PCM
+    bw.ue(pSlice_ ? 5 + 25 : 25); // mb_type I_PCM (in a P slice after the five inter types, Table 7-13)
     bw.alignZero();
     for (int y = 0; y < 16; ++y) {
         const size_t off = size_t(mby * 16 + y) * padW_ + mbx * 16;
