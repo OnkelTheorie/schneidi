@@ -102,6 +102,10 @@ S264_DEV(bool, gHintMean, devEnv("H264_HINTMEAN") && std::atoi(devEnv("H264_HINT
 // rectangles (and of those the texture rule takes out again) are counted and printed when an encoder ends.
 S264_DEV(bool, gHintStat, devEnv("H264_HINTSTAT") && std::atoi(devEnv("H264_HINTSTAT")) != 0);
 std::atomic<int64_t> gHintStatBits[3] = {}, gHintStatMbs[3] = {}; // [0] not background, [1] background, [2] textured inside
+// H264_FRAMESTAT=1: one line per picture when it is written (wavefront): type, bytes, mean macroblock QP and per
+// class of macroblock the count and the CABAC bits (inter ones split into header - type, references, vector
+// differences - and residual), for comparisons with other encoders' per-picture statistics.
+S264_DEV(bool, gFrameStat, devEnv("H264_FRAMESTAT") && std::atoi(devEnv("H264_FRAMESTAT")) != 0);
 // Per thread (rows of a picture run on several threads): intra try in a P picture without Intra
 // 8x8 / 16x16 (experiments).
 thread_local bool tIntraSkip8 = false, tIntraSkip16 = false;
@@ -3903,6 +3907,10 @@ void FrameCoder::waveWrite()
     int pred = cfg_.qp;
     bool prevNz = false;
     const size_t count = size_t(mbW_) * mbH_;
+    // H264_FRAMESTAT: [0] skip, [1] intra, [2] inter 16x16 (B: one list), [3] 16x8 / 8x16, [4] 8x8, [5] B direct
+    // 16x16, [6] B 16x16 from both lists
+    long fsN[7] = {}, fsT8 = 0, fsCoded = 0;
+    double fsBits[7] = {}, fsHdr[7] = {}, fsQp = 0;
     for (int r = 0; r < w.rows; ++r) {
         while (w.progress[size_t(r)].load(std::memory_order_acquire) < mbW_)
             std::this_thread::sleep_for(std::chrono::microseconds(100));
@@ -3922,6 +3930,34 @@ void FrameCoder::waveWrite()
             }
             mbQpFinal_[m] = int8_t(pred);
             const size_t statBits = gHintStat ? bw.bitCount() : 0;
+            if (gFrameStat) {
+                int k = syn.kind == K::Skip ? 0 : syn.kind != K::Inter ? 1 : 2;
+                if (k == 2) {
+                    if (bSlice_)
+                        k = syn.bType == 0 ? 5 : syn.bType == 3 ? 6 : syn.bType == 22 ? 4 : syn.bType > 3 ? 3 : 2;
+                    else
+                        k = syn.interType == 0 ? 2 : syn.interType == 3 ? 4 : 3;
+                }
+                bool nz = prevNz;
+                CabacCounter all(eng);
+                cabacWriteMb(all, cabWrite_, mbx, r, syn, nz);
+                ++fsN[k];
+                fsBits[k] += all.countedBits();
+                fsQp += mbQp_[m];
+                if (syn.kind == K::Inter) {
+                    auto bare = std::make_unique<MbSyntax>(syn);
+                    bare->cbpLuma = bare->cbpChroma = 0;
+                    bare->t8 = false;
+                    nz = prevNz;
+                    CabacCounter head(eng);
+                    cabacWriteMb(head, cabWrite_, mbx, r, *bare, nz);
+                    fsHdr[k] += head.countedBits();
+                    if (syn.cbpLuma) {
+                        ++fsCoded;
+                        fsT8 += syn.t8;
+                    }
+                }
+            }
             cabacWriteMb(eng, cabWrite_, mbx, r, syn, prevNz);
             eng.terminate(m + 1 == count); // end_of_slice_flag
             if (gHintStat && hint_.size() == count) {
@@ -3934,6 +3970,16 @@ void FrameCoder::waveWrite()
         wakeRow(r + 1); // it may filter row r now
     }
     bw.alignZero();
+    if (gFrameStat) {
+        static const char* const names[7] = {"skip", "intra", "16x16", "16x8", "8x8", "direct", "bi"};
+        char line[640];
+        int n = std::snprintf(line, sizeof line, "fstat: %d %c%s bytes %zu qp %.2f t8 %ld/%ld", displayIndex_, "IPB"[rcType_],
+                              bSlice_ && refPic_ ? "r" : "", bw.bytes().size(), fsQp / double(count), fsT8, fsCoded);
+        for (int k = 0; k < 7; ++k)
+            if (fsN[k])
+                n += std::snprintf(line + n, sizeof line - size_t(n), " %s %ld %.0f %.0f", names[k], fsN[k], fsBits[k], fsHdr[k]);
+        std::fprintf(stderr, "%s\n", line);
+    }
 }
 
 // After every row is decided: the writer's last row, the last row's deblocking and the rest of
