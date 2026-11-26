@@ -335,7 +335,7 @@ bool collect(const ProjectData& d, const QString& name, const QString& outArg, c
             }
         }
         sources.prepend({projectName + '/' + projectName + "." + ProjectFile::Extension, projectTmp});
-        QString zipError;
+        QString zipError, unreadable;
         bool canceled = false;
         const qint64 jsonSize = QFileInfo(projectTmp).size();
         const bool ok = Zip::write(staging, sources, &zipError, [&](quint64 written) {
@@ -345,9 +345,11 @@ bool collect(const ProjectData& d, const QString& name, const QString& outArg, c
                 return false;
             }
             return true;
-        });
+        }, &unreadable);
         QFile::remove(projectTmp);
         if (canceled) return fail("CANCELED", "canceled");
+        // A file that broke off halfway: no ZIP with a part of it (the probe above found it readable)
+        if (!ok && !unreadable.isEmpty()) return fail("READ_FAILED", zipError);
         if (!ok) return fail("WRITE_FAILED", zipError);
         if (QFileInfo::exists(out)) out = freeName(out, false);
         if (!QFile::rename(staging, out)) return fail("WRITE_FAILED", "cannot create " + out);

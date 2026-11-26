@@ -67,7 +67,8 @@ QString freeName(const QString& path, bool folder);
 // added when missing). An `out` that exists gets a free numbered name (freeName). The copies are made in a hidden
 // folder next to `out` and moved into place at the end; a cancel (progress returns false) or a failure removes them.
 // progress(done bytes, total bytes) is called from the calling thread. code: "CANCELED", "WRITE_FAILED" (cannot
-// write there, the disk full), "TOO_BIG" (ZIP: 4 GiB, a folder has no limit), "BAD_ARGUMENT" (no out)
+// write there, the disk full), "READ_FAILED" (ZIP: a file broke off while being packed - a drive gone; a folder
+// reports such a file in `unreadable` instead), "TOO_BIG" (ZIP: 4 GiB, a folder has no limit), "BAD_ARGUMENT" (no out)
 bool collect(const ProjectData& d, const QString& name, const QString& out, const Options& o, Result* result,
              QString* error = nullptr, QString* code = nullptr,
              const std::function<bool(qint64 done, qint64 total)>& progress = {});

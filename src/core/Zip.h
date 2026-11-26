@@ -44,9 +44,11 @@ QString safeName(const QString& name);
 bool junk(const QString& name);
 
 // Writes the files stored (no compression). Files of 4 GiB or more are refused (no ZIP64). progress (optional): the
-// bytes of the files written so far, false = stop (the archive is then incomplete: the caller removes it)
+// bytes of the files written so far, false = stop (the archive is then incomplete: the caller removes it). A file
+// that cannot be read completely (open fails, a read error halfway, it shrank meanwhile) fails the whole write and
+// is named in `unreadable` (on any failure the archive is incomplete: the caller removes it)
 bool write(const QString& zipPath, const QVector<Source>& files, QString* error = nullptr,
-           const std::function<bool(quint64 written)>& progress = {});
+           const std::function<bool(quint64 written)>& progress = {}, QString* unreadable = nullptr);
 // The entries of an archive (its central directory)
 std::optional<QVector<Entry>> entries(const QString& zipPath, QString* error = nullptr);
 // Every entry into `dir` (created), names stripped of `prefix` (entries outside it and junk are skipped). Refuses the

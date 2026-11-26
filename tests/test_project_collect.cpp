@@ -254,6 +254,39 @@ int main(int argc, char* argv[])
         QFile::setPermissions(photo, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     }
 
+    // ---- ZIP: a file that breaks off while it is packed (a drive gone) fails the collect: no ZIP with a part of it ----
+    {
+        const QString big = base + "/b/big.bin";
+        {
+            QFile f(big);
+            CHECK(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray(300000, 'x'));
+        }
+        ProjectData d;
+        MediaInfo m;
+        m.path = big;
+        m.name = "big.bin";
+        d.media << m;
+        ProjectCollect::Options o;
+        o.zip = true;
+        o.allPool = true;
+        ProjectCollect::Result res;
+        QString err, code;
+        bool cut = false;
+        const bool ok = ProjectCollect::collect(d, "broken", base + "/broken.zip", o, &res, &err, &code,
+                                                [&](qint64 done, qint64) {
+                                                    if (done > 0 && !cut) cut = QFile::resize(big, done); // after its first part
+                                                    return true;
+                                                });
+        CHECK(cut);
+        CHECK(!ok);
+        CHECK_EQ(code, QString("READ_FAILED"));
+        CHECK(err.contains(big));
+        CHECK(!QFileInfo::exists(base + "/broken.zip"));
+        CHECK_EQ(QDir(base).entryList({".broken*"}, QDir::AllEntries | QDir::Hidden).size(), 0);
+        QFile::remove(big);
+    }
+
     // ---- Cancel: nothing left behind (folder and ZIP) ----
     {
         const ProjectData d = load(project);
