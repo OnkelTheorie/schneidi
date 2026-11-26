@@ -1198,6 +1198,41 @@ bool refusesInvalidConfigs()
     return ok;
 }
 
+// The whole stream of a synthetic clip (headers, every access unit, the flush).
+std::vector<uint8_t> encodeClip(const EncoderConfig& cfg, int frames)
+{
+    Encoder enc(cfg);
+    std::vector<uint8_t> out = enc.headers();
+    for (int t = 0; t < frames; ++t) {
+        const Yuv src = synthFrame(cfg.width, cfg.height, t);
+        const Picture pic{src.y.data(), src.u.data(), src.v.data(), src.w, src.w / 2};
+        const std::vector<uint8_t> au = enc.encode(pic);
+        out.insert(out.end(), au.begin(), au.end());
+    }
+    for (std::vector<uint8_t> au = enc.flush(); !au.empty(); au = enc.flush())
+        out.insert(out.end(), au.begin(), au.end());
+    return out;
+}
+
+// No frame rate (0 or below) means 60 everywhere, also in the rate control: it divided the bit rate by 0 and spent
+// 3.7 times the target at QP 10.
+bool bitrateWithoutFrameRate()
+{
+    EncoderConfig c = config(176, 144, IntraMode::Auto, 30);
+    c.bitrateKbps = 300;
+    c.fps = 60;
+    const std::vector<uint8_t> ref = encodeClip(c, 40);
+    bool ok = true;
+    for (const double fps : {0.0, -5.0}) {
+        c.fps = fps;
+        if (encodeClip(c, 40) != ref) {
+            std::fprintf(stderr, "bit rate mode at fps %g: not the stream of fps 60\n", fps);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 int main()
 {
     Check::initEnv();
@@ -1223,6 +1258,7 @@ int main()
     }
     CHECK(selfTestTables());
     CHECK(refusesInvalidConfigs());
+    CHECK(bitrateWithoutFrameRate());
     CHECK(kernelsMatchReference());
     CHECK(vectorKernelsMatchReference());
     for (const bool cabac : {false, true}) {

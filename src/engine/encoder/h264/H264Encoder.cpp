@@ -837,6 +837,10 @@ Encoder::Encoder(const EncoderConfig& config)
     : cfg_(config)
 {
     checkConfig(cfg_); // std::invalid_argument
+    // No frame rate: 60 (the VUI's fallback) everywhere - the rate control divides the bit rate by it, and with 0 it
+    // spent 3.7 times the target at QP 10
+    if (!(cfg_.fps > 0))
+        cfg_.fps = 60.0;
     cfg_.chromaQpOffset = std::clamp(cfg_.chromaQpOffset, -12, 12);
     mbW_ = (cfg_.width + 15) / 16;
     mbH_ = (cfg_.height + 15) / 16;
