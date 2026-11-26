@@ -886,21 +886,51 @@ void TimelineView::drawFilmstrip(QPainter& p, const QRect& body, const Clip& c)
     const std::optional<RetimeMap> map = c.isRetimed() && fileLen > 0 ? std::optional<RetimeMap>(RetimeMap(c, fileLen))
                                                                        : std::nullopt;
     const GradedThumbs::ClipGrade grade = m_cache->graded()->forClip(c); // Color page look (false = none)
-    // Shown at another shape than the file's (a stretched 4:3 recording): the file's own shape, probed once and cached
-    const double fileAspect = c.pictureAspect > 0 ? MediaAspect::of(c.mediaPath) : 0;
+    // Shown at another shape than the file's (a stretched 4:3 recording), or a still image: the file's own shape,
+    // probed once and cached
+    const double fileAspect = c.pictureAspect > 0 || still ? MediaAspect::of(c.mediaPath) : 0;
+    // The file frames the clip shows: a tile never shows one outside them (rounded to the zoom level's grid or as the
+    // key frame before it, the piece after a split at a scene cut showed the scene before the cut)
+    int first = still ? 0 : c.in, last = still ? 0 : c.out;
+    if (map && !still) {
+        const int a = map->pictureFrame(c.freeze ? c.stillFrame() : c.in);
+        const int b = map->pictureFrame(c.freeze ? c.stillFrame() : c.out);
+        first = std::min(a, b);
+        last = std::max(a, b);
+    }
     for (const auto& [tileX, offset] : tiles) {
         if (clipX + tileX + tileW < kHeaderW || clipX + tileX > width()) continue; // out of view
         int src = still ? 0 : std::min(c.out, c.in + offset);
         if (map && !still)
             src = map->pictureFrame(c.freeze ? c.stillFrame() : src);
-        QImage img = m_cache->thumbnail(c.mediaPath, src / step * step, step);
-        // Not ready yet -> temporarily an image from a coarser level
-        for (int s = step * 2; img.isNull() && s <= step * 64; s *= 2)
+        QImage img = m_cache->thumbnail(c.mediaPath, std::clamp(src / step * step, first, last), step, first);
+        // Not ready yet -> temporarily an image from a coarser level (of the clip's own frames)
+        for (int s = step * 2; img.isNull() && s <= step * 64 && src / s * s >= first; s *= 2)
             img = m_cache->cachedThumbnail(c.mediaPath, src / s * s);
         if (img.isNull()) continue;
         if (grade) img = grade.image(img, std::min(c.length() - 1, offset) / step * step);
 
         const QRect target(int(clipX + tileX), body.top(), tileW, tileH);
+        if (still && fileAspect > 0) {
+            // A photo: the same picture on every tile, so they join into one strip only without the black bars the
+            // thumbnail has around it (fitted into the project frame): its middle at the tile's shape, filling it
+            const double shown = c.pictureAspect > 0 ? c.pictureAspect : fileAspect;
+            QRectF from = MediaAspect::reshape(QSizeF(img.size()), fileAspect, shown).source;
+            from = from.adjusted(1, 1, -1, -1) & QRectF(img.rect()); // not the scaled edge blended with the bars
+            if (from.width() > 2 && from.height() > 2) {
+                const double stretch = shown / (from.width() / from.height()); // shown width per thumbnail pixel
+                const double want = double(tileW) / tileH;
+                if (shown > want) {
+                    const double w = from.height() * want / stretch;
+                    from.adjust((from.width() - w) / 2, 0, -(from.width() - w) / 2, 0);
+                } else {
+                    const double h = from.width() * stretch / want;
+                    from.adjust(0, (from.height() - h) / 2, 0, -(from.height() - h) / 2);
+                }
+                p.drawImage(target, img, from);
+                continue;
+            }
+        }
         // Crop the tile's aspect ratio centered from the image
         QRectF source(img.rect());
         const double want = double(tileW) / tileH;
