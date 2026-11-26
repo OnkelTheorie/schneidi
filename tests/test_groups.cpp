@@ -2,9 +2,9 @@
 // Clip groups (Clip::groupId, Ctrl+G): grouping and ungrouping as one undo step each, a group of one clip being none,
 // the selection a click makes (withGroups: the group with the members' linked partners), a split cutting a group into
 // a left and a right group (an insert keeping it whole), paste giving the copies a group of their own, room tone
-// pieces in none, delete taking the group, compound clips keeping their inner groups apart, the project file
-// (optional "group" and "groupNames": a file without groups is written as before) and the CLI ops group/ungroup with
-// `info`, move/delete/copy/enable acting on the named clips and with group:true on their groups.
+// pieces and kill feed copies in none, delete taking the group, compound clips keeping their inner groups apart, the
+// project file (optional "group" and "groupNames": a file without groups is written as before) and the CLI ops
+// group/ungroup with `info`, move/delete/copy/enable acting on the named clips and with group:true on their groups.
 #include "check.h"
 #include "timeline_guard.h"
 
@@ -12,6 +12,7 @@
 #include "core/Editor.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
+#include "core/Reframe.h"
 #include "core/RoomTone.h"
 #include "core/Selection.h"
 #include "core/TimelineOps.h"
@@ -244,6 +245,30 @@ void testCompound()
     CHECK(!count.contains(outer) && count.value(count.keys().value(0)) == 2);
 }
 
+// Kill feed copies (review 2026-11-26 M1): a copy made of a grouped clip is in no group, and grouping leaves copies
+// out (they follow their clip)
+void testCopiesNoGroup()
+{
+    Fixture f;
+    const int g = f.editor.groupClips({1, 3});
+    Reframe::Keep keep;
+    keep.id = "killfeed";
+    keep.region = QRectF(0.7, 0.05, 0.28, 0.2);
+    const Clip copy = Reframe::keepCopy(*f.c(1), keep, 16.0 / 9.0, QSizeF(1080, 1920));
+    CHECK(g > 0 && copy.groupId == 0 && !copy.keepRegion.isEmpty());
+    f.project.edit("copy", [&](Timeline& tl) {
+        Clip k = copy;
+        k.id = 50;
+        tl.video.resize(3);
+        tl.video[2].clips << k;
+    });
+    CHECK_EQ(f.editor.groupClips({50, 2}), 0); // the copy and one clip: no group of two
+    f.sel.set({50, 2});
+    CHECK(!f.editor.canGroupSelection());
+    const int h = f.editor.groupClips({50, 2, 3});
+    CHECK(h > 0 && f.group(50) == 0 && f.group(2) == h && f.group(3) == h);
+}
+
 // Room tone (review 2026-11-26 S3): the pieces copy the take's sound, not its clip group
 void testRoomTone()
 {
@@ -434,6 +459,7 @@ int main(int argc, char** argv)
     testPasteDelete();
     testCompound();
     testRoomTone();
+    testCopiesNoGroup();
     testFile();
     QTemporaryDir dir;
     testCli(dir.path());

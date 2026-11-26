@@ -980,12 +980,27 @@ QVector<int> Editor::withGroups(const QVector<int>& ids) const
     return withLinked(all);
 }
 
+namespace {
+
+// The clips of `ids` that can be in a group: kill feed copies follow their clip (Editor::withCopies) and join none
+QVector<int> groupable(const Timeline& tl, QVector<int> ids)
+{
+    ids.erase(std::remove_if(ids.begin(), ids.end(), [&](int id) {
+                  const Clip* c = TimelineOps::findClip(tl, id);
+                  return c && !c->keepRegion.isEmpty();
+              }),
+              ids.end());
+    return ids;
+}
+
+} // namespace
+
 int Editor::groupClips(const QVector<int>& idsIn, const QString& name)
 {
-    QVector<int> ids = editable(clipIdsOf(QSet<int>(idsIn.begin(), idsIn.end())));
+    const Timeline& now = m_project->timeline();
+    QVector<int> ids = groupable(now, editable(clipIdsOf(QSet<int>(idsIn.begin(), idsIn.end()))));
     if (ids.size() < 2) return 0;
     std::sort(ids.begin(), ids.end());
-    const Timeline& now = m_project->timeline();
     // Already one group of exactly these clips: it stays (only the name may change)
     int group = 0;
     if (const QVector<int> groups = TimelineOps::groupsOf(now, ids); groups.size() == 1) {
@@ -1036,9 +1051,9 @@ void Editor::ungroupSelection()
 
 bool Editor::canGroupSelection() const
 {
-    const QVector<int> ids = editable(clipIdsOf(m_selection->ids()));
-    if (ids.size() < 2) return false;
     const Timeline& tl = m_project->timeline();
+    const QVector<int> ids = groupable(tl, editable(clipIdsOf(m_selection->ids())));
+    if (ids.size() < 2) return false;
     const QVector<int> groups = TimelineOps::groupsOf(tl, ids);
     if (groups.size() != 1) return true;
     // One group: only when the selection is more than it or has clips outside any group
