@@ -18,8 +18,13 @@
 #include "core/ScrollTitle.h"
 #include "core/Selection.h"
 #include "core/TimelineOps.h"
+#include "ui/Inspector.h"
 
 #include <QApplication>
+#include <QLineEdit>
+#include <QVBoxLayout>
+#include <QPlainTextEdit>
+#include <QTest>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFont>
@@ -305,6 +310,73 @@ void testWrap()
     CHECK(rows >= 3);
 }
 
+// The Inspector's text field: in a roll, Tab types a tab (a line splits into role and name), in any other motion it
+// goes to the next field; Shift+Tab always leaves the field
+void testTabInText()
+{
+    std::printf("tab in the text field\n");
+    Project project;
+    Selection sel;
+    Editor editor(&project, &sel);
+    Timeline tl;
+    tl.video.resize(1);
+    Clip rolled = titleClip(roll("Regie"), 100);
+    rolled.id = project.newClipId();
+    Clip plain = rolled;
+    plain.id = project.newClipId();
+    plain.start = 200;
+    plain.title.scroll = TitleScroll::None;
+    tl.video[0].clips << rolled << plain;
+    project.load(ProjectData{ProjectFormat{}, 0, {}, {}, tl, rolled.id, 0});
+    // (a field before the Inspector that takes keyboard focus: where Tab and Shift+Tab can go)
+    QWidget window;
+    auto* layout = new QVBoxLayout(&window);
+    auto* before = new QLineEdit;
+    layout->addWidget(before);
+    auto* inspPtr = new Inspector(&editor);
+    layout->addWidget(inspPtr);
+    Inspector& insp = *inspPtr;
+    window.resize(380, 900);
+    window.show();
+    window.activateWindow();
+    CHECK(QTest::qWaitForWindowActive(&window));
+    const auto textOf = [&](int id) {
+        for (const Clip& c : project.timeline().video[0].clips)
+            if (c.id == id) return c.title.text;
+        return QString();
+    };
+    const auto field = [&](int id) {
+        sel.set({id});
+        for (int i = 0; i < 3; ++i) {
+            QTest::qWait(20);
+            QApplication::processEvents();
+        }
+        auto* edit = insp.findChild<QPlainTextEdit*>("titleText");
+        if (edit) {
+            edit->setFocus();
+            edit->moveCursor(QTextCursor::End);
+            QApplication::processEvents();
+        }
+        return edit;
+    };
+    if (auto* edit = field(rolled.id); CHECK(edit && edit->hasFocus())) {
+        CHECK(!edit->tabChangesFocus());
+        QTest::keyClick(edit, Qt::Key_Tab);
+        QTest::keyClicks(edit, "Anna");
+        CHECK_EQ(textOf(rolled.id), QString("Regie\tAnna"));
+        CHECK(edit->hasFocus());
+        QTest::keyClick(edit, Qt::Key_Backtab);
+        CHECK(!edit->hasFocus());
+        CHECK_EQ(textOf(rolled.id), QString("Regie\tAnna"));
+    }
+    if (auto* edit = field(plain.id); CHECK(edit && edit->hasFocus())) {
+        CHECK(edit->tabChangesFocus());
+        QTest::keyClick(edit, Qt::Key_Tab);
+        CHECK(!edit->hasFocus());
+        CHECK_EQ(textOf(plain.id), QString("Regie"));
+    }
+}
+
 void testLongText()
 {
     std::printf("200 lines\n");
@@ -499,6 +571,7 @@ int main(int argc, char** argv)
     testCrawl();
     testKeyframedPosition();
     testWrap();
+    testTabInText();
     testLongText();
     testProjectFileAndCli(tmp.path());
     testCredits();

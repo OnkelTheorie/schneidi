@@ -32,6 +32,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -53,6 +54,29 @@
 using namespace InspectorDetail;
 
 namespace {
+
+// The title's text field: Tab types a tab while the motion is rolling credits (a tab splits a line into role and name),
+// otherwise it goes to the next field; Shift+Tab always leaves the field (setTabChangesFocus decides Tab)
+class TitleTextEdit : public QPlainTextEdit {
+protected:
+    bool event(QEvent* e) override
+    {
+        if (e->type() == QEvent::KeyPress || e->type() == QEvent::ShortcutOverride) {
+            auto* k = static_cast<QKeyEvent*>(e);
+            if (k->key() == Qt::Key_Backtab) {
+                if (e->type() == QEvent::KeyPress) QWidget::focusNextPrevChild(false); // (QPlainTextEdit's refuses while it types tabs)
+                e->accept();
+                return true;
+            }
+            // A typed tab is the field's, not a shortcut's
+            if (e->type() == QEvent::ShortcutOverride && k->key() == Qt::Key_Tab && !tabChangesFocus()) {
+                e->accept();
+                return true;
+            }
+        }
+        return QPlainTextEdit::event(e);
+    }
+};
 // Every widget in grid rows [from, to) (also inside nested layouts): rows to show or hide together
 QVector<QWidget*> rowWidgets(QGridLayout* grid, int from, int to)
 {
@@ -107,10 +131,11 @@ void Inspector::buildTitlePage(QVBoxLayout* page)
             Keys::clear(c, p);
     }, {}, true);
 
-    auto* edit = new QPlainTextEdit;
+    auto* edit = new TitleTextEdit;
+    edit->setObjectName("titleText");
     edit->setFixedHeight(76);
     edit->setPlaceholderText(T("Text"));
-    edit->setTabChangesFocus(true);
+    edit->setTabChangesFocus(true); // (a roll: Tab types a tab, see the refresher)
     // Live: every change immediately into the preview, typing = one undo step
     // (per clip: typing into another title is its own step)
     connect(edit, &QPlainTextEdit::textChanged, this, [this, edit, V, current] {
@@ -123,6 +148,7 @@ void Inspector::buildTitlePage(QVBoxLayout* page)
         const Clip* c = current();
         if (c) edit->setVisible(c->title.kind == TitleKind::Text); // counter/progress bar: no text of their own
         if (c) edit->setFixedHeight(c->title.scroll == TitleScroll::Roll ? 180 : 76); // credits: room for the list
+        if (c) edit->setTabChangesFocus(c->title.scroll != TitleScroll::Roll); // credits: Tab = role | name
         if (c && edit->toPlainText() != c->title.text) {
             const QSignalBlocker b(edit);
             edit->setPlainText(c->title.text);
