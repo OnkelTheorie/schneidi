@@ -265,6 +265,46 @@ void testKeyframedPosition()
     CHECK(right >= img.width() - 12);
 }
 
+// A role, name or line too wide for the picture goes on over the next lines (words, then a long word's hyphens), in
+// its column; the rendered roll stays inside the frame
+void testWrap()
+{
+    std::printf("wrap\n");
+    const auto width = [](const QString& t) { return 10.0 * t.size(); };
+    CHECK_EQ(ScrollTitle::wrapText("Anna Berg", width, 200), QStringList{"Anna Berg"});
+    CHECK_EQ(ScrollTitle::wrapText("Max Mustermann von und zu Hohenlohe", width, 150),
+             (QStringList{"Max Mustermann", "von und zu", "Hohenlohe"}));
+    CHECK_EQ(ScrollTitle::wrapText("Meyer-Schmidt-Wolfgang-Amadeus", width, 150),
+             (QStringList{"Meyer-Schmidt-", "Wolfgang-", "Amadeus"}));
+    CHECK_EQ(ScrollTitle::wrapText(QString(30, 'W'), width, 100), QStringList{QString(30, 'W')}); // nothing to break at
+    const QVector<ScrollTitle::Line> wrapped =
+        ScrollTitle::wrapLines(ScrollTitle::rollLines("Regie\tAnna Berg von Hohenlohe\n\nDanke an alle Zuschauer"), width,
+                               100, 100, 150);
+    if (CHECK_EQ(wrapped.size(), 6)) {
+        CHECK(wrapped[0].columns && wrapped[0].left == "Regie" && wrapped[0].right == "Anna Berg");
+        CHECK(wrapped[1].columns && wrapped[1].left.isEmpty() && wrapped[1].right == "von");
+        CHECK(wrapped[2].columns && wrapped[2].left.isEmpty() && wrapped[2].right == "Hohenlohe");
+        CHECK(wrapped[3].blank());
+        CHECK(!wrapped[4].columns && wrapped[4].text == "Danke an alle" && wrapped[5].text == "Zuschauer");
+    }
+    CHECK_EQ(ScrollTitle::lastBlockStart(wrapped), 4);
+    // Rendered: the long name ends inside the picture (5 % margin), over several rows
+    const Clip c = titleClip(roll("Regie\tMax Mustermann-Schmidt Wolfgang Amadeus von und zu Hohenlohe-Waldenburg"), 100);
+    const QImage img = render(c, 50, "wrap").convertToFormat(QImage::Format_RGBA8888);
+    int right = -1, rows = 0;
+    bool inRow = false;
+    for (int y = 0; y < img.height(); ++y) {
+        bool any = false;
+        for (int x = 0; x < img.width(); ++x)
+            if (img.constScanLine(y)[4 * x + 3] > 0) any = true, right = std::max(right, x);
+        if (any && !inRow) ++rows;
+        inRow = any;
+    }
+    std::printf("       long name: %d rows, content up to x %d of %d\n", rows, right, img.width());
+    CHECK(right > 0 && right < img.width() - 20);
+    CHECK(rows >= 3);
+}
+
 void testLongText()
 {
     std::printf("200 lines\n");
@@ -458,6 +498,7 @@ int main(int argc, char** argv)
     testRollRender();
     testCrawl();
     testKeyframedPosition();
+    testWrap();
     testLongText();
     testProjectFileAndCli(tmp.path());
     testCredits();

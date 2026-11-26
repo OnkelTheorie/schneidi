@@ -8,7 +8,10 @@
 #include "core/Types.h"
 
 #include <QString>
+#include <QStringList>
 #include <QVector>
+
+#include <functional>
 
 struct ProjectFormat;
 
@@ -26,6 +29,13 @@ struct Line {
 Line splitLine(const QString& line);
 // The lines a roll shows (its text split at \n, each by splitLine)
 QVector<Line> rollLines(const QString& text);
+// A text wider than `room` (width: its width in px) as lines that fit: broken at spaces, a word that alone is too wide
+// after its hyphens; a piece with nothing to break at stays whole (wider). One fitting text: itself
+QStringList wrapText(const QString& text, const std::function<double(const QString&)>& width, double room);
+// A roll's lines wrapped to the picture: a role wider than leftRoom, a name wider than rightRoom, a plain line wider
+// than fullRoom continues on the next lines (columns: in its column, the other one empty there). Blank lines stay
+QVector<Line> wrapLines(const QVector<Line>& lines, const std::function<double(const QString&)>& width, double leftRoom,
+                        double rightRoom, double fullRoom);
 // The one line a crawl shows: the text's lines without the empty ones, joined by a wide dot ("A   •   B")
 QString crawlText(const QString& text);
 // The first line of a roll's last block: the lines after its last empty line (that has text after it); 0 = one block

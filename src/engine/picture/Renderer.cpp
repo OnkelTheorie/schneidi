@@ -1391,13 +1391,19 @@ struct Renderer::Impl {
         std::vector<Placed> placed;
         double blockLen = 0;
         if (s->roll) {
-            const QVector<ScrollTitle::Line> lines = ScrollTitle::rollLines(st.text);
             const double gap = fm.horizontalAdvance(QLatin1Char('M')) * 1.2; // between the columns
+            const double cx = ctx.W / 2.0 + st.posX * sx;
+            // A role, name or line too wide for the picture (5 % margin each side) goes on over the next lines rather
+            // than past the frame's edge (at least a few letters' room, even with the title far to one side)
+            const double margin = ctx.W * 0.05, least = 6 * fm.horizontalAdvance(QLatin1Char('M'));
+            const QVector<ScrollTitle::Line> lines = ScrollTitle::wrapLines(
+                ScrollTitle::rollLines(st.text), [&fm, ext](const QString& t) { return fm.horizontalAdvance(t) + 2 * ext; },
+                std::max(least, cx - gap / 2 - margin), std::max(least, ctx.W - margin - cx - gap / 2),
+                std::max(least, ctx.W - 2 * margin));
             double blockW = 1;
             for (const ScrollTitle::Line& line : lines)
                 blockW = std::max(blockW, line.columns ? 2 * std::max(fm.horizontalAdvance(line.left), fm.horizontalAdvance(line.right)) + gap
                                                        : fm.horizontalAdvance(line.text));
-            const double cx = ctx.W / 2.0 + st.posX * sx;
             for (int i = 0; i < lines.size(); ++i) {
                 const ScrollTitle::Line& line = lines[i];
                 if (line.blank()) continue;

@@ -35,6 +35,71 @@ QVector<Line> rollLines(const QString& text)
     return out;
 }
 
+QStringList wrapText(const QString& text, const std::function<double(const QString&)>& width, double room)
+{
+    if (text.isEmpty() || width(text) <= room) return {text};
+    // The pieces it may break after: words (at spaces) and, for a word wider than the room, its hyphens
+    QStringList pieces;
+    for (const QString& word : text.split(' ', Qt::SkipEmptyParts)) {
+        if (width(word) <= room || !word.contains('-')) {
+            pieces << word;
+            continue;
+        }
+        int from = 0;
+        for (int i = word.indexOf('-'); i >= 0; i = word.indexOf('-', i + 1)) {
+            if (i + 1 >= word.size()) break;
+            pieces << word.mid(from, i + 1 - from) + QChar(0x200B); // (zero-width: "glued" to the next piece)
+            from = i + 1;
+        }
+        pieces << word.mid(from);
+    }
+    QStringList out;
+    QString cur;
+    for (const QString& piece : pieces) {
+        const bool glued = cur.endsWith(QChar(0x200B));
+        const QString base = glued ? cur.chopped(1) : cur;
+        const QString next = cur.isEmpty() ? piece : glued ? base + piece : base + ' ' + piece;
+        if (cur.isEmpty() || width(QString(next).remove(QChar(0x200B))) <= room) {
+            cur = next;
+            continue;
+        }
+        out << QString(cur).remove(QChar(0x200B));
+        cur = piece; // (a single piece wider than the room stays whole: nothing to break it at)
+    }
+    if (!cur.isEmpty()) out << QString(cur).remove(QChar(0x200B));
+    return out;
+}
+
+QVector<Line> wrapLines(const QVector<Line>& lines, const std::function<double(const QString&)>& width, double leftRoom,
+                        double rightRoom, double fullRoom)
+{
+    QVector<Line> out;
+    for (const Line& line : lines) {
+        if (line.blank()) {
+            out << line;
+            continue;
+        }
+        if (!line.columns) {
+            for (const QString& part : wrapText(line.text, width, fullRoom)) {
+                Line l;
+                l.text = part;
+                out << l;
+            }
+            continue;
+        }
+        const QStringList left = wrapText(line.left, width, leftRoom), right = wrapText(line.right, width, rightRoom);
+        for (int i = 0; i < std::max(left.size(), right.size()); ++i) {
+            Line l;
+            l.columns = true;
+            l.left = i < left.size() ? left[i] : QString();
+            l.right = i < right.size() ? right[i] : QString();
+            l.text = l.left + '\t' + l.right;
+            out << l;
+        }
+    }
+    return out;
+}
+
 QString crawlText(const QString& text)
 {
     QStringList parts;
