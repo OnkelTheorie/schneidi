@@ -780,6 +780,16 @@ void checkConfig(const EncoderConfig& c)
     if (std::isnan(c.crf))
         throw std::invalid_argument("s264: crf is not a number");
 }
+
+// max_num_ref_frames of the SPS for the encoder's (adjusted) configuration: bframes > 0 only where B pictures are
+// coded. B pictures keep the reference pictures on both sides (two frames at least), the B pyramid one more.
+uint32_t spsRefFrames(const EncoderConfig& c)
+{
+    return uint32_t(std::max(c.bframes > 0 ? 2 : 1, c.refs) + (c.bframes >= 3 && c.bPyramid && c.refs < 16 ? 1 : 0));
+}
+// log2(MaxFrameNum): frame_num must tell the reference pictures in the buffer and the new one apart, so with 16 of
+// them 4 bits are not enough (FFmpeg: "illegal short term buffer state"); 4 bits otherwise, as before.
+int log2MaxFrameNum(const EncoderConfig& c) { return spsRefFrames(c) >= 16 ? 5 : 4; }
 } // namespace
 
 const char* cpuBuild() { return useV3() ? "x86-64-v3" : "generic"; }
@@ -919,10 +929,8 @@ std::vector<uint8_t> Encoder::headers() const
             bw.flag(false); // qpprime_y_zero_transform_bypass_flag
             bw.flag(false); // seq_scaling_matrix_present_flag
         }
-        bw.ue(0);      // log2_max_frame_num_minus4
-        // B pictures keep the reference pictures on both sides: two frames at least.
-        // B pyramid: one more for the reference B picture.
-        const uint32_t refFrames = uint32_t(std::max(useB() ? 2 : 1, cfg_.refs) + (usePyramid() ? 1 : 0));
+        bw.ue(uint32_t(log2MaxFrameNum(cfg_) - 4)); // log2_max_frame_num_minus4
+        const uint32_t refFrames = spsRefFrames(cfg_);
         if (useB()) {
             bw.ue(0); // pic_order_cnt_type: pic_order_cnt_lsb in every slice header
             bw.ue(4); // log2_max_pic_order_cnt_lsb_minus4 (8 bits)
@@ -3324,7 +3332,8 @@ void FrameCoder::sliceHeader(BitWriter& bw, int s) const
     bw.ue(uint32_t(sliceTop_[size_t(s)] * mbW_)); // first_mb_in_slice
     bw.ue(idr_ ? 7 : bSlice_ ? 6 : 5);             // slice_type: I, B or P (all slices)
     bw.ue(wpAny_ ? 1 : 0);                         // pic_parameter_set_id (1: with weighted prediction)
-    bw.u(uint32_t(framesSinceIdr_ & 15), 4);       // frame_num (0 for IDR)
+    const int frameNumBits = log2MaxFrameNum(cfg_);
+    bw.u(uint32_t(framesSinceIdr_) & ((1u << frameNumBits) - 1), frameNumBits); // frame_num (0 for IDR)
     if (idr_)
         bw.ue(uint32_t(idrCount_ & 0xFFFF)); // idr_pic_id (differs between neighbours)
     if (pocLsb_)
