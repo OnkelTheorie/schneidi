@@ -9,11 +9,13 @@
 #include "core/I18n.h"
 
 #include <QDateTime>
+#include <QHash>
 #include <QSizeF>
 #include <QString>
 #include <QStringList>
 
 #include <functional>
+#include <optional>
 
 namespace Slideshow {
 
@@ -57,8 +59,15 @@ bool isImageFile(const QString& path);
 // When the picture was taken: EXIF DateTimeOriginal (else DateTime) of a JPEG or TIFF, read by hand (no library
 // needed: a few hundred bytes of the file's start), else the file's modification time
 QDateTime captureTime(const QString& path);
-// The files in the asked order (Given: as they are). Name: natural ("img2" before "img10"), any case
+// The files in the asked order (Given: as they are). Name: natural ("img2" before "img10"), any case. Time reads
+// every file's capture time here (captureTimes): for many pictures in a program with a window, read them in a worker
+// with captureTimes and sort with orderedByTime
 QStringList ordered(const QStringList& files, Order order);
+// The capture time of each file (captureTime); progress(done, total) after each file, false = stop (nullopt)
+std::optional<QHash<QString, QDateTime>> captureTimes(const QStringList& files,
+                                                      const std::function<bool(int done, int total)>& progress = {});
+// The files by these times (oldest first; equal or unknown ones by name)
+QStringList orderedByTime(const QStringList& files, const QHash<QString, QDateTime>& times);
 
 // The transform of one picture at the start and end of its clip (ClipTransform zoom and position in timeline pixels,
 // Y up). picture = its size when fitted into the frame (zoom 1, MediaAspect::fit), frame = the timeline size. fill: zoomed to cover the

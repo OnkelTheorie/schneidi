@@ -173,20 +173,41 @@ QDateTime captureTime(const QString& path)
     return QFileInfo(path).lastModified();
 }
 
+namespace {
+
+bool byName(const QString& a, const QString& b)
+{
+    const int c = naturalCompare(QFileInfo(a).fileName(), QFileInfo(b).fileName());
+    return c != 0 ? c < 0 : a < b;
+}
+
+} // namespace
+
 QStringList ordered(const QStringList& files, Order order)
 {
     QStringList out = files;
     if (order == Order::Given) return out;
-    const auto byName = [](const QString& a, const QString& b) {
-        const int c = naturalCompare(QFileInfo(a).fileName(), QFileInfo(b).fileName());
-        return c != 0 ? c < 0 : a < b;
-    };
     if (order == Order::Name) {
         std::stable_sort(out.begin(), out.end(), byName);
         return out;
     }
+    return orderedByTime(out, *captureTimes(out));
+}
+
+std::optional<QHash<QString, QDateTime>> captureTimes(const QStringList& files,
+                                                      const std::function<bool(int, int)>& progress)
+{
     QHash<QString, QDateTime> times;
-    for (const QString& f : out) times.insert(f, captureTime(f));
+    for (int i = 0; i < files.size(); ++i) {
+        if (!times.contains(files[i])) times.insert(files[i], captureTime(files[i]));
+        if (progress && !progress(i + 1, int(files.size()))) return std::nullopt;
+    }
+    return times;
+}
+
+QStringList orderedByTime(const QStringList& files, const QHash<QString, QDateTime>& times)
+{
+    QStringList out = files;
     std::stable_sort(out.begin(), out.end(), [&](const QString& a, const QString& b) {
         const QDateTime ta = times.value(a), tb = times.value(b);
         if (ta != tb) return ta < tb;

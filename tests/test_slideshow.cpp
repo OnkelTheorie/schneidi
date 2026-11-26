@@ -160,6 +160,24 @@ int main(int argc, char* argv[])
     CHECK_EQ(names(Slideshow::ordered({wide, dated, tall}, Slideshow::Order::Time)),
              (QStringList{"img2.png", "beach.jpg", "img10.png"}));
     CHECK_EQ(names(Slideshow::ordered({wide, tall}, Slideshow::Order::Given)), (QStringList{"img10.png", "img2.png"}));
+    // The times read apart (the app does it in a worker): progress after each file, a cancel stops early
+    {
+        QVector<int> steps;
+        const auto times = Slideshow::captureTimes({wide, dated, tall}, [&](int done, int total) {
+            steps << done;
+            return total == 3;
+        });
+        CHECK(times.has_value());
+        CHECK_EQ(steps, (QVector<int>{1, 2, 3}));
+        if (times) {
+            CHECK_EQ(times->value(dated), QDateTime::fromString("2019:07:14 10:30:00", "yyyy:MM:dd HH:mm:ss"));
+            CHECK_EQ(names(Slideshow::orderedByTime({wide, dated, tall}, *times)),
+                     (QStringList{"img2.png", "beach.jpg", "img10.png"}));
+        }
+        int calls = 0;
+        CHECK(!Slideshow::captureTimes({wide, dated, tall}, [&](int, int) { return ++calls < 2; }).has_value());
+        CHECK_EQ(calls, 2);
+    }
 
     // ---- Motion: a filling picture never shows its edge, the directions alternate ----
     {
