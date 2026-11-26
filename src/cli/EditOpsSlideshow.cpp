@@ -65,10 +65,30 @@ void opSlideshow(Session& s, const QJsonObject& op)
         else o.transitionSeconds = spanOf(s, op, "transition") / fps;
     }
     files = Slideshow::ordered(files, o.order);
+    // folder: a picture this build cannot read (a HEIC without its decoder, a broken JPEG) is left out and named in the
+    // notes, the rest makes the slideshow; files: listed by the caller, so any of them that fails fails the op
+    QStringList usable, skipped;
     for (const QString& f : files) {
+        if (fromFolder) {
+            try {
+                if (s.media(f).isImage) usable << f; // imported into the pool when it is not there yet
+                else skipped << QFileInfo(f).fileName();
+            } catch (const Error&) {
+                skipped << QFileInfo(f).fileName();
+            }
+            continue;
+        }
         const MediaInfo& m = s.media(f); // imported into the pool when it is not there yet
         if (!m.isImage) fail("BAD_ARGUMENT", QFileInfo(f).fileName() + " is no picture (slideshow takes photos and images)");
+        usable << f;
     }
+    if (usable.isEmpty()) fail("BAD_MEDIA", "none of the pictures in the folder can be read: " + skipped.join(", "));
+    if (!skipped.isEmpty())
+        s.notes << QString("slideshow: %1 of %2 pictures left out, they cannot be read: %3")
+                       .arg(skipped.size())
+                       .arg(files.size())
+                       .arg(skipped.join(", "));
+    files = usable;
     TrackKind kind = TrackKind::Video;
     const int track = op.contains("track") ? parseTrack(op.value("track"), &kind) : 0;
     if (kind != TrackKind::Video)
@@ -97,15 +117,16 @@ void addSlideshowOps(QVector<OpDef>& ops)
     ops << OpDef{"slideshow",
                  "{op:'slideshow', files|folder, at?, track?, each?, transition?, motion?, fit?, order?}",
                  "Photos one after another (one undo step): dissolves, slow zoom/pan as keyframes, filling the frame",
-                 "files: the pictures (imported when not in the Media Pool) or folder: every picture in it. at: where "
-                 "the first starts (default: the end of the timeline; on V1 later clips make room), track (default "
-                 "V1). each: how long each picture stays (default \"4s\"). transition: 'dissolve' (default, 0.5 s), "
-                 "'none' or a length (\"1s\"), centred on the cuts. motion: 'ken_burns' (default: zoom in and out by "
-                 "turns, panning along the picture), 'zoom' (slowly in) or 'none' - written as transform keyframes "
-                 "at each clip's first and last frame ({op:'keyframe'} changes them). fit: 'auto' (default: fill "
-                 "the frame unless that crops more than a quarter of the picture - a portrait photo in 16:9 - then "
-                 "fitted with a blurred background), 'fill' or 'blur'. order: 'name' (default, img2 before img10), "
-                 "'time' (when taken: EXIF, else the file time) or 'given' (files as listed).",
+                 "files: the pictures (imported when not in the Media Pool) or folder: every picture in it (one that "
+                 "cannot be read is left out and named in the notes). at: where the first starts (default: the end of "
+                 "the timeline; on V1 later clips make room), track: a video track (default V1). each: how long each "
+                 "picture stays (default \"4s\"). transition: 'dissolve' (default, 0.5 s), 'none' or a length "
+                 "(\"1s\"), centred on the cuts. motion: 'ken_burns' (default: zoom in and out by turns, panning "
+                 "along the picture), 'zoom' (slowly in) or 'none' - written as transform keyframes at each clip's "
+                 "first and last frame ({op:'keyframe'} changes them). fit: 'auto' (default: fill the frame unless "
+                 "that crops more than a quarter of the picture - a portrait photo in 16:9 - then fitted with a "
+                 "blurred background), 'fill' or 'blur'. order: 'name' (default, img2 before img10), 'time' (when "
+                 "taken: EXIF, else the file time) or 'given' (files as listed).",
                  opSlideshow};
 }
 

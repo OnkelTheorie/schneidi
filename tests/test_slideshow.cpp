@@ -256,6 +256,35 @@ int main(int argc, char* argv[])
         &code);
     CHECK_EQ(code, QString("BAD_ARGUMENT"));
     CHECK_EQ(load(project).timeline.video[0].clips.size(), 5);
+    // folder: a picture that cannot be read is left out and named in the notes, the rest makes the slideshow
+    {
+        const QString mixed = tmp.path() + "/mixed";
+        QDir().mkpath(mixed);
+        CHECK(savePicture(mixed + "/a1.png", 320, 180, Qt::green));
+        CHECK(savePicture(mixed + "/a2.png", 320, 180, Qt::yellow));
+        {
+            QFile broken(mixed + "/a3.jpg"); // no JPEG inside
+            CHECK(broken.open(QIODevice::WriteOnly));
+            broken.write(QByteArray(4096, 'z'));
+        }
+        const QString other = tmp.path() + "/mixed.schneidi";
+        run("new", {{"project", other}, {"width", 1920}, {"height", 1080}, {"fps", 25}});
+        const QJsonObject m = run("edit", {{"project", other},
+                                           {"ops", QString(R"([{"op":"slideshow","folder":"%1"}])").arg(mixed)}});
+        CHECK(!m.isEmpty());
+        const QByteArray notes = QJsonDocument(m["notes"].toArray()).toJson();
+        CHECK(notes.contains("1 of 3 pictures left out"));
+        CHECK(notes.contains("a3.jpg"));
+        const ProjectData d = load(other);
+        CHECK(!d.timeline.video.isEmpty() && d.timeline.video[0].clips.size() == 2);
+        // Only broken ones: an error, nothing placed
+        const QString none = tmp.path() + "/broken-only";
+        QDir().mkpath(none);
+        CHECK(QFile::copy(mixed + "/a3.jpg", none + "/b.jpg"));
+        code.clear();
+        run("edit", {{"project", other}, {"ops", QString(R"([{"op":"slideshow","folder":"%1"}])").arg(none)}}, &code);
+        CHECK_EQ(code, QString("BAD_MEDIA"));
+    }
 
     // ---- A big photo (24 MP) is decoded at most at 4x the timeline's pixels, in reasonable time ----
     {
