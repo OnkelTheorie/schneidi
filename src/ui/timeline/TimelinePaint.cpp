@@ -863,7 +863,7 @@ void TimelineView::drawClip(QPainter& p, const QRect& r, const Clip& c, TrackKin
 
 // Filmstrip like in DaVinci: tiles from the clip start, each shows the frame at its position.
 // The source frames are rounded to powers of two so that images are reused when zooming.
-void TimelineView::updateTrimFrames(const Timeline& preview, const TimelineOps::TrimEdit& edit, int delta)
+void TimelineView::updateTrimFrames(const Timeline& preview, const TimelineOps::TrimEdit& edit, int delta, bool plainTrim)
 {
     const Project* project = m_editor->project();
     TrimFrames::View v = TrimFrames::compute(
@@ -873,6 +873,7 @@ void TimelineView::updateTrimFrames(const Timeline& preview, const TimelineOps::
         endTrimFrames();
         return;
     }
+    v.plainTrim = plainTrim;
     if (m_trimFramesShown && v == m_trimFrames) return;
     m_trimFrames = v;
     m_trimFramesShown = true;

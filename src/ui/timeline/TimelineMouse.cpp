@@ -389,7 +389,8 @@ void TimelineView::mousePressEvent(QMouseEvent* e)
         m_trimDelta = 0;
         m_trimOverwrite = TimelineOptions::trimOverwrites(); // for the whole drag
         m_drag = Drag::Trim;
-        updateTrimFrames(m_editor->project()->timeline(), {TimelineOps::TrimKind::Ripple, m_trimIds, {}, m_trim.edge}, 0);
+        updateTrimFrames(m_editor->project()->timeline(), {TimelineOps::TrimKind::Ripple, m_trimIds, {}, m_trim.edge}, 0,
+                         true); // (the selection tool's trim moves nothing after it)
         update();
         return;
     }
@@ -660,7 +661,7 @@ void TimelineView::dragMove(const QPoint& pos, Qt::KeyboardModifiers mods)
         const int clamped = m_editor->clampTrim(m_trim.clipId, m_trim.edge, delta, m_trimOverwrite);
         if (clamped != m_trimDelta || !m_trimPreview) { // timeline and trim view: as after release (no ripple)
             m_trimPreview = m_editor->previewTrim(m_trim.clipId, m_trim.edge, clamped, m_trimOverwrite);
-            updateTrimFrames(*m_trimPreview, {TimelineOps::TrimKind::Ripple, m_trimIds, {}, m_trim.edge}, clamped);
+            updateTrimFrames(*m_trimPreview, {TimelineOps::TrimKind::Ripple, m_trimIds, {}, m_trim.edge}, clamped, true);
         }
         m_trimDelta = clamped;
         update();

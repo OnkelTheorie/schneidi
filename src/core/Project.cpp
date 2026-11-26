@@ -63,6 +63,9 @@ public:
         const auto* o = static_cast<const SnapshotCommand*>(other);
         if (o->m_mergeKey != m_mergeKey || o->m_sequence != m_sequence) return false;
         m_after = o->m_after;
+        // Back where it started (typed and the text field's own undo took it back): no step at all - an undo
+        // that changes nothing looked like a dead Ctrl+Z
+        if (m_after == m_before) setObsolete(true);
         return true;
     }
     bool continuedBy(const QString& key, int sequence) const { return !key.isEmpty() && key == m_mergeKey && sequence == m_sequence; }

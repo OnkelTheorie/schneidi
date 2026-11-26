@@ -594,6 +594,22 @@ void testSplitNames()
     CHECK_EQ(TimelineOps::groupNameWithin(emoji), QString(59, 'x'));
 }
 
+// Typing that its own undo took back leaves no step (click test round 2, H: a merged step whose end is its start
+// was an undo without any effect)
+void testNoEmptyStep()
+{
+    Fixture f;
+    QUndoStack* undo = f.project.undoStack();
+    const int steps = undo->count();
+    f.project.edit("Titeltext", [](Timeline& tl) { tl.markIn = 5; }, "typing");
+    CHECK_EQ(undo->count(), steps + 1);
+    f.project.edit("Titeltext", [](Timeline& tl) { tl.markIn = 7; }, "typing");
+    CHECK_EQ(undo->count(), steps + 1);
+    f.project.edit("Titeltext", [](Timeline& tl) { tl.markIn = -1; }, "typing"); // back to the start
+    CHECK_EQ(undo->count(), steps);
+    CHECK_EQ(f.project.timeline().markIn, -1);
+}
+
 void testCompound()
 {
     Fixture f;
@@ -912,6 +928,7 @@ int main(int argc, char** argv)
     testRippleMagnetic();
     testFollowGroups();
     testFollowReview();
+    testNoEmptyStep();
     testSplitNames();
     testCompound();
     testRoomTone();

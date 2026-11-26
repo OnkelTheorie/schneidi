@@ -187,7 +187,7 @@ void TrimView::paintEvent(QPaintEvent*)
     const int label = fontMetrics().height() + 6;
     const int top = (small.isEmpty() ? main : small).value(0).top();
     p.setPen(Theme::textDim);
-    p.drawText(QRect(0, top - label, width(), label), Qt::AlignHCenter | Qt::AlignVCenter, kindName(m_view.kind));
+    p.drawText(QRect(0, top - label, width(), label), Qt::AlignHCenter | Qt::AlignVCenter, m_view.plainTrim ? T("Trimmen") : kindName(m_view.kind));
     // trim amount below, signed like the readout at the edit in the timeline
     const int bottom = main.value(0).bottom() + label;
     const QString delta = (m_view.delta >= 0 ? "+" : "") + TimelineOptions::formatTime(m_view.delta, m_rate);

@@ -855,6 +855,12 @@ void testFieldUndo(MainWindow& w)
     CHECK(line->text().isEmpty());
     press(line, "Ctrl+Z"); // then the history again
     CHECK_EQ(undo->index(), before - 1);
+    // Redo mirrors that: the history's step comes back, not the field's stale "ab" (click test round 2, G)
+    press(line, "Ctrl+Shift+Z");
+    CHECK_EQ(undo->index(), before);
+    CHECK(line->text().isEmpty());
+    press(line, "Ctrl+Z");
+    CHECK_EQ(undo->index(), before - 1);
     delete line;
     // A spin box (the Inspector's number fields): the same (review 2026-11-26 round 2, finding 7)
     undo->redo();

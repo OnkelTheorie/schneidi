@@ -649,7 +649,8 @@ private:
     // Trim view: last emitted frames (only changes are sent); shown = trimFramesChanged sent since the press
     TrimFrames::View m_trimFrames;
     bool m_trimFramesShown = false;
-    void updateTrimFrames(const Timeline& preview, const TimelineOps::TrimEdit& edit, int delta);
+    // plainTrim: the selection tool's edge trim (passed as kind Ripple), labelled as a trim, not "Nachrücken"
+    void updateTrimFrames(const Timeline& preview, const TimelineOps::TrimEdit& edit, int delta, bool plainTrim = false);
     void endTrimFrames();
 
     // Drag volume line (like DaVinci); Shift = fine
