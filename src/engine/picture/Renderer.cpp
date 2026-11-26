@@ -1287,6 +1287,7 @@ struct Renderer::Impl {
         // Keyframed position across the axis (roll: x, crawl: y): how far the keyframes move it from the static place,
         // in frame px (the strip keeps what can come into the picture over that range)
         double moveMin = 0, moveMax = 0;
+        FileStamp::Stamp texture; // the texture file as it was read (a changed file: laid out anew)
         // Layout
         bool roll = true;
         double extent = 0;  // the padded text along the axis: what ScrollTitle::position moves
@@ -1328,11 +1329,13 @@ struct Renderer::Impl {
                 moveMax += margin;
             }
         }
+        const bool textured = st.look.active() && st.look.fill == TitleFill::Texture && !st.look.texture.isEmpty();
+        const FileStamp::Stamp texture = textured ? FileStamp::recent(st.look.texture) : FileStamp::Stamp{};
         thread_local std::vector<std::shared_ptr<ScrollStrip>> cache; // newest last
         for (auto it = cache.begin(); it != cache.end(); ++it) {
             const ScrollStrip& s = **it;
             if (s.size == size && s.color == color && s.W == ctx.W && s.H == ctx.H && s.PW == ctx.PW && s.PH == ctx.PH
-                && s.moveMin == moveMin && s.moveMax == moveMax && s.style == st) {
+                && s.moveMin == moveMin && s.moveMax == moveMax && s.texture == texture && s.style == st) {
                 auto hit = *it;
                 cache.erase(it);
                 cache.push_back(hit);
@@ -1349,6 +1352,7 @@ struct Renderer::Impl {
         s->PH = ctx.PH;
         s->moveMin = moveMin;
         s->moveMax = moveMax;
+        s->texture = texture;
         s->roll = st.scroll == TitleScroll::Roll;
         const double sx = ctx.W / ctx.PW, sy = ctx.H / ctx.PH;
         const double grow = st.size > 0 ? size / st.size : 1.0;
