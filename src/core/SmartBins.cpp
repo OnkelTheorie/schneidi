@@ -118,6 +118,30 @@ const QVector<SmartBin>& builtIns()
     return list;
 }
 
+NameClash nameClash(const QString& name, const QVector<SmartBin>& own, int self)
+{
+    const QString n = name.trimmed();
+    if (n.isEmpty()) return NameClash::None;
+    for (const SmartBin& b : builtIns()) {
+        const QByteArray id = b.name.toUtf8();
+        for (const QString& known : {b.name, T(id.constData()), I18n::translate("en", id.constData())})
+            if (known.compare(n, Qt::CaseInsensitive) == 0) return NameClash::BuiltIn;
+    }
+    for (const SmartBin& b : own)
+        if (b.id != self && b.name.compare(n, Qt::CaseInsensitive) == 0) return NameClash::Taken;
+    return NameClash::None;
+}
+
+QString nameClashText(NameClash clash, const QString& name)
+{
+    switch (clash) {
+    case NameClash::BuiltIn: return T("„%1“ ist der Name eines eingebauten Smart Bins – bitte einen anderen wählen").arg(name.trimmed());
+    case NameClash::Taken: return T("Einen Smart Bin „%1“ gibt es schon – bitte einen anderen Namen wählen").arg(name.trimmed());
+    case NameClash::None: break;
+    }
+    return {};
+}
+
 SmartRules fromFilter(const PoolFilter& filter, const QString& search)
 {
     SmartRules r;

@@ -10,6 +10,7 @@
 #include <QHash>
 #include <QVector>
 
+#include <functional>
 #include <utility>
 
 class QCheckBox;
@@ -29,6 +30,9 @@ public:
     QString name() const;
     SmartRules rules() const;
     void setNote(const QString& note); // a hint above the rules (empty = none)
+    // Why the name cannot be taken (empty = it can): OK then says so and keeps the dialog open
+    void setNameCheck(std::function<QString(const QString&)> check) { m_nameCheck = std::move(check); }
+    void accept() override;
 
 private:
     void updateSummary();
@@ -49,4 +53,5 @@ private:
     QCheckBox *m_fromOn, *m_toOn;
     QDateEdit *m_from, *m_to;
     QLabel* m_summary;
+    std::function<QString(const QString&)> m_nameCheck;
 };

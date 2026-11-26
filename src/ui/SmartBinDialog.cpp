@@ -285,3 +285,15 @@ void SmartBinDialog::setNote(const QString& note)
     m_note->setText(note);
     m_note->setVisible(!note.isEmpty());
 }
+
+void SmartBinDialog::accept()
+{
+    if (m_nameCheck)
+        if (const QString why = m_nameCheck(name()); !why.isEmpty()) {
+            setNote(why);
+            m_name->setFocus();
+            m_name->selectAll();
+            return;
+        }
+    QDialog::accept();
+}

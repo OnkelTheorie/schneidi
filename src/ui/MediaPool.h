@@ -287,7 +287,8 @@ private:
     std::function<bool(QString*, SmartRules*)> m_smartEditor;
     void queueClips(); // rebuildClips after the current event, once
     // The rule dialog (or the tests' editor); note: a hint shown above the rules
-    bool askSmartBin(QString* name, SmartRules* rules, const QString& note = {});
+    // self: the smart bin being edited (its own name is no clash)
+    bool askSmartBin(QString* name, SmartRules* rules, const QString& note = {}, int self = 0);
     const SmartBin* shownSmartBin() const;
     int m_editBin = 0; // newly created: edit the name after the rebuild
     ViewMode m_viewMode = ViewMode::Thumbnails;

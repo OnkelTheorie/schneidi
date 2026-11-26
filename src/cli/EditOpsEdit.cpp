@@ -1019,19 +1019,19 @@ void opSmartBin(Session& s, const QJsonObject& op)
     for (const SmartBin& b : s.project.smartBins())
         if (b.name.compare(name, Qt::CaseInsensitive) == 0) found = &b;
     // A built-in one's name (German, the UI language or English): those cannot be changed, nor a second one made
-    const auto builtIn = [](const QString& n) {
-        for (const SmartBin& b : SmartBins::builtIns()) {
-            const QByteArray id = b.name.toUtf8();
-            for (const QString& known : {b.name, T(id.constData()), I18n::translate("en", id.constData())})
-                if (known.compare(n, Qt::CaseInsensitive) == 0) return true;
-        }
-        return false;
-    };
-    if (!found && builtIn(name))
+    // (SmartBins::nameClash, the same check as the Media Pool's)
+    using SmartBins::NameClash;
+    if (!found && SmartBins::nameClash(name, {}) == NameClash::BuiltIn)
         fail("BAD_ARGUMENT", QString("'%1' is a built-in smart bin: it cannot be changed, renamed or removed (edit a "
                                      "copy under another name)").arg(name));
-    if (op.contains("rename") && builtIn(op.value("rename").toString().trimmed()))
-        fail("BAD_ARGUMENT", QString("'%1' is the name of a built-in smart bin").arg(op.value("rename").toString().trimmed()));
+    if (op.contains("rename")) {
+        const QString to = op.value("rename").toString().trimmed();
+        switch (SmartBins::nameClash(to, s.project.smartBins(), found ? found->id : 0)) {
+        case NameClash::BuiltIn: fail("BAD_ARGUMENT", QString("'%1' is the name of a built-in smart bin").arg(to));
+        case NameClash::Taken: fail("BAD_ARGUMENT", QString("there is a smart bin '%1' already").arg(to));
+        case NameClash::None: break;
+        }
+    }
     if (op.value("remove").toBool()) {
         if (!found) fail("NOT_FOUND", "no smart bin " + name + " (`info` lists them)");
         s.project.removeSmartBin(found->id);

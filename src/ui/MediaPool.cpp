@@ -564,6 +564,12 @@ MediaPool::MediaPool(Project* project, Engine* engine, QWidget* parent)
                 it->setText(0, b->name);
                 return;
             }
+            if (const auto clash = SmartBins::nameClash(name, m_project->smartBins(), smart); clash != SmartBins::NameClash::None) {
+                emit statusMessage(SmartBins::nameClashText(clash, name)); // a built-in's or another one's name: kept
+                QSignalBlocker block(m_bins);
+                it->setText(0, b->name);
+                return;
+            }
             m_project->setSmartBin(smart, name, b->rules);
             return;
         }
@@ -1131,9 +1137,20 @@ void MediaPool::setCurrentSmartBin(int id)
     rebuildClips();
 }
 
-bool MediaPool::askSmartBin(QString* name, SmartRules* rules, const QString& note)
+bool MediaPool::askSmartBin(QString* name, SmartRules* rules, const QString& note, int self)
 {
-    if (m_smartEditor) return m_smartEditor(name, rules);
+    // The name it may take (SmartBins::nameClash): the dialog says it and stays open, the tests' editor is refused
+    const auto clash = [this, self](const QString& n) {
+        return SmartBins::nameClashText(SmartBins::nameClash(n, m_project->smartBins(), self), n);
+    };
+    if (m_smartEditor) {
+        if (!m_smartEditor(name, rules)) return false;
+        if (const QString why = clash(*name); !why.isEmpty()) {
+            emit statusMessage(why);
+            return false;
+        }
+        return true;
+    }
     // The bins to limit it to, as paths below the Master ("Clips / B-Roll"), in the tree's order
     QVector<std::pair<int, QString>> bins;
     const std::function<void(int, const QString&)> add = [&](int parent, const QString& prefix) {
@@ -1146,6 +1163,7 @@ bool MediaPool::askSmartBin(QString* name, SmartRules* rules, const QString& not
     add(0, QString());
     SmartBinDialog dialog(*name, *rules, bins, this);
     dialog.setNote(note);
+    dialog.setNameCheck(clash);
     if (dialog.exec() != QDialog::Accepted) return false;
     *name = dialog.name();
     *rules = dialog.rules();
@@ -1191,7 +1209,7 @@ void MediaPool::editSmartBin(int id)
     QString name = b->builtIn() ? smartName(*b) : b->name;
     SmartRules rules = b->rules;
     const bool copy = b->builtIn();
-    if (!askSmartBin(&name, &rules)) return;
+    if (!askSmartBin(&name, &rules, {}, copy ? 0 : id)) return;
     if (copy) setCurrentSmartBin(m_project->addSmartBin(name, rules));
     else m_project->setSmartBin(id, name, rules);
 }

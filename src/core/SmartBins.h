@@ -70,6 +70,13 @@ bool matches(const SmartRules& r, const Sequence& s, double seconds, bool inBin 
 // (with a transcript); ids -1, -2, -3
 const QVector<SmartBin>& builtIns();
 
+// Can an own smart bin take this name? Not a built-in one's (German, the UI language or English, any case) nor that of
+// another own one (`self`: the one being renamed). The one check of op smart_bin, the tree and the rule dialog
+enum class NameClash { None, BuiltIn, Taken };
+NameClash nameClash(const QString& name, const QVector<SmartBin>& own, int self = 0);
+// The clash said to the user (translated); empty for None
+QString nameClashText(NameClash clash, const QString& name);
+
 // The current search and filter of the pool as rules (Als Smart Bin speichern…)
 SmartRules fromFilter(const PoolFilter& filter, const QString& search);
 // What the Media Pool shows as rules (Als Smart Bin speichern…): the rules of the smart bin shown (none: empty) narrowed
