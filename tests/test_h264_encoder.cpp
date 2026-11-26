@@ -1198,6 +1198,367 @@ void testFastPan()
     gSynthPanX = gSynthPanY = 0;
 }
 
+// Settings the stream cannot carry are refused with std::invalid_argument instead of being coded: an odd side came
+// out one sample larger (the crop counts in pairs), 1x1 read past its chroma, a QP outside 0..51 read past the
+// deblocking tables, more than 16 reference pictures made an SPS no decoder opens. The limits themselves still code.
+bool refusesInvalidConfigs()
+{
+    bool ok = true;
+    auto refused = [&](const EncoderConfig& c, const char* what) {
+        try {
+            Encoder e(c);
+        } catch (const std::invalid_argument&) {
+            return;
+        }
+        std::fprintf(stderr, "accepted: %s\n", what);
+        ok = false;
+    };
+    const EncoderConfig base = config(64, 64, IntraMode::Auto, 8);
+    const std::pair<int, int> sizes[] = {{1, 1}, {0, 0}, {-16, 16}, {17, 16}, {16, 17}, {15, 1080}, {33, 31}, {16896, 16}};
+    for (const auto& [w, h] : sizes) {
+        EncoderConfig c = base;
+        c.width = w;
+        c.height = h;
+        refused(c, "size");
+        try {
+            FirstPass fp(w, h);
+            std::fprintf(stderr, "first pass accepted %dx%d\n", w, h);
+            ok = false;
+        } catch (const std::invalid_argument&) {
+        }
+    }
+    for (const int qp : {-1, 52, 100}) {
+        EncoderConfig c = base;
+        c.qp = qp;
+        refused(c, "qp");
+    }
+    for (const int refs : {0, 17, 100}) {
+        EncoderConfig c = base;
+        c.refs = refs;
+        refused(c, "refs");
+    }
+    for (const double fps : {std::nan(""), HUGE_VAL, 1e7}) {
+        EncoderConfig c = base;
+        c.fps = fps;
+        refused(c, "fps");
+    }
+    {
+        EncoderConfig c = base;
+        c.crf = std::nan("");
+        refused(c, "crf");
+    }
+    { // a VBV buffer of 500 s at its rate: initial_cpb_removal_delay (24 bits of 90 kHz) wrapped; 100 s still fits
+        EncoderConfig c = base;
+        c.vbvMaxrateKbps = 10;
+        c.vbvBufsizeKbits = 5000;
+        refused(c, "vbv 500 s");
+        c.vbvMaxrateKbps = 300000000;
+        c.vbvBufsizeKbits = 300000;
+        refused(c, "vbv rate above the HRD field");
+        c.vbvMaxrateKbps = 10;
+        c.vbvBufsizeKbits = 1000;
+        try {
+            Encoder e(c);
+        } catch (const std::invalid_argument&) {
+            std::fprintf(stderr, "refused a VBV of 100 s\n");
+            ok = false;
+        }
+    }
+    // The limits: 2x2, QP 0 and 51
+    ok = roundTrip(config(2, 2, IntraMode::Auto, 4), 3) && ok;
+    for (const int qp : {0, 51}) {
+        EncoderConfig c = config(48, 32, IntraMode::Auto, 4);
+        c.qp = qp;
+        ok = roundTrip(c, 3) && ok;
+    }
+    return ok;
+}
+
+// The whole stream of a synthetic clip (headers, every access unit, the flush).
+std::vector<uint8_t> encodeClip(const EncoderConfig& cfg, int frames)
+{
+    Encoder enc(cfg);
+    std::vector<uint8_t> out = enc.headers();
+    for (int t = 0; t < frames; ++t) {
+        const Yuv src = synthFrame(cfg.width, cfg.height, t);
+        const Picture pic{src.y.data(), src.u.data(), src.v.data(), src.w, src.w / 2};
+        const std::vector<uint8_t> au = enc.encode(pic);
+        out.insert(out.end(), au.begin(), au.end());
+    }
+    for (std::vector<uint8_t> au = enc.flush(); !au.empty(); au = enc.flush())
+        out.insert(out.end(), au.begin(), au.end());
+    return out;
+}
+
+// No frame rate (0 or below) means 60 everywhere, also in the rate control: it divided the bit rate by 0 and spent
+// 3.7 times the target at QP 10.
+bool bitrateWithoutFrameRate()
+{
+    EncoderConfig c = config(176, 144, IntraMode::Auto, 30);
+    c.bitrateKbps = 300;
+    c.fps = 60;
+    const std::vector<uint8_t> ref = encodeClip(c, 40);
+    bool ok = true;
+    for (const double fps : {0.0, -5.0}) {
+        c.fps = fps;
+        if (encodeClip(c, 40) != ref) {
+            std::fprintf(stderr, "bit rate mode at fps %g: not the stream of fps 60\n", fps);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// Bit rate mode with every picture an I picture (gop 1): the rate control learned from P pictures only, so every
+// picture kept the probe's QP (320x240: 1832 kbit/s for a target of 300).
+bool allIntraBitrate()
+{
+    bool ok = true;
+    for (const int kbps : {200, 800}) {
+        EncoderConfig c = config(176, 144, IntraMode::Auto, 1);
+        c.bitrateKbps = kbps;
+        c.fps = 30;
+        size_t bytes = 0;
+        ok = roundTrip(c, 90, &bytes) && ok;
+        const double got = double(bytes) * 8.0 / 3.0 / 1000.0; // 90 pictures at 30 fps
+        std::fprintf(stderr, "all intra, %d kbit/s: %.0f kbit/s\n", kbps, got);
+        if (got < kbps * 0.75 || got > kbps * 1.25)
+            ok = false;
+    }
+    return ok;
+}
+
+// A picture after flush() is refused: the encoder took the queue as settled from then on, and with a VBV end demand
+// it raised the QPs of the rest of the clip.
+bool noEncodeAfterFlush()
+{
+    EncoderConfig c = config(64, 64, IntraMode::Auto, 30);
+    c.bframes = 3;
+    Encoder enc(c);
+    const Yuv src = synthFrame(64, 64, 0);
+    const Picture pic{src.y.data(), src.u.data(), src.v.data(), src.w, src.w / 2};
+    for (int t = 0; t < 3; ++t)
+        enc.encode(pic);
+    while (!enc.flush().empty()) {
+    }
+    try {
+        enc.encode(pic);
+    } catch (const std::logic_error&) {
+        return enc.flush().empty(); // and the encoder is not broken by it
+    }
+    std::fprintf(stderr, "encode() after flush() accepted\n");
+    return false;
+}
+
+// Exp-Golomb at the ends of its range: ue(0xFFFFFFFF) wrote 33 zero bits for its 33-bit value (u() takes 32), and
+// se() doubled the value in int (signed overflow above 2^30). Read back with a plain Exp-Golomb reader.
+bool expGolombLimits()
+{
+    BitWriter bw;
+    const uint32_t ues[] = {0, 1, 2, 0x7FFFFFFEu, 0x7FFFFFFFu, 0x80000000u, 0xFFFFFFFEu, 0xFFFFFFFFu, 5};
+    const int32_t ses[] = {0, 1, -1, (1 << 30) + 1, -(1 << 30) - 5, INT32_MAX, INT32_MIN + 1, INT32_MIN, 7};
+    for (const uint32_t v : ues)
+        bw.ue(v);
+    for (const int32_t v : ses)
+        bw.se(v);
+    bw.rbspTrailing();
+    const std::vector<uint8_t>& b = bw.bytes();
+    size_t pos = 0;
+    auto bit = [&]() -> uint64_t { return pos < b.size() * 8 ? (b[pos / 8] >> (7 - pos % 8)) & 1 : (pos = SIZE_MAX / 2, 0); };
+    auto code = [&]() -> uint64_t {
+        int len = 0;
+        while (len < 40 && bit() == 0)
+            ++len, ++pos;
+        ++pos; // the 1
+        uint64_t x = 1;
+        for (int i = 0; i < len; ++i, ++pos)
+            x = x << 1 | bit();
+        return x - 1;
+    };
+    bool ok = true;
+    for (const uint32_t v : ues)
+        if (code() != v) {
+            std::fprintf(stderr, "ue(%u) does not read back\n", v);
+            ok = false;
+        }
+    for (const int32_t v : ses) {
+        const uint64_t k = code();
+        const int64_t got = k & 1 ? int64_t((k + 1) / 2) : -int64_t(k / 2);
+        if (got != v) {
+            std::fprintf(stderr, "se(%d) reads back as %lld\n", v, static_cast<long long>(got));
+            ok = false;
+        }
+    }
+    return ok && bit() == 1;
+}
+
+// The bin bound of 7.4.2.10: 32/3 bins per byte of the picture's VCL NAL units plus 96 per macroblock, else
+// cabac_zero_words (3 bytes each, 32 bins of room).
+bool cabacZeroWordCount()
+{
+    bool ok = true;
+    auto expect = [&](uint64_t bins, uint64_t bytes, uint64_t mbs, uint64_t want) {
+        const uint64_t got = cabacZeroWords(bins, bytes, mbs);
+        if (got != want) {
+            std::fprintf(stderr, "cabacZeroWords(%llu, %llu, %llu) = %llu, not %llu\n", static_cast<unsigned long long>(bins),
+                         static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(mbs), static_cast<unsigned long long>(got),
+                         static_cast<unsigned long long>(want));
+            ok = false;
+        }
+    };
+    expect(0, 0, 0, 0);
+    expect(96 * 99 + 1056, 99, 99, 0); // 32/3 * 99 = 1056 bins of the bytes, 96 * 99 of the macroblocks: the bound
+    expect(96 * 99 + 1056 + 1, 99, 99, 1);
+    expect(96 * 99 + 1056 + 32, 99, 99, 1);
+    expect(96 * 99 + 1056 + 33, 99, 99, 2);
+    expect(100000, 0, 0, 3125); // 32 bins a word
+    for (uint64_t bins : {uint64_t(5000), uint64_t(123457), uint64_t(9999999)})
+        for (uint64_t bytes : {uint64_t(10), uint64_t(1000)})
+            for (uint64_t mbs : {uint64_t(1), uint64_t(40)}) {
+                const uint64_t w = cabacZeroWords(bins, bytes, mbs);
+                auto fits = [&](uint64_t words) { return 3 * bins <= 32 * (bytes + 3 * words) + 288 * mbs; };
+                if (!fits(w) || (w > 0 && fits(w - 1))) {
+                    std::fprintf(stderr, "cabacZeroWords(%llu, %llu, %llu): %llu words is not the least that fits\n",
+                                 static_cast<unsigned long long>(bins), static_cast<unsigned long long>(bytes),
+                                 static_cast<unsigned long long>(mbs), static_cast<unsigned long long>(w));
+                    ok = false;
+                }
+            }
+    return ok;
+}
+
+// A picture that breaks the bin bound for real: a 4x4 tile of strong random samples repeated over the picture, at
+// QP 0, all intra. The contexts learn the repeated levels, so the bins far outnumber 32/3 per byte (the 320x240
+// version of the pattern needed about 9500 zero words per picture). It still decodes to the reconstruction, with the words.
+bool cabacZeroWordsInStream()
+{
+    for (const bool threads : {false, true}) {
+        EncoderConfig c = config(64, 64, IntraMode::Auto, 1, threads ? 3 : 1);
+        c.cabac = true;
+        c.qp = 0;
+        Yuv src;
+        src.w = 64, src.h = 64;
+        uint32_t seed = 7;
+        int tile[16];
+        for (int& t : tile) {
+            seed = seed * 1103515245u + 12345u;
+            t = 88 + int((seed >> 16) % 81);
+        }
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                src.y.push_back(uint8_t(tile[(y % 4) * 4 + x % 4]));
+        src.u.assign(32 * 32, 128);
+        src.v.assign(32 * 32, 128);
+        Encoder enc(c);
+        std::vector<uint8_t> s = enc.headers();
+        const std::vector<uint8_t> au = enc.encode(Picture{src.y.data(), src.u.data(), src.v.data(), 64, 32});
+        s.insert(s.end(), au.begin(), au.end());
+        for (std::vector<uint8_t> a = enc.flush(); !a.empty(); a = enc.flush())
+            s.insert(s.end(), a.begin(), a.end());
+        size_t words = 0;
+        while (s.size() >= 3 * (words + 1) && s[s.size() - 3 * words - 3] == 0 && s[s.size() - 3 * words - 2] == 0 &&
+               s[s.size() - 3 * words - 1] == 3)
+            ++words;
+        bool same = false;
+        const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+        AVCodecContext* ctx = codec ? avcodec_alloc_context3(codec) : nullptr;
+        if (ctx)
+            ctx->err_recognition = AV_EF_EXPLODE;
+        if (ctx && avcodec_open2(ctx, codec, nullptr) >= 0) {
+            AVPacket* pkt = av_packet_alloc();
+            AVFrame* frame = av_frame_alloc();
+            av_new_packet(pkt, int(s.size()));
+            std::memcpy(pkt->data, s.data(), s.size());
+            const bool sent = avcodec_send_packet(ctx, pkt) == 0;
+            avcodec_send_packet(ctx, nullptr);
+            if (sent && avcodec_receive_frame(ctx, frame) == 0) {
+                same = true;
+                for (int y = 0; y < 64; ++y)
+                    same = same && std::memcmp(frame->data[0] + size_t(y) * frame->linesize[0], enc.reconY().data() + size_t(y) * 64, 64) == 0;
+                for (int y = 0; y < 32; ++y)
+                    same = same && std::memcmp(frame->data[1] + size_t(y) * frame->linesize[1], enc.reconU().data() + size_t(y) * 32, 32) == 0 &&
+                           std::memcmp(frame->data[2] + size_t(y) * frame->linesize[2], enc.reconV().data() + size_t(y) * 32, 32) == 0;
+            }
+            av_frame_free(&frame);
+            av_packet_free(&pkt);
+        }
+        avcodec_free_context(&ctx);
+        std::fprintf(stderr, "tiled picture at QP 0 (%s): %zu bytes, %zu cabac_zero_words\n", threads ? "3 threads" : "1 thread", s.size(), words);
+        if (words == 0 || !same) {
+            std::fprintf(stderr, "  %s\n", words == 0 ? "no cabac_zero_words" : "does not decode to the reconstruction");
+            return false;
+        }
+    }
+    return true;
+}
+
+// FirstPass::stats() hands out the statistics an Encoder then reads: a picture added after it would change them
+// under the encoder, so add() throws from then on.
+bool firstPassFinalAfterStats()
+{
+    FirstPass fp(64, 64);
+    const Yuv src = synthFrame(64, 64, 0);
+    const Picture pic{src.y.data(), src.u.data(), src.v.data(), src.w, src.w / 2};
+    fp.add(pic);
+    fp.add(pic);
+    const auto st = fp.stats();
+    try {
+        fp.add(pic);
+    } catch (const std::logic_error&) {
+        return st->size() == 2 && fp.stats()->size() == 2;
+    }
+    std::fprintf(stderr, "FirstPass::add() after stats() accepted\n");
+    return false;
+}
+
+// The frame rate as the decoder reads it from the VUI (time_scale / (2 * num_units_in_tick)) of a one-picture stream.
+AVRational vuiRate(double fps)
+{
+    EncoderConfig c = config(64, 64, IntraMode::Auto, 1);
+    c.fps = fps;
+    const std::vector<uint8_t> s = encodeClip(c, 1);
+    AVRational r{0, 1};
+    const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    AVCodecContext* ctx = codec ? avcodec_alloc_context3(codec) : nullptr;
+    if (!ctx || avcodec_open2(ctx, codec, nullptr) < 0) {
+        avcodec_free_context(&ctx);
+        return r;
+    }
+    AVPacket* pkt = av_packet_alloc();
+    AVFrame* frame = av_frame_alloc();
+    av_new_packet(pkt, int(s.size()));
+    std::memcpy(pkt->data, s.data(), s.size());
+    avcodec_send_packet(ctx, pkt);
+    avcodec_send_packet(ctx, nullptr);
+    while (avcodec_receive_frame(ctx, frame) == 0) {
+    }
+    r = ctx->framerate;
+    av_frame_free(&frame);
+    av_packet_free(&pkt);
+    avcodec_free_context(&ctx);
+    return r;
+}
+
+// Rates outside n/1000 and n/1001 are signalled exactly (1000/3 fps came out as 666667/2000); the ones on that grid
+// keep their fields (30, 25, 30000/1001, 24000/1001, and 29.97 as given, which means 30000/1001).
+bool exactVuiRates()
+{
+    const struct {
+        double fps;
+        int num, den;
+    } cases[] = {{1000.0 / 3.0, 1000, 3}, {30.0, 30, 1}, {25.0, 25, 1}, {30000.0 / 1001.0, 30000, 1001},
+                 {24000.0 / 1001.0, 24000, 1001}, {29.97, 30000, 1001}, {12.5, 25, 2}, {100.0 / 7.0, 100, 7}};
+    bool ok = true;
+    for (const auto& k : cases) {
+        const AVRational r = vuiRate(k.fps);
+        if (int64_t(r.num) * k.den != int64_t(k.num) * r.den) {
+            std::fprintf(stderr, "fps %.6f: the VUI says %d/%d, not %d/%d\n", k.fps, r.num, r.den, k.num, k.den);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 int main()
 {
     Check::initEnv();
@@ -1209,6 +1570,18 @@ int main()
     // The cases below run the encoder's build for every CPU: the failure injection (ThreadErrors.h) and other
     // hooks reach only that one. testCpuBuilds compares the x86-64-v3 build against it.
     selectCpuBuild(false);
+    if (std::getenv("H264_TEST_LIMITS")) { // only the refused settings and rate control edges (debugging)
+        CHECK(refusesInvalidConfigs());
+        CHECK(bitrateWithoutFrameRate());
+        CHECK(allIntraBitrate());
+        CHECK(noEncodeAfterFlush());
+        CHECK(expGolombLimits());
+        CHECK(cabacZeroWordCount());
+        CHECK(cabacZeroWordsInStream());
+        CHECK(firstPassFinalAfterStats());
+        CHECK(exactVuiRates());
+        return Check::result();
+    }
     if (std::getenv("H264_TEST_CPU")) { // only the two builds and the speed stage (debugging)
         testCpuBuilds();
         return Check::result();
@@ -1227,6 +1600,15 @@ int main()
         return Check::result();
     }
     CHECK(selfTestTables());
+    CHECK(refusesInvalidConfigs());
+    CHECK(bitrateWithoutFrameRate());
+    CHECK(allIntraBitrate());
+    CHECK(noEncodeAfterFlush());
+    CHECK(expGolombLimits());
+    CHECK(cabacZeroWordCount());
+    CHECK(cabacZeroWordsInStream());
+    CHECK(firstPassFinalAfterStats());
+    CHECK(exactVuiRates());
     CHECK(kernelsMatchReference());
     CHECK(vectorKernelsMatchReference());
     for (const bool cabac : {false, true}) {
@@ -1234,6 +1616,7 @@ int main()
 
     // Intra only
     CHECK(roundTrip(config(176, 144, IntraMode::Pcm, 1), 2));
+    CHECK(roundTrip(config(176, 144, IntraMode::Pcm, 8), 4)); // I_PCM in P pictures (mb_skip_run, mb_type 30)
     CHECK(roundTrip(config(176, 144, IntraMode::Intra16, 1), 3));
     CHECK(roundTrip(config(176, 144, IntraMode::Intra4, 1), 3));
     CHECK(roundTrip(config(176, 144, IntraMode::Auto, 1), 3));
@@ -1322,6 +1705,21 @@ int main()
         EncoderConfig c = config(176, 144, IntraMode::Auto, 10, 2);
         c.refs = refs;
         CHECK(roundTrip(c, 12));
+    }
+    { // Many reference pictures: their frame numbers must not wrap onto the new picture's (refs 16 P only; with the B
+      // pyramid every run's reference B picture takes a frame number too, so refs 8 already spans 16; FFmpeg stopped
+      // with "illegal short term buffer state")
+        EncoderConfig c = config(96, 64, IntraMode::Auto, 120);
+        c.refs = 16;
+        CHECK(roundTrip(c, 24));
+        if (gCabac) {
+            c.bframes = 3;
+            c.bAdaptive = false;
+            for (const int refs : {8, 15}) {
+                c.refs = refs;
+                CHECK(roundTrip(c, 100));
+            }
+        }
     }
     for (int qp : {12, 40, 51}) {
         EncoderConfig c = config(176, 144, IntraMode::Auto, 10);

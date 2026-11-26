@@ -26,6 +26,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <stdexcept>
 #include <system_error>
 #include <utility>
 #include <condition_variable>
@@ -809,6 +810,58 @@ std::atomic<bool>& v3Chosen()
     return chosen;
 }
 bool useV3() { return v3Chosen().load(std::memory_order_relaxed); }
+
+// A picture size the stream can carry: 4:2:0 crops in steps of two samples, so an odd side would come out one
+// sample larger (and its chroma short of a column); level 6.2 allows 1055 macroblocks on a side.
+void checkSize(int width, int height)
+{
+    constexpr int kMaxSide = 1055 * 16;
+    if (width < 2 || height < 2 || width > kMaxSide || height > kMaxSide || width % 2 || height % 2)
+        throw std::invalid_argument("s264: picture size " + std::to_string(width) + "x" + std::to_string(height) +
+                                    " not supported (even sides from 2 to " + std::to_string(kMaxSide) + ")");
+}
+
+// Settings the encoder cannot code and would otherwise turn into an invalid stream or an out-of-bounds read.
+void checkConfig(const EncoderConfig& c)
+{
+    checkSize(c.width, c.height);
+    if (c.qp < 0 || c.qp > 51)
+        throw std::invalid_argument("s264: qp " + std::to_string(c.qp) + " outside 0..51");
+    if (c.refs < 1 || c.refs > 16)
+        throw std::invalid_argument("s264: refs " + std::to_string(c.refs) + " outside 1..16");
+    if (!std::isfinite(c.fps) || c.fps > 100000.0)
+        throw std::invalid_argument("s264: frame rate " + std::to_string(c.fps) + " not supported");
+    if (std::isnan(c.crf))
+        throw std::invalid_argument("s264: crf is not a number");
+    // The HRD fields: initial_cpb_removal_delay has 24 bits of 90 kHz (a buffer of at most 186 s at its rate; above
+    // it the value wrapped), bit_rate_value_minus1 and cpb_size_value_minus1 32 bits in steps of 64 and 16 bits
+    if (c.vbvMaxrateKbps > 0 && c.vbvBufsizeKbits > 0 &&
+        (90000.0 * c.vbvBufsizeKbits / c.vbvMaxrateKbps >= 16777215.0 || c.vbvMaxrateKbps > 200000000 || c.vbvBufsizeKbits > 60000000))
+        throw std::invalid_argument("s264: VBV " + std::to_string(c.vbvMaxrateKbps) + " kbit/s, " + std::to_string(c.vbvBufsizeKbits) +
+                                    " kbit not supported (at most 186 s of buffer at the rate)");
+}
+
+// max_num_ref_frames of the SPS for the encoder's (adjusted) configuration: bframes > 0 only where B pictures are
+// coded. B pictures keep the reference pictures on both sides (two frames at least), the B pyramid one more.
+bool spsPyramid(const EncoderConfig& c) { return c.bframes >= 3 && c.bPyramid && c.refs < 16; }
+uint32_t spsRefFrames(const EncoderConfig& c)
+{
+    return uint32_t(std::max(c.bframes > 0 ? 2 : 1, c.refs) + (spsPyramid(c) ? 1 : 0));
+}
+// log2(MaxFrameNum): the frame_num of every short-term reference picture in the buffer must differ from the new
+// picture's (7.4.3), so MaxFrameNum must exceed the span of frame numbers they cover. Every reference picture counts
+// one; with the B pyramid each P picture's run may add its reference B picture (marked unused again by the next P
+// picture, its frame_num stays taken), so the P references span up to twice as many. 4 bits wherever that fits (every
+// stream with up to 4 references keeps its bytes); before, 16 references without, or 8 with the pyramid, broke
+// the decoder's buffer ("illegal short term buffer state") or made ref_idx 0 decode from the oldest picture.
+int log2MaxFrameNum(const EncoderConfig& c)
+{
+    const uint32_t refs = spsRefFrames(c), span = spsPyramid(c) ? 2 * refs + 2 : refs + 1;
+    int bits = 4;
+    while ((1u << bits) <= span)
+        ++bits;
+    return bits;
+}
 } // namespace
 
 const char* cpuBuild() { return useV3() ? "x86-64-v3" : "generic"; }
@@ -843,6 +896,12 @@ void Encoder::takeAltState()
 Encoder::Encoder(const EncoderConfig& config)
     : cfg_(config)
 {
+    checkConfig(cfg_); // std::invalid_argument
+    inFlight_.reserve(kCoders);
+    // No frame rate: 60 (the VUI's fallback) everywhere - the rate control divides the bit rate by it, and with 0 it
+    // spent 3.7 times the target at QP 10
+    if (!(cfg_.fps > 0))
+        cfg_.fps = 60.0;
     cfg_.chromaQpOffset = std::clamp(cfg_.chromaQpOffset, -12, 12);
     mbW_ = (cfg_.width + 15) / 16;
     mbH_ = (cfg_.height + 15) / 16;
@@ -947,10 +1006,8 @@ std::vector<uint8_t> Encoder::headers() const
             bw.flag(false); // qpprime_y_zero_transform_bypass_flag
             bw.flag(false); // seq_scaling_matrix_present_flag
         }
-        bw.ue(0);      // log2_max_frame_num_minus4
-        // B pictures keep the reference pictures on both sides: two frames at least.
-        // B pyramid: one more for the reference B picture.
-        const uint32_t refFrames = uint32_t(std::max(useB() ? 2 : 1, cfg_.refs) + (usePyramid() ? 1 : 0));
+        bw.ue(uint32_t(log2MaxFrameNum(cfg_) - 4)); // log2_max_frame_num_minus4
+        const uint32_t refFrames = spsRefFrames(cfg_);
         if (useB()) {
             bw.ue(0); // pic_order_cnt_type: pic_order_cnt_lsb in every slice header
             bw.ue(4); // log2_max_pic_order_cnt_lsb_minus4 (8 bits)
@@ -993,8 +1050,29 @@ std::vector<uint8_t> Encoder::headers() const
         // Frame rate = time_scale / (2 * num_units_in_tick); 1001-based rates stay exact.
         const double fps = cfg_.fps > 0 ? cfg_.fps : 60.0;
         const bool ntsc = std::abs(fps * 1.001 - std::round(fps * 1.001)) < 1e-3 && std::abs(fps - std::round(fps)) > 1e-3;
-        const uint32_t units = ntsc ? 1001u : 1000u;
-        const uint32_t scale = uint32_t(std::lround(fps * units * 2.0));
+        uint32_t units = ntsc ? 1001u : 1000u;
+        uint32_t scale = uint32_t(std::lround(fps * units * 2.0));
+        if (!ntsc && std::abs(scale / (2.0 * units) - fps) > 1e-7 * fps) {
+            // Neither n/1000 nor n/1001 (1000/3 fps came out as 666667/2000, so VUI timestamps drifted): the closest
+            // fraction p/q with q <= 100000 by continued fractions, time_scale = 2p within 32 bits. (Every rate the
+            // n/1000 and n/1001 grid carries, give or take rounding noise, keeps its fields.)
+            uint64_t p0 = 0, q0 = 1, p1 = 1, q1 = 0;
+            double x = fps;
+            for (int i = 0; i < 40; ++i) {
+                const double a = std::floor(x);
+                const uint64_t p2 = uint64_t(a) * p1 + p0, q2 = uint64_t(a) * q1 + q0;
+                if (q2 > 100000 || 2 * p2 > 0xffffffffull)
+                    break;
+                p0 = p1, q0 = q1, p1 = p2, q1 = q2;
+                if (x - a < 1e-12 || std::abs(double(p1) / double(q1) - fps) <= 1e-12 * fps)
+                    break;
+                x = 1.0 / (x - a);
+            }
+            if (q1 > 0 && p1 > 0 && std::abs(double(p1) / double(q1) - fps) < std::abs(scale / (2.0 * units) - fps)) {
+                units = uint32_t(q1);
+                scale = uint32_t(2 * p1);
+            }
+        }
         bw.u(units, 32); // num_units_in_tick
         bw.u(scale, 32); // time_scale
         bw.flag(true);   // fixed_frame_rate_flag
@@ -1466,6 +1544,7 @@ FirstPass::FirstPass(int width, int height, int threads, int bframes, size_t kee
     : width_(width), height_(height), threads_(std::max(1, threads)), softCutKeys_(softCutKeys),
       bframes_(std::clamp(bframes, 0, 8)), keepBytes_(keepAnalysisBytes)
 {
+    checkSize(width, height); // std::invalid_argument
 #if defined(SCHNEIDI_S264_HAVE_V3) && !defined(SCHNEIDI_S264_V3_BUILD)
     if (useV3()) {
         alt_.reset(schneidi_s264_v3_first_pass(width, height, threads, bframes, keepAnalysisBytes, softCutKeys));
@@ -1490,6 +1569,10 @@ void FirstPass::add(const Picture& pic, bool forceKeyframe)
 {
     if (alt_)
         return alt_->add(pic, forceKeyframe);
+    // The statistics handed out are shared, not copied (the analysis can take a gigabyte): a later picture would
+    // change them under an Encoder reading them on another thread.
+    if (handedOut_)
+        throw std::logic_error("s264: FirstPass::add() after stats()");
     LookaheadFrame f; // the analysis reads only the luma
     f.forceKeyframe = forceKeyframe;
     f.softKey = softCutKeys_;
@@ -1640,6 +1723,7 @@ std::shared_ptr<const FirstPassStats> FirstPass::stats() const
 {
     if (alt_)
         return alt_->stats();
+    handedOut_ = true;
     joinWorker();
     if (!batch_.empty()) {
         job_ = std::move(batch_);
@@ -2409,6 +2493,7 @@ struct Encoder::Pool {
 
     explicit Pool(int count)
     {
+        active.reserve(kCoders); // add() never allocates (see inFlight_)
         spin = spinFor(count);
         try {
             for (int t = 0; t < count; ++t)
@@ -2738,6 +2823,8 @@ std::vector<uint8_t> Encoder::encode(const Picture& picture, bool forceKeyframe,
     }
     if (broken_)
         std::rethrow_exception(broken_);
+    if (flushing_) // (the queue would be taken as settled and the VBV's end demand apply mid-stream)
+        throw std::logic_error("s264: encode() after flush()");
     try {
         return encodeImpl(picture, forceKeyframe, hints);
     } catch (...) {
@@ -3173,7 +3260,7 @@ std::vector<uint8_t> Encoder::step(LookaheadFrame* next)
     const int keep = started ? inFlightAt(frameIndex_) - 1 : 0;
     if (int(inFlight_.size()) > keep) {
         FrameCoder* oldest = inFlight_.front();
-        inFlight_.pop_front();
+        inFlight_.erase(inFlight_.begin());
         out = finishFrame(*oldest); // throws: the destructor ends the others
     }
     return out;
@@ -3207,7 +3294,7 @@ void Encoder::applyRc(int upTo)
                     rcCostBin_[2][r.bin] += r.cost;
                 }
             }
-        } else if (r.type != 0) {
+        } else if (r.type != 0 || cfg_.gop <= 1) {
             rcCplxSum_ += r.bits * std::pow(2.0, r.qp / 6.0);
             rcCplxCount_ += 1.0;
             rcQp_ = r.qp;
@@ -3353,7 +3440,8 @@ void FrameCoder::sliceHeader(BitWriter& bw, int s) const
     bw.ue(uint32_t(sliceTop_[size_t(s)] * mbW_)); // first_mb_in_slice
     bw.ue(idr_ ? 7 : bSlice_ ? 6 : 5);             // slice_type: I, B or P (all slices)
     bw.ue(wpAny_ ? 1 : 0);                         // pic_parameter_set_id (1: with weighted prediction)
-    bw.u(uint32_t(framesSinceIdr_ & 15), 4);       // frame_num (0 for IDR)
+    const int frameNumBits = log2MaxFrameNum(cfg_);
+    bw.u(uint32_t(framesSinceIdr_) & ((1u << frameNumBits) - 1), frameNumBits); // frame_num (0 for IDR)
     if (idr_)
         bw.ue(uint32_t(idrCount_ & 0xFFFF)); // idr_pic_id (differs between neighbours)
     if (pocLsb_)
@@ -3430,6 +3518,8 @@ void FrameCoder::encodeSlice(int s)
     for (int mby = sliceTop_[size_t(s)]; mby < sliceTop_[size_t(s) + 1]; ++mby) {
         for (int mbx = 0; mbx < mbW_; ++mbx) {
             if (cfg_.mode == IntraMode::Pcm) {
+                if (pSlice_)
+                    bw.ue(0); // mb_skip_run
                 encodeMbPcm(bw, mbx, mby);
                 continue;
             }
@@ -3956,6 +4046,7 @@ void FrameCoder::waveWrite()
         bw.u(1, 1); // cabac_alignment_one_bit
     CabacEncoder eng;
     eng.start(&bw, cfg_.qp, pSlice_ ? 0 : -1);
+    cabacBins_ = 0;
     int pred = cfg_.qp;
     bool prevNz = false;
     const size_t count = size_t(mbW_) * mbH_;
@@ -4022,6 +4113,7 @@ void FrameCoder::waveWrite()
         wakeRow(r + 1); // it may filter row r now
     }
     bw.alignZero();
+    cabacBins_ = eng.bins();
     if (gFrameStat) {
         static const char* const names[7] = {"skip", "intra", "16x16", "16x8", "8x8", "direct", "bi"};
         char line[640];
@@ -4072,6 +4164,13 @@ std::vector<uint8_t> FrameCoder::assemble(PhaseClock& clock)
             appendNal(out, 3, 5, bw.bytes());
         else
             appendNal(out, refPic_ ? 2 : 0, 1, bw.bytes());
+    }
+    if (useCabac()) {
+        // Very many bins per byte (very low QP, strongly skewed contexts): cabac_zero_words after the last slice's
+        // trailing bits, as the emulation-prevented 0x000003 each (the bytes of 4-byte start codes do not count).
+        const uint64_t words = cabacZeroWords(cabacBins_, out.size() - 4 * slices_.size(), uint64_t(mbW_) * mbH_);
+        for (uint64_t i = 0; i < words; ++i)
+            out.insert(out.end(), {0, 0, 3});
     }
     if (gStats && bSlice_) {
         std::fprintf(stderr, "statsCalls: plan8 %ld plan4 %ld search %ld satd %ld sad(sub) %ld intra %ld mbBits %ld P mbs %ld chroma %ld\n", gStatCalls[0].load(),
@@ -4998,14 +5097,15 @@ FrameCoder* Encoder::startFrame(LookaheadFrame& frame)
             Encoder probe(pc);
             const double bits = double(probe.encode(picture).size()) * 8.0;
             const double qI = std::clamp((baseQp - 3) + 6.0 * std::log2(bits / (4.0 * perFrame)), 10.0, 48.0);
-            rcQp_ = qI + 3;
+            // All intra (gop <= 1): every picture an I picture of one budget, a quarter of the probe's aim
+            rcQp_ = cfg_.gop <= 1 ? std::min(51.0, qI + 12.0) : qI + 3;
             rcCplxSum_ = perFrame * std::pow(2.0, rcQp_ / 6.0);
             rcCplxCount_ = 1;
         }
         double qp = rcQp_;
-        if (idr) {
+        if (idr && cfg_.gop > 1) {
             qp = rcQp_ - 3;
-        } else if (rcCplxCount_ > 0) {
+        } else if (rcCplxCount_ > 0) { // (all intra: the I pictures are the ones it learns from)
             const double debt = rcBits_ - rcTarget_;
             const double overflow = std::clamp(1.0 + debt / (5.0 * perFrame * cfg_.fps), 0.5, 2.0);
             qp = 6.0 * std::log2(rcCplxSum_ / rcCplxCount_ / perFrame) + 6.0 * std::log2(overflow);
@@ -5261,7 +5361,7 @@ FrameCoder* Encoder::startFrame(LookaheadFrame& frame)
 
 void FrameCoder::encodeMbPcm(BitWriter& bw, int mbx, int mby)
 {
-    bw.ue(25); // mb_type I_PCM
+    bw.ue(pSlice_ ? 5 + 25 : 25); // mb_type I_PCM (in a P slice after the five inter types, Table 7-13)
     bw.alignZero();
     for (int y = 0; y < 16; ++y) {
         const size_t off = size_t(mby * 16 + y) * padW_ + mbx * 16;

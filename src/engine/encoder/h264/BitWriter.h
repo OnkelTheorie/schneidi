@@ -33,17 +33,9 @@ public:
     void flag(bool b) { u(b ? 1u : 0u, 1); }
 
     // Unsigned Exp-Golomb.
-    void ue(uint32_t v)
-    {
-        const uint64_t x = uint64_t(v) + 1;
-        int len = 0;
-        while ((x >> len) > 1)
-            ++len;
-        u(0, len);
-        u(uint32_t(x), len + 1);
-    }
-    // Signed Exp-Golomb.
-    void se(int32_t v) { ue(v > 0 ? uint32_t(2 * v - 1) : uint32_t(-2 * int64_t(v))); }
+    void ue(uint32_t v) { expGolomb(v); }
+    // Signed Exp-Golomb (the whole int32_t range: codeNum up to 2^32).
+    void se(int32_t v) { expGolomb(v > 0 ? uint64_t(2 * int64_t(v) - 1) : uint64_t(-2 * int64_t(v))); }
 
     bool byteAligned() const { return pending_ == 0; }
     void alignZero()
@@ -70,6 +62,22 @@ public:
     const std::vector<uint8_t>& bytes() const { return bytes_; }
 
 private:
+    // codeNum up to 2^32: the value x = codeNum + 1 has up to 33 bits, more than one u() writes.
+    void expGolomb(uint64_t codeNum)
+    {
+        const uint64_t x = codeNum + 1;
+        int len = 0;
+        while ((x >> len) > 1)
+            ++len;
+        u(0, len);
+        if (len < 32) {
+            u(uint32_t(x), len + 1);
+        } else {
+            u(uint32_t(x >> 32), len - 31);
+            u(uint32_t(x), 32);
+        }
+    }
+
     std::vector<uint8_t> bytes_;
     uint64_t acc_ = 0;
     int pending_ = 0;

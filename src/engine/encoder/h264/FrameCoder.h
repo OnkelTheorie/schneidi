@@ -20,6 +20,14 @@
 
 namespace schneidi::h264 {
 
+// cabac_zero_words a coded picture needs (7.4.2.10, 9.3.2.5): its bins may number at most 32/3 per byte of its VCL NAL
+// units plus RawMbBits (3072 for 8-bit 4:2:0) / 32 per macroblock. Each word adds 3 bytes (0x000003) to the NAL unit.
+inline uint64_t cabacZeroWords(uint64_t bins, uint64_t vclBytes, uint64_t mbs)
+{
+    const uint64_t need = 96 * bins, have = 1024 * vclBytes + 9216 * mbs; // both sides times 96
+    return need > have ? (need - have + 3071) / 3072 : 0;
+}
+
 class CabacEncoder;
 struct PhaseClock;
 
@@ -185,6 +193,7 @@ public:
     int framesSinceIdr_ = 0, idrCount_ = 0;
     std::vector<int> sliceTop_;
     std::vector<BitWriter> slices_;
+    uint64_t cabacBins_ = 0; // bins of the CABAC slice (waveWrite), for cabac_zero_words in assemble
     void sliceHeader(BitWriter& bw, int s) const;
     void encodeSlice(int s);
     void waveWrite();
