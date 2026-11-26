@@ -3,6 +3,7 @@
 
 #include "core/I18n.h"
 
+#include <QActionGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateEdit>
@@ -74,6 +75,33 @@ public:
 
 private:
     QMenu* m_menu;
+};
+
+// A plain choice box whose list is a menu like the tick boxes' (the current entry checked), so "Nur in" looks like
+// Flags and Clipfarbe next to it rather than a list with another highlight
+class MenuBox : public QComboBox {
+public:
+    using QComboBox::QComboBox;
+    void showPopup() override
+    {
+        auto* menu = new QMenu(this);
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        menu->setObjectName("smart_bin_menu");
+        menu->setMinimumWidth(width());
+        auto* group = new QActionGroup(menu);
+        for (int i = 0; i < count(); ++i) {
+            QAction* a = menu->addAction(itemText(i));
+            a->setCheckable(true);
+            a->setChecked(i == currentIndex());
+            group->addAction(a);
+            connect(a, &QAction::triggered, this, [this, i] {
+                if (i == currentIndex()) return;
+                setCurrentIndex(i);
+                emit activated(i);
+            });
+        }
+        menu->popup(mapToGlobal(QPoint(0, height())));
+    }
 };
 
 QComboBox* tickMenu(QWidget* parent, const QList<std::tuple<QString, QString, QColor>>& entries, const QSet<QString>& on,
@@ -148,7 +176,7 @@ SmartBinDialog::SmartBinDialog(const QString& name, const SmartRules& r, const Q
     m_match->setCurrentIndex(r.any ? 1 : 0);
     form->addRow(T("Verknüpfung"), m_match);
     // Where it looks: a bin and its sub-bins, or the whole project (always, whatever the link above says)
-    m_bin = new QComboBox;
+    m_bin = new MenuBox;
     m_bin->setObjectName("smart_bin");
     m_bin->addItem(T("Ganzes Projekt"), 0);
     for (const auto& [id, path] : bins) m_bin->addItem(path, id);

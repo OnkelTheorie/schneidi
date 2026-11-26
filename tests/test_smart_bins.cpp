@@ -606,6 +606,23 @@ void testDialog()
             CHECK(!off.isNull() && off != on);
         }
     }
+    // "Nur in": its list is a menu like the tick boxes', the current bin checked; choosing one sets it
+    auto* bin = dialog.findChild<QComboBox*>("smart_bin");
+    if (CHECK(bin)) {
+        CHECK_EQ(dialog.rules().bin, 6);
+        bin->showPopup();
+        QApplication::processEvents();
+        auto* binMenu = bin->findChild<QMenu*>("smart_bin_menu");
+        if (CHECK(binMenu && binMenu->actions().size() == 3)) {
+            CHECK(binMenu->actions()[2]->isChecked() && !binMenu->actions()[0]->isChecked());
+            if (const QString dump = qEnvironmentVariable("SMART_BINS_DUMP"); !dump.isEmpty())
+                binMenu->grab().save(dump + "/smart-dialog-nur-in-menu.png");
+            binMenu->actions()[1]->trigger();
+            binMenu->close();
+            QApplication::processEvents();
+            CHECK_EQ(dialog.rules().bin, 5);
+        }
+    }
     // The opened lists (SMART_BINS_DUMP=<folder>: pictures to look at)
     if (const QString dump = qEnvironmentVariable("SMART_BINS_DUMP"); !dump.isEmpty()) {
         if (QMenu* cm = colors->findChild<QMenu*>()) {
