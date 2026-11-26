@@ -139,6 +139,46 @@ void testRules()
     CHECK(from.words == "cs2" && from.kinds == PoolFilter::Video && from.flags == QSet<QString>{"red"});
     CHECK(!SmartBins::summary(from).isEmpty());
     CHECK(SmartBins::summary(SmartRules{}).isEmpty());
+    // The bin: a scope even with "any" (nothing outside it), timelines too
+    r = {};
+    r.any = true;
+    r.bin = 5;
+    r.kinds = PoolFilter::Audio;
+    SmartBins::Facts out = facts();
+    out.inBin = false;
+    CHECK(!matches(r, song, out, 25) && matches(r, song, facts(), 25));
+    CHECK(!SmartBins::matches(r, seq, 30, false));
+    CHECK(SmartBins::summary(r, "B-Roll").contains("B-Roll"));
+    // What the pool shows as rules: a smart bin narrowed by search and filter in a bin
+    bool exact = false;
+    SmartRules unused;
+    unused.used = 0;
+    PoolFilter audio;
+    audio.kinds = PoolFilter::Audio;
+    SmartRules n = SmartBins::narrowed(unused, audio, " song ", 0, &exact);
+    CHECK(exact && n.used == 0 && n.kinds == PoolFilter::Audio && n.words == "song" && n.bin == 0);
+    n = SmartBins::narrowed(SmartRules{}, f, "", 7, &exact);
+    CHECK(exact && n.bin == 7 && n.kinds == PoolFilter::Video && n.flags == QSet<QString>{"red"});
+    SmartRules kinds;
+    kinds.kinds = PoolFilter::Video | PoolFilter::Audio;
+    CHECK(SmartBins::narrowed(kinds, audio, "", 0, &exact).kinds == PoolFilter::Audio && exact); // what they share
+    SmartRules anyTwo;
+    anyTwo.any = true;
+    anyTwo.used = 0;
+    anyTwo.transcript = 1;
+    n = SmartBins::narrowed(anyTwo, audio, "", 0, &exact);
+    CHECK(!exact && !n.any); // "any" of two rules, narrowed: not the same in one set
+    SmartRules anyOne;
+    anyOne.any = true;
+    anyOne.used = 0;
+    n = SmartBins::narrowed(anyOne, audio, "", 0, &exact);
+    CHECK(exact && !n.any && n.used == 0 && n.kinds == PoolFilter::Audio);
+    SmartRules twoFlags;
+    twoFlags.flags = {"red", "blue"};
+    PoolFilter blue;
+    blue.flags = {"blue"};
+    SmartBins::narrowed(twoFlags, blue, "", 0, &exact);
+    CHECK(!exact); // "one of red, blue" and "blue": not one list
 }
 
 void testJson()
@@ -158,6 +198,7 @@ void testJson()
     r.maxSeconds = 60;
     r.transcript = 1;
     r.from = QDate(2026, 11, 1);
+    r.bin = 3;
     const QJsonObject o = SmartBins::toJson(r);
     SmartRules back;
     CHECK(SmartBins::fromJson(o, &back, true));
@@ -168,6 +209,7 @@ void testJson()
     CHECK(error.contains("colour"));
     CHECK(!SmartBins::fromJson(QJsonObject{{"shape", "round"}}, &back, true, &error));
     CHECK(!SmartBins::fromJson(QJsonObject{{"fps", 50}}, &back, true, &error));
+    CHECK(!SmartBins::fromJson(QJsonObject{{"bin", "B-Roll"}}, &back, true, &error)); // a path is the op's (it resolves it)
     CHECK(!SmartBins::fromJson(QJsonObject{{"date", QJsonObject{{"from", "3.11.2026"}}}}, &back, true, &error));
     // Lenient (a newer version's rule in a file): the rest stays
     CHECK(SmartBins::fromJson(QJsonObject{{"used", false}, {"mood", "happy"}}, &back, false));
@@ -207,6 +249,15 @@ void testProject(const QString& dir)
     CHECK(p.smartBins().isEmpty());
     undo->undo();
     CHECK_EQ(p.smartBins().size(), 1);
+    // Limited to a bin: removing the bin moves the rule to its parent, like the bin's media (one undo step)
+    const int outer = p.addBin(0, "Clips"), inner = p.addBin(outer, "B-Roll");
+    SmartRules inBin;
+    inBin.bin = inner;
+    p.setSmartBin(id, "In B-Roll", inBin);
+    p.removeBin(inner);
+    CHECK_EQ(p.smartBin(id)->rules.bin, outer);
+    undo->undo();
+    CHECK_EQ(p.smartBin(id)->rules.bin, inner);
     // Used media: a clip of the file in a timeline
     CHECK(p.usedMedia().isEmpty());
     p.edit("place", [&](Timeline& tl) {
@@ -283,11 +334,20 @@ void testCli(const QString& dir)
         CHECK_EQ(b.value("name").toString(), QString("Ton"));
         CHECK_EQ(b.value("media").toArray().size(), 2);
     }
+    // Limited to a bin by its path; info shows the path
+    run("edit", {{"project", path}, {"ops", R"([{"op":"bin","bin":"Clips/B-Roll"},{"op":"media","media":["/x/song.wav"],"bin":"Clips/B-Roll"},{"op":"smart_bin","name":"Im Ordner","rules":{"bin":"Clips"}}])"}});
+    info = run("info", {{"project", path}});
+    for (const QJsonValue& v : info.value("smart_bins").toArray())
+        if (v.toObject().value("name").toString() == "Im Ordner") {
+            CHECK_EQ(v.toObject().value("rules").toObject().value("bin").toString(), QString("Clips"));
+            CHECK_EQ(v.toObject().value("media").toArray().size(), 1); // song.wav in the sub-bin, not a.mp4
+        }
+    CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"Y","rules":{"bin":"Gibts/nicht"}}])"), QString("NOT_FOUND"));
     CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"X","rules":{"colour":"red"}}])"), QString("BAD_ARGUMENT"));
     CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"X"}])"), QString("BAD_ARGUMENT"));
     CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"Unbenutzt","remove":true}])"), QString("BAD_ARGUMENT"));
     CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"Gibtsnicht","remove":true}])"), QString("NOT_FOUND"));
-    run("edit", {{"project", path}, {"ops", R"([{"op":"smart_bin","name":"Ton","remove":true}])"}});
+    run("edit", {{"project", path}, {"ops", R"([{"op":"smart_bin","name":"Ton","remove":true},{"op":"smart_bin","name":"Im Ordner","remove":true}])"}});
     CHECK(!run("info", {{"project", path}}).contains("smart_bins"));
     const QString help = QJsonDocument(run("help", {{"command", "edit"}, {"op", "smart_bin"}})).toJson();
     CHECK(help.contains("transcript") && help.contains("min_size"));
@@ -380,6 +440,33 @@ void testWidget()
     p.removeSmartBin(own);
     QApplication::processEvents();
     CHECK_EQ(pool.currentSmartBin(), 0);
+    // Saved from a bin: the filter looked only there (and below), so does the smart bin - not the whole project
+    const int bin = p.addBin(0, "B-Roll");
+    p.moveMediaToBin({"/x/b.mp4"}, bin);
+    QApplication::processEvents();
+    pool.setCurrentBin(bin);
+    PoolFilter video;
+    video.kinds = PoolFilter::Video;
+    pool.setFilter(video);
+    CHECK_EQ(rows(list), 1); // b.mp4 (a.mp4 is in the Master)
+    SmartRules saved;
+    pool.setSmartBinEditor([&](QString* name, SmartRules* rules) {
+        saved = *rules;
+        *name = "B-Roll-Videos";
+        return true;
+    });
+    pool.saveFilterAsSmartBin();
+    CHECK_EQ(saved.bin, bin);
+    CHECK(saved.kinds == PoolFilter::Video);
+    CHECK_EQ(rows(list), 1);
+    if (CHECK_EQ(list->count(), 1)) CHECK_EQ(list->item(0)->data(Qt::UserRole).toString(), QString("/x/b.mp4"));
+    // Saved while a smart bin is shown: its rules stay, the filter narrows them ("Unbenutzt" + Audio)
+    pool.setCurrentSmartBin(-1);
+    PoolFilter audio;
+    audio.kinds = PoolFilter::Audio;
+    pool.setFilter(audio);
+    pool.saveFilterAsSmartBin();
+    CHECK(saved.used == 0 && saved.kinds == PoolFilter::Audio && saved.bin == 0);
     CHECK(!pool.grab().isNull());
 }
 

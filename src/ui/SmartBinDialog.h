@@ -8,6 +8,9 @@
 
 #include <QDialog>
 #include <QHash>
+#include <QVector>
+
+#include <utility>
 
 class QCheckBox;
 class QComboBox;
@@ -20,15 +23,20 @@ class QToolButton;
 class SmartBinDialog : public QDialog {
     Q_OBJECT
 public:
-    SmartBinDialog(const QString& name, const SmartRules& rules, QWidget* parent = nullptr);
+    // bins: the project's bins to limit it to (id, path as shown), in the tree's order
+    SmartBinDialog(const QString& name, const SmartRules& rules, const QVector<std::pair<int, QString>>& bins = {},
+                   QWidget* parent = nullptr);
     QString name() const;
     SmartRules rules() const;
+    void setNote(const QString& note); // a hint above the rules (empty = none)
 
 private:
     void updateSummary();
 
     QLineEdit* m_name;
     QComboBox* m_match;
+    QComboBox* m_bin;
+    QLabel* m_note;
     QLineEdit* m_words;
     QHash<unsigned, QToolButton*> m_kinds;
     QToolButton* m_flags;

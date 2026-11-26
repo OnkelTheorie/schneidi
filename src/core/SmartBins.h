@@ -30,6 +30,9 @@ struct SmartRules {
     double minSeconds = 0, maxSeconds = 0; // length (0 = no limit)
     int transcript = -1;   // 1 = has a transcript (speech), 0 = none, -1 = no rule
     QDate from, to;        // file date (last change on disk) within, inclusive (invalid = no limit)
+    // Only what lies in this bin or one of its sub-bins (0 = the whole project). A scope, not one of the rules `any`
+    // counts: it always applies (a filter saved from a bin shows what it showed there)
+    int bin = 0;
 
     bool needsPicture() const { return shape != Shape::Any || minSize > 0 || minFps > 0 || maxFps > 0; }
     bool needsDate() const { return from.isValid() || to.isValid(); }
@@ -55,12 +58,13 @@ struct Facts {
     double fps = 0; // 0 = a still or unknown
     bool used = false;
     QDate date;     // file date
+    bool inBin = true; // in the rules' bin (SmartRules::bin) or below it; the caller knows the bins
 };
 
 bool matches(const SmartRules& r, const MediaInfo& m, const Facts& f, double projectFps);
 // Timelines and compound clips: by search words, kind (timeline) and length; flags, colours, use, picture, transcript
 // and date never match them
-bool matches(const SmartRules& r, const Sequence& s, double seconds);
+bool matches(const SmartRules& r, const Sequence& s, double seconds, bool inBin = true);
 
 // The built-in smart bins: "Unbenutzt" (in no timeline), "Hochformat" (portrait videos and images), "Mit Sprache"
 // (with a transcript); ids -1, -2, -3
@@ -68,12 +72,18 @@ const QVector<SmartBin>& builtIns();
 
 // The current search and filter of the pool as rules (Als Smart Bin speichern…)
 SmartRules fromFilter(const PoolFilter& filter, const QString& search);
-// What the rules say, short and translated ("Unbenutzt · Video · ab 1080p"); empty = everything
-QString summary(const SmartRules& r);
+// What the Media Pool shows as rules (Als Smart Bin speichern…): the rules of the smart bin shown (none: empty) narrowed
+// by the search and filter, limited to `bin` (the bin shown, when search/filter look only there; 0 = whole project).
+// exact = false when one set of rules cannot say the same (a smart bin of "any" rules narrowed further, flags in both,
+// a kind or colour the two do not share): the result is the closest, the dialog says to check it
+SmartRules narrowed(const SmartRules& base, const PoolFilter& filter, const QString& search, int bin, bool* exact);
+// What the rules say, short and translated ("Unbenutzt · Video · ab 1080p"); empty = everything. binName: the name of
+// the rules' bin (empty = it is gone)
+QString summary(const SmartRules& r, const QString& binName = {});
 
 // The rules as JSON, the form op smart_bin takes and `info` shows: {match:'any', words, kind:[…], flag:[…],
 // color:[…], used:bool, shape:'portrait', min_size, fps:{min,max}, duration:{min,max} (seconds), transcript:bool,
-// date:{from,to} (YYYY-MM-DD)}; unset rules left out
+// date:{from,to} (YYYY-MM-DD), bin (the bin's id; op smart_bin also takes its path)}; unset rules left out
 QJsonObject toJson(const SmartRules& r);
 // Strict (op smart_bin): an unknown key or value is an error (false + error); lenient (project file): skipped
 bool fromJson(const QJsonObject& o, SmartRules* r, bool strict, QString* error = nullptr);

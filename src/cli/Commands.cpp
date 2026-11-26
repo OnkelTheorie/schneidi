@@ -986,13 +986,17 @@ QJsonObject projectJson(const Project& p, const QString& path)
                     f.fps = formats[m.path].fps;
                 }
                 f.used = used.contains(m.path);
+                f.inBin = p.binInside(m.bin, b.rules.bin);
                 if (b.rules.needsDate()) f.date = QFileInfo(m.path).lastModified().date();
                 if (SmartBins::matches(b.rules, m, f, p.format().rate.fps())) shown << m.path;
             }
             for (const Sequence& q : p.sequences())
-                if (SmartBins::matches(b.rules, q, TimelineOps::endFrame(q.timeline) / std::max(1.0, p.format().rate.fps())))
+                if (SmartBins::matches(b.rules, q, TimelineOps::endFrame(q.timeline) / std::max(1.0, p.format().rate.fps()),
+                                       p.binInside(q.bin, b.rules.bin)))
                     shown << QString("timeline: %1").arg(q.name);
-            smart << QJsonObject{{"name", b.name}, {"rules", SmartBins::toJson(b.rules)}, {"media", shown}};
+            QJsonObject rules = SmartBins::toJson(b.rules);
+            if (b.rules.bin > 0) rules["bin"] = binPath(p, b.rules.bin); // as op smart_bin takes it
+            smart << QJsonObject{{"name", b.name}, {"rules", rules}, {"media", shown}};
         }
         o["smart_bins"] = smart;
     }

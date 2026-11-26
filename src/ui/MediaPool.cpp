@@ -1091,10 +1091,21 @@ void MediaPool::setCurrentSmartBin(int id)
     rebuildClips();
 }
 
-bool MediaPool::askSmartBin(QString* name, SmartRules* rules)
+bool MediaPool::askSmartBin(QString* name, SmartRules* rules, const QString& note)
 {
     if (m_smartEditor) return m_smartEditor(name, rules);
-    SmartBinDialog dialog(*name, *rules, this);
+    // The bins to limit it to, as paths below the Master ("Clips / B-Roll"), in the tree's order
+    QVector<std::pair<int, QString>> bins;
+    const std::function<void(int, const QString&)> add = [&](int parent, const QString& prefix) {
+        for (int id : m_project->childBins(parent)) {
+            const QString path = prefix.isEmpty() ? m_project->binName(id) : prefix + QStringLiteral(" / ") + m_project->binName(id);
+            bins.append({id, path});
+            add(id, path);
+        }
+    };
+    add(0, QString());
+    SmartBinDialog dialog(*name, *rules, bins, this);
+    dialog.setNote(note);
     if (dialog.exec() != QDialog::Accepted) return false;
     *name = dialog.name();
     *rules = dialog.rules();
@@ -1103,9 +1114,21 @@ bool MediaPool::askSmartBin(QString* name, SmartRules* rules)
 
 void MediaPool::saveFilterAsSmartBin()
 {
-    SmartRules rules = SmartBins::fromFilter(m_filterBtn->filter(), m_search->text());
-    QString name = rules.words;
-    if (!askSmartBin(&name, &rules)) return;
+    // What the list shows now: the shown smart bin's rules (if one is shown) narrowed by the search and filter, and
+    // the bin when they look only there (a filter always does, a search unless "whole project")
+    const SmartBin* shown = shownSmartBin();
+    const QString search = m_search->text().trimmed();
+    const bool inBin = !shown && (m_filterBtn->filter().active() || !search.isEmpty())
+                       && (search.isEmpty() || m_scopeBtn->isChecked());
+    bool exact = true;
+    SmartRules rules = SmartBins::narrowed(shown ? shown->rules : SmartRules{}, m_filterBtn->filter(), search,
+                                           inBin ? m_currentBin : 0, &exact);
+    QString name = shown ? smartName(*shown) + (search.isEmpty() ? QString() : ' ' + search) : search;
+    if (!askSmartBin(&name, &rules,
+                     exact ? QString()
+                           : T("Die Regeln zeigen nicht genau dasselbe wie der Smart Bin mit Suche und Filter – "
+                               "bitte prüfen.")))
+        return;
     const int id = m_project->addSmartBin(name, rules);
     // The bin shows what the filter showed: the filter and search are its rules now
     m_filterBtn->setFilter({});
@@ -1314,7 +1337,7 @@ void MediaPool::rebuildBins()
         it->setData(0, kSmartRole, b->id);
         it->setIcon(0, smartIcon);
         it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | (b->builtIn() ? Qt::NoItemFlags : Qt::ItemIsEditable));
-        const QString rules = SmartBins::summary(b->rules);
+        const QString rules = SmartBins::summary(b->rules, m_project->bin(b->rules.bin) ? m_project->binName(b->rules.bin) : QString());
         it->setToolTip(0, rules.isEmpty() ? T("Alle Clips") : rules);
         if (b->id == m_smartBin) current = it;
     }
@@ -1422,7 +1445,8 @@ void MediaPool::rebuildClips()
     QVector<const Sequence*> seqs;
     for (const Sequence& q : m_project->sequences())
         if (inScope(q.bin) && filter.matches(q) && NameMatch::matches(words, QStringList{q.name, T("Timeline"), "timeline"})
-            && (!smart || SmartBins::matches(smart->rules, q, fps > 0 ? TimelineOps::endFrame(q.timeline) / fps : 0.0)))
+            && (!smart || SmartBins::matches(smart->rules, q, fps > 0 ? TimelineOps::endFrame(q.timeline) / fps : 0.0,
+                                             m_project->binInside(q.bin, smart->rules.bin))))
             seqs << &q;
     std::stable_sort(seqs.begin(), seqs.end(), [&](const Sequence* a, const Sequence* b) {
         const int c = I18n::compareNames(a->name, b->name);
@@ -1449,6 +1473,7 @@ void MediaPool::rebuildClips()
                 facts.picture = f.size;
                 facts.fps = f.fps;
                 facts.used = m_shownUsed.contains(m.path);
+                facts.inBin = m_project->binInside(m.bin, smart->rules.bin);
                 if (smart->rules.needsDate()) facts.date = QFileInfo(m.path).lastModified().date();
                 if (!SmartBins::matches(smart->rules, m, facts, fps)) continue;
             }

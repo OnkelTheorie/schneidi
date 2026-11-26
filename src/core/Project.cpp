@@ -1462,6 +1462,8 @@ void Project::sanitizePool()
     }
     for (Sequence& q : m_sequences)
         if (q.bin != 0 && !ids.contains(q.bin)) q.bin = 0;
+    for (SmartBin& b : m_smartBins) // a bin rule of a hand-written file naming no bin: the whole project
+        if (b.rules.bin != 0 && !ids.contains(b.rules.bin)) b.rules.bin = 0;
 }
 
 void Project::editPool(const QString& text, const std::function<void(PoolState&)>& fn)
@@ -1564,6 +1566,8 @@ void Project::removeBin(int id)
             if (o.bin == id) o.bin = parent;
         for (int& b : s.sequenceBins)
             if (b == id) b = parent;
+        for (SmartBin& x : s.smartBins) // a smart bin limited to it looks where its media went
+            if (x.rules.bin == id) x.rules.bin = parent;
     });
 }
 

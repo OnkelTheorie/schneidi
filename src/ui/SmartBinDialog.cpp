@@ -87,7 +87,9 @@ QDoubleSpinBox* spin(double max, double value, int decimals, const QString& suff
 
 } // namespace
 
-SmartBinDialog::SmartBinDialog(const QString& name, const SmartRules& r, QWidget* parent) : QDialog(parent)
+SmartBinDialog::SmartBinDialog(const QString& name, const SmartRules& r, const QVector<std::pair<int, QString>>& bins,
+                               QWidget* parent)
+    : QDialog(parent)
 {
     setWindowTitle(T("Smart Bin"));
     setObjectName("smart_bin_dialog");
@@ -105,6 +107,16 @@ SmartBinDialog::SmartBinDialog(const QString& name, const SmartRules& r, QWidget
     m_match->addItem(T("Eine Regel reicht"), true);
     m_match->setCurrentIndex(r.any ? 1 : 0);
     form->addRow(T("Verknüpfung"), m_match);
+    // Where it looks: a bin and its sub-bins, or the whole project (always, whatever the link above says)
+    m_bin = new QComboBox;
+    m_bin->setObjectName("smart_bin");
+    m_bin->addItem(T("Ganzes Projekt"), 0);
+    for (const auto& [id, path] : bins) m_bin->addItem(path, id);
+    if (r.bin > 0 && m_bin->findData(r.bin) < 0) m_bin->addItem(T("Gelöschter Ordner"), r.bin);
+    m_bin->setCurrentIndex(std::max(0, m_bin->findData(r.bin)));
+    m_bin->setToolTip(T("Nur Clips in diesem Ordner und seinen Unterordnern"));
+    connect(m_bin, &QComboBox::currentIndexChanged, this, changed);
+    form->addRow(T("Nur in"), m_bin);
 
     m_words = new QLineEdit(r.words);
     m_words->setObjectName("smart_words");
@@ -212,6 +224,10 @@ SmartBinDialog::SmartBinDialog(const QString& name, const SmartRules& r, QWidget
     connect(m_words, &QLineEdit::textChanged, this, changed);
     connect(m_match, &QComboBox::currentIndexChanged, this, changed);
 
+    m_note = new QLabel;
+    m_note->setObjectName("smart_note");
+    m_note->setWordWrap(true);
+    m_note->setVisible(false);
     m_summary = new QLabel;
     m_summary->setObjectName("smart_summary");
     m_summary->setWordWrap(true);
@@ -219,6 +235,7 @@ SmartBinDialog::SmartBinDialog(const QString& name, const SmartRules& r, QWidget
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     auto* lay = new QVBoxLayout(this);
+    lay->addWidget(m_note);
     lay->addLayout(form);
     lay->addWidget(m_summary);
     lay->addWidget(buttons);
@@ -235,6 +252,7 @@ SmartRules SmartBinDialog::rules() const
     SmartRules r;
     r.any = m_match->currentData().toBool();
     r.words = m_words->text().trimmed();
+    r.bin = m_bin->currentData().toInt();
     for (auto it = m_kinds.begin(); it != m_kinds.end(); ++it)
         if (it.value()->isChecked()) r.kinds |= it.key();
     r.flags = ticked(m_flags);
@@ -257,6 +275,13 @@ SmartRules SmartBinDialog::rules() const
 
 void SmartBinDialog::updateSummary()
 {
-    const QString s = SmartBins::summary(rules());
+    const SmartRules r = rules();
+    const QString s = SmartBins::summary(r, r.bin > 0 && m_bin->currentIndex() > 0 ? m_bin->currentText() : QString());
     m_summary->setText(s.isEmpty() ? T("Ohne Regeln: zeigt alle Clips des Projekts") : T("Zeigt: %1").arg(s));
+}
+
+void SmartBinDialog::setNote(const QString& note)
+{
+    m_note->setText(note);
+    m_note->setVisible(!note.isEmpty());
 }

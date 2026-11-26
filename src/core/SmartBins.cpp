@@ -52,6 +52,7 @@ bool inRange(double v, double min, double max)
 
 bool matches(const SmartRules& r, const MediaInfo& m, const Facts& f, double projectFps)
 {
+    if (r.bin > 0 && !f.inBin) return false; // the scope, whatever `any` says
     Tally t{r.any};
     if (!r.words.trimmed().isEmpty())
         t.add(NameMatch::matches(NameMatch::queryWords(r.words), QStringList{m.name} + poolSearchWords(m, f.picture, f.fps)));
@@ -84,8 +85,9 @@ bool matches(const SmartRules& r, const MediaInfo& m, const Facts& f, double pro
     return t.result();
 }
 
-bool matches(const SmartRules& r, const Sequence& s, double seconds)
+bool matches(const SmartRules& r, const Sequence& s, double seconds, bool inBin)
 {
+    if (r.bin > 0 && !inBin) return false;
     Tally t{r.any};
     if (!r.words.trimmed().isEmpty())
         t.add(NameMatch::matches(NameMatch::queryWords(r.words), QStringList{s.name, T("Timeline"), "timeline"}));
@@ -126,9 +128,62 @@ SmartRules fromFilter(const PoolFilter& filter, const QString& search)
     return r;
 }
 
-QString summary(const SmartRules& r)
+namespace {
+
+// How many of the rules `any` counts are set
+int setRules(const SmartRules& r)
+{
+    return !r.words.trimmed().isEmpty() + (r.kinds != 0) + !r.flags.isEmpty() + !r.colors.isEmpty() + (r.used >= 0)
+           + (r.shape != SmartRules::Shape::Any) + (r.minSize > 0) + (r.minFps > 0 || r.maxFps > 0)
+           + (r.minSeconds > 0 || r.maxSeconds > 0) + (r.transcript >= 0) + r.needsDate();
+}
+
+} // namespace
+
+SmartRules narrowed(const SmartRules& base, const PoolFilter& filter, const QString& search, int bin, bool* exact)
+{
+    SmartRules r = base;
+    bool same = true;
+    const QString words = search.trimmed();
+    const bool narrowing = !words.isEmpty() || filter.active();
+    if (narrowing && r.any) {
+        // One rule (or none) is the same with `all`; several of `any` narrowed further cannot be said in one set
+        if (setRules(r) > 1) same = false;
+        r.any = false;
+    }
+    if (!words.isEmpty()) r.words = r.words.trimmed().isEmpty() ? words : r.words.trimmed() + ' ' + words;
+    // A file has one kind and one clip colour: both lists at once = what they share (exact unless they share nothing)
+    if (filter.kinds) {
+        if (r.kinds && !(r.kinds & filter.kinds)) same = false;
+        r.kinds = r.kinds && (r.kinds & filter.kinds) ? r.kinds & filter.kinds : filter.kinds;
+    }
+    if (!filter.colors.isEmpty()) {
+        const QSet<QString> both = r.colors.isEmpty() ? filter.colors : QSet<QString>(r.colors).intersect(filter.colors);
+        if (both.isEmpty()) same = false;
+        r.colors = both.isEmpty() ? filter.colors : both;
+    }
+    // A file has several flags: "one of A" and "one of B" is one list only when the lists are the same
+    if (!filter.flags.isEmpty()) {
+        if (!r.flags.isEmpty() && r.flags != filter.flags) {
+            same = false;
+            const QSet<QString> both = QSet<QString>(r.flags).intersect(filter.flags);
+            r.flags = both.isEmpty() ? filter.flags : both;
+        } else {
+            r.flags = filter.flags;
+        }
+    }
+    if (bin > 0) {
+        if (r.bin > 0 && r.bin != bin) same = false;
+        r.bin = bin;
+    }
+    if (exact) *exact = same;
+    return r;
+}
+
+QString summary(const SmartRules& r, const QString& binName)
 {
     QStringList parts;
+    if (r.bin > 0) parts << (binName.isEmpty() ? T("in einem gelöschten Ordner") : T("in „%1“").arg(binName));
     if (!r.words.trimmed().isEmpty()) parts << QStringLiteral("„%1“").arg(r.words.trimmed());
     PoolFilter f;
     f.kinds = r.kinds;
@@ -160,7 +215,7 @@ QString summary(const SmartRules& r)
 const QStringList& keys()
 {
     static const QStringList k{"match", "words", "kind", "flag", "color", "used", "shape", "min_size",
-                               "fps", "duration", "transcript", "date"};
+                               "fps", "duration", "transcript", "date", "bin"};
     return k;
 }
 
@@ -197,6 +252,7 @@ QJsonObject toJson(const SmartRules& r)
         if (r.to.isValid()) d["to"] = r.to.toString(Qt::ISODate);
         o["date"] = d;
     }
+    if (r.bin > 0) o["bin"] = r.bin;
     return o;
 }
 
@@ -274,6 +330,11 @@ bool fromJson(const QJsonObject& o, SmartRules* out, bool strict, QString* error
         r.to = QDate::fromString(d.value("to").toString(), Qt::ISODate);
         if ((d.contains("from") && !r.from.isValid()) || (d.contains("to") && !r.to.isValid()) || (!r.from.isValid() && !r.to.isValid()))
             bad("date must be {from, to} as YYYY-MM-DD");
+    }
+    if (o.contains("bin")) {
+        const double v = o.value("bin").toDouble(-1);
+        if (!o.value("bin").isDouble() || v < 0 || v != std::floor(v) || v > 1e9) bad("bin: the bin's id (op smart_bin: its path)");
+        else r.bin = int(v);
     }
     if (strict && !why.isEmpty()) {
         if (error) *error = why;

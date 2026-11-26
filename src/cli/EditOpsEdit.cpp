@@ -1022,8 +1022,17 @@ void opSmartBin(Session& s, const QJsonObject& op)
     SmartRules rules = found ? found->rules : SmartRules{};
     if (op.contains("rules")) {
         if (!op.value("rules").isObject()) fail("BAD_ARGUMENT", "rules: an object, e.g. {used:false, kind:['video']}");
+        QJsonObject given = op.value("rules").toObject();
+        // bin: a path like op bin's ("Clips/B-Roll"; the bin and its sub-bins), or an id; "Master" = the whole project
+        if (const QJsonValue b = given.value("bin"); b.isString()) {
+            const int bin = findBin(s, b.toString());
+            if (bin < 0) fail("NOT_FOUND", "rules.bin: no bin " + b.toString() + " (`info` lists the bins of the media)");
+            given["bin"] = bin;
+        } else if (b.isDouble() && b.toDouble() > 0 && !s.project.bin(b.toInt())) {
+            fail("NOT_FOUND", QString("rules.bin: no bin with id %1").arg(b.toInt()));
+        }
         QString error;
-        if (!SmartBins::fromJson(op.value("rules").toObject(), &rules, true, &error)) fail("BAD_ARGUMENT", "rules: " + error);
+        if (!SmartBins::fromJson(given, &rules, true, &error)) fail("BAD_ARGUMENT", "rules: " + error);
     } else if (!found && !op.contains("rename")) {
         fail("BAD_ARGUMENT", "a new smart bin needs rules (e.g. {used:false})");
     }
@@ -1310,7 +1319,9 @@ void addEditOps(QVector<OpDef>& ops)
                  "flags, format like \"4K\"), kind [video|audio|image|timeline] (any of), flag [ids], color [ids or "
                  "'none'] (any of), used (true = in a timeline, false = unused), shape landscape|portrait|square, "
                  "min_size (the picture's shorter side, 1080 = Full HD), fps {min, max}, duration {min, max} "
-                 "(seconds), transcript (true = has speech transcribed), date {from, to} (file date, YYYY-MM-DD). "
+                 "(seconds), transcript (true = has speech transcribed), date {from, to} (file date, YYYY-MM-DD); "
+                 "bin (a bin's path like op bin's, \"Clips/B-Roll\": only what lies in it or its sub-bins, whatever match "
+                 "says). "
                  "Given rules replace the old ones. Built in (cannot be changed): Unbenutzt/Unused, Hochformat/Vertical, "
                  "Mit Sprache/With speech. `info` lists the project's smart bins with their rules and matching media. "
                  "Example: {op:'smart_bin', name:'Vertical 60', rules:{kind:['video'], shape:'portrait', fps:{min:50}}}.",
