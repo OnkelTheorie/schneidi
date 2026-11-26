@@ -449,6 +449,7 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     m_fixBtn->setObjectName("check_fix");
     m_fixBtn->hide();
     m_status = new QLabel;
+    m_status->setObjectName("renderStatus");
     m_status->setWordWrap(true);
     m_status->setStyleSheet(QString("color: %1; padding: 0 12px;").arg(Theme::textDim.name()));
 
@@ -979,7 +980,7 @@ bool DeliverPanel::copyChapters()
     // One short line (the form keeps its height), every reason in the tooltip
     const QString summary = Chapters::youtubeSummary(list);
     setStatus(summary.isEmpty() ? T("%1 Kapitel kopiert.").arg(list.size())
-                                : T("%1 Kapitel kopiert. %2").arg(list.size()).arg(summary),
+                                : T("%1 Kapitel kopiert – %2").arg(list.size()).arg(summary),
               Chapters::youtubeProblems(list).join('\n'));
     return true;
 }

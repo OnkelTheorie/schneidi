@@ -37,7 +37,7 @@ QString clock(qint64 ms, bool hours);
 // Why YouTube would not show these as chapters (empty = it would): it wants the first at 0:00, at least 3 chapters
 // and each at least 10 s long
 QStringList youtubeProblems(const QVector<Chapter>& chapters);
-// The same in one short line for a status line ("3 Kapitel kürzer als 10 s – YouTube nimmt die Liste so nicht an");
+// The same in one short line for a status line ("YouTube: 3 Kapitel unter 10 s");
 // empty = YouTube would take them. youtubeProblems() has the details (a tooltip)
 QString youtubeSummary(const QVector<Chapter>& chapters);
 inline constexpr int kYoutubeMinChapters = 3;

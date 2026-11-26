@@ -26,6 +26,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
+#include <QLocale>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -92,6 +94,10 @@ void testRanges()
     const QStringList problems = Chapters::youtubeProblems(c);
     CHECK_EQ(problems.size(), 1);
     CHECK(problems.value(0).contains("Start") && problems.value(0).contains("10 s")); // 4 s long
+    // ... and in one line for the status line: the count of short ones, the details stay in youtubeProblems
+    CHECK(Chapters::youtubeSummary(Chapters::forRange(tl, 0, 1500, 25)).isEmpty());
+    CHECK(Chapters::youtubeSummary(c).contains("1") && !Chapters::youtubeSummary(c).contains('\n'));
+    CHECK(Chapters::youtubeSummary(Chapters::forRange(tl, 400, 1000, 25)).contains("3")); // fewer than 3
     // Times: whole seconds; an hour or more with the hour on every line
     CHECK_EQ(Chapters::clock(65400, false), QString("1:05"));
     CHECK_EQ(Chapters::clock(3723000, true), QString("1:02:03"));
@@ -173,6 +179,29 @@ void testEditorMarks()
     QString why;
     CHECK(editor.fileTimesInClip(c.id, {2.0}, &why).isEmpty());
     CHECK(!why.isEmpty());
+}
+
+// "Kapitel kopieren" with many short chapters: one short status line (the form keeps its height), every reason in
+// the tooltip, the seconds through the locale
+void testCopySummary()
+{
+    Project project;
+    Timeline tl = named({{100, "A"}, {200, "B"}, {300, "C"}, {400, "D"}, {500, "E"}});
+    tl.video.resize(1);
+    Clip c;
+    c.id = project.newClipId();
+    c.mediaPath = "/x/a.mp4";
+    c.out = 1499;
+    tl.video[0].clips << c;
+    project.edit("clip", [&](Timeline& t) { t = tl; });
+    DeliverPanel panel(&project);
+    CHECK(panel.copyChapters());
+    auto* status = panel.findChild<QLabel*>("renderStatus");
+    if (!CHECK(status)) return;
+    CHECK(status->text().startsWith("6")); // Intro + A..E
+    CHECK(!status->text().contains('\n') && status->text().size() < 60);
+    CHECK_EQ(status->toolTip().count('\n'), 4); // Intro, A, B, C, D are 4 s each; E is long
+    CHECK(status->toolTip().contains(QLocale().toString(4.0, 'f', 1)));
 }
 
 // Presets carry no chapter choice: the panel saves the defaults, and `render preset:` ignores what an older saved
@@ -370,6 +399,7 @@ int main(int argc, char** argv)
     testCheck();
     testEditorMarks();
     testPresetsKeepChapters();
+    testCopySummary();
     if (!Check::haveFfmpeg() || QStandardPaths::findExecutable("ffprobe").isEmpty())
         return Check::skip("ffmpeg/ffprobe nicht gefunden");
     Check::initEngine();

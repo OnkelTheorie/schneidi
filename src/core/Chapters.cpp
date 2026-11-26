@@ -85,11 +85,10 @@ QString youtubeSummary(const QVector<Chapter>& chapters)
     const auto shortOnes = std::count_if(chapters.cbegin(), chapters.cend(),
                                          [](const Chapter& c) { return c.endMs - c.startMs < kYoutubeMinMs; });
     const bool few = chapters.size() < kYoutubeMinChapters;
-    if (few && shortOnes > 0)
-        return T("%1 Kapitel, %2 kürzer als 10 s – YouTube nimmt die Liste so nicht an").arg(chapters.size()).arg(shortOnes);
-    if (few) return T("Nur %1 Kapitel – YouTube nimmt erst ab 3 eine Liste an").arg(chapters.size());
-    if (shortOnes > 0) return T("%1 Kapitel kürzer als 10 s – YouTube nimmt die Liste so nicht an").arg(shortOnes);
-    return T("YouTube nimmt die Liste so nicht an");
+    if (few && shortOnes > 0) return T("YouTube: zu wenige und zu kurze Kapitel");
+    if (few) return T("YouTube: erst ab %1 Kapiteln").arg(kYoutubeMinChapters);
+    if (shortOnes > 0) return T("YouTube: %1 Kapitel unter 10 s").arg(shortOnes);
+    return T("YouTube zeigt sie so nicht an");
 }
 
 } // namespace Chapters
