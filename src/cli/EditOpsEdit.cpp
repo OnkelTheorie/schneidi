@@ -8,6 +8,7 @@
 #include "core/EffectFolders.h"
 #include "core/ExportCheck.h"
 #include "core/Generators.h"
+#include "core/I18n.h"
 #include "core/Retime.h"
 #include "core/SmartBins.h"
 #include "core/Subtitles.h"
@@ -1010,10 +1011,20 @@ void opSmartBin(Session& s, const QJsonObject& op)
     const SmartBin* found = nullptr;
     for (const SmartBin& b : s.project.smartBins())
         if (b.name.compare(name, Qt::CaseInsensitive) == 0) found = &b;
-    for (const SmartBin& b : SmartBins::builtIns())
-        if (QString(b.name).compare(name, Qt::CaseInsensitive) == 0 || T(b.name.toUtf8().constData()).compare(name, Qt::CaseInsensitive) == 0)
-            if (!found && (op.contains("rename") || op.value("remove").toBool()))
-                fail("BAD_ARGUMENT", QString("'%1' is built in: it cannot be renamed or removed").arg(name));
+    // A built-in one's name (German, the UI language or English): those cannot be changed, nor a second one made
+    const auto builtIn = [](const QString& n) {
+        for (const SmartBin& b : SmartBins::builtIns()) {
+            const QByteArray id = b.name.toUtf8();
+            for (const QString& known : {b.name, T(id.constData()), I18n::translate("en", id.constData())})
+                if (known.compare(n, Qt::CaseInsensitive) == 0) return true;
+        }
+        return false;
+    };
+    if (!found && builtIn(name))
+        fail("BAD_ARGUMENT", QString("'%1' is a built-in smart bin: it cannot be changed, renamed or removed (edit a "
+                                     "copy under another name)").arg(name));
+    if (op.contains("rename") && builtIn(op.value("rename").toString().trimmed()))
+        fail("BAD_ARGUMENT", QString("'%1' is the name of a built-in smart bin").arg(op.value("rename").toString().trimmed()));
     if (op.value("remove").toBool()) {
         if (!found) fail("NOT_FOUND", "no smart bin " + name + " (`info` lists them)");
         s.project.removeSmartBin(found->id);

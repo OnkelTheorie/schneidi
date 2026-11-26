@@ -346,6 +346,9 @@ void testCli(const QString& dir)
     CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"X","rules":{"colour":"red"}}])"), QString("BAD_ARGUMENT"));
     CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"X"}])"), QString("BAD_ARGUMENT"));
     CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"Unbenutzt","remove":true}])"), QString("BAD_ARGUMENT"));
+    // A built-in one's name (any language) with rules, or as a new name: an error, not a second "Unused"
+    CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"Unused","rules":{"kind":["video"]}}])"), QString("BAD_ARGUMENT"));
+    CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"Im Ordner","rename":"hochformat"}])"), QString("BAD_ARGUMENT"));
     CHECK_EQ(errorOf(path, R"([{"op":"smart_bin","name":"Gibtsnicht","remove":true}])"), QString("NOT_FOUND"));
     run("edit", {{"project", path}, {"ops", R"([{"op":"smart_bin","name":"Ton","remove":true},{"op":"smart_bin","name":"Im Ordner","remove":true}])"}});
     CHECK(!run("info", {{"project", path}}).contains("smart_bins"));
