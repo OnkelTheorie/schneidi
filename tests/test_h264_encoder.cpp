@@ -1188,6 +1188,23 @@ bool refusesInvalidConfigs()
         c.crf = std::nan("");
         refused(c, "crf");
     }
+    { // a VBV buffer of 500 s at its rate: initial_cpb_removal_delay (24 bits of 90 kHz) wrapped; 100 s still fits
+        EncoderConfig c = base;
+        c.vbvMaxrateKbps = 10;
+        c.vbvBufsizeKbits = 5000;
+        refused(c, "vbv 500 s");
+        c.vbvMaxrateKbps = 300000000;
+        c.vbvBufsizeKbits = 300000;
+        refused(c, "vbv rate above the HRD field");
+        c.vbvMaxrateKbps = 10;
+        c.vbvBufsizeKbits = 1000;
+        try {
+            Encoder e(c);
+        } catch (const std::invalid_argument&) {
+            std::fprintf(stderr, "refused a VBV of 100 s\n");
+            ok = false;
+        }
+    }
     // The limits: 2x2, QP 0 and 51
     ok = roundTrip(config(2, 2, IntraMode::Auto, 4), 3) && ok;
     for (const int qp : {0, 51}) {

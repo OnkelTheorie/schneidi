@@ -779,6 +779,12 @@ void checkConfig(const EncoderConfig& c)
         throw std::invalid_argument("s264: frame rate " + std::to_string(c.fps) + " not supported");
     if (std::isnan(c.crf))
         throw std::invalid_argument("s264: crf is not a number");
+    // The HRD fields: initial_cpb_removal_delay has 24 bits of 90 kHz (a buffer of at most 186 s at its rate; above
+    // it the value wrapped), bit_rate_value_minus1 and cpb_size_value_minus1 32 bits in steps of 64 and 16 bits
+    if (c.vbvMaxrateKbps > 0 && c.vbvBufsizeKbits > 0 &&
+        (90000.0 * c.vbvBufsizeKbits / c.vbvMaxrateKbps >= 16777215.0 || c.vbvMaxrateKbps > 200000000 || c.vbvBufsizeKbits > 60000000))
+        throw std::invalid_argument("s264: VBV " + std::to_string(c.vbvMaxrateKbps) + " kbit/s, " + std::to_string(c.vbvBufsizeKbits) +
+                                    " kbit not supported (at most 186 s of buffer at the rate)");
 }
 
 // max_num_ref_frames of the SPS for the encoder's (adjusted) configuration: bframes > 0 only where B pictures are
