@@ -89,6 +89,10 @@ QStringList fontsOf(const ProjectData& d)
     scan(d.timeline);
     for (const Sequence& s : d.sequences)
         if (s.id != d.currentSequence) scan(s.timeline);
+    // The project's brand kit names its heading and body fonts: titles made from it there need them too
+    if (d.brand)
+        for (const QString& font : d.brand->fonts)
+            if (const QString f = font.trimmed(); !f.isEmpty() && f != QLatin1String("Sans")) out.insert(f);
     QStringList list(out.begin(), out.end());
     list.sort(Qt::CaseInsensitive);
     return list;

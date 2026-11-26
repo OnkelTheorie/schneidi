@@ -339,6 +339,19 @@ int main(int argc, char* argv[])
             CHECK_EQ(QDir(base).entryList({".canceled*"}, QDir::AllEntries | QDir::Hidden).size(), 0);
         }
     }
+    // ---- Fonts: those of the titles and those the project's brand kit names (no files: to install there) ----
+    {
+        ProjectData d = load(project);
+        BrandKit kit;
+        kit.fonts = {"Brand Heading", " Sans", "Brand Body"};
+        d.brand = kit;
+        const QStringList fonts = ProjectCollect::plan(d).fonts;
+        CHECK(fonts.contains("DejaVu Serif"));
+        CHECK(fonts.contains("Brand Heading"));
+        CHECK(fonts.contains("Brand Body"));
+        CHECK(!fonts.contains("Sans") && !fonts.contains(" Sans"));
+    }
+
     // ---- ZIP limits (no ZIP64), refused before anything is written: sizes given, no 4 GB file needed ----
     {
         QString code;
