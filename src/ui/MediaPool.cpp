@@ -734,7 +734,10 @@ MediaPool::MediaPool(Project* project, Engine* engine, QWidget* parent)
     // rebuild the list), one on transcripts a new transcript
     const auto usageChanged = [this] {
         const SmartBin* b = shownSmartBin();
-        if (b && b->rules.needsUse() && m_project->usedMedia() != m_shownUsed) queueClips();
+        if (!b) return;
+        if (b->rules.needsUse() && m_project->usedMedia() != m_shownUsed) queueClips();
+        // Timelines found by name or length: a rename or a longer edit
+        else if (smartLooksAtTimelines(b->rules) && sequenceFacts() != m_shownSequences) queueClips();
     };
     connect(m_project, &Project::timelineChanged, this, usageChanged);
     connect(m_project, &Project::sequencesChanged, this, usageChanged);
@@ -1065,6 +1068,19 @@ void MediaPool::setSearch(const QString& text)
 const PoolFilter& MediaPool::filter() const
 {
     return m_filterBtn->filter();
+}
+
+bool MediaPool::smartLooksAtTimelines(const SmartRules& r)
+{
+    return !r.words.trimmed().isEmpty() || r.minSeconds > 0 || r.maxSeconds > 0;
+}
+
+QString MediaPool::sequenceFacts() const
+{
+    QStringList facts;
+    for (const Sequence& q : m_project->sequences())
+        facts << QString("%1:%2:%3").arg(q.id).arg(TimelineOps::endFrame(q.timeline)).arg(q.name);
+    return facts.join('\n');
 }
 
 const SmartBin* MediaPool::shownSmartBin() const
@@ -1398,6 +1414,7 @@ void MediaPool::rebuildClips()
     };
     if (!words.isEmpty() || (smart && (smart->rules.needsPicture() || !smart->rules.words.isEmpty()))) requestFormats();
     m_shownUsed = smart && smart->rules.needsUse() ? m_project->usedMedia() : QSet<QString>();
+    m_shownSequences = smart && smartLooksAtTimelines(smart->rules) ? sequenceFacts() : QString();
     const double fps = m_project->format().rate.fps();
 
     // The generators (text, shape): the Master's first tiles; the phone shows the clips first (setGeneratorsLast)

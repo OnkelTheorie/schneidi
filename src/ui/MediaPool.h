@@ -278,6 +278,9 @@ private:
     int m_currentBin = 0;
     int m_smartBin = 0;          // shown smart bin (0 = the bin m_currentBin)
     QSet<QString> m_shownUsed;   // the used files the smart bin's list was made with (live update on a change)
+    QString m_shownSequences;    // the timelines' names and lengths it was made with (sequenceFacts)
+    static bool smartLooksAtTimelines(const SmartRules& r); // rules a timeline's name or length decides
+    QString sequenceFacts() const;
     bool m_clipsQueued = false;
     QAction* m_saveSmart = nullptr; // in the filter menu
     std::function<bool(QString*, SmartRules*)> m_smartEditor;
