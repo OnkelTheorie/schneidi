@@ -16,6 +16,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFileInfo>
+#include <QHBoxLayout>
 #include <QJsonArray>
 #include <QLabel>
 #include <QPointer>
@@ -111,8 +112,11 @@ void MainWindow::detectScenes(const QString& path, int clipId)
         if (!reply.value("ok").toBool()) {
             if (m_backgroundJobs) m_backgroundJobs->removeJob(kJobId);
             const QJsonObject error = reply.value("error").toObject();
-            if (error.value("code").toString() != "CANCELED")
-                statusBar()->showMessage(T("Szenen erkennen fehlgeschlagen: %1").arg(error.value("message").toString()), 8000);
+            // Canceled by its ✕: said (a run that a newer one replaced returned above, silently)
+            statusBar()->showMessage(error.value("code").toString() == "CANCELED"
+                                         ? T("Szenen erkennen abgebrochen")
+                                         : T("Szenen erkennen fehlgeschlagen: %1").arg(error.value("message").toString()),
+                                     error.value("code").toString() == "CANCELED" ? 4000 : 8000);
             return;
         }
         const QVector<double> cuts = cutsOf(reply);
@@ -138,13 +142,22 @@ void MainWindow::showScenesDialog(const QString& path, int clipId, const QVector
     auto* count = new QLabel;
     count->setObjectName("scenesCount");
     lay->addWidget(count);
-    auto* sensitivityLabel = new QLabel(T("Empfindlichkeit (mehr findet auch weiche Wechsel):"));
-    lay->addWidget(sensitivityLabel);
+    lay->addWidget(new QLabel(T("Empfindlichkeit:")));
     auto* slider = new QSlider(Qt::Horizontal);
     slider->setObjectName("scenesSensitivity");
     slider->setRange(1, 19);
     slider->setValue(sliderOf(kDefaultThreshold));
     lay->addWidget(slider);
+    // What each end means, under its end of the slider
+    auto* ends = new QHBoxLayout;
+    auto* low = new QLabel(T("Nur harte Schnitte"));
+    auto* high = new QLabel(T("Auch weiche Wechsel"));
+    low->setObjectName("hint");
+    high->setObjectName("hint");
+    ends->addWidget(low);
+    ends->addStretch(1);
+    ends->addWidget(high);
+    lay->addLayout(ends);
     QRadioButton* asClips = nullptr;
     QRadioButton* asMarkers = nullptr;
     if (clipId == 0) { // a Media Pool file: one clip per scene at the end of the timeline, or markers in the source
@@ -213,7 +226,7 @@ void MainWindow::showScenesDialog(const QString& path, int clipId, const QVector
             return;
         }
         const int n = m_editor->splitClipAt(clipId, frames, T("An Szenen schneiden"));
-        statusBar()->showMessage(T("Clip an %1 Szenenwechseln geschnitten").arg(n), 5000);
+        statusBar()->showMessage(T("Clip in %1 Szenen geschnitten").arg(n + 1), 5000); // short: the status bar cuts
         return;
     }
     const double fps = m_project->frameRate();
@@ -225,9 +238,12 @@ void MainWindow::showScenesDialog(const QString& path, int clipId, const QVector
             if (const int f = int(std::lround(s * fps)); f > 0 && f < m->length && !markers.contains(f)) markers << f;
         std::sort(markers.begin(), markers.end());
         const int added = int(markers.size() - m->markers.size()); // (cuts already marked are not counted again)
+        if (added == 0) { // a second run: nothing new, and not "0 set"
+            statusBar()->showMessage(T("Die Szenen-Marker gab es schon"), 5000);
+            return;
+        }
         m_project->setMediaMarkers(path, markers);
-        statusBar()->showMessage(T("%1 Marker in der Quelle gesetzt (Quellvorschau: zum nächsten Marker springen)")
-                                     .arg(added), 6000);
+        statusBar()->showMessage(T("%1 Szenen-Marker in der Quelle").arg(added), 6000);
         return;
     }
     // One clip per scene at the end of the timeline: placed as Shift+F12 does, then cut - one undo step
@@ -245,7 +261,7 @@ void MainWindow::showScenesDialog(const QString& path, int clipId, const QVector
     int n = 0;
     if (placed) n = m_editor->splitClipAt(placed, m_editor->fileTimesInClip(placed, *cuts), T("An Szenen schneiden"));
     undo->endMacro();
-    statusBar()->showMessage(placed ? T("%1 Szenen als Clips ans Ende der Timeline gelegt").arg(n + 1)
+    statusBar()->showMessage(placed ? T("%1 Szenen-Clips angehängt").arg(n + 1)
                                     : T("Szenen erkennen: die Datei ließ sich nicht anhängen"),
                              5000);
 }

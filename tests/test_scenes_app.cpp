@@ -29,9 +29,11 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QToolButton>
 #include <QUndoStack>
 #include <clocale>
 
@@ -59,6 +61,7 @@ int clipsOnV1(Project* p) { return p->timeline().video.isEmpty() ? 0 : int(p->ti
 // the second choice of a Media Pool file
 struct DialogAnswer {
     QString text;
+    QStringList ends; // the hint labels at the slider's ends
     bool seen = false;
 };
 void answerDialog(DialogAnswer* answer, bool asMarkers = false)
@@ -72,6 +75,7 @@ void answerDialog(DialogAnswer* answer, bool asMarkers = false)
         if (!count || !box || !box->button(QDialogButtonBox::Ok)->isEnabled()) return;
         answer->text = count->text();
         answer->seen = true;
+        for (QLabel* l : dialog->findChildren<QLabel*>("hint")) answer->ends << l->text();
         if (auto* markers = dialog->findChild<QRadioButton*>("scenesAsMarkers"); markers && asMarkers) markers->setChecked(true);
         box->button(QDialogButtonBox::Ok)->click();
         timer->stop();
@@ -146,6 +150,7 @@ void testApp(MainWindow& w, Project* project, Editor* editor, const QString& fil
         CHECK(jobs && jobs->hasJob("scenes")); // shown at once, the analysis runs on its own thread
         CHECK(waitFor([&] { return clipsOnV1(project) == 2; }));
         CHECK(answer.seen && answer.text.contains("1"));
+        CHECK_EQ(w.statusBar()->currentMessage(), T("Clip in %1 Szenen geschnitten").arg(2)); // short, the count first
         CHECK_EQ(undo->index(), steps + 1);
         undo->undo();
         CHECK_EQ(clipsOnV1(project), 1);
@@ -158,6 +163,7 @@ void testApp(MainWindow& w, Project* project, Editor* editor, const QString& fil
         w.detectScenes(file, 0);
         CHECK(waitFor([&] { return clipsOnV1(project) == 3; }));
         CHECK(answer.seen && answer.text.contains("2")); // 2 scenes (1 cut)
+        CHECK(answer.ends.contains(T("Nur harte Schnitte")) && answer.ends.contains(T("Auch weiche Wechsel")));
         if (clipsOnV1(project) == 3) {
             const QVector<Clip>& clips = project->timeline().video[0].clips;
             CHECK_EQ(clips[2].start - clips[1].start, 2 * project->fps());
@@ -175,6 +181,27 @@ void testApp(MainWindow& w, Project* project, Editor* editor, const QString& fil
         CHECK(waitFor([&] { const MediaInfo* m = project->mediaInfo(file); return m && !m->markers.isEmpty(); }));
         if (const MediaInfo* m = project->mediaInfo(file)) CHECK_EQ(m->markers, (QVector<int>{2 * project->fps()}));
         CHECK_EQ(clipsOnV1(project), 1);
+        CHECK_EQ(w.statusBar()->currentMessage(), T("%1 Szenen-Marker in der Quelle").arg(1));
+    }
+    // The same again: nothing new, and the message says they were there (not "0 set")
+    {
+        DialogAnswer answer;
+        answerDialog(&answer, true);
+        w.statusBar()->clearMessage();
+        w.detectScenes(file, 0);
+        CHECK(waitFor([&] { return !w.statusBar()->currentMessage().isEmpty(); }));
+        CHECK_EQ(w.statusBar()->currentMessage(), T("Die Szenen-Marker gab es schon"));
+        if (const MediaInfo* m = project->mediaInfo(file)) CHECK_EQ(m->markers.size(), 1);
+    }
+    // Canceled by the ✕ of its job: no dialog, a message that says so
+    {
+        w.statusBar()->clearMessage();
+        w.detectScenes(file, 0);
+        auto* cancel = jobs ? jobs->findChild<QToolButton*>("background_jobs_cancel") : nullptr;
+        if (CHECK(cancel)) cancel->click();
+        CHECK(waitFor([&] { return !w.statusBar()->currentMessage().isEmpty(); }));
+        CHECK_EQ(w.statusBar()->currentMessage(), T("Szenen erkennen abgebrochen"));
+        CHECK(!QApplication::activeModalWidget());
     }
 }
 
