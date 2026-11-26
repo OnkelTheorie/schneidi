@@ -28,6 +28,7 @@ struct LookaheadFrame {
     bool forceKeyframe = false;
     bool softKey = false; // forceKeyframe holds only where the scene test (lower bar) finds a change: softCutKeys
     std::vector<uint8_t> half;                 // half-resolution luma, one 8x8 block per macroblock
+    std::vector<uint8_t> tiny;                 // one sample per macroblock (the mean of its block of half)
     std::vector<int32_t> intraCost, interCost; // per macroblock: SATD of the best intra / motion prediction
     std::vector<int16_t> mvx, mvy;             // per macroblock, half-pel units of the half picture, into the previous frame
     std::vector<float> propagate;              // macroblock tree: cost that later pictures inherit from this block

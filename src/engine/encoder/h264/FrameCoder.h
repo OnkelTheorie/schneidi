@@ -104,6 +104,12 @@ struct WaveSignal {
     }
 };
 
+// The vectors a block may have (quarter samples, inclusive).
+struct MvLimits {
+    int x0, x1, y0, y1;
+    bool outside(int vx, int vy) const { return vx < x0 || vx > x1 || vy < y0 || vy > y1; }
+};
+
 class FrameCoder {
 public:
     explicit FrameCoder(const EncoderConfig& config);
@@ -329,6 +335,11 @@ public:
                         double predCost = -1, double* fullPelCost = nullptr) const;
     double refineQuarter(const RefPic& R, int mbx, int mby, int x4, int y4, int w4, int h4, int pX, int pY, double lambdaSad,
                          int& vx, int& vy) const;
+    // The vectors (quarter samples) the block of bw x bh samples at (px0, py0) may get from a search: within the
+    // range, and the prediction at most kMvOutside samples outside the picture (the reference planes' margin
+    // holds that, the interpolation's taps and a skip vector taken from a neighbouring macroblock).
+    MvLimits mvLimits(int px0, int py0, int bw, int bh) const;
+    int mvRangeX_ = 256, mvRangeY_ = 256; // quarter samples
     // The residual of an inter macroblock against its prediction: luma levels and reconstruction
     // (codeInterLuma), then after the caller wrote the macroblock header the coded block pattern,
     // mb_qp_delta and coefficients (writeInterResidual; returns whether mb_qp_delta was sent).

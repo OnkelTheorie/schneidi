@@ -25,7 +25,9 @@ namespace schneidi::h264 {
 
 namespace {
 
-constexpr int kMargin = 32; // replicated border of the half picture = the search range in half-res pixels
+// Replicated border of the half picture, in half-res pixels: the search reaches gLaRange of them (and a block's
+// bilinear prediction one more).
+constexpr int kMargin = 136;
 
 int seBits(int v)
 {
@@ -58,6 +60,7 @@ void Lookahead::repeat(LookaheadFrame& f, const LookaheadFrame& prev) const
 {
     const size_t n = size_t(mbW_) * mbH_;
     f.half = prev.half;
+    f.tiny = prev.tiny;
     f.thumb = prev.thumb;
     f.intraCost = prev.intraCost;
     const int still = 2 * seBits(0);
@@ -120,6 +123,17 @@ void Lookahead::prepare(LookaheadFrame& f) const
         std::copy_n(f.half.data() + size_t(kMargin + halfH_ - 1) * stride, stride,
                     f.half.data() + size_t(kMargin + halfH_ + y) * stride);
     }
+    // The tiny picture (one sample per macroblock, the mean of its 8x8 block of the half picture): globalShift.
+    f.tiny.resize(size_t(mbW_) * mbH_);
+    for (int by = 0; by < mbH_; ++by)
+        for (int bx = 0; bx < mbW_; ++bx) {
+            const uint8_t* q = f.half.data() + size_t(by * 8 + kMargin) * stride + size_t(bx * 8 + kMargin);
+            uint32_t sum = 0;
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 8; ++x)
+                    sum += q[y * stride + x];
+            f.tiny[size_t(by) * mbW_ + bx] = uint8_t((sum + 32) >> 6);
+        }
 
     // Scene change: on quarter-size thumbnails, compare the best small-motion SAD of each 8x8
     // block with its SAD against its own mean (a crude intra cost). When motion no longer helps
@@ -331,6 +345,51 @@ std::vector<uint8_t> Lookahead::halfPicture(const LookaheadFrame& f) const
 // trying the start points cost the animation +1.4 %. H264_LASTILL overrides, 0 = off.
 S264_DEV(int, gLaStill, devEnv("H264_LASTILL") ? std::max(0, std::atoi(devEnv("H264_LASTILL"))) : 16);
 S264_DEV(bool, gLaSubpel, !devEnv("H264_LASUBPEL") || std::atoi(devEnv("H264_LASUBPEL")) != 0);
+// How far the search follows motion, in pixels of the half picture (H264_LARANGE for measuring; 31 = 62 picture
+// samples, the reach until 26.11.2026). A turn in a game moves the picture further than that between two pictures,
+// and the pictures of a run of B pictures are searched over several: beyond the reach every block looked as costly
+// as intra - to the macroblock tree, the B planner and, through the start points it hands on, to the encoder's own
+// search. The start points alone do not find such motion (a block's neighbours and the picture before know nothing
+// of a turn that begins), so the picture's shift as a whole is measured first (globalShift) and tried as one more.
+S264_DEV(int, gLaRange, std::clamp(devEnv("H264_LARANGE") ? std::atoi(devEnv("H264_LARANGE")) : 31, 8, kMargin - 8));
+S264_DEV(bool, gLaGlobal, !devEnv("H264_LAGLOBAL") || std::atoi(devEnv("H264_LAGLOBAL")) != 0);
+
+// The shift (in pixels of the tiny pictures, an eighth of the half picture) at which cur's middle matches ref best:
+// every shift up to rx / ry by the SAD of every second row of a window that stays inside ref; the zero shift wins
+// ties. tw x th: the tiny pictures' size.
+void globalShift(const std::vector<uint8_t>& cur, const std::vector<uint8_t>& ref, int tw, int th, int rx, int ry, int& gx, int& gy)
+{
+    gx = gy = 0;
+    rx = std::min(rx, (tw - 8) / 2);
+    ry = std::min(ry, (th - 4) / 2);
+    if (rx < 1 && ry < 1)
+        return;
+    rx = std::max(rx, 0);
+    ry = std::max(ry, 0);
+    const int w = tw - 2 * rx, h = th - 2 * ry;
+    auto sad = [&](int dx, int dy) {
+        uint32_t sum = 0;
+        for (int y = 0; y < h; y += 2) {
+            const uint8_t* a = cur.data() + size_t(ry + y) * tw + rx;
+            const uint8_t* b = ref.data() + size_t(ry + y + dy) * tw + rx + dx;
+            for (int x = 0; x < w; ++x)
+                sum += uint32_t(std::abs(int(a[x]) - int(b[x])));
+        }
+        return sum;
+    };
+    uint32_t best = sad(0, 0);
+    for (int dy = -ry; dy <= ry; ++dy)
+        for (int dx = -rx; dx <= rx; ++dx) {
+            if (!dx && !dy)
+                continue;
+            const uint32_t c = sad(dx, dy);
+            if (c < best) {
+                best = c;
+                gx = dx;
+                gy = dy;
+            }
+        }
+}
 
 void Lookahead::costs(LookaheadFrame& f, const LookaheadFrame* prev, int threads, const LookaheadFrame* seed,
                       int seedScale, const LookaheadFrame* src, const std::atomic<int>* prevRows, std::atomic<int>* ownRows,
@@ -353,6 +412,13 @@ void Lookahead::costs(LookaheadFrame& f, const LookaheadFrame* prev, int threads
     };
     constexpr int kLambda = 1; // SATD per bit of vector difference (the lookahead has no QP)
     constexpr int kIntraPenalty = 8;
+    // The whole picture's shift against prev, in half-pel units of the half picture (0, 0 = none found or not looked for).
+    int globalX = 0, globalY = 0;
+    if (prev && gLaGlobal && gLaRange > 31 && src->tiny.size() == n && prev->tiny.size() == n) {
+        globalShift(src->tiny, prev->tiny, mbW_, mbH_, gLaRange / 8, gLaRange / 8, globalX, globalY);
+        globalX *= 16;
+        globalY *= 16;
+    }
     // One macroblock; its vector predictor reads the left, top and top-right vectors.
     auto doMb = [&](int bx, int by, double& intraSum, double& interSum) {
         if (grid > 1 && (bx % grid || by % grid))
@@ -409,7 +475,7 @@ void Lookahead::costs(LookaheadFrame& f, const LookaheadFrame* prev, int threads
                 px = hasA ? ax : hasT ? tx : rx;
                 py = hasA ? ay : hasT ? ty : ry;
             }
-            const int limit = 2 * (kMargin - 1);
+            const int limit = 2 * gLaRange;
             auto clampMv = [&](int& vx, int& vy) {
                 vx = std::clamp(vx, -limit, limit);
                 vy = std::clamp(vy, -limit, limit);
@@ -424,8 +490,8 @@ void Lookahead::costs(LookaheadFrame& f, const LookaheadFrame* prev, int threads
             auto tryStart = [&](int vx, int vy) {
                 vx = (vx + (vx >= 0 ? 1 : -1)) / 2; // nearest full pel
                 vy = (vy + (vy >= 0 ? 1 : -1)) / 2;
-                vx = std::clamp(vx, -(kMargin - 1), kMargin - 1);
-                vy = std::clamp(vy, -(kMargin - 1), kMargin - 1);
+                vx = std::clamp(vx, -gLaRange, gLaRange);
+                vy = std::clamp(vy, -gLaRange, gLaRange);
                 const int c = sadFull(vx, vy);
                 if (c < best) {
                     best = c;
@@ -444,6 +510,8 @@ void Lookahead::costs(LookaheadFrame& f, const LookaheadFrame* prev, int threads
                 tryStart(prev->mvx[m], prev->mvy[m]);
             if (seed)
                 tryStart(seed->mvx[m] * seedScale, seed->mvy[m] * seedScale);
+            if (globalX || globalY)
+                tryStart(globalX, globalY);
             if (gLaStill > 0 && best - mvCost(2 * bestX, 2 * bestY) <= gLaStill) {
                 // One of the start points already matches: no search around it.
                 const int found = satd8x8U8Fast(cur, stride, at(prev->half, bx * 8 + bestX, by * 8 + bestY), stride) +
@@ -460,7 +528,7 @@ void Lookahead::costs(LookaheadFrame& f, const LookaheadFrame* prev, int threads
                     static constexpr int kDir[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
                     for (const auto& d : kDir) {
                         const int vx = bestX + d[0] * step, vy = bestY + d[1] * step;
-                        if (std::abs(vx) >= kMargin || std::abs(vy) >= kMargin)
+                        if (std::abs(vx) > gLaRange || std::abs(vy) > gLaRange)
                             continue;
                         const int c = sadFull(vx, vy);
                         if (c < best) {
@@ -908,6 +976,7 @@ LookaheadFrame planCopy(const LookaheadFrame& f)
 {
     LookaheadFrame c;
     c.half = f.half;
+    c.tiny = f.tiny;
     c.intraCost = f.intraCost;
     c.interCost = f.interCost;
     c.mvx = f.mvx;
