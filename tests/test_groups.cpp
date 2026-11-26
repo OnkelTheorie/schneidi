@@ -349,7 +349,32 @@ void testCli(const QString& dir)
     CHECK_EQ(clipIn(r, copy).value("start").toInt(), 350); // [200, 250) went on both tracks
     // help: both ops are described
     const QJsonObject help = run("help", {{"command", "edit"}, {"op", "group"}});
-    CHECK(QString::fromUtf8(QJsonDocument(help).toJson()).contains("A split cuts a group in two"));
+    CHECK(QString::fromUtf8(QJsonDocument(help).toJson()).contains("cuts the group in two"));
+}
+
+// split (review 2026-11-26 S2): with `clip` only that clip (and its partners); group:true cuts the group's clips under
+// `at` too, which makes two groups
+void testCliSplit(const QString& dir)
+{
+    g_project = dir + "/split.schneidi";
+    run("new", {{"project", g_project}, {"width", 320}, {"height", 180}, {"fps", 25}});
+    QJsonObject r = edit({QJsonObject{{"op", "title"}, {"text", "A"}, {"at", 0}, {"duration", 50}, {"track", "V1"}},
+                          QJsonObject{{"op", "title"}, {"text", "C"}, {"at", 0}, {"duration", 50}, {"track", "V2"}}});
+    const auto clipsOn = [](const QJsonObject& r, int track) {
+        return std::as_const(r)["timeline"]["tracks"][track]["clips"].toArray();
+    };
+    if (!CHECK_EQ(clipsOn(r, 0).size(), 1) || !CHECK_EQ(clipsOn(r, 1).size(), 1)) return;
+    const int a = clipsOn(r, 0).at(0).toObject().value("id").toInt();
+    const int c = clipsOn(r, 1).at(0).toObject().value("id").toInt();
+    edit({QJsonObject{{"op", "group"}, {"clips", QJsonArray{a, c}}}});
+    r = edit({QJsonObject{{"op", "split"}, {"clip", a}, {"at", 25}}});
+    CHECK_EQ(clipsOn(r, 0).size(), 2);
+    CHECK_EQ(clipsOn(r, 1).size(), 1); // the group's other clip stays whole
+    CHECK(clipIn(r, a).value("group").toInt() > 0 && clipIn(r, c).value("group") == clipIn(r, a).value("group"));
+    r = edit({QJsonObject{{"op", "split"}, {"clip", c}, {"at", 10}, {"group", true}}});
+    CHECK_EQ(clipsOn(r, 0).size(), 3);
+    CHECK_EQ(clipsOn(r, 1).size(), 2);
+    CHECK_EQ(std::as_const(r)["timeline"]["groups"].toArray().size(), 2); // before and after the cut
 }
 
 } // namespace
@@ -367,5 +392,6 @@ int main(int argc, char** argv)
     testFile();
     QTemporaryDir dir;
     testCli(dir.path());
+    testCliSplit(dir.path());
     return Check::result();
 }

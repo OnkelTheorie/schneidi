@@ -1205,7 +1205,10 @@ QVector<OpDef> makeOps()
          "enough material at the clip's edge: it slips as far as it can (the answer's notes say so). accent: a preset "
          "('hit', 'drop', …; true = hit) puts accents on the events where they ended up, strength scales them",
          opAlign},
-        {"split", "{op:'split', at, clip?}", "cut all clips under `at` (or one clip)", {},
+        {"split", "{op:'split', at, clip?, group?}",
+         "cut all clips under `at` (or one clip with its linked partners; group:true: its group's clips under `at` "
+         "too)",
+         {},
          [](Session& s, const QJsonObject& op) {
              const int at = timeOf(s, op, "at");
              // A cut at a clip's edge or outside the clips changes nothing: say so (12-B8)
@@ -1225,7 +1228,7 @@ QVector<OpDef> makeOps()
                                 .arg(tc(at, s.format()));
                  return;
              }
-             if (op.contains("clip")) s.editor.bladeAt(clipOf(s, op).id, at);
+             if (op.contains("clip")) s.editor.bladeAt(clipOf(s, op).id, at, op.value("group").toBool(false));
              else s.editor.splitAtPlayhead(at); // no selection: every clip under `at`
          }},
         {"delete", "{op:'delete', clips:[ids], ripple?:false, group?}", "clips or subtitles",

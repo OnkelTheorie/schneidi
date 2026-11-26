@@ -1248,8 +1248,10 @@ void addEditOps(QVector<OpDef>& ops)
                  "clip of a group has `group` (its id) and the timeline lists `groups` [{id, clips, name}]. Ops "
                  "move, delete, enable/disable and copy act on the named clips (and their links) unless group:true: "
                  "then the named clips' whole groups go along with all their linked partners (a note says which "
-                 "clips; clips on locked tracks stay); trim, fade, speed, effects act on the named clips only. A split cuts a group in two: the pieces before the cut stay one group, those after become "
-                 "another. Copies get a group of their own.",
+                 "clips; clips on locked tracks stay); trim, fade, speed, effects act on the named clips only. A "
+                 "split through a group's clips (split without clip, or with clip and group:true) cuts the group in "
+                 "two: the pieces before the cut stay one group, those after become another; split with clip alone "
+                 "cuts only that clip and its partners. Copies get a group of their own.",
                  opGroup, kClipKeys}
         << OpDef{"ungroup", "{op:'ungroup', clips|group}",
                  "dissolve the groups of the named clips (or group ids from `info`)", {}, opUngroup, kClipKeys}
