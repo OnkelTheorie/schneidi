@@ -49,6 +49,7 @@
 #include <QVBoxLayout>
 #include <QScrollBar>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #ifdef Q_OS_ANDROID
 #include <QCoreApplication>
 #include <QFutureWatcher>
@@ -354,6 +355,14 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     copyLay->addWidget(m_chaptersFile);
     copyLay->addWidget(m_copyChapters);
     copyLay->addStretch(1);
+    // Why there are no chapters although markers are named (all greyed out): visible, not only in the tooltips;
+    // wrapped, so it never widens the form
+    m_chaptersNote = new QLabel(T("Keine Kapitelliste: im Bereich liegt kein benannter Marker."));
+    m_chaptersNote->setObjectName("renderChaptersNote");
+    m_chaptersNote->setWordWrap(true);
+    m_chaptersNote->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_chaptersNote->setStyleSheet(QString("color: %1;").arg(Theme::textDim.name()));
+    m_chaptersNote->hide();
     m_smart = new QCheckBox(T("Unveränderte Stellen kopieren"));
     m_smart->setObjectName("renderSmart");
     m_smart->setChecked(true);
@@ -437,6 +446,7 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     form->addRow(QString(), m_embed);
     form->addRow(QString(), chaptersRow);
     form->addRow(QString(), copyRow);
+    form->addRow(QString(), m_chaptersNote);
     form->addRow(T("Schnellexport"), m_smart);
     form->addRow(T("Prüfen"), m_review);
     form->addRow(T("Bereich"), m_range);
@@ -509,7 +519,10 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     });
     connect(m_smart, &QCheckBox::toggled, this, [this] { syncPresetToSettings(); });
     connect(m_embed, &QCheckBox::toggled, this, [this] { syncPresetToSettings(); });
-    connect(m_chapters, &QCheckBox::toggled, this, &DeliverPanel::updateChapters);
+    connect(m_chapters, &QCheckBox::toggled, this, [this](bool on) { // only the user's clicks (updateChapters blocks)
+        m_chaptersWanted = on;
+        updateChapters();
+    });
     connect(m_range, qOverload<int>(&QComboBox::currentIndexChanged), this, &DeliverPanel::updateChapters);
     connect(m_copyChapters, &QPushButton::clicked, this, [this] { copyChapters(); });
     connect(m_project, &Project::timelineChanged, this, &DeliverPanel::updateChapters);
@@ -619,7 +632,7 @@ void DeliverPanel::applyPreset(int comboIndex)
     if (!v.isValid()) return; // "Eigene Einstellungen": change nothing
     // Chapters are about the timeline, not the format: a preset keeps the user's choice
     RenderSettings settings = m_presets.value(v.toInt()).settings;
-    settings.chapters = m_chapters->isChecked();
+    settings.chapters = m_chaptersWanted;
     settings.chaptersFile = m_chaptersFile->isChecked();
     m_applying = true;
     setSettings(settings);
@@ -724,7 +737,7 @@ RenderSettings DeliverPanel::settings() const
     s.smartRender = m_smart->isChecked();
     s.maxMb = m_maxMb->value();
     s.embedSubtitles = m_embed->isChecked() && s.canEmbedSubtitles();
-    s.chapters = m_chapters->isChecked();
+    s.chapters = m_chaptersWanted; // (the box shows it unchecked where nothing would be written)
     s.chaptersFile = s.chapters && m_chaptersFile->isChecked();
     if (s.audioOnly() && s.subtitles == RenderSettings::BurnSubtitles) s.subtitles = RenderSettings::NoSubtitles;
     const QSize size = m_resolution->currentData().toSize();
@@ -757,7 +770,8 @@ void DeliverPanel::setSettings(const RenderSettings& s)
     m_smart->setChecked(s.smartRender);
     m_maxMb->setValue(s.maxMb);
     m_embed->setChecked(s.embedSubtitles);
-    m_chapters->setChecked(s.chapters);
+    m_chaptersWanted = s.chapters;
+    updateChapters();
     m_chaptersFile->setChecked(s.chaptersFile);
     if (!s.audioOnly()) selectSize(s.outputSize(m_project->timelineFormat().size()));
     m_applying = wasApplying;
@@ -974,8 +988,15 @@ void DeliverPanel::updateChapters()
     s.format = m_format->currentData().toString();
     const bool container = s.canChapters();
     m_chapters->setEnabled(inRange && container);
-    m_chaptersFile->setEnabled(inRange && m_chapters->isChecked());
+    {
+        // Greyed and checked would read as "chapters go into the file": unchecked where none would, the user's choice
+        // again where they would
+        const QSignalBlocker block(m_chapters);
+        m_chapters->setChecked(m_chaptersWanted && inRange && container);
+    }
+    m_chaptersFile->setEnabled(inRange && m_chaptersWanted);
     m_copyChapters->setEnabled(inRange);
+    if (m_chaptersNote) m_chaptersNote->setVisible(named && !inRange);
     const QString why = !named ? T("Keine benannten Marker: Rechtsklick ins Zeitlineal › „Marker benennen…“ – jeder "
                                    "benannte Marker wird ein Kapitel")
                         : !inRange ? T("Keine Kapitelliste: im Bereich liegt kein benannter Marker.")
@@ -985,6 +1006,9 @@ void DeliverPanel::updateChapters()
                                               "erste beginnt bei 0:00")
                                           : T("Dieses Format kann keine Kapitel enthalten – die Liste geht als "
                                               "Textdatei daneben oder mit „Kapitel kopieren“"));
+    m_chaptersFile->setToolTip(!why.isEmpty() ? why
+                                              : T("Schreibt die Kapitelliste für YouTube („0:00 Intro“) als "
+                                                  "„Name.chapters.txt“ neben das Video"));
     m_copyChapters->setToolTip(!why.isEmpty() ? why
                                               : T("Kopiert die Kapitelliste im Format von YouTube in die "
                                                   "Zwischenablage – für die Videobeschreibung"));

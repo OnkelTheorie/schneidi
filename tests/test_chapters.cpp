@@ -251,30 +251,64 @@ void testDeliverRows(const QString& lang)
     CHECK(copyRow->minimumSizeHint().width() <= other);
     CHECK(chapters->isEnabled() && copy->isEnabled());
 
-    // GIF: no chapters in the file - the box greyed out with the reason, the text list and the copy button stay
+    // GIF: no chapters in the file - the box greyed out and unchecked with the reason (the choice kept: the text
+    // list and the copy button stay); back to MP4 it is checked again. A box the user unchecked stays so
     const int mp4 = format->currentIndex();
     format->setCurrentIndex(format->findData("gif"));
-    CHECK(!chapters->isEnabled() && !chapters->toolTip().isEmpty());
+    CHECK(!chapters->isEnabled() && !chapters->isChecked() && !chapters->toolTip().isEmpty());
     CHECK(file->isEnabled() && copy->isEnabled());
+    CHECK(panel.settings().chapters);
     format->setCurrentIndex(mp4);
-    CHECK(chapters->isEnabled());
+    CHECK(chapters->isEnabled() && chapters->isChecked());
+    chapters->click();
+    format->setCurrentIndex(format->findData("gif"));
+    format->setCurrentIndex(mp4);
+    CHECK(!chapters->isChecked() && !panel.settings().chapters);
+    chapters->click();
+    CHECK(chapters->isChecked() && panel.settings().chapters);
 
     // In/Out 20 s - 35 s: inside "Gameplay", no named marker in it - no chapters, as the export and `render` see it
     project.edit("marks", [](Timeline& t) {
         t.markIn = 500;
         t.markOut = 874;
     });
-    CHECK(!chapters->isEnabled() && !copy->isEnabled());
-    CHECK_EQ(chapters->toolTip(), T("Keine Kapitelliste: im Bereich liegt kein benannter Marker."));
+    const QString reason = T("Keine Kapitelliste: im Bereich liegt kein benannter Marker.");
+    auto* note = panel.findChild<QLabel*>("renderChaptersNote");
+    CHECK(!chapters->isEnabled() && !chapters->isChecked() && !copy->isEnabled() && !file->isEnabled());
+    CHECK_EQ(chapters->toolTip(), reason);
+    CHECK_EQ(file->toolTip(), reason);
+    if (CHECK(note)) CHECK(note->isVisibleTo(&panel) && note->text() == reason); // visible, not only in tooltips
+    CHECK(panel.settings().chapters); // the choice stays
     CHECK(!panel.copyChapters());
     if (auto* status = panel.findChild<QLabel*>("renderStatus"))
         CHECK_EQ(status->text(), T("Keine Kapitelliste: im Bereich liegt kein benannter Marker."));
+    // The page's minimum width: the same with the chapter rows, the note and a long status line as without them
+    // (the round-2 click test measured the window; the panel is this page's part of it)
+    if (auto* status = panel.findChild<QLabel*>("renderStatus"))
+        status->setText(QString(T("Keine Kapitelliste: im Bereich liegt kein benannter Marker.")).repeated(3));
+    const auto minWidth = [&panel] {
+        // (layout items cache their widgets' sizes: every one asked again)
+        for (QWidget* w : panel.findChildren<QWidget*>()) w->updateGeometry();
+        for (QLayout* l : panel.findChildren<QLayout*>()) l->invalidate();
+        QApplication::processEvents();
+        QApplication::processEvents();
+        return panel.minimumSizeHint().width();
+    };
+    const int with = minWidth();
+    for (QWidget* w : {row, copyRow, static_cast<QWidget*>(note)})
+        if (w) w->hide();
+    if (auto* status = panel.findChild<QLabel*>("renderStatus")) status->clear();
+    CHECK_EQ(with, minWidth());
+    for (QWidget* w : {row, copyRow, static_cast<QWidget*>(note)})
+        if (w) w->show();
     // The whole timeline again: its chapters
     panel.findChild<QComboBox*>("renderRange")->setCurrentIndex(0);
-    CHECK(chapters->isEnabled() && copy->isEnabled());
+    CHECK(chapters->isEnabled() && chapters->isChecked() && copy->isEnabled());
+    if (note) CHECK(!note->isVisibleTo(&panel));
     CHECK(panel.copyChapters());
     I18n::switchTo("de");
 }
+
 
 // Presets carry no chapter choice: the panel saves the defaults, and `render preset:` ignores what an older saved
 // preset says (here: chapters off and the text list on)
@@ -282,7 +316,9 @@ void testPresetsKeepChapters()
 {
     Project project;
     DeliverPanel panel(&project);
-    if (auto* chapters = panel.findChild<QCheckBox*>("renderChapters")) chapters->setChecked(false);
+    RenderSettings off = panel.settings(); // (no named markers here: the box is greyed out, the choice through setSettings)
+    off.chapters = false;
+    panel.setSettings(off);
     CHECK(!panel.settings().chapters);
     CHECK(panel.savePreset("Ohne Kapitel"));
     bool found = false;
