@@ -567,7 +567,7 @@ void Editor::bladeAt(int clipId, int frame, bool group)
     if (ids.isEmpty()) return;
     p->edit(T("Schnitt"), [&](Timeline& tl) {
         TimelineOps::splitAt(tl, ids, frame, [p] { return p->newClipId(); },
-                             [p] { return p->newLinkId(); });
+                             [p] { return p->newLinkId(); }, true); // the user's cut: a group falls in two
     });
 }
 
@@ -624,7 +624,7 @@ void Editor::splitAtPlayhead(int frame)
     Project* p = m_project;
     p->edit(T("Schnitt am Abspielkopf"), [&](Timeline& tl) {
         TimelineOps::splitAt(tl, ids, frame, [p] { return p->newClipId(); },
-                             [p] { return p->newLinkId(); });
+                             [p] { return p->newLinkId(); }, true); // the user's cut: a group falls in two
         for (int t : cueTracks) Subtitles::splitAt(tl.subtitles[t], frame, [p] { return p->newClipId(); });
     });
 }

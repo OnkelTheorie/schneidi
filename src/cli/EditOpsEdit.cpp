@@ -1251,7 +1251,8 @@ void addEditOps(QVector<OpDef>& ops)
                  "clips; clips on locked tracks stay); trim, fade, speed, effects act on the named clips only. A "
                  "split through a group's clips (split without clip, or with clip and group:true) cuts the group in "
                  "two: the pieces before the cut stay one group, those after become another; split with clip alone "
-                 "cuts only that clip and its partners. Copies get a group of their own.",
+                 "cuts only that clip and its partners. Edits that cut to make room (insert) keep a group whole. "
+                 "Copies get a group of their own.",
                  opGroup, kClipKeys}
         << OpDef{"ungroup", "{op:'ungroup', clips|group}",
                  "dissolve the groups of the named clips (or group ids from `info`)", {}, opUngroup, kClipKeys}

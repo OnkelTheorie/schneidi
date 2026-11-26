@@ -148,11 +148,13 @@ RippleResult rippleDelete(Timeline& tl, const QVector<int>& clipIds);
 // Splits the clips at frame `frame`. Right halves get new IDs; linked
 // pairs stay linked (new common linkId for the right parts; a partner that was not split and plays in sync with a
 // right part only - an L-cut's sound starting after `frame` - goes with it, see resolvePendingLinks).
-// Grouped clips: the right parts of a group's clips form a new group (with the group's name) together with the
-// group's clips that start at or after `frame`; the left parts stay in the old group with the clips before.
+// Grouped clips: the right parts stay in their clip's group, unless cutGroups (the user's own cut through the clips:
+// blade, split at the playhead): then the right parts of a group's clips form a new group (with the group's name)
+// together with the group's clips that start at or after `frame`; the left parts stay in the old group with the
+// clips before. Edits that only cut to make room (an insert, a multicam angle cut) keep groups whole.
 // Returns the IDs of the new right parts.
 QVector<int> splitAt(Timeline& tl, const QVector<int>& clipIds, int frame,
-                     const IdGen& newClipId, const IdGen& newLinkId);
+                     const IdGen& newClipId, const IdGen& newLinkId, bool cutGroups = false);
 
 // Limits the track offset so that all clips move equally far (like DaVinci: V1->V2 takes A1->A2 along):
 // no track below V1/A1, tracks of kind `anchorKind` stay within the existing range,

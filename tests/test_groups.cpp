@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Clip groups (Clip::groupId, Ctrl+G): grouping and ungrouping as one undo step each, a group of one clip being none,
 // the selection a click makes (withGroups: the group with the members' linked partners), a split cutting a group into
-// a left and a right group, paste giving the copies a group of their own, room tone pieces in none, delete taking the
-// group, compound clips keeping their inner groups apart, the project file (optional "group" and "groupNames": a file
-// without groups is written as before) and the CLI ops group/ungroup with `info`, move/delete/copy/enable acting on the
-// named clips and with group:true on their groups.
+// a left and a right group (an insert keeping it whole), paste giving the copies a group of their own, room tone
+// pieces in none, delete taking the group, compound clips keeping their inner groups apart, the project file
+// (optional "group" and "groupNames": a file without groups is written as before) and the CLI ops group/ungroup with
+// `info`, move/delete/copy/enable acting on the named clips and with group:true on their groups.
 #include "check.h"
 #include "timeline_guard.h"
 
@@ -133,6 +133,50 @@ void testSplit()
     f.project.undoStack()->undo();
     f.project.undoStack()->undo();
     CHECK(f.group(1) == g && f.group(2) == g && f.group(3) == g);
+}
+
+// Cuts that only make room keep a group whole (review 2026-11-26 S4): an Insert edit into a grouped clip, splitAt
+// without cutGroups (insertGap, the multicam angle cut); the story teaser's copies form a group of their own
+void testInsertKeepsGroup()
+{
+    {
+        Fixture f;
+        const int g = f.editor.groupClips({1, 3, 4});
+        f.editor.setSourceMarkIn("/x/a.mp4", 0);
+        f.editor.setSourceMarkOut("/x/a.mp4", 19);
+        CHECK(f.editor.sourceEdit(Editor::SourceEditMode::Insert, "/x/a.mp4", 500, 50) >= 0);
+        const Timeline& tl = f.project.timeline();
+        if (!CHECK_EQ(tl.video[0].clips.size(), 4)) return; // 1 | new | 1's right piece | 2
+        CHECK(tl.video[0].clips[0].groupId == g && tl.video[0].clips[1].groupId == 0
+              && tl.video[0].clips[2].groupId == g);
+        CHECK(f.group(3) == g && f.group(4) == g && f.group(2) == 0);
+    }
+    {
+        Fixture f;
+        const int g = f.editor.groupClips({1, 3});
+        Timeline tl = f.project.timeline();
+        Project* p = &f.project;
+        const QVector<int> right = TimelineOps::splitAt(tl, {1}, 40, [p] { return p->newClipId(); },
+                                                        [p] { return p->newLinkId(); });
+        if (!CHECK_EQ(right.size(), 1)) return;
+        CHECK(TimelineOps::findClip(tl, right[0])->groupId == g && TimelineOps::findClip(tl, 3)->groupId == g);
+    }
+    {
+        Fixture f;
+        const int g = f.editor.groupClips({1, 3, 4});
+        if (!CHECK(f.editor.prependTeaser(60, 80))) return; // a piece of 1, 4 and 3
+        int copies = 0, copyGroup = -1;
+        for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+            for (const Track& t : f.project.timeline().tracks(k))
+                for (const Clip& c : t.clips)
+                    if (c.start < 20) {
+                        ++copies;
+                        if (copyGroup < 0) copyGroup = c.groupId;
+                        CHECK_EQ(c.groupId, copyGroup);
+                    }
+        CHECK(copies == 3 && copyGroup > 0 && copyGroup != g);
+        CHECK(f.group(1) == g && f.group(3) == g && f.group(4) == g);
+    }
 }
 
 void testPasteDelete()
@@ -386,6 +430,7 @@ int main(int argc, char** argv)
     Check::initApp("groups");
     testGroupUngroup();
     testSplit();
+    testInsertKeepsGroup();
     testPasteDelete();
     testCompound();
     testRoomTone();

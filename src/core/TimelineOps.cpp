@@ -645,7 +645,7 @@ void clearDissolveAt(Track& track, int frame)
 }
 
 QVector<int> splitAt(Timeline& tl, const QVector<int>& clipIds, int frame,
-                     const IdGen& newClipId, const IdGen& newLinkId)
+                     const IdGen& newClipId, const IdGen& newLinkId, bool cutGroups)
 {
     QVector<int> created;
     QHash<int, int> linkMap; // old linkId -> new linkId of the right parts
@@ -668,7 +668,7 @@ QVector<int> splitAt(Timeline& tl, const QVector<int>& clipIds, int frame,
             if (!linkMap.contains(c->linkId)) linkMap[c->linkId] = newLinkId();
             right.linkId = linkMap[c->linkId];
         }
-        if (c->groupId) {
+        if (c->groupId && cutGroups) {
             if (!nextGroup) nextGroup = newGroupId(tl);
             if (!groupMap.contains(c->groupId)) groupMap[c->groupId] = nextGroup++;
             right.groupId = groupMap[c->groupId];
