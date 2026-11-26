@@ -23,9 +23,12 @@ mkdir -p "$out/work"
 out=$(cd "$out" && pwd)
 work=$out/work
 
-# Build image: clean Arch with base-devel and namcap, unprivileged user "builder" (makepkg refuses root).
+# Build image: clean Arch with base-devel and namcap, unprivileged user "builder" (makepkg refuses root). Several
+# mirrors: pacman takes the next one when a file is missing on one (26.11.: a .sig 404 on the image's only mirror).
 "$engine" build -q -t "$image" -f - "$here" <<'EOF'
 FROM docker.io/library/archlinux:latest
+RUN printf 'Server = %s/$repo/os/$arch\n' https://geo.mirror.pkgbuild.com https://mirror.rackspace.com/archlinux \
+        https://mirrors.kernel.org/archlinux > /etc/pacman.d/mirrorlist
 RUN pacman -Syu --noconfirm --needed base-devel namcap git sudo && pacman -Scc --noconfirm
 RUN useradd -m -u 1000 builder && echo "builder ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/builder
 EOF
@@ -57,6 +60,8 @@ pkg=$out/$(basename "$pkg")
 # Smoke test in a fresh container: install with pacman (pulls the runtime dependencies), start both programs.
 "$engine" run --rm -v "$pkg:/pkg/$(basename "$pkg"):ro" docker.io/library/archlinux:latest bash -c '
     set -e
+    printf "Server = %s/\$repo/os/\$arch\n" https://geo.mirror.pkgbuild.com https://mirror.rackspace.com/archlinux \
+        https://mirrors.kernel.org/archlinux > /etc/pacman.d/mirrorlist
     pacman -Syu --noconfirm >/dev/null
     pacman -U --noconfirm /pkg/*.pkg.tar.zst | tail -3
     export QT_QPA_PLATFORM=offscreen
