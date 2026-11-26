@@ -1252,12 +1252,41 @@ bool allIntraBitrate()
     return ok;
 }
 
+// A picture after flush() is refused: the encoder took the queue as settled from then on, and with a VBV end demand
+// it raised the QPs of the rest of the clip.
+bool noEncodeAfterFlush()
+{
+    EncoderConfig c = config(64, 64, IntraMode::Auto, 30);
+    c.bframes = 3;
+    Encoder enc(c);
+    const Yuv src = synthFrame(64, 64, 0);
+    const Picture pic{src.y.data(), src.u.data(), src.v.data(), src.w, src.w / 2};
+    for (int t = 0; t < 3; ++t)
+        enc.encode(pic);
+    while (!enc.flush().empty()) {
+    }
+    try {
+        enc.encode(pic);
+    } catch (const std::logic_error&) {
+        return enc.flush().empty(); // and the encoder is not broken by it
+    }
+    std::fprintf(stderr, "encode() after flush() accepted\n");
+    return false;
+}
+
 int main()
 {
     Check::initEnv();
     // The cases below run the encoder's build for every CPU: the failure injection (ThreadErrors.h) and other
     // hooks reach only that one. testCpuBuilds compares the x86-64-v3 build against it.
     selectCpuBuild(false);
+    if (std::getenv("H264_TEST_LIMITS")) { // only the refused settings and rate control edges (debugging)
+        CHECK(refusesInvalidConfigs());
+        CHECK(bitrateWithoutFrameRate());
+        CHECK(allIntraBitrate());
+        CHECK(noEncodeAfterFlush());
+        return Check::result();
+    }
     if (std::getenv("H264_TEST_CPU")) { // only the two builds and the speed stage (debugging)
         testCpuBuilds();
         return Check::result();
@@ -1279,6 +1308,7 @@ int main()
     CHECK(refusesInvalidConfigs());
     CHECK(bitrateWithoutFrameRate());
     CHECK(allIntraBitrate());
+    CHECK(noEncodeAfterFlush());
     CHECK(kernelsMatchReference());
     CHECK(vectorKernelsMatchReference());
     for (const bool cabac : {false, true}) {

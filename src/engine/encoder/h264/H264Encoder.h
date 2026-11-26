@@ -456,7 +456,8 @@ public:
     int64_t qpDeltaWraps() const { return qpDeltaWraps_; }
     // Exceptions (also those on the encoder's own threads, e.g. std::bad_alloc) come out of
     // encode()/flush(); the encoder is then finished: every later call throws the same again.
-    // After the last picture: the remaining access units, one per call, empty when done.
+    // After the last picture: the remaining access units, one per call, empty when done. No picture may follow
+    // (encode() then throws std::logic_error).
     std::vector<uint8_t> flush();
     int delay() const;
     bool lastWasSceneCut() const { return lastWasSceneCut_; }

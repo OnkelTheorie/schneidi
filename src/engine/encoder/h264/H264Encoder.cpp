@@ -2733,6 +2733,8 @@ std::vector<uint8_t> Encoder::encode(const Picture& picture, bool forceKeyframe,
     }
     if (broken_)
         std::rethrow_exception(broken_);
+    if (flushing_) // (the queue would be taken as settled and the VBV's end demand apply mid-stream)
+        throw std::logic_error("s264: encode() after flush()");
     try {
         return encodeImpl(picture, forceKeyframe, hints);
     } catch (...) {
