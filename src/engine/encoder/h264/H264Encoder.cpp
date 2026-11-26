@@ -250,6 +250,31 @@ S264_DEV(bool, gLaStartForce, devEnv("H264_LASTART") && std::atoi(devEnv("H264_L
 // ... and for a P picture right behind its reference picture (H264_LASTARTP1=0 switches that off; the lookahead's
 // vector is then the only start point that knows of a turn the picture before did not make).
 S264_DEV(bool, gLaStartP1, !devEnv("H264_LASTARTP1") || std::atoi(devEnv("H264_LASTARTP1")) != 0);
+// P pictures with more than one reference picture: only the 16x16 search tries the further reference pictures -
+// from the first one's vector scaled by the distance, the neighbours' vectors into that picture and the zero
+// vector, and not where the first one already predicts the macroblock for less than gRefTry times lambda - and
+// the split layouts search the 16x16 search's reference picture only. H264_REFCHEAP=0: every partition searches
+// every reference picture (the search until 26.11.2026); H264_REFTRY overrides the threshold (0 = always try).
+// A further reference picture's vector that lies apart from the first one's (more than two samples) is charged
+// gRefApart times the bits of that distance (H264_REFAPART, 0 = off): the neighbours predict their vectors from
+// this one whatever picture it points into, which the macroblock's own cost does not show. Without the charge a
+// pan with noise broke into patches of either picture - both predict equally well there - and its P pictures
+// grew by half (test_h264_encoder's fast pan: 10212 instead of 6941 bytes; 6879 with one reference picture).
+// Measured 26.11.2026 (four CRFs, 300 pictures of 1080p, BD-rate PSNR-Y / SSIM-Y against one reference picture;
+// instructions at CRF 22; game with turns, camera, animation, a cut of turns):
+//   2 reference pictures (threshold 200, charge 2): -1.3 / -0.9, -1.3 / -0.9, -1.3 / -1.1, -1.1 / -0.8 %
+//     for +2.2 / +1.7 / +1.2 / +1.2 %; three more game clips -1.2 / -1.1, -1.1 / -0.8, -0.9 / -0.7
+//     (without the charge -1.2 / -0.7, -1.5 / -0.9, -1.3 / -1.1, -1.0 / -0.6; charged from the first quarter
+//     sample on: camera -0.8 / -0.5)
+//   3 reference pictures, threshold 200, no charge: -1.7 / -1.3, -2.0 / -1.5, -1.9 / -1.7 % (game, camera,
+//     animation) for +4.5 / +3.1 %; threshold 0: -2.2 / -1.7 % (game) for +6.4 %; threshold 400: +0.7 % (size at
+//     CRF 22 -1.1 %)
+//   3, every partition every picture: -2.9 / -2.6, -2.2 / -2.1 % (camera, animation) for +27 / +19 %
+// Two is EncoderConfig::refs' default since then: with B pictures the decoder's buffer and the level stay what
+// they were (levelIdcFor), three would lift 1080p from level 4 to 5.
+S264_DEV(bool, gRefCheap, !devEnv("H264_REFCHEAP") || std::atoi(devEnv("H264_REFCHEAP")) != 0);
+S264_DEV(double, gRefTry, devEnv("H264_REFTRY") ? std::atof(devEnv("H264_REFTRY")) : 200.0);
+S264_DEV(double, gRefApart, devEnv("H264_REFAPART") ? std::atof(devEnv("H264_REFAPART")) : 2.0);
 double gPhaseMs[8] = {};
 double gWaitMs = 0; // summed over threads
 int gPhaseFrames = 0;
@@ -8020,6 +8045,7 @@ bool FrameCoder::encodeMbP(MbOut& result, int mbx, int mby)
     };
     // ref_idx_l0 is te(v) (9.1.2): one inverted bit for two references, ue(v) for more.
     auto refBits = [&](int r) { return activeRefs_ <= 1 ? 0 : activeRefs_ == 2 ? 1 : seBits(0) + 2 * int(std::log2(r + 1)); };
+    int cheapRef = -1; // gRefCheap: the 16x16 search's reference picture, the only one of the split layouts
     auto tryLayout = [&](int li) {
         const Layout& L = kLayouts[li];
         Choice ch;
@@ -8029,11 +8055,38 @@ bool FrameCoder::encodeMbP(MbOut& result, int mbx, int mby)
         for (int p = 0; p < L.count; ++p) {
             const Part& P = L.parts[p];
             double bestPart = 1e300;
+            int first[2] = {0, 0}; // the first reference picture's vector
             for (int r = 0; r < activeRefs_; ++r) {
+                const bool cheap = gRefCheap && activeRefs_ > 1 && !stillMb;
+                if (cheap && li != 0 && r != cheapRef)
+                    continue;
+                if (cheap && li == 0 && r > 0 && bestPart < gRefTry * lambdaSad)
+                    continue;
                 int pX, pY;
                 predictMvPart(mbx, mby, P.x4, P.y4, P.w4, P.shape, r, decoded, pX, pY);
                 int vx, vy;
-                const double cost = search(P.x4, P.y4, P.w4, P.h4, r, pX, pY, vx, vy) + lambdaSad * refBits(r);
+                double cost;
+                if (cheap && li == 0 && r > 0) {
+                    std::vector<std::pair<int, int>> own = {{0, 0}};
+                    const int d0 = gopPos_ - refs_[0]->gopPos, dr = gopPos_ - refs_[size_t(r)]->gopPos;
+                    if (d0 > 0 && dr > 0)
+                        own.push_back({first[0] * dr / d0, first[1] * dr / d0});
+                    for (auto [nx, ny] : {std::pair{-1, 0}, std::pair{0, -1}, std::pair{4, -1}}) {
+                        const MvNb n = mvNeighbour(mbx, mby, nx, ny, none);
+                        if (n.ref == r)
+                            own.push_back({n.mvx, n.mvy});
+                    }
+                    own.swap(starts);
+                    cost = search(P.x4, P.y4, P.w4, P.h4, r, pX, pY, vx, vy) + lambdaSad * refBits(r);
+                    own.swap(starts);
+                    cost += lambdaSad * gRefApart * (seBits((vx - first[0]) / 8) + seBits((vy - first[1]) / 8) - 2);
+                } else {
+                    cost = search(P.x4, P.y4, P.w4, P.h4, r, pX, pY, vx, vy) + lambdaSad * refBits(r);
+                }
+                if (r == 0) {
+                    first[0] = vx;
+                    first[1] = vy;
+                }
                 if (cost < bestPart) {
                     bestPart = cost;
                     ch.mv[p][0] = vx;
@@ -8052,6 +8105,7 @@ bool FrameCoder::encodeMbP(MbOut& result, int mbx, int mby)
         return ch;
     };
     const Choice whole = tryLayout(0);
+    cheapRef = whole.ref[0];
     fullPelCost_[mbIndex] = float(wholeFull);
     Choice split;
     // No split layouts when the 16x16 cost is below c * sqrt(lambda): a well-predicted macroblock
