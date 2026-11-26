@@ -370,6 +370,19 @@ int main(int argc, char* argv[])
         CHECK_EQ(QDir(base).entryList({".many*"}, QDir::AllEntries | QDir::Hidden).size(), 0);
         QDir(many).removeRecursively();
     }
+    // zip:false and an out ending in .zip contradict each other
+    {
+        const Cli::Command* cmd = Cli::find("collect");
+        Cli::Context ctx;
+        QString code;
+        try {
+            Cli::execute(*cmd, Cli::normalize(*cmd, {{"project", project}, {"out", base + "/nozip.zip"}, {"zip", false}}), ctx);
+        } catch (const Cli::Error& e) {
+            code = e.code;
+        }
+        CHECK_EQ(code, QString("BAD_ARGUMENT"));
+        CHECK(!QFileInfo::exists(base + "/nozip.zip"));
+    }
     // freeName
     CHECK_EQ(ProjectCollect::freeName(base + "/nothing.zip", false), base + "/nothing.zip");
     CHECK_EQ(ProjectCollect::freeName(base + "/trip.zip", false), base + "/trip-3.zip");

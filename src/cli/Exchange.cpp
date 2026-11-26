@@ -65,7 +65,10 @@ QJsonObject cmdCollect(const QJsonObject& a, Context& ctx)
     ProjectCollect::Options o;
     o.allPool = a["all"].toBool();
     QString out = absolute(a["out"].toString());
-    o.zip = a["zip"].toBool() || QFileInfo(out).suffix().compare("zip", Qt::CaseInsensitive) == 0;
+    const bool zipName = QFileInfo(out).suffix().compare("zip", Qt::CaseInsensitive) == 0;
+    if (zipName && a.contains("zip") && !a["zip"].toBool())
+        fail("BAD_ARGUMENT", "zip:false but out ends in .zip: give a folder name, or leave zip out");
+    o.zip = a["zip"].toBool() || zipName;
     if (o.zip && QFileInfo(out).suffix().compare("zip", Qt::CaseInsensitive) != 0) out += ".zip";
     const QString name = s.path.isEmpty() || s.path.startsWith('@') ? QStringLiteral("Project") : QFileInfo(s.path).completeBaseName();
     const auto names = [](const QStringList& list) {
