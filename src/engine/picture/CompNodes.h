@@ -192,7 +192,7 @@ bool cornerPinMap(const QRect& area, const QPointF corners[4], Compose::Homograp
 // q0x..q3y to its corners c0x..c3y (value(key) = the tracker's value as followers read it), both times the picture's
 // W x H. false = no quad (crossed, three on a line) or not finite
 bool quadMap(const std::function<double(const QString&)>& value, double W, double H, Compose::Homography* out);
-void registerStyleNodes(QVector<NodeType>& out); // E: text, shadow, glitch
+void registerStyleNodes(QVector<NodeType>& out); // E: text, shadow, glitch, outline, light_wrap
 void registerCutoutNodes(QVector<NodeType>& out); // cutout (AI person matte, CompNodesCutout.cpp)
 void registerText3dNodes(QVector<NodeType>& out); // 3D text (round 3): text3d
 void registerCameraNodes(QVector<NodeType>& out); // camera (0.22, CompCamera.cpp): the shared 2.5D camera

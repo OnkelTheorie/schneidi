@@ -26,7 +26,8 @@ double kindCostMs(const QString& type)
     static const QHash<QString, double> costs{
         {"clip", 0},   {"media", 6},  {"color", 1},  {"gradient", 3},   {"merge", 4},   {"transform", 8},
         {"crop", 2},   {"blur", 70},  {"grade", 6},  {"fx", 10},        {"mask", 3},    {"matte", 1},
-        {"key", 8},    {"matte_tune", 8}, {"tracker", 1}, {"text", 5}, {"shadow", 18}, {"glitch", 8}, {"camera", 0}};
+        {"key", 8},       {"matte_tune", 8}, {"tracker", 1}, {"text", 5},   {"shadow", 18},
+        {"glitch", 8},    {"outline", 12},   {"light_wrap", 18}, {"camera", 0}};
     return costs.value(type, 5);
 }
 

@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Compositing node kinds of package E (0.19): text, shadow, glitch
+// Compositing node kinds of package E (0.19): text, shadow, glitch, outline, light_wrap
 //
-// text   - a title drawn like a title clip (core TitleStyle + TitleLook: font, colour, outline, box, fill gradient or
-//          texture, 2.5D edge, shadow, glow), placed by the centre of its block (x, y 0..1 of the picture)
-// shadow - a drop shadow from the alpha of `src`, laid under it (offset, soft, colour, opacity)
-// glitch - digital glitch on `src`: RGB split, shifted blocks, jittered lines, noise; a new pattern every frame from
-//          `seed` + the frame number (deterministic), strength 0 = the input unchanged
+// text       - a title drawn like a title clip (core TitleStyle + TitleLook: font, colour, outline, box, fill gradient
+//              or texture, 2.5D edge, shadow, glow), placed by the centre of its block (x, y 0..1 of the picture)
+// shadow     - a drop shadow from the alpha of `src`, laid under it (offset, soft, colour, opacity)
+// glitch     - digital glitch on `src`: RGB split, shifted blocks, jittered lines, noise; a new pattern every frame
+//              from `seed` + the frame number (deterministic), strength 0 = the input unchanged
+// outline    - an edge drawn from the alpha of `src` (RGBA or mask) via exact Euclidean distance (outside under src,
+//              inside over src, center half each; anti-aliased border, optional soft blur)
+// light_wrap - light of `bg` wraps softly around the inner edge of the keyed `fg` (screen or normal mix, alpha kept)
 #include "engine/picture/CompNodes.h"
 
 #include "core/I18n.h"
 #include "core/Types.h"
+#include "engine/VideoEffects.h"
 #include "engine/picture/TitleLook.h"
+#include "engine/video/Blend.h"
 #include "engine/video/Compose.h"
+#include "engine/video/Distance.h"
 #include "engine/video/Text.h"
 
 #include <QFontMetricsF>
@@ -365,6 +371,310 @@ bool evalGlitch(NodeCtx& ctx, Buf* out)
     return true;
 }
 
+// ---------- outline ----------
+
+// Coverage in 0..255 from squared Euclidean distance d2 to the seed boundary:
+// pixel centers lie 0.5 px from the inter-pixel edge, so a band of width `bandW` fills d <= bandW completely and
+// ramps smoothly over [bandW, bandW + 1] for anti-aliasing (skips sqrt outside the 1-px border ring).
+inline uint8_t outlineCov(int32_t d2, int32_t fullSq, double limit, int32_t limitSq)
+{
+    if (d2 <= fullSq) return 255;
+    if (d2 >= limitSq) return 0;
+    const double cov = std::clamp(limit - std::sqrt(double(d2)), 0.0, 1.0);
+    return uint8_t(std::lround(cov * 255.0));
+}
+
+bool evalOutline(NodeCtx& ctx, Buf* out)
+{
+    const Buf* src = ctx.input("src");
+    if (!src || (src->kind != Buf::Rgba && src->kind != Buf::Mask)) return false;
+    const int w = src->w, h = src->h;
+    const bool isRgba = src->kind == Buf::Rgba;
+    const double widthPx = std::max(0.0, ctx.num("width")) * ctx.scale;
+    const double softPx = std::max(0.0, ctx.num("soft")) * ctx.scale;
+    const double opacity = std::clamp(ctx.num("opacity"), 0.0, 1.0);
+    const QColor col = ctx.color("color");
+    const int pos = std::clamp(int(ctx.num("position")), 0, 2); // 0 = outside, 1 = inside, 2 = center
+
+    *out = ctx.take(Buf::Rgba);
+    if (isRgba) {
+        out->px = src->px;
+        out->area = src->area;
+    } else {
+        out->area = QRect();
+    }
+    if (widthPx <= 0 || opacity <= 0 || col.alpha() == 0) return true;
+
+    const QRect content = src->contentArea() & QRect(0, 0, w, h);
+    if (content.isEmpty()) return true;
+    const double outWidth = pos == 0 ? widthPx : pos == 2 ? widthPx * 0.5 : 0.0;
+    const double inWidth = pos == 1 ? widthPx : pos == 2 ? widthPx * 0.5 : 0.0;
+    const int softReach = softPx >= 1.0 ? int(std::ceil(softPx)) + 1 : 0;
+    const int pad = int(std::ceil(outWidth)) + softReach + 2;
+    const QRect roi = content.adjusted(-pad, -pad, pad, pad) & QRect(0, 0, w, h);
+    if (roi.isEmpty()) return true;
+
+    const int pw = roi.width(), ph = roi.height();
+    const size_t pn = size_t(pw) * ph;
+    // Scratch kept per calling thread (no page faults per frame). The row jobs below run on other threads, where the
+    // name of a thread_local would be THEIR (empty) copy: so the lambdas use these references to the caller's ones.
+    thread_local std::vector<uint8_t> alphaTL, solidTL, nonSolidTL, bandTL;
+    thread_local std::vector<int32_t> dOutTL, dInTL;
+    std::vector<uint8_t>&alpha = alphaTL, &solid = solidTL, &nonSolid = nonSolidTL, &band = bandTL;
+    std::vector<int32_t>&dOut = dOutTL, &dIn = dInTL;
+    alpha.resize(pn);
+    solid.resize(pn);
+    band.resize(pn);
+    const int minRows = std::max(1, 32768 / std::max(1, pw));
+
+    Compose::forRows(ph, minRows, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const int sy = roi.top() + y;
+            uint8_t* aRow = alpha.data() + size_t(y) * pw;
+            uint8_t* sRow = solid.data() + size_t(y) * pw;
+            if (isRgba) {
+                const uint8_t* p = src->data() + size_t(sy) * src->stride() + size_t(roi.left()) * 4;
+                for (int x = 0; x < pw; ++x) {
+                    const uint8_t a = p[x * 4 + 3];
+                    aRow[x] = a;
+                    sRow[x] = a >= 128 ? 1 : 0;
+                }
+            } else {
+                const uint8_t* p = src->data() + size_t(sy) * src->stride() + size_t(roi.left());
+                for (int x = 0; x < pw; ++x) {
+                    const uint8_t a = p[x];
+                    aRow[x] = a;
+                    sRow[x] = a >= 128 ? 1 : 0;
+                }
+            }
+        }
+    });
+
+    if (pos == 0) { // outside: dilated solid silhouette blurred if soft, composited under src
+        const double limit = outWidth + 1.0;
+        const int32_t fullSq = int32_t(std::floor(outWidth * outWidth));
+        const int32_t limitSq = int32_t(std::ceil(limit * limit));
+        const int cap = int(std::ceil(limit)) + 1;
+        if (dOut.size() < pn) dOut.resize(pn);
+        if (!Distance::squaredEdt(solid.data(), pw, ph, cap, dOut.data())) return true;
+        Compose::forRows(ph, minRows, [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y) {
+                const int32_t* d = dOut.data() + size_t(y) * pw;
+                uint8_t* b = band.data() + size_t(y) * pw;
+                for (int x = 0; x < pw; ++x) b[x] = outlineCov(d[x], fullSq, limit, limitSq);
+            }
+        });
+    } else if (pos == 1) { // inside: distance from non-solid pixels inward, clipped to src alpha
+        nonSolid.resize(pn);
+        Compose::forRows(ph, minRows, [&](int y0, int y1) {
+            for (size_t i = size_t(y0) * pw, e = size_t(y1) * pw; i < e; ++i) nonSolid[i] = solid[i] ? 0 : 1;
+        });
+        const double limit = inWidth + 1.0;
+        const int32_t fullSq = int32_t(std::floor(inWidth * inWidth));
+        const int32_t limitSq = int32_t(std::ceil(limit * limit));
+        const int cap = int(std::ceil(limit)) + 1;
+        if (dIn.size() < pn) dIn.resize(pn);
+        if (!Distance::squaredEdt(nonSolid.data(), pw, ph, cap, dIn.data())) return true;
+        Compose::forRows(ph, minRows, [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y) {
+                const int32_t* d = dIn.data() + size_t(y) * pw;
+                uint8_t* b = band.data() + size_t(y) * pw;
+                for (int x = 0; x < pw; ++x) b[x] = outlineCov(d[x], fullSq, limit, limitSq);
+            }
+        });
+    } else { // center: half width outside + half width inside, meeting smoothly across the alpha edge
+        nonSolid.resize(pn);
+        Compose::forRows(ph, minRows, [&](int y0, int y1) {
+            for (size_t i = size_t(y0) * pw, e = size_t(y1) * pw; i < e; ++i) nonSolid[i] = solid[i] ? 0 : 1;
+        });
+        const double half = widthPx * 0.5;
+        const double limit = half + 1.0;
+        const int32_t fullSq = int32_t(std::floor(half * half));
+        const int32_t limitSq = int32_t(std::ceil(limit * limit));
+        const int cap = int(std::ceil(limit)) + 1;
+        if (dOut.size() < pn) dOut.resize(pn);
+        if (dIn.size() < pn) dIn.resize(pn);
+        if (!Distance::squaredEdt(solid.data(), pw, ph, cap, dOut.data())) return true;
+        if (!Distance::squaredEdt(nonSolid.data(), pw, ph, cap, dIn.data())) return true;
+        Compose::forRows(ph, minRows, [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y) {
+                const uint8_t* s = solid.data() + size_t(y) * pw;
+                const int32_t* doRow = dOut.data() + size_t(y) * pw;
+                const int32_t* diRow = dIn.data() + size_t(y) * pw;
+                uint8_t* b = band.data() + size_t(y) * pw;
+                for (int x = 0; x < pw; ++x) b[x] = outlineCov(s[x] ? diRow[x] : doRow[x], fullSq, limit, limitSq);
+            }
+        });
+    }
+
+    if (softPx >= 1.0) Text::blurPlane(band, pw, ph, softPx);
+
+    const int gain = int(std::lround(opacity * col.alpha() / 255.0 * 256)); // 0..256
+    const int cr = col.red(), cg = col.green(), cb = col.blue();
+    Compose::forRows(ph, 32, [&](int from, int to) {
+        for (int y = from; y < to; ++y) {
+            const uint8_t* pl = band.data() + size_t(y) * pw;
+            const uint8_t* al = alpha.data() + size_t(y) * pw;
+            uint8_t* o = out->data() + size_t(roi.top() + y) * out->stride() + size_t(roi.left()) * 4;
+            if (!isRgba) { // mask input: output only the outline band in the chosen color
+                for (int x = 0; x < pw; ++x, o += 4) {
+                    int b = pl[x];
+                    if (pos == 0) b = (b * (255 - al[x]) + 127) / 255;
+                    else if (pos == 1) b = (b * al[x] + 127) / 255;
+                    const int oa = (b * gain) >> 8;
+                    if (!oa) continue;
+                    o[0] = uint8_t(cr);
+                    o[1] = uint8_t(cg);
+                    o[2] = uint8_t(cb);
+                    o[3] = uint8_t(oa);
+                }
+            } else if (pos == 0) { // outside: src over outline (straight alpha)
+                for (int x = 0; x < pw; ++x, o += 4) {
+                    const int ba = (pl[x] * gain) >> 8;
+                    const int fa = o[3];
+                    if (!ba || fa == 255) continue;
+                    const int bw = ba * (255 - fa);
+                    const int ao = fa * 255 + bw;
+                    o[0] = uint8_t((o[0] * fa * 255 + cr * bw + ao / 2) / ao);
+                    o[1] = uint8_t((o[1] * fa * 255 + cg * bw + ao / 2) / ao);
+                    o[2] = uint8_t((o[2] * fa * 255 + cb * bw + ao / 2) / ao);
+                    o[3] = uint8_t((ao + 127) / 255);
+                }
+            } else if (pos == 1) { // inside: outline over src, clipped to src alpha (source-atop)
+                for (int x = 0; x < pw; ++x, o += 4) {
+                    if (!o[3]) continue;
+                    const int oa = (pl[x] * gain) >> 8;
+                    if (!oa) continue;
+                    const int inv = 255 - oa;
+                    o[0] = uint8_t((o[0] * inv + cr * oa + 127) / 255);
+                    o[1] = uint8_t((o[1] * inv + cg * oa + 127) / 255);
+                    o[2] = uint8_t((o[2] * inv + cb * oa + 127) / 255);
+                }
+            } else { // center: outline over src (straight alpha)
+                for (int x = 0; x < pw; ++x, o += 4) {
+                    const int fa = (pl[x] * gain) >> 8;
+                    if (!fa) continue;
+                    const int ba = o[3];
+                    if (fa == 255 || !ba) {
+                        o[0] = uint8_t(cr);
+                        o[1] = uint8_t(cg);
+                        o[2] = uint8_t(cb);
+                        o[3] = uint8_t(fa);
+                        continue;
+                    }
+                    const int bw = ba * (255 - fa);
+                    const int ao = fa * 255 + bw;
+                    o[0] = uint8_t((cr * fa * 255 + o[0] * bw + ao / 2) / ao);
+                    o[1] = uint8_t((cg * fa * 255 + o[1] * bw + ao / 2) / ao);
+                    o[2] = uint8_t((cb * fa * 255 + o[2] * bw + ao / 2) / ao);
+                    o[3] = uint8_t((ao + 127) / 255);
+                }
+            }
+        }
+    });
+    if (!src->area.isEmpty()) out->area = isRgba ? (pos == 1 ? content : (content | roi)) : roi;
+    return true;
+}
+
+// ---------- light_wrap ----------
+
+bool evalLightWrap(NodeCtx& ctx, Buf* out)
+{
+    const Buf* fg = ctx.input("fg");
+    if (!fg || fg->kind != Buf::Rgba) return false;
+    const int w = fg->w, h = fg->h;
+    *out = ctx.take(Buf::Rgba);
+    out->px = fg->px;
+    out->area = fg->area;
+
+    const double strength = std::clamp(ctx.num("strength"), 0.0, 1.0);
+    const Buf* bg = ctx.input("bg");
+    const double widthPx = std::max(0.0, ctx.num("width")) * ctx.scale;
+    if (strength <= 0 || widthPx <= 0 || !bg || bg->kind != Buf::Rgba || bg->w != w || bg->h != h) return true;
+
+    const bool screen = ctx.num("mode") < 0.5; // 0 = screen, 1 = normal
+
+    // B = bg blurred by width / 2
+    Buf blurredBg = ctx.take(Buf::Rgba);
+    bool bgPooled = blurredBg.w == w && blurredBg.h == h && blurredBg.kind == Buf::Rgba;
+    if (!bgPooled) {
+        if (ctx.give) ctx.give(std::move(blurredBg));
+        blurredBg = Buf(Buf::Rgba, w, h);
+    }
+    blurredBg.px = bg->px;
+    VideoEffects::gaussian(blurredBg.data(), w, h, widthPx * 0.5);
+
+    // blur(fg alpha, width) in bands on threads (same three-box Gaussian as matte_tune)
+    Buf alphaBuf = ctx.take(Buf::Mask);
+    bool alphaPooled = alphaBuf.w == w && alphaBuf.h == h && alphaBuf.kind == Buf::Mask;
+    if (!alphaPooled) {
+        if (ctx.give) ctx.give(std::move(alphaBuf));
+        alphaBuf = Buf(Buf::Mask, w, h);
+    }
+    uint8_t* alphaPlane = alphaBuf.data();
+    const uint8_t* fgData = fg->data();
+    Compose::forRows(h, 32, [&](int y0, int y1) {
+        for (size_t i = size_t(y0) * w, e = size_t(y1) * w; i < e; ++i) alphaPlane[i] = fgData[i * 4 + 3];
+    });
+    int radii[3];
+    // sigma = width / 3: the blurred edge reaches about `width` into the foreground (a Gaussian's ~3 sigma)
+    if (VideoEffects::matteBlurRadii(widthPx / 3.0, radii)) {
+        Buf tmpBuf = ctx.take(Buf::Mask);
+        bool tmpPooled = tmpBuf.w == w && tmpBuf.h == h && tmpBuf.kind == Buf::Mask;
+        if (!tmpPooled) {
+            if (ctx.give) ctx.give(std::move(tmpBuf));
+            tmpBuf = Buf(Buf::Mask, w, h);
+        }
+        uint8_t* tmp = tmpBuf.data();
+        constexpr int kCols = 256;
+        for (const int r : radii) {
+            Compose::forRows(h, 32, [&](int y0, int y1) {
+                VideoEffects::matteBoxRows(alphaPlane + size_t(y0) * w, tmp + size_t(y0) * w, w, y1 - y0, r);
+            });
+            Compose::forRows((w + kCols - 1) / kCols, 1, [&](int b0, int b1) {
+                VideoEffects::matteBoxCols(tmp, alphaPlane, w, h, b0 * kCols, b1 * kCols, r);
+            });
+        }
+        if (tmpPooled && ctx.give) ctx.give(std::move(tmpBuf));
+    }
+
+    // E = fg alpha * (1 - blur(fg alpha, width)); fg color = mix/screen(fg, B, E * strength), alpha unchanged
+    const QRect content = fg->contentArea() & QRect(0, 0, w, h);
+    const float str = float(strength);
+    constexpr float inv255 = 1.0f / 255.0f;
+    if (!content.isEmpty()) {
+        Compose::forRows(content.height(), 32, [&](int r0, int r1) {
+            for (int row = r0; row < r1; ++row) {
+                const int y = content.top() + row;
+                const uint8_t* aBlur = alphaPlane + size_t(y) * w + content.left();
+                const uint8_t* bRow = blurredBg.data() + size_t(y) * blurredBg.stride() + size_t(content.left()) * 4;
+                uint8_t* o = out->data() + size_t(y) * out->stride() + size_t(content.left()) * 4;
+                const int cw = content.width();
+                for (int x = 0; x < cw; ++x, o += 4, bRow += 4) {
+                    const int fa = o[3];
+                    if (!fa) continue;
+                    const int invBlur = 255 - aBlur[x];
+                    if (!invBlur) continue;
+                    const int ba = bRow[3];
+                    if (!ba) continue;
+                    const float weight = (fa * inv255) * (invBlur * inv255) * (ba * inv255) * str;
+                    for (int c = 0; c < 3; ++c) {
+                        const float f = o[c] * inv255;
+                        const float b = bRow[c] * inv255;
+                        const float target = screen ? Blend::channel(Blend::Screen, f, b) : b;
+                        const float res = f + (target - f) * weight;
+                        o[c] = uint8_t(std::clamp(int(std::lround(res * 255.0f)), 0, 255));
+                    }
+                }
+            }
+        });
+    }
+
+    if (alphaPooled && ctx.give) ctx.give(std::move(alphaBuf));
+    if (bgPooled && ctx.give) ctx.give(std::move(blurredBg));
+    return true;
+}
+
 } // namespace
 
 void registerStyleNodes(QVector<NodeType>& out)
@@ -402,6 +712,31 @@ void registerStyleNodes(QVector<NodeType>& out)
     glitch.varying = true;
     glitch.eval = evalGlitch;
     out << glitch;
+
+    NodeType outline;
+    outline.id = "outline";
+    outline.name = T("Umrandung");
+    outline.description = T("Kontur um die Deckkraft des Eingangs (Sticker-Look um freigestellte Personen, Rahmen um "
+                            "eine Maske)");
+    outline.inputs = {"src"};
+    outline.params = {num("width", N_("Breite"), 12, 0, 200, 0.5, 1), color("color", N_("Farbe"), Qt::white),
+                      choice("position", N_("Position"), {"outside", "inside", "center"},
+                             {T("Außen"), T("Innen"), T("Mittig")}),
+                      num("soft", N_("Weichheit"), 0, 0, 100, 0.5, 1), num("opacity", N_("Deckkraft"), 1, 0, 1, 0.01, 2)};
+    outline.eval = evalOutline;
+    out << outline;
+
+    NodeType lightWrap;
+    lightWrap.id = "light_wrap";
+    lightWrap.name = T("Lichtsaum");
+    lightWrap.description = T("Lässt Licht des neuen Hintergrunds weich um die Kante des freigestellten Vordergrunds "
+                              "fließen (Alpha bleibt unverändert)");
+    lightWrap.inputs = {"fg", "bg"};
+    lightWrap.params = {num("width", N_("Breite"), 20, 1, 200, 0.5, 1),
+                        num("strength", N_("Stärke"), 0.5, 0, 1, 0.01, 2),
+                        choice("mode", N_("Modus"), {"screen", "normal"}, {T("Aufhellen"), T("Normal")})};
+    lightWrap.eval = evalLightWrap;
+    out << lightWrap;
 }
 
 } // namespace Picture::Comp

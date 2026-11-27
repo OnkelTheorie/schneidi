@@ -307,6 +307,7 @@ CompPlanPtr planComp(const EffectInstance& comp, const Comp::Env& env, Comp::Cac
         if (t == QLatin1String(Comp::kCornerPinType)) return true;
         if (t == QLatin1String("crop")) return std::max(0.0, num(id, *k, "soft")) * env.scale < 0.5 || fail(reason, "soft crop");
         if (t == QLatin1String("grade")) return text(id, *k, "lut").isEmpty() || fail(reason, "grade with a LUT file");
+        // outline, light_wrap: CPU only for now (GPU pass later); like every other kind not listed above
         return fail(reason, "node " + t);
     };
 

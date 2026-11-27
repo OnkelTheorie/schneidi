@@ -10,8 +10,8 @@ graph shows on the **Comp page** (layer view and node view); every op here is on
 Most wishes have a ready graph - use it before building one: `{"op":"comp","clips":[4],"recipe":"greenscreen",
 "with":{"background":"/videos/beach.jpg"}}`. `effects` with `kind:'recipes'` lists them with their slots (type,
 default, description). Built in:
-- `greenscreen` - key the screen, background file behind (slots background, color, tolerance, softness, spill, grow,
-  soften). Without a background the tracks below show through.
+- `greenscreen` - key the screen, background file behind (slots background, color, tolerance, softness, spill,
+  spill_range, spill_edge, grow, soften). Without a background the tracks below show through.
 - `text_behind` - a title between background and the keyed subject (background, text, color, font, size, x, y,
   key_color, tolerance). Footage without a screen: a `cutout` node in the key's place (below).
 - `blur_face` - a blurred ellipse that follows a face (x, y = the face at the clip's start, size, radius, soft,
@@ -30,7 +30,8 @@ carries own code (filter chain, shader) falls under the trust rule below.
 ## Coordinates and units
 - Positions and sizes are **0..1 of the clip's own picture** (x right, y down; a size is relative to the picture
   width). A 9:16 clip in a 16:9 timeline: 0..1 of the 9:16 picture, without the bars around it.
-- Pixel amounts (blur radius, soft edges, grow, shadow offset, text size, 3D depth) are **project pixels**.
+- Pixel amounts (blur radius, soft edges, grow, shadow offset, outline/light_wrap width, text size, 3D depth) are
+  **project pixels**.
 - Colors `"#rrggbb"` or `"#aarrggbb"`; choices by id (`"mode":"screen"`); a missing value = the default.
 - Take a screen color from a `frames` image of the clip, not a guess.
 
@@ -58,8 +59,10 @@ authority when this list and the build differ. Inputs in brackets.
   (left, top, right, bottom, `soft`), `blur` [src, mask] (only inside the mask when one is linked), `grade` [src,
   mask] (the Color page's lift/gamma/gain/offset, contrast, saturation, temperature, `lut`), `fx` [src, mask] (any
   picture effect: `effect` = its id, its values as `e_<key>`; also own code: `effect:'ffmpeg_filter'` with `e_chain`,
-  `effect:'shader'` with `e_code`, `e_p1`…), `shadow` [src] (x, y, soft, color, opacity), `glitch` [src] (mild by
-  default: `strength`, `rgb`, `blocks`, `lines`, `noise`, `seed`).
+  `effect:'shader'` with `e_code`, `e_p1`…), `shadow` [src] (x, y, soft, color, opacity), `outline` [src] (RGBA or
+  mask: sticker look / frame around a mask; `width`, `color`, `position` outside|inside|center, `soft`, `opacity`),
+  `light_wrap` [fg, bg] (background light spilling onto the keyed foreground's edge, alpha kept; `width`, `strength`,
+  `mode` screen|normal), `glitch` [src] (mild by default: `strength`, `rgb`, `blocks`, `lines`, `noise`, `seed`).
 - **Follow something:** `tracker` [src] (passes its picture through; mode point, two or face; start points `ax, ay`
   and for two points `bx, by`; `size` = the search square, 0..1 of the width) - see below.
 
