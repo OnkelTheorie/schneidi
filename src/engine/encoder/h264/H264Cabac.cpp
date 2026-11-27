@@ -7,6 +7,7 @@
 #include "FrameCoder.h"
 
 #include <algorithm>
+#include <cstring>
 #include <bit>
 #include <cmath>
 #include <cstdlib>
@@ -41,35 +42,36 @@ void expGolombBypass(E& ce, unsigned v, int k)
     }
 }
 
-// residual_block_cabac (7.3.5.3.3) for one coefficient list; returns coded_block_flag.
-template <class E>
-int residualBlock(E& ce, int cat, const int* list, int count, int cbfInc)
+// One bit per level that is not zero (bit i = list[i]), of 16 levels.
+inline uint32_t nonZeroMask16(const int* list)
 {
-    int last = -1;
-    for (int i = 0; i < count; ++i)
-        if (list[i])
-            last = i;
-    ce.decision(85 + kCbfOffset[cat] + cbfInc, last >= 0);
-    if (last < 0)
-        return 0;
-    const int sigBase = 105 + kSigOffset[cat], lastBase = 166 + kSigOffset[cat], absBase = 227 + kAbsOffset[cat];
-    for (int i = 0; i < count - 1; ++i) {
-        const int inc = cat == 3 ? std::min(i, 2) : i;
-        const int sig = list[i] != 0;
-        ce.decision(sigBase + inc, sig);
-        if (sig) {
-            ce.decision(lastBase + inc, i == last);
-            if (i == last)
-                break;
-        }
-    }
+#if defined(SCHNEIDI_H264_SSE2)
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i a = _mm_packs_epi32(_mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(list)), zero),
+                                      _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(list + 4)), zero));
+    const __m128i b = _mm_packs_epi32(_mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(list + 8)), zero),
+                                      _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(list + 12)), zero));
+    return ~uint32_t(_mm_movemask_epi8(_mm_packs_epi16(a, b))) & 0xffffu;
+#else
+    uint32_t nz = 0;
+    for (int i = 0; i < 16; ++i)
+        nz |= uint32_t(list[i] != 0) << i;
+    return nz;
+#endif
+}
+
+// coeff_abs_level_minus1 (UEG0, uCoff 14) and coeff_sign_flag of the levels in nz, from the last one down;
+// maxGt1 = the highest ctxIdxInc of the bins after the first.
+template <class E, class Mask>
+inline void residualLevels(E& ce, const int* list, Mask nz, int absBase, int maxGt1)
+{
     int eq1 = 0, gt1 = 0;
-    for (int i = last; i >= 0; --i) {
-        if (!list[i])
-            continue;
-        const int a = std::abs(list[i]) - 1; // coeff_abs_level_minus1: UEG0, uCoff 14
+    while (nz) {
+        const int i = int(std::bit_width(nz)) - 1;
+        nz &= ~(Mask(1) << i);
+        const int a = std::abs(list[i]) - 1;
         const int ctx0 = absBase + (gt1 ? 0 : std::min(4, 1 + eq1));
-        const int ctxN = absBase + 5 + std::min(4 - (cat == 3 ? 1 : 0), gt1);
+        const int ctxN = absBase + 5 + std::min(maxGt1, gt1);
         const int prefix = std::min(a, 14);
         ce.decision(ctx0, prefix > 0);
         for (int b = 1; b < prefix; ++b)
@@ -84,6 +86,36 @@ int residualBlock(E& ce, int cat, const int* list, int count, int cbfInc)
         else
             ++gt1;
     }
+}
+
+// residual_block_cabac (7.3.5.3.3) for one coefficient list; returns coded_block_flag.
+template <class E>
+int residualBlock(E& ce, int cat, const int* list, int count, int cbfInc)
+{
+    uint32_t nz;
+    if (count == 16) {
+        nz = nonZeroMask16(list);
+    } else {
+        nz = 0;
+        for (int i = 0; i < count; ++i)
+            nz |= uint32_t(list[i] != 0) << i;
+    }
+    ce.decision(85 + kCbfOffset[cat] + cbfInc, nz != 0);
+    if (!nz)
+        return 0;
+    const int last = int(std::bit_width(nz)) - 1;
+    const int sigBase = 105 + kSigOffset[cat], lastBase = 166 + kSigOffset[cat], absBase = 227 + kAbsOffset[cat];
+    // significant_coeff_flag up to the last level, last_significant_coeff_flag after every level; the
+    // list's last place has neither (a level there is the last one by inference).
+    const int end = std::min(last, count - 2);
+    for (int i = 0; i <= end; ++i) {
+        const int inc = cat == 3 ? std::min(i, 2) : i;
+        const int sig = int((nz >> i) & 1);
+        ce.decision(sigBase + inc, sig);
+        if (sig)
+            ce.decision(lastBase + inc, i == last);
+    }
+    residualLevels(ce, list, nz, absBase, 4 - (cat == 3 ? 1 : 0));
     return 1;
 }
 
@@ -101,40 +133,18 @@ constexpr uint8_t kLast8[63] = {0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 
 template <class E>
 void residualBlock8x8(E& ce, const int* list)
 {
-    int last = -1;
-    for (int i = 0; i < 64; ++i)
-        if (list[i])
-            last = i;
-    for (int i = 0; i < 63; ++i) {
-        const int sig = list[i] != 0;
+    const uint64_t nz = uint64_t(nonZeroMask16(list)) | uint64_t(nonZeroMask16(list + 16)) << 16 |
+                        uint64_t(nonZeroMask16(list + 32)) << 32 | uint64_t(nonZeroMask16(list + 48)) << 48;
+    // (An empty block is never coded this way - the coded_block_pattern says so; it would give 63 zero flags.)
+    const int last = int(std::bit_width(nz)) - 1;
+    const int end = nz ? std::min(last, 62) : 62;
+    for (int i = 0; i <= end; ++i) {
+        const int sig = int((nz >> i) & 1);
         ce.decision(402 + kSig8[i], sig);
-        if (sig) {
+        if (sig)
             ce.decision(417 + kLast8[i], i == last);
-            if (i == last)
-                break;
-        }
     }
-    int eq1 = 0, gt1 = 0;
-    for (int i = last; i >= 0; --i) {
-        if (!list[i])
-            continue;
-        const int a = std::abs(list[i]) - 1;
-        const int ctx0 = 426 + (gt1 ? 0 : std::min(4, 1 + eq1));
-        const int ctxN = 426 + 5 + std::min(4, gt1);
-        const int prefix = std::min(a, 14);
-        ce.decision(ctx0, prefix > 0);
-        for (int b = 1; b < prefix; ++b)
-            ce.decision(ctxN, 1);
-        if (prefix > 0 && prefix < 14)
-            ce.decision(ctxN, 0);
-        if (a >= 14)
-            expGolombBypass(ce, unsigned(a - 14), 0);
-        ce.bypass(list[i] < 0);
-        if (a == 0)
-            ++eq1;
-        else
-            ++gt1;
-    }
+    residualLevels(ce, list, nz, 426, 4);
 }
 
 } // namespace
@@ -153,6 +163,46 @@ void FrameCoder::CabacState::resize(int mbW, int mbH)
     direct.assign(mbs, 0);
     cbfChroma[0].assign(mbs * 4, 0);
     cbfChroma[1].assign(mbs * 4, 0);
+}
+
+void FrameCoder::CabacState::save(int mbx, int mby, int mbW, Mb& to) const
+{
+    const size_t m = size_t(mby) * mbW + mbx;
+    to.kind = kind[m];
+    to.cbp = cbp[m];
+    to.chromaMode = chromaMode[m];
+    to.cbfDc = cbfDc[m];
+    to.t8 = t8[m];
+    to.direct = direct[m];
+    for (int y = 0; y < 4; ++y) {
+        const size_t o = size_t(mby * 4 + y) * (size_t(mbW) * 4) + size_t(mbx) * 4;
+        std::memcpy(to.cbfLuma + y * 4, &cbfLuma[o], 4);
+        std::memcpy(to.mvd + y * 4, &mvd[o], 4 * sizeof mvd[0]);
+        std::memcpy(to.mvd1 + y * 4, &mvd1[o], 4 * sizeof mvd1[0]);
+    }
+    for (int c = 0; c < 2; ++c)
+        for (int y = 0; y < 2; ++y)
+            std::memcpy(to.cbfChroma[c] + y * 2, &cbfChroma[c][size_t(mby * 2 + y) * (size_t(mbW) * 2) + size_t(mbx) * 2], 2);
+}
+
+void FrameCoder::CabacState::restore(int mbx, int mby, int mbW, const Mb& from)
+{
+    const size_t m = size_t(mby) * mbW + mbx;
+    kind[m] = from.kind;
+    cbp[m] = from.cbp;
+    chromaMode[m] = from.chromaMode;
+    cbfDc[m] = from.cbfDc;
+    t8[m] = from.t8;
+    direct[m] = from.direct;
+    for (int y = 0; y < 4; ++y) {
+        const size_t o = size_t(mby * 4 + y) * (size_t(mbW) * 4) + size_t(mbx) * 4;
+        std::memcpy(&cbfLuma[o], from.cbfLuma + y * 4, 4);
+        std::memcpy(&mvd[o], from.mvd + y * 4, 4 * sizeof mvd[0]);
+        std::memcpy(&mvd1[o], from.mvd1 + y * 4, 4 * sizeof mvd1[0]);
+    }
+    for (int c = 0; c < 2; ++c)
+        for (int y = 0; y < 2; ++y)
+            std::memcpy(&cbfChroma[c][size_t(mby * 2 + y) * (size_t(mbW) * 2) + size_t(mbx) * 2], from.cbfChroma[c] + y * 2, 2);
 }
 
 double FrameCoder::cabacLumaSideBits(const CabacEncoder& ce, int mbx, int mby, int cbpLuma, bool t8) const

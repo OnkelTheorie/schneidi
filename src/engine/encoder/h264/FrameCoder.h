@@ -20,6 +20,14 @@
 
 namespace schneidi::h264 {
 
+// cabac_zero_words a coded picture needs (7.4.2.10, 9.3.2.5): its bins may number at most 32/3 per byte of its VCL NAL
+// units plus RawMbBits (3072 for 8-bit 4:2:0) / 32 per macroblock. Each word adds 3 bytes (0x000003) to the NAL unit.
+inline uint64_t cabacZeroWords(uint64_t bins, uint64_t vclBytes, uint64_t mbs)
+{
+    const uint64_t need = 96 * bins, have = 1024 * vclBytes + 9216 * mbs; // both sides times 96
+    return need > have ? (need - have + 3071) / 3072 : 0;
+}
+
 class CabacEncoder;
 struct PhaseClock;
 
@@ -104,6 +112,12 @@ struct WaveSignal {
     }
 };
 
+// The vectors a block may have (quarter samples, inclusive).
+struct MvLimits {
+    int x0, x1, y0, y1;
+    bool outside(int vx, int vy) const { return vx < x0 || vx > x1 || vy < y0 || vy > y1; }
+};
+
 class FrameCoder {
 public:
     explicit FrameCoder(const EncoderConfig& config);
@@ -179,6 +193,7 @@ public:
     int framesSinceIdr_ = 0, idrCount_ = 0;
     std::vector<int> sliceTop_;
     std::vector<BitWriter> slices_;
+    uint64_t cabacBins_ = 0; // bins of the CABAC slice (waveWrite), for cabac_zero_words in assemble
     void sliceHeader(BitWriter& bw, int s) const;
     void encodeSlice(int s);
     void waveWrite();
@@ -250,6 +265,34 @@ public:
             if (cbpChroma == 2)
                 std::memcpy(chromaAc, s.chromaAc, sizeof chromaAc);
         }
+        // Whether everything assignUsed(s) would copy is already the same here.
+        bool equalUsed(const MbSyntax& s) const
+        {
+            if (kind != s.kind)
+                return false;
+            if (kind == Kind::Skip)
+                return true;
+            if (i16Mode != s.i16Mode || chromaMode != s.chromaMode || interType != s.interType || bType != s.bType ||
+                cbpLuma != s.cbpLuma || cbpChroma != s.cbpChroma || hasQpDelta != s.hasQpDelta || qpDelta != s.qpDelta || t8 != s.t8)
+                return false;
+            if (std::memcmp(i4Mode, s.i4Mode, sizeof i4Mode) || std::memcmp(i4Pred, s.i4Pred, sizeof i4Pred) ||
+                std::memcmp(ref, s.ref, sizeof ref) || std::memcmp(mvd, s.mvd, sizeof mvd) || std::memcmp(bSub, s.bSub, sizeof bSub) ||
+                std::memcmp(mvd1, s.mvd1, sizeof mvd1))
+                return false;
+            if (kind == Kind::I16 && std::memcmp(lumaDc, s.lumaDc, sizeof lumaDc))
+                return false;
+            for (int b8 = 0; b8 < 4; ++b8) {
+                if (!((cbpLuma >> b8) & 1))
+                    continue;
+                if (t8 ? std::memcmp(luma8[b8], s.luma8[b8], sizeof luma8[b8]) : std::memcmp(luma[b8 * 4], s.luma[b8 * 4], 4 * sizeof luma[0]))
+                    return false;
+            }
+            if (cbpChroma && std::memcmp(chromaDc, s.chromaDc, sizeof chromaDc))
+                return false;
+            if (cbpChroma == 2 && std::memcmp(chromaAc, s.chromaAc, sizeof chromaAc))
+                return false;
+            return true;
+        }
     };
     struct MbOut {
         BitWriter bw; // CAVLC (also the bit estimate for decisions)
@@ -301,6 +344,11 @@ public:
                         double predCost = -1, double* fullPelCost = nullptr) const;
     double refineQuarter(const RefPic& R, int mbx, int mby, int x4, int y4, int w4, int h4, int pX, int pY, double lambdaSad,
                          int& vx, int& vy) const;
+    // The vectors (quarter samples) the block of bw x bh samples at (px0, py0) may get from a search: within the
+    // range, and the prediction at most kMvOutside samples outside the picture (the reference planes' margin
+    // holds that, the interpolation's taps and a skip vector taken from a neighbouring macroblock).
+    MvLimits mvLimits(int px0, int py0, int bw, int bh) const;
+    int mvRangeX_ = 256, mvRangeY_ = 256; // quarter samples
     // The residual of an inter macroblock against its prediction: luma levels and reconstruction
     // (codeInterLuma), then after the caller wrote the macroblock header the coded block pattern,
     // mb_qp_delta and coefficients (writeInterResidual; returns whether mb_qp_delta was sent).
@@ -366,6 +414,14 @@ public:
         std::vector<uint8_t> direct;                            // per macroblock: B_Direct_16x16
         std::vector<uint8_t> cbfChroma[2];                      // per 4x4 chroma block
         void resize(int mbW, int mbH);
+        // One macroblock's entries (everything cabacWriteMb writes for it).
+        struct Mb {
+            uint8_t kind, cbp, chromaMode, cbfDc, t8, direct;
+            uint8_t cbfLuma[16], cbfChroma[2][4];
+            std::array<uint8_t, 2> mvd[16], mvd1[16];
+        };
+        void save(int mbx, int mby, int mbW, Mb& to) const;
+        void restore(int mbx, int mby, int mbW, const Mb& from);
     };
     // Bits of an inter macroblock's luma coded_block_pattern bins and transform_size_8x8_flag in the
     // contexts' current states (for estimates).
@@ -380,6 +436,24 @@ public:
     double skipBits(int mbx, int mby);
     std::vector<CabacEncoder*> cabacByTop_; // live CABAC engine of each slice (by first row), for bit estimates
     std::vector<bool*> prevQpNzByTop_;
+    // Wavefront: the last bit counts of a row's current macroblock (mbBits), each with its syntax, the counter after
+    // it and the macroblock's entries in cabWave_. If the macroblock ends up with exactly one of these syntaxes, the
+    // row's engine takes that counter's state instead of running through the syntax once more (same contexts before,
+    // same neighbours, same syntax: the same state after, bit for bit). The first count's syntax is kept in the
+    // macroblock's place in mbSyn_ (no copy if it wins), the others in the row's spare ones.
+    static constexpr int kBitsMemos = 2;
+    struct BitsMemo {
+        struct Entry {
+            bool valid = false, prevQpNz = false;
+            CabacCounter after;
+            CabacState::Mb state;
+        } entry[kBitsMemos];
+        MbSyntax spare[kBitsMemos - 1];
+        int mbx = -1, mby = -1;
+        int next = 0;       // the entry the next count overwrites
+        int inState = -1;   // the entry whose macroblock entries cabWave_ holds now (-1: someone else's)
+    };
+    std::vector<BitsMemo> bitsMemo_; // per row
     CabacState cabWave_, cabWrite_;
     int boundaryStrength(int pbx, int pby, int qbx, int qby, bool mbEdge) const;
     void mcLuma(const RefPic& R, int x0, int y0, int fx, int fy, int w, int h, uint8_t* out) const;

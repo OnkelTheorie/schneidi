@@ -88,7 +88,7 @@ struct EncoderConfig {
     // Adaptive quantisation (finer QP on flat areas); 0 = off. 1.0 until 14.11.2026. Macroblocks below a
     // texture energy of 3 (log2 of 256 x variance + 1) count as equally flat (since 16.11.2026).
     double aqStrength = 1.5;
-    int refs = 1;        // reference pictures for P frames (1..16)
+    int refs = 2;        // reference pictures for P frames (1..16); 1 until 26.11.2026 (gRefCheap in H264Encoder.cpp)
     bool sceneCut = true; // keyframe on detected scene changes
     // A keyframe the caller asks for (encode's forceKeyframe: a cut it knows) only where the picture changes: the
     // lookahead's scene test with a lower bar (its motion search on the thumbnails saves less than 40 % against
@@ -405,6 +405,7 @@ public:
     FirstPass(int width, int height, int threads = 1, int bframes = 0, size_t keepAnalysisBytes = size_t(1) << 30,
               bool softCutKeys = false);
     ~FirstPass();
+    // After stats() the statistics are final (an Encoder may read them): add() throws std::logic_error.
     void add(const Picture& picture, bool forceKeyframe = false);
     std::shared_ptr<const FirstPassStats> stats() const;
 
@@ -429,6 +430,7 @@ private:
     int bframes_ = 0;
     size_t keepBytes_ = 0;
     mutable size_t keptBytes_ = 0;
+    mutable bool handedOut_ = false; // stats() was called
     std::shared_ptr<FirstPassStats> stats_;
 };
 
@@ -456,7 +458,8 @@ public:
     int64_t qpDeltaWraps() const { return qpDeltaWraps_; }
     // Exceptions (also those on the encoder's own threads, e.g. std::bad_alloc) come out of
     // encode()/flush(); the encoder is then finished: every later call throws the same again.
-    // After the last picture: the remaining access units, one per call, empty when done.
+    // After the last picture: the remaining access units, one per call, empty when done. No picture may follow
+    // (encode() then throws std::logic_error).
     std::vector<uint8_t> flush();
     int delay() const;
     bool lastWasSceneCut() const { return lastWasSceneCut_; }
@@ -500,7 +503,9 @@ private:
     // (its vectors are start points).
     static constexpr int kCoders = kInFlight + 1;
     int inFlightAt(int index) const;
-    std::deque<FrameCoder*> inFlight_;         // started, not finished (frame threading), oldest first
+    // Started, not finished (frame threading), oldest first. Room for all of them is reserved up front: an allocation
+    // failing between waveBegin (the writer thread runs) and this push_back left a joinable thread behind (terminate).
+    std::vector<FrameCoder*> inFlight_;
     const FrameCoder* lastStarted_ = nullptr;  // the picture before the next one (search start points)
     // Rate control learns from a picture inFlightAt() pictures later (the ones between may still be
     // coded), with or without frame threading, so the stream does not depend on the thread count.
