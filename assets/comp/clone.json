@@ -1,0 +1,24 @@
+{
+    "name": "Clone",
+    "description": "Puts the same person twice in one shot: the clip on the left, a second take on the right, joined along a soft vertical split line (film both takes from a tripod).",
+    "name_de": "Klon",
+    "description_de": "Zeigt dieselbe Person zweimal im Bild: der Clip links, eine zweite Aufnahme rechts, verbunden durch eine weiche senkrechte Trennlinie (beide Aufnahmen vom Stativ filmen).",
+    "name_en": "Clone",
+    "description_en": "Puts the same person twice in one shot: the clip on the left, a second take on the right, joined along a soft vertical split line (film both takes from a tripod).",
+    "graph": {
+        "nodes": [
+            {"id": 1, "type": "clip", "x": 0, "y": 0},
+            {"id": 2, "type": "media", "x": 0, "y": 120},
+            {"id": 3, "type": "mask", "x": 0, "y": 240, "params": {"shape": "rect", "x": 1.0, "y": 0.5, "w": 1.0, "h": 2.0, "soft": 20}},
+            {"id": 4, "type": "merge", "x": 200, "y": 60}
+        ],
+        "links": [[1, 4, "bg"], [2, 4, "fg"], [3, 4, "mask"]],
+        "out": 4
+    },
+    "slots": {
+        "file": {"type": "media", "required": true, "description": "the second take (video or picture) for the right side", "targets": ["2.path"]},
+        "split": {"type": "number", "description": "position of the vertical split line, 0..1 from the left", "targets": [{"param": "3.x", "add": 0.5}]},
+        "soft": {"type": "number", "description": "soft edge along the split line in project pixels", "targets": ["3.soft"]},
+        "offset": {"type": "number", "description": "frame of the second file at the clip's start (positive skips ahead, negative delays)", "targets": ["2.offset"]}
+    }
+}

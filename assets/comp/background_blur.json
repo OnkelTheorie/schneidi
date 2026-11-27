@@ -1,0 +1,24 @@
+{
+    "name": "Background blur",
+    "description": "Blurs the background behind the person for a portrait look: the person is cut out (AI) and laid sharp over the blurred clip.",
+    "name_de": "Hintergrund unscharf",
+    "description_de": "Macht den Hintergrund hinter der Person unscharf (Porträt-Look): die Person wird freigestellt (KI) und scharf über den unscharfen Clip gelegt.",
+    "name_en": "Background blur",
+    "description_en": "Blurs the background behind the person for a portrait look: the person is cut out (AI) and laid sharp over the blurred clip.",
+    "note": "Cut the person out once: {op:'cutout_node', clip, node:3} (needs the 'cutout' extension); until then the whole picture is blurred.",
+    "graph": {
+        "nodes": [
+            {"id": 1, "type": "clip", "x": 0, "y": 60},
+            {"id": 2, "type": "blur", "x": 160, "y": 0, "params": {"radius": 18}},
+            {"id": 3, "type": "cutout", "x": 160, "y": 120},
+            {"id": 4, "type": "merge", "x": 320, "y": 60}
+        ],
+        "links": [[1, 2, "src"], [1, 3, "src"], [2, 4, "bg"], [3, 4, "fg"]],
+        "out": 4
+    },
+    "slots": {
+        "radius": {"type": "number", "description": "blur radius of the background in project pixels", "targets": ["2.radius"]},
+        "soft": {"type": "number", "description": "soft edge of the cut-out person in project pixels", "targets": ["3.soft"]},
+        "grow": {"type": "number", "description": "moves the cut-out edge in project pixels (negative = shrink)", "targets": ["3.grow"]}
+    }
+}
