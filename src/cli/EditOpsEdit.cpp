@@ -809,6 +809,16 @@ void opCaptions(Session& s, const QJsonObject& op)
 
 void opAddSubtitleTrack(Session& s, const QJsonObject& op)
 {
+    if (op.contains("copy_from")) {
+        const Timeline& tl = s.project.timeline();
+        const int src = parseSubtitleTrack(op.value("copy_from"));
+        if (src < 0 || src >= tl.subtitles.size())
+            fail("NOT_FOUND", QString("no subtitle track %1").arg(op.value("copy_from").toVariant().toString()));
+        SubtitleTrack copy = tl.subtitles[src];
+        if (op.contains("name")) copy.name = op.value("name").toString();
+        s.editor.addSubtitleTrack(copy, T("Untertitelspur kopieren"));
+        return;
+    }
     const int index = s.editor.addSubtitleTrack();
     if (op.contains("name")) s.editor.renameSubtitleTrack(index, op.value("name").toString());
 }
@@ -1368,7 +1378,12 @@ void addEditOps(QVector<OpDef>& ops)
                      + " (y = distance from the bottom edge). Word captions: captions (lines|karaoke|word), "
                      + kCaptionFields + ".",
                  opTrack, QStringList{"enabled", "captions"} + kStyleKeys + kCaptionKeys}
-        << OpDef{"add_subtitle_track", "{op:'add_subtitle_track', name?}", {}, {}, opAddSubtitleTrack}
+        << OpDef{"add_subtitle_track", "{op:'add_subtitle_track', name?, copy_from?}",
+                 "add a subtitle track (empty, or copied from copy_from)",
+                 "copy_from: subtitle track to copy (e.g. 'ST1' or 1); copies cues (with fresh ids), style and word "
+                 "caption settings into the new track (useful for translating: copy the track, then update cue texts "
+                 "with 'subtitle').",
+                 opAddSubtitleTrack}
         << OpDef{"captions",
                  "{op:'captions', style?:'karaoke'|'word'|'beat'|'lines', words?:[{from, to, text, speaker?}], speakers?:[names], "
                  "track?:'A1', from?, to?, max_words?, beats?:[times], bpm?, first_beat?, name?}",

@@ -49,6 +49,7 @@ MainWindow::~MainWindow()
     m_project->blockSignals(true);
     if (m_relinkJob) m_relinkJob->cancel = true; // a search for moved files ends soon (its result is dropped)
     if (m_collectJob) m_collectJob->cancel = true; // a collect stops and removes its copies
+    cancelSubtitleTranslate();
     delete std::exchange(m_ui, nullptr); // the UI's connections to the engine and the model end before the widgets go
     delete m_fullScreen; // a window without a parent (FullScreenViewer.h)
     delete m_output;     // its window has no parent either
@@ -61,6 +62,7 @@ void MainWindow::buildChat()
     // (Not when a tour trades the user's project for its practice project and back: the plans are still the user's)
     connect(m_project, &Project::loaded, m_ui, [this] {
         if (m_tourSwap) return;
+        cancelSubtitleTranslate();
         m_chat->stopPlans(T("Nicht mehr gültig: ein anderes Projekt wurde geöffnet."));
         // A review counts undo steps of the project it started on: the loaded one has another history, accept and
         // discard would combine or undo the wrong steps. Nothing to review any more.

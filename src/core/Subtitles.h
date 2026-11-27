@@ -80,6 +80,10 @@ struct ReadableRules {
     double danglingCost = 0;     // extra cost of a cue ending on an article or short word ("die", "zu", "einen", "the")
 };
 QVector<SubtitleCue> readable(const QVector<SubtitleCue>& cues, double fps, const ReadableRules& rules = {});
+// Wrap a cue's text into lines of at most `lineChars` characters (default 42, as ReadableRules): one line when it fits,
+// two evenly balanced lines (preferring a phrase end and avoiding a short dangling word) when it fits in two, otherwise
+// filled greedily. Multi-line speaker dialogue ("- A\n- B") wraps each speaker's line on its own.
+QString wrapText(const QString& text, int lineChars = 42);
 
 // ---- Cue length (0.26): "Untertitel-Länge" ----
 // Normal: today's 1-2 line cues (ReadableRules{}). Short: one line of at most 25 characters and 6 words, about one

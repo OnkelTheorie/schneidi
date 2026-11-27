@@ -701,6 +701,10 @@ public:
     bool isSubtitleTrackLocked(int index) const;
     // New track on top (ST1, ST2 ...), style fitting the project format; visible if no other is visible. Returns the index.
     int addSubtitleTrack();
+    // Add a prepared subtitle track (translated track, copy of another track, ...) in one undo step: keeps its name,
+    // style and caption settings, assigns fresh cue ids, visible if no other subtitle track is visible. Original tracks
+    // stay untouched. Returns the new track index.
+    int addSubtitleTrack(const SubtitleTrack& track, const QString& undoText);
     void removeSubtitleTrack(int index);
     // Visible in the viewer/when burning in; like DaVinci only one track at a time (on = others off)
     void setSubtitleTrackEnabled(int index, bool on);

@@ -222,6 +222,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/Direction.h          src/core/Direction.cpp
     src/core/ReelPick.h           src/core/ReelPick.cpp
     src/core/Subtitles.h          src/core/Subtitles.cpp
+    src/core/SubtitleTranslate.h  src/core/SubtitleTranslate.cpp
     src/core/Transcript.h         src/core/Transcript.cpp
     src/core/TranscriptCut.h      src/core/TranscriptCut.cpp
     src/core/ScriptAlign.h        src/core/ScriptAlign.cpp
@@ -424,6 +425,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/app/MainWindowReframe.cpp
     src/app/MainWindowScenes.cpp
     src/app/MainWindowSpeakerCuts.cpp
+    src/app/MainWindowSubtitleTranslate.cpp
     src/app/MainWindowNameBlur.cpp
     src/app/MainWindowWatch.cpp
     src/app/MainWindowTours.cpp
