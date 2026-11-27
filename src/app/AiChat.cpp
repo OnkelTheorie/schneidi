@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QJsonDocument>
+#include <QUrl>
 
 #include <algorithm>
 #include <cmath>
@@ -531,6 +532,7 @@ void AiChat::onReply(const Ai::Reply& reply)
     if (!m_busy) return;
     m_waiting.invalidate();
     m_usage += reply.usage;
+    if (reply.usage.input > 0) m_lastInput = reply.usage.input;
     emit usageChanged();
     // A local server that cut the request to the model's context (Ollama does so silently, 4096 tokens unless set
     // otherwise): the model read only its end - without the tools and the guide, maybe without the request. Its
@@ -775,6 +777,13 @@ void AiChat::finishTurn()
     emit turnFinished();
 }
 
+bool AiChat::ownModel() const
+{
+    if (m_endpoint.protocol != Ai::Protocol::OpenAi || m_endpoint.provider == "openai" || m_endpoint.provider == "openrouter")
+        return false;
+    return m_endpoint.provider == "ollama" || Ai::isNearHost(QUrl(m_endpoint.address.trimmed()).host());
+}
+
 void AiChat::stop()
 {
     if (!m_busy) return;
@@ -816,6 +825,7 @@ void AiChat::clear()
     m_compact = false;
     m_contexts.clear(); // asked again: the user may have changed the server's setting for a new chat
     m_usage = {};
+    m_lastInput = 0;
     m_request.clear();
     emit cleared();
     emit usageChanged();

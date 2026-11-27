@@ -736,6 +736,16 @@ void AiChatPanel::keyPressEvent(QKeyEvent* e)
 void AiChatPanel::updateUsage()
 {
     const Ai::Usage u = m_chat->usage();
+    // An own model: how full its context is (the last request), not a sum nobody pays for
+    if (m_chat->ownModel()) {
+        const qint64 last = m_chat->lastInput(), context = m_chat->currentContext();
+        m_usage->setText(!last ? QString() : context > 0 ? T("%1 von %2 Token").arg(tokens(last), tokens(context))
+                                                         : T("%1 Token").arg(tokens(last)));
+        m_usage->setToolTip(T("Größe der letzten Anfrage (so viel liest das Modell bei jedem Schritt, mit dem ganzen "
+                              "Chat) und die Kontextlänge des Modells. Ein Modell auf deinem Rechner kostet nichts; "
+                              "„Neuer Chat“ fängt wieder klein an."));
+        return;
+    }
     m_usage->setText(u.input || u.output ? T("%1 Token").arg(tokens(u.input + u.output)) : QString());
     m_usage->setToolTip(T("Token dieses Chats (danach rechnet der Anbieter ab): %1 gesendet, davon %2 aus seinem "
                           "Zwischenspeicher (günstiger), %3 erhalten")

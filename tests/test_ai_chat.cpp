@@ -1033,6 +1033,12 @@ void test(const QString& dir)
         CHECK(t->state == AiChat::Entry::State::Done);
     }
     CHECK_EQ(chat->usage().input, qint64(20000));
+    // An own model (a server on this computer): the footer shows the last request, not the sum of both (each sends
+    // the whole chat again: the colleague read 16k -> 32k as the context jumping)
+    auto* usageLabel = panel->findChild<QLabel*>("ai_usage");
+    CHECK(chat->ownModel());
+    CHECK_EQ(chat->lastInput(), qint64(20000));
+    if (CHECK(usageLabel)) CHECK(usageLabel->text().startsWith("20"));
     {
         // No server said the context (or a probe failed while the model loaded): asked again with the next request;
         // once named, kept per address and model. `help` has an op's details for the short request
@@ -1049,6 +1055,10 @@ void test(const QString& dir)
         panel->sendText("Danke");
         CHECK(waitFor([&] { return !chat->busy(); }));
         CHECK_EQ(int(fake.probes.size()), probes);
+        // Three answers of 20,000 each: the footer says the last one and the context now ("20.0 k of 131.1 k tokens")
+        CHECK(chat->usage().input >= 60000);
+        CHECK_EQ(chat->lastInput(), qint64(20000));
+        if (usageLabel) CHECK(usageLabel->text().startsWith("20") && usageLabel->text().contains("131"));
         fake.gets.remove("/props");
     }
 

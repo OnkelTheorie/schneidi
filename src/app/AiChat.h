@@ -94,6 +94,13 @@ public:
     const QVector<Entry>& entries() const { return m_entries; }
     const QVector<Ai::Message>& history() const { return m_history; }
     Ai::Usage usage() const { return m_usage; }
+    // The input tokens of the last answer (what the model read for it), 0 = none yet
+    qint64 lastInput() const { return m_lastInput; }
+    // A model of the user's own (Ollama, an own address on this computer or in the home network): nothing is billed,
+    // what counts is how full its context is - not the sum of all requests (each sends the whole chat again: the
+    // colleague's "context" jumped from 16k to 32k between two steps, 26.11.)
+    bool ownModel() const;
+    qint64 currentContext() const { return context(m_endpoint); }
     QString transcript() const; // the whole chat as text ("Copy")
     // Waiting for the model's first word of its answer: since when (ms), -1 = not waiting (tools run, it writes, idle)
     qint64 waitingMs() const { return m_busy && m_waiting.isValid() ? m_waiting.elapsed() : -1; }
@@ -191,6 +198,7 @@ private:
     QSet<QString> m_trimmedCalls; // calls whose answers gave way to fit the context (callKey)
     int m_recalls = 0;            // of them, made again in this request
     Ai::Usage m_usage;
+    qint64 m_lastInput = 0;
     int m_rounds = 0;
     bool m_nudged = false; // an empty answer was answered with "go on" in this request
     QHash<QString, QString> m_failedCalls; // calls that failed in this request (name + arguments) -> their error
