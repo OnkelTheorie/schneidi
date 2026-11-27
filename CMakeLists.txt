@@ -194,6 +194,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/EditorTrim.cpp
     src/core/EditorSource.cpp
     src/core/EditorTransitions.cpp
+    src/core/EditorSlideshow.cpp
     src/core/EditorRetime.cpp
     src/core/EditorEffects.cpp
     src/core/EditorMulticam.cpp
@@ -245,6 +246,8 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/StartTemplates.h     src/core/StartTemplates.cpp
     src/core/BrandKit.h           src/core/BrandKit.cpp
     src/core/ProjectRefs.h        src/core/ProjectRefs.cpp
+    src/core/ProjectCollect.h     src/core/ProjectCollect.cpp
+    src/core/Slideshow.h          src/core/Slideshow.cpp
     src/core/Relink.h             src/core/Relink.cpp
     src/core/TemplateLibrary.h    src/core/TemplateLibrary.cpp
     src/core/TemplateFill.h       src/core/TemplateFill.cpp
@@ -412,7 +415,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/app/SessionResume.h src/app/SessionResume.cpp
     src/core/NestedLoop.h src/core/NestedLoop.cpp
     src/app/MainWindowPhone.cpp
-    src/app/MainWindowMulticam.cpp src/app/MainWindowExchange.cpp
+    src/app/MainWindowMulticam.cpp src/app/MainWindowExchange.cpp src/app/MainWindowSlideshow.cpp
     src/app/MainWindowAudio.cpp
     src/app/MainWindowReframe.cpp
     src/app/MainWindowScenes.cpp
@@ -443,6 +446,8 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/app/EqDialog.h src/app/EqDialog.cpp
     src/app/DynamicsDialog.h src/app/DynamicsDialog.cpp
     src/app/TimelineExportDialog.h src/app/TimelineExportDialog.cpp
+    src/app/CollectDialog.h src/app/CollectDialog.cpp
+    src/app/SlideshowDialog.h src/app/SlideshowDialog.cpp
     src/app/ContactSheetDialog.h src/app/ContactSheetDialog.cpp
     src/app/FolderWatch.h src/app/FolderWatch.cpp
     src/app/VoiceoverRecorder.h src/app/VoiceoverRecorder.cpp
@@ -731,7 +736,7 @@ add_library(schneidi_cli_lib ${SCHNEIDI_LIB_TYPE}
     src/cli/RenderReview.cpp
     src/cli/CommandsWatch.cpp src/cli/CommandsShort.cpp src/cli/CommandsBrand.cpp src/cli/CommandsTemplate.cpp
     src/cli/EditOps.cpp src/cli/EditOpsTimelines.cpp src/cli/EditOpsLook.cpp
-    src/cli/EditOpsAudio.cpp src/cli/EditOpsEdit.cpp src/cli/EditOpsMulticam.cpp
+    src/cli/EditOpsAudio.cpp src/cli/EditOpsEdit.cpp src/cli/EditOpsSlideshow.cpp src/cli/EditOpsMulticam.cpp
     src/cli/EditOpsStory.cpp src/cli/EditOpsMusic.cpp src/cli/EditOpsSfx.cpp src/cli/EditOpsTalk.cpp
     src/cli/EditOpsTemplate.cpp src/cli/EditOpsComp.cpp src/cli/EditOpsShape.cpp src/cli/EditOpsDraw.cpp
     src/cli/EditOpsCutout.cpp src/cli/EditOpsPauses.cpp

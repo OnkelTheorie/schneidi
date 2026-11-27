@@ -49,6 +49,13 @@ job. Several timelines in one project: `timeline` picks which one.
 `export_timeline` writes FCP7 XML (Premiere, DaVinci), OTIO (DaVinci 18.5+) or EDL; `warnings` lists what does not
 carry over (titles, effects, color). `import` with a timeline file brings a cut from those editors into schneidi.
 
+## Hand the project to someone / move it
+`collect` copies the project with every file it uses (media, LUTs, title pictures, brand kit) into a new folder
+(`out`; `zip:true` or a `.zip` name: one ZIP, at most 4 GiB and 65534 files, holding one folder named like the ZIP)
+that opens on another computer, Windows too. It never
+overwrites (the answer's `out` is where it went), `dry_run` tells the size first; `unreadable` lists files it left
+out, `fonts` the fonts to install there. `all:true` takes unused Media Pool items along.
+
 ## Weak computers
 Editing in the app: proxies (`app` `proxies`) make playback smooth; renders always use the original files.
 `app` `clean_proxies` lists proxy files no open or recent project needs and the space they take; with `delete: true`

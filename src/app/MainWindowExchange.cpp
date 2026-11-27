@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // MainWindow: timelines from and to other editors (File › Import/Export Timeline, like DaVinci) – FCP7 XML,
-// OpenTimelineIO, EDL. The formats are in core/Interchange.
+// OpenTimelineIO, EDL. The formats are in core/Interchange. And File › Collect project with media (core/ProjectCollect).
 #include "app/MainWindow.h"
 #include "core/NestedLoop.h"
+#include "app/CollectDialog.h"
 #include "app/ContactSheetDialog.h"
 #include "app/TimelineExportDialog.h"
 
@@ -14,6 +15,7 @@
 #include "core/TimelineOps.h"
 #include "engine/Engine.h"
 #include "engine/Snapshot.h"
+#include "ui/BackgroundJobs.h"
 #include "ui/MediaPool.h"
 
 #include <QFile>
@@ -23,9 +25,12 @@
 #include <QDesktopServices>
 #include <QMessageBox>
 #include <QProgressDialog>
+#include <QPointer>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QSettings>
+#include <QThreadPool>
+#include <QTimer>
 #include <QStatusBar>
 #include <QUndoStack>
 #include <QUrl>
@@ -212,4 +217,108 @@ void MainWindow::contactSheetDialog()
     box.exec();
     if (box.clickedButton() == open) QDesktopServices::openUrl(QUrl::fromLocalFile(path));
     else if (box.clickedButton() == folder) QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
+}
+
+void MainWindow::collectProjectDialog()
+{
+    const QString title = T("Projekt mit Medien sammeln");
+    if (m_collectJob) {
+        statusBar()->showMessage(T("Es wird schon gesammelt (unten rechts)."), 5000);
+        return;
+    }
+    // A copy of the project as it is now (unsaved changes included): the user goes on working meanwhile
+    const ProjectData data = m_project->data();
+    const QString name = m_projectPath.isEmpty() ? T("Projekt") : QFileInfo(m_projectPath).completeBaseName();
+    const QString suggestion = T("%1 (gesammelt)").arg(name);
+    CollectDialog dialog(data, suggestion, m_projectPath.isEmpty() ? QString() : QFileInfo(m_projectPath).absolutePath(), this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    const QString out = dialog.path();
+    const ProjectCollect::Options options = dialog.options();
+    auto job = std::make_shared<CollectProgress>();
+    m_collectJob = job;
+    const QString id = QStringLiteral("collect");
+    const QString shown = QFileInfo(out).fileName();
+    // Progress and ✕ at the bottom right, updated a few times a second
+    const auto report = [this, job, id, shown, out] {
+        if (!m_backgroundJobs || m_collectJob != job) return;
+        BackgroundJobs::Job j;
+        const qint64 total = job->total.load();
+        j.fraction = total > 0 ? double(job->done.load()) / double(total) : -1;
+        j.text = j.fraction < 0 ? T("Sammeln – %1").arg(shown)
+                                : T("Sammeln – %1 – %2 %").arg(shown).arg(int(j.fraction * 100));
+        j.toolTip = T("Kopiert das Projekt mit allen Medien nach %1").arg(out);
+        j.cancel = [job] { job->cancel = true; };
+        m_backgroundJobs->setJob(id, j);
+    };
+    report();
+    auto* tick = new QTimer(this);
+    tick->setInterval(200);
+    connect(tick, &QTimer::timeout, this, report);
+    tick->start();
+    QThreadPool::globalInstance()->start([guard = QPointer<MainWindow>(this), job, data, name, out, options,
+                                          tick = QPointer<QTimer>(tick), title, id] {
+        ProjectCollect::Result r;
+        QString error, code;
+        const bool ok = ProjectCollect::collect(data, name, out, options, &r, &error, &code, [job](qint64 done, qint64 total) {
+            job->done = done;
+            job->total = total;
+            return !job->cancel.load();
+        });
+        QMetaObject::invokeMethod(qApp, [guard, job, ok, r, error, code, tick, title, id] {
+            if (tick) tick->deleteLater();
+            if (!guard || guard->m_collectJob != job) return;
+            guard->m_collectJob.reset();
+            BackgroundJobs* jobs = guard->m_backgroundJobs;
+            if (!ok) {
+                if (jobs) jobs->finishJob(id, code == "CANCELED" ? T("Sammeln abgebrochen") : T("Sammeln fehlgeschlagen"));
+                if (code == "CANCELED")
+                    guard->statusBar()->showMessage(T("Sammeln abgebrochen – es wurde nichts angelegt."), 8000);
+                else {
+                    // What happened in the user's language; the core's text (paths, the system's reason) as detail
+                    const QString why =
+                        code == "TOO_BIG"          ? T("Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.")
+                        : code == "TOO_MANY_FILES" ? T("Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in "
+                                                       "einen Ordner sammeln.")
+                        : code == "READ_FAILED"    ? T("Eine Datei ließ sich nicht ganz lesen (Laufwerk getrennt oder "
+                                                       "beschädigt?). Es wurde keine ZIP-Datei angelegt.")
+                        : code == "WRITE_FAILED"   ? T("Dort lässt sich nicht schreiben (Platte voll oder keine Rechte?). "
+                                                       "Es bleibt nichts davon liegen.")
+                                                   : QString();
+                    QMessageBox box(QMessageBox::Warning, title,
+                                    T("Das Projekt konnte nicht gesammelt werden.") + (why.isEmpty() ? QString() : "\n\n" + why),
+                                    QMessageBox::Ok, guard);
+                    box.setDetailedText(error);
+                    box.exec();
+                }
+                return;
+            }
+            const QString where = QFileInfo(r.path).fileName();
+            if (jobs) jobs->finishJob(id, T("Gesammelt: %1").arg(where));
+            // Only what went wrong opens a window; the fonts were said in the dialog already
+            QStringList notes;
+            if (!r.unreadable.isEmpty())
+                notes << T("Nicht lesbar, nicht kopiert (das Projekt zeigt dort auf die alte Stelle):") + "\n"
+                             + shortList(r.unreadable);
+            if (!r.missing.isEmpty()) notes << T("Fehlten schon (offline):") + "\n" + shortList(r.missing);
+            const QString done = T("%1 Dateien gesammelt in %2.").arg(r.copied).arg(QDir::toNativeSeparators(r.path));
+            if (notes.isEmpty()) {
+                // Short (the status bar shares its row with the page buttons): the folder's name, not its path
+                guard->statusBar()->showMessage(T("%1 Dateien gesammelt in %2.").arg(r.copied).arg(QFileInfo(r.path).fileName()),
+                                                15000);
+                return;
+            }
+            if (!r.fonts.isEmpty())
+                notes << T("Schriften – auf dem anderen Computer installieren, falls sie fehlen: %1").arg(r.fonts.join(", "));
+            auto* box = new QMessageBox(QMessageBox::Information, title, done + "\n\n" + notes.join("\n\n"),
+                                        QMessageBox::Close, guard);
+            box->setAttribute(Qt::WA_DeleteOnClose);
+            box->setObjectName("collect_done");
+            QPushButton* show = box->addButton(T("Im Ordner zeigen"), QMessageBox::ActionRole);
+            // The folder made (a ZIP: the folder it is in)
+            const QString folder = QFileInfo(r.path).isDir() ? r.path : QFileInfo(r.path).absolutePath();
+            QObject::connect(show, &QPushButton::clicked, box,
+                             [folder] { QDesktopServices::openUrl(QUrl::fromLocalFile(folder)); });
+            box->open();
+        }, Qt::QueuedConnection);
+    });
 }

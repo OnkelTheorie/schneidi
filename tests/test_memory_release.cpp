@@ -323,7 +323,8 @@ void testSources(const QString& media, const QString& dir)
         p.trim(steady_clock::now() + minutes(1));
         CHECK_EQ(p.stats().sourcesOpen, 1);
     }
-    // Still pictures (up to 4x the project's pixels as RGBA) close after 30 s unused, as before
+    // Still pictures (up to 4x the project's pixels as RGBA) close after 10 s unused unless the shown frame needs them,
+    // after 30 s in any case
     {
         const QString png = dir + "/still.png";
         QImage img(320, 180, QImage::Format_RGB32);
@@ -332,10 +333,37 @@ void testSources(const QString& media, const QString& dir)
         Picture::Renderer p(clipsOf({png}, 100), o);
         p.render(10);
         CHECK_EQ(p.stats().sourcesOpen, 1);
-        p.trim(steady_clock::now() + seconds(10));
+        p.trim(steady_clock::now() + seconds(5));
         CHECK_EQ(p.stats().sourcesOpen, 1);
-        p.trim(steady_clock::now() + minutes(1));
+        p.trim(steady_clock::now() + seconds(15), 10); // paused on it
+        CHECK_EQ(p.stats().sourcesOpen, 1);
+        p.trim(steady_clock::now() + seconds(15));
         CHECK_EQ(p.stats().sourcesOpen, 0);
+        p.render(10);
+        p.trim(steady_clock::now() + minutes(1), 10);
+        CHECK_EQ(p.stats().sourcesOpen, 0);
+    }
+    // A slideshow played through (a picture every second, trimmed as if 11 s passed after each): the photos already
+    // shown close, the count does not grow with the pictures (4K photos kept for 30 s were ~1 GB)
+    {
+        QStringList photos;
+        for (int i = 0; i < 12; ++i) {
+            const QString png = dir + QString("/photo%1.png").arg(i);
+            QImage img(320, 180, QImage::Format_RGB32);
+            img.fill(QColor::fromHsv(i * 30, 200, 200));
+            if (img.save(png)) photos << png;
+        }
+        if (CHECK_EQ(photos.size(), 12)) {
+            Picture::Renderer p(clipsOf(photos, each), o);
+            int most = 0;
+            for (int i = 0; i < photos.size(); ++i) {
+                p.render(i * each + 5);
+                p.trim(steady_clock::now() + seconds(11), i * each + 5);
+                most = std::max(most, p.stats().sourcesOpen);
+            }
+            std::printf("       12 photos played through: at most %d open\n", most);
+            CHECK(most <= 1);
+        }
     }
     MemoryRelease::setPressureForTests(-1);
 }

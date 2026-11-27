@@ -166,6 +166,7 @@ void MainWindow::buildActions()
     makeAction(file, "template_save", T("Format und Spuren als Startvorlage speichern…"), QKeySequence(), [this] { saveStartTemplate(this); });
     makeAction(file, "content_template_save", T("Projekt als Vorlage mit Platzhaltern speichern…"), QKeySequence(), [this] { saveContentTemplate(); });
     makeAction(file, "project_backup_open", T("Sicherungskopie öffnen…"), QKeySequence(), [this] { openBackupDialog(); });
+    makeAction(file, "project_collect", T("Projekt mit Medien sammeln…"), QKeySequence(), [this] { collectProjectDialog(); });
     file->addSeparator();
     makeAction(file, "import", T("Medien importieren…"), QKeySequence("Ctrl+I"), [this] { m_mediaPool->importDialog(); });
     // Moved files found again at any time, not only when opening (MainWindowRelink.cpp); enabled while some are missing
@@ -803,6 +804,7 @@ void MainWindow::buildActions()
         m_editor->addMediaAt(paths, m_timeline->view()->playhead(), track, parts);
     });
     connect(m_mediaPool, &MediaPool::scenesRequested, this, [this](const QString& path) { detectScenes(path, 0); });
+    connect(m_mediaPool, &MediaPool::slideshowRequested, this, &MainWindow::insertSlideshow);
     connect(m_mediaPool, &MediaPool::editRequested, this, [this](const QString& path, int how) {
         using SE = Editor::SourceEditMode;
         sourceEditPath(how == 0 ? SE::Insert : how == 1 ? SE::PlaceOnTop : SE::AppendAtEnd, path);

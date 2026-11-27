@@ -3416,6 +3416,7 @@ void Renderer::trim(std::chrono::steady_clock::time_point now, int64_t shown)
     //   right after a delete finds it open)
     // - beyond kKeepSources by last use, once unused for 10 s: playing through many files does not keep all of them
     //   (a sleeping reader's thread also keeps up to ~50 MB of glibc arena)
+    // - a still picture: once unused for 10 s and not on the shown frame (photos are many and big, see below)
     using namespace std::chrono;
     const bool pressure = MemoryRelease::underPressure();
     std::shared_ptr<const Timeline> tl;
@@ -3463,8 +3464,10 @@ void Renderer::trim(std::chrono::steady_clock::time_point now, int64_t shown)
     for (auto it = d->sources.begin(); it != d->sources.end();) {
         const auto idle = now - it->second.used;
         // A still picture (up to 4x the project's pixels as RGBA: ~33 MB at 1080p, ~133 MB at 4K) is quick to read
-        // again and holds no decoder: closed after 30 s unused, as before
+        // again and holds no decoder: closed after 10 s unused unless the shown frame needs it (a slideshow of 4K
+        // photos kept every picture of the last 30 s, ~1 GB)
         const bool drop = (pressure && idle > seconds(5))
+                          || (it->second.still && idle > seconds(10) && !atShown.contains(fileOf(it->first)))
                           || (idle > seconds(30) && (it->second.still || !used.contains(fileOf(it->first))));
         if (drop) {
             closed.push_back(std::move(it->second));

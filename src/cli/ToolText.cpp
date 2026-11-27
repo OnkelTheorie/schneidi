@@ -70,6 +70,10 @@ const QHash<QString, Tool>& tools()
              "Write a timeline for another editor: FCP7 XML (Premiere, Resolve), .otio or .edl.",
              {{"project"}, {"out"}, {"timeline"}},
              {"format", "overwrite"}},
+            {"collect",
+             "Copy the project with every file it uses into a new folder (or .zip) that opens on another computer.",
+             {{"project"}, {"out"}},
+             {"zip", "all", "dry_run"}},
             {"edit",
              "Change a timeline with a list of ops, all or nothing; saved with a backup (in the app: one undo step). "
              "The answer lists the changes with new clip ids.",
@@ -274,7 +278,7 @@ const QVector<std::pair<QString, QStringList>>& editOpGroups()
     static const QVector<std::pair<QString, QStringList>> groups{
         {"cut", {"append", "place", "keep", "insert", "copy", "fit_to_fill", "split", "trim", "move", "delete",
                  "delete_range", "clear", "enable", "link", "align", "cut_pauses", "jl_cut", "rough_cut", "best_takes",
-                 "hide_jumps", "broll"}},
+                 "hide_jumps", "broll", "slideshow"}},
         {"timeline", {"timeline", "new_timeline", "rename_timeline", "duplicate_timeline", "remove_timeline", "format",
                       "add_track", "remove_track", "track", "compound", "decompose", "place_timeline", "marker", "marks",
                       "section", "sections", "note", "hook_variants"}},

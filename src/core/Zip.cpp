@@ -367,15 +367,22 @@ bool junk(const QString& name)
            || last.compare("desktop.ini", Qt::CaseInsensitive) == 0;
 }
 
-bool write(const QString& zipPath, const QVector<Source>& files, QString* error)
+bool write(const QString& zipPath, const QVector<Source>& files, QString* error,
+           const std::function<bool(quint64 written)>& progress, QString* unreadable)
 {
+    const auto cannotRead = [&](const QString& file, const QString& why) {
+        if (unreadable) *unreadable = file;
+        return failWith(error, "cannot read " + file + why);
+    };
+    quint64 written = 0;
     QFile out(zipPath);
     if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) return failWith(error, "cannot write " + zipPath);
     QByteArray central;
     for (const Source& s : files) {
         QFile in(s.file);
-        if (!in.open(QIODevice::ReadOnly)) return failWith(error, "cannot read " + s.file);
-        if (in.size() >= qint64(0xFFFFFFFFLL)) return failWith(error, "file too big for a ZIP (4 GiB): " + s.file);
+        if (!in.open(QIODevice::ReadOnly)) return cannotRead(s.file, QString());
+        const qint64 expected = in.size();
+        if (expected >= qint64(0xFFFFFFFFLL)) return failWith(error, "file too big for a ZIP (4 GiB): " + s.file);
         const QByteArray name = s.name.toUtf8();
         quint16 time = 0, date = 0;
         dosTime(QFileInfo(s.file).lastModified(), &time, &date);
@@ -403,8 +410,15 @@ bool write(const QString& zipPath, const QVector<Source>& files, QString* error)
             if (chunk.isEmpty()) break;
             crc = crc32(crc, chunk.constData(), chunk.size());
             size += quint64(chunk.size());
+            if (size >= 0xFFFFFFFFull) return failWith(error, "file too big for a ZIP (4 GiB): " + s.file); // it grew
             if (out.write(chunk) != chunk.size()) return failWith(error, "cannot write " + zipPath);
+            written += quint64(chunk.size());
+            if (progress && !progress(written)) return failWith(error, "canceled");
         }
+        // A read error halfway (a drive gone, a bad sector) or a file that shrank meanwhile: no entry that looks
+        // complete with only a part of the file in it
+        if (in.error() != QFileDevice::NoError) return cannotRead(s.file, ": " + in.errorString());
+        if (size < quint64(expected)) return cannotRead(s.file, ": it ended early (changed while being packed?)");
         const qint64 end = out.pos();
         QByteArray sizes;
         put32(sizes, crc);

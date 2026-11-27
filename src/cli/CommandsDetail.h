@@ -187,6 +187,7 @@ void addTimelineOps(QVector<OpDef>& ops); // EditOpsTimelines.cpp
 void addLookOps(QVector<OpDef>& ops);     // EditOpsLook.cpp
 void addAudioOps(QVector<OpDef>& ops);    // EditOpsAudio.cpp
 void addEditOps(QVector<OpDef>& ops);     // EditOpsEdit.cpp
+void addSlideshowOps(QVector<OpDef>& ops); // EditOpsSlideshow.cpp
 void addMulticamOps(QVector<OpDef>& ops); // EditOpsMulticam.cpp
 // Ops of the 0.17 packages, one file each (filled in by the packages; registered in makeOps)
 void addStoryOps(QVector<OpDef>& ops); // EditOpsStory.cpp: story sections, notes
@@ -415,6 +416,7 @@ QJsonObject cmdExtensions(const QJsonObject& a, Context& ctx);
 QJsonObject cmdSync(const QJsonObject& a, Context& ctx); // EditOpsMulticam.cpp
 // Exchange.cpp: timelines to/from EDL, FCP7 XML, OpenTimelineIO
 QJsonObject cmdExportTimeline(const QJsonObject& a, Context& ctx);
+QJsonObject cmdCollect(const QJsonObject& a, Context& ctx);   // Exchange.cpp
 QJsonObject importTimeline(Session& s, const QJsonObject& a); // import with timeline_file
 
 } // namespace Cli::detail
