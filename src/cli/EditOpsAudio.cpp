@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // schneidi-cli edit operations for sound: clip volume/pan/stream, the mixer (track and master faders, mute, solo,
 // limiter) and Normalize Audio Levels (measured like the app's dialog)
+#include "cli/AnalysisDetail.h"
 #include "cli/CommandsDetail.h"
 
 #include "core/Automation.h"
+#include "core/Dub.h"
 #include "core/Dynamics.h"
 #include "core/Equalizer.h"
 #include "core/GameHud.h"
@@ -1128,7 +1130,26 @@ void opCleanVoice(Session& s, const QJsonObject& op)
     if (voiceEq && !done.isEmpty()) s.notes << QString("EQ preset 'voice' on the clips' audio track(s)");
 }
 
-// ---------- speak ----------
+// ---------- speak & dub ----------
+
+QString resolveVoice(const QJsonObject& op)
+{
+    QString voice = op.value("voice").toString().trimmed();
+    if (voice.contains('/') || voice.contains('\\') || voice.endsWith(".onnx", Qt::CaseInsensitive)) voice = absolute(voice);
+    else if (!voice.isEmpty()) { // short names ("ramona", "de_DE-ramona") -> the id
+        const QVector<const Extensions::Item*> items = Extensions::parseList(voice);
+        if (items.size() == 1 && items.first()->kind == Extensions::Kind::Voice) voice = items.first()->id;
+    }
+    voice = voice.isEmpty() ? Tts::defaultVoice() : voice;
+    if (const QString why = Tts::notReady(voice); !why.isEmpty()) {
+        QStringList voices;
+        for (const Extensions::Item& i : Extensions::catalog())
+            if (i.kind == Extensions::Kind::Voice) voices << Extensions::voiceName(i.id);
+        fail("NOT_INSTALLED", why + " - `extensions` with install:'piper," + voices.value(0, "de_DE-ramona")
+                                  + "' (voices: " + voices.join(", ") + ")");
+    }
+    return voice;
+}
 
 // The speech request of a 'speak' op (voice resolved: an installed id or a file; empty voice = default)
 Tts::Request speechRequest(const QString& projectPath, const QJsonObject& op)
@@ -1138,20 +1159,7 @@ Tts::Request speechRequest(const QString& projectPath, const QJsonObject& op)
     if (Speech::normalizedText(r.text).isEmpty()) fail("BAD_ARGUMENT", "missing 'text': what the voice says");
     if (op.contains("speed")) r.options.speed = numberOf(op, "speed", Speech::kMinSpeed, Speech::kMaxSpeed);
     if (op.contains("pause")) r.options.pause = numberOf(op, "pause", 0, Speech::kMaxPause);
-    QString voice = op.value("voice").toString().trimmed();
-    if (voice.contains('/') || voice.contains('\\') || voice.endsWith(".onnx", Qt::CaseInsensitive)) voice = absolute(voice);
-    else if (!voice.isEmpty()) { // short names ("ramona", "de_DE-ramona") -> the id
-        const QVector<const Extensions::Item*> items = Extensions::parseList(voice);
-        if (items.size() == 1 && items.first()->kind == Extensions::Kind::Voice) voice = items.first()->id;
-    }
-    r.options.voice = voice.isEmpty() ? Tts::defaultVoice() : voice;
-    if (const QString why = Tts::notReady(r.options.voice); !why.isEmpty()) {
-        QStringList voices;
-        for (const Extensions::Item& i : Extensions::catalog())
-            if (i.kind == Extensions::Kind::Voice) voices << Extensions::voiceName(i.id);
-        fail("NOT_INSTALLED", why + " - `extensions` with install:'piper," + voices.value(0, "de_DE-ramona")
-                                  + "' (voices: " + voices.join(", ") + ")");
-    }
+    r.options.voice = resolveVoice(op);
     r.folder = Speech::folder(projectPath);
     r.words = op.contains("captions") && op.value("captions") != QJsonValue(false);
     return r;
@@ -1163,6 +1171,145 @@ Tts::Result makeSpeech(const Tts::Request& r)
     QString error;
     if (!Tts::speak(r, &result, &error)) fail("TTS_FAILED", error);
     return result;
+}
+
+struct DubCue {
+    int cueNumber = 0;
+    int start = 0;
+    int end = 0;
+    QString text;
+};
+
+struct DubSynthesis {
+    int trackIndex = 0;
+    QString sourceTrackName;
+    QString voice;
+    Dub::Plan plan;
+    QVector<Tts::Result> results; // final WAV result per line (matches plan.lines)
+};
+
+// Speaks every non-empty cue of the subtitle track at 1.0x, plans speed-ups via core/Dub, and re-speaks any sped-up
+// lines with Piper's speed option (cached in Speech::folder). Shared by prepareSpeech (live) and opDub.
+DubSynthesis synthesizeDub(const Session& s, const QJsonObject& op, const std::function<void(double)>& progress = {})
+{
+    if (!op.contains("track") || op.value("track").isNull())
+        fail("BAD_ARGUMENT", "missing 'track': subtitle track like 'ST1' or 2");
+    const int trackIndex = parseSubtitleTrack(op.value("track"));
+    const Timeline& tl = s.project.timeline();
+    if (trackIndex < 0 || trackIndex >= tl.subtitles.size())
+        fail("BAD_ARGUMENT", QString("no subtitle track ST%1 (there are %2)").arg(trackIndex + 1).arg(tl.subtitles.size()));
+    const double maxSpeed =
+        op.contains("max_speed") ? numberOf(op, "max_speed", Dub::kMinMaxSpeed, Dub::kMaxMaxSpeed) : Dub::kDefaultMaxSpeed;
+    if (op.contains("duck") && !op.value("duck").isBool()) fail("BAD_ARGUMENT", "'duck' must be true or false");
+    if (op.contains("name") && !op.value("name").isString()) fail("BAD_ARGUMENT", "'name' must be a string");
+    const QString voice = resolveVoice(op);
+
+    const SubtitleTrack& st = tl.subtitles[trackIndex];
+    QVector<DubCue> cues;
+    cues.reserve(st.cues.size());
+    for (int i = 0; i < st.cues.size(); ++i) {
+        if (Speech::normalizedText(st.cues[i].text).isEmpty()) continue;
+        cues << DubCue{i + 1, st.cues[i].start, st.cues[i].end, st.cues[i].text};
+    }
+    if (cues.isEmpty()) fail("BAD_ARGUMENT", QString("subtitle track ST%1 has no text to speak").arg(trackIndex + 1));
+
+    const double fps = s.format().rate.fps();
+    const QString folder = Speech::folder(s.path);
+    QVector<Tts::Result> results;
+    results.reserve(cues.size());
+    QVector<Dub::LineInput> inputs;
+    inputs.reserve(cues.size());
+    for (int i = 0; i < cues.size(); ++i) {
+        failIfCanceled();
+        Tts::Request req;
+        req.text = cues[i].text;
+        req.options.voice = voice;
+        req.options.speed = 1.0;
+        req.folder = folder;
+        req.words = false;
+        const Tts::Result res = makeSpeech(req);
+        results << res;
+        inputs << Dub::LineInput{cues[i].cueNumber, cues[i].start, cues[i].end, Dub::msToFrames(res.durationMs, fps)};
+        if (progress) progress(0.6 * double(i + 1) / double(cues.size()));
+    }
+
+    Dub::Plan plan = Dub::plan(inputs, fps, maxSpeed);
+    int spedDone = 0;
+    for (int i = 0; i < cues.size(); ++i) {
+        if (!plan.lines[i].spedUp) continue;
+        failIfCanceled();
+        Tts::Request req;
+        req.text = cues[i].text;
+        req.options.voice = voice;
+        req.options.speed = plan.lines[i].speed;
+        req.folder = folder;
+        req.words = false;
+        results[i] = makeSpeech(req);
+        ++spedDone;
+        if (progress && plan.spedUpCount > 0) progress(0.6 + 0.4 * double(spedDone) / double(plan.spedUpCount));
+    }
+    if (progress) progress(1.0);
+    return DubSynthesis{trackIndex, subtitleTrackDisplayName(st, trackIndex), voice, std::move(plan), std::move(results)};
+}
+
+// Subtitle track -> spoken voice track (Piper) on one new audio track, ducking the original sound under it
+void opDub(Session& s, const QJsonObject& op)
+{
+    const DubSynthesis synth = synthesizeDub(s, op);
+    const int n = int(synth.plan.lines.size());
+    QVector<Clip> clips;
+    clips.reserve(n);
+    for (int i = 0; i < n; ++i) {
+        const MediaInfo& m = s.media(synth.results[i].path);
+        if (m.length <= 0) fail("TTS_FAILED", "spoken file has no audio: " + synth.results[i].path);
+        Clip c;
+        c.kind = ClipKind::Media;
+        c.mediaPath = m.path;
+        c.start = std::max(0, synth.plan.lines[i].start);
+        c.in = 0;
+        int maxOut = std::max(0, m.length - 1);
+        // Never split a too-long clip past the next cue on the same track; the last cue keeps its full length
+        if (i + 1 < n) {
+            const int nextStart = std::max(0, synth.plan.lines[i + 1].start);
+            if (nextStart > c.start) maxOut = std::min(maxOut, nextStart - c.start - 1);
+        }
+        c.out = maxOut;
+        c.audioStream = 0;
+        checkFrameLimit(qint64(c.start) + c.length(), "dub");
+        clips << c;
+    }
+
+    const bool wantDuck = op.value("duck").toBool(true);
+    const Ducking::Params duckParams = Ducking::defaults(s.format().rate.fps());
+    Ducking::Ranges duckRanges;
+    const Timeline& cur = s.project.timeline();
+    bool hasExistingAudio = false;
+    for (const Track& t : cur.audio)
+        if (!t.locked && !t.clips.isEmpty()) {
+            hasExistingAudio = true;
+            break;
+        }
+    if (wantDuck && hasExistingAudio) {
+        Timeline probeTl = s.project.renderTimeline();
+        Track voiceTrack;
+        voiceTrack.clips = clips;
+        probeTl.audio << voiceTrack;
+        if (const auto ranges = AudioAnalysis::soundRanges(s.format(), probeTl, {int(probeTl.audio.size()) - 1}, duckParams))
+            duckRanges = *ranges;
+    }
+
+    const QString customName = op.value("name").toString().simplified();
+    const QString label = customName.isEmpty() ? Dub::defaultTrackName(synth.sourceTrackName) : customName;
+    int duckedCount = 0;
+    const int newTrack = s.editor.addDubTrack(label, clips, duckRanges, duckParams, label, &duckedCount);
+    if (newTrack < 0) fail("FAILED", "could not create the dub audio track");
+
+    QString note = Dub::summaryNote(synth.plan)
+                   + QString(" on %1 \"%2\" (voice %3)")
+                         .arg(trackName({TrackKind::Audio, newTrack}), label, Extensions::voiceName(synth.voice));
+    if (wantDuck && duckedCount > 0)
+        note += QString(", ducked %1 clip(s) by %2 dB").arg(duckedCount).arg(duckParams.amountDb, 0, 'f', 1);
+    s.notes << note;
 }
 
 // Text -> spoken voice clip (piper) on an audio track, optionally word captions of it
@@ -1298,19 +1445,33 @@ QJsonObject prepareSpeech(const QJsonObject& editArgs, Context& ctx)
 {
     QJsonArray ops = editArgs.value("ops").isObject() ? QJsonArray{editArgs.value("ops")} : editArgs.value("ops").toArray();
     bool any = false;
-    for (const QJsonValue& v : ops) any = any || v.toObject().value("op").toString() == "speak";
+    for (const QJsonValue& v : ops) {
+        const QString name = v.toObject().value("op").toString();
+        any = any || name == "speak" || name == "dub";
+    }
     if (!any) return editArgs;
     try {
-        Session s(editArgs.value("project").toString()); // a copy of what the app shows: its path
+        Session s(editArgs.value("project").toString()); // a copy of what the app shows: its path and timelines
+        s.selectTimeline(editArgs.value("timeline"));
         for (int i = 0; i < ops.size(); ++i) {
             QJsonObject op = ops[i].toObject();
-            if (op.value("op").toString() != "speak") continue;
-            const Tts::Request r = speechRequest(s.path, op);
-            Tts::Result result;
-            QString error;
-            Tts::speak(r, &result, &error, ctx.progress);
-            op["voice"] = r.options.voice; // the app takes the same voice (its default could differ)
-            ops[i] = op;
+            const QString name = op.value("op").toString();
+            if (name == "timeline" && op.contains("timeline")) {
+                s.selectTimeline(op.value("timeline"));
+                continue;
+            }
+            if (name == "speak") {
+                const Tts::Request r = speechRequest(s.path, op);
+                Tts::Result result;
+                QString error;
+                Tts::speak(r, &result, &error, ctx.progress);
+                op["voice"] = r.options.voice; // the app takes the same voice (its default could differ)
+                ops[i] = op;
+            } else if (name == "dub") {
+                const DubSynthesis synth = synthesizeDub(s, op, ctx.progress);
+                op["voice"] = synth.voice; // the app takes the same voice (its default could differ)
+                ops[i] = op;
+            }
         }
     } catch (const Error&) {
         return editArgs; // the op reports it where it runs
@@ -1451,6 +1612,18 @@ void addAudioOps(QVector<OpDef>& ops)
                  "'word', 'lines') also makes word captions of it (as op 'captions'; max_words, name); the word times "
                  "are measured by whisper when it is installed, else estimated from the text (the notes say which).",
                  opSpeak}
+        << OpDef{"dub", "{op:'dub', track, voice?, max_speed?, duck?, name?}",
+                 "dub a subtitle track (offline, Piper): one voice line per cue on a new audio track, ducking the original sound",
+                 "track: subtitle track ('ST2' or 2) whose cues are spoken. voice: an installed voice ('de_DE-ramona', "
+                 "'en_US-ljspeech', 'de_DE-thorsten'; `extensions` lists them, install:'piper,de_DE-ramona' installs "
+                 "piper with a voice) or the path of a piper .onnx voice; default: an installed voice of the app's "
+                 "language. max_speed 1..1.5 (default 1.25): a line longer than its room until the next cue (or cue end "
+                 "+ 1 s for the last one) is re-spoken faster by Piper up to max_speed; lines still too long stay at "
+                 "max_speed without moving other lines and are listed in the notes. duck: true (default) lowers existing "
+                 "unlocked audio tracks under the voice lines with the ducking defaults (-12 dB). name: label of the new "
+                 "audio track (default \"Nachsprechen (<track name>)\"). Uses the same '<project name>-tts/' cache as "
+                 "`speak` (same text, voice and speed = same file). One undo step.",
+                 opDub}
         << OpDef{"voiceover", "{op:'voiceover', file, at?, track?}",
                  "a recorded voice (or any audio file) at `at` on an audio track",
                  "The step the app's voice-over recording ends with, for a take recorded elsewhere. at: default the "

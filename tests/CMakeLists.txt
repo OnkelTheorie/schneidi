@@ -200,6 +200,8 @@ schneidi_test(test_deliver_review) # Deliver › Prüf-Render: review jobs in th
 target_link_libraries(test_deliver_review PRIVATE schneidi_cli_lib)
 schneidi_test(test_speech) # text to speech: piper extension, cache, fake piper, CLI op speak
 target_link_libraries(test_speech PRIVATE schneidi_cli_lib)
+schneidi_test(test_dub) # subtitle dubbing with Piper: core timing decisions, CLI op dub, prepareSpeech, ducking, one undo step
+target_link_libraries(test_dub PRIVATE schneidi_cli_lib)
 target_link_libraries(test_live PRIVATE schneidi_cli_lib)
 add_dependencies(test_live schneidi-cli)
 # The 0.16 edit ops live in the app: one undo step each, undo exact, same result as on the file

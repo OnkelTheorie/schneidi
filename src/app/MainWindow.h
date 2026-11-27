@@ -453,6 +453,9 @@ private:
     // Right-click on a subtitle track header › "Übersetzen…" (MainWindowSubtitleTranslate.cpp)
     void translateSubtitleTrack(int trackIndex);
     void cancelSubtitleTranslate();
+    // Right-click on a subtitle track header › "Nachsprechen…" (MainWindowSubtitleDub.cpp)
+    void dubSubtitleTrack(int trackIndex);
+    void cancelSubtitleDub(bool wait = false);
     void speechDialog();
     MediaInfo probeCached(const QString& path);
     void probeLater(const QString& path); // full probe in the background into m_probeCache
@@ -631,6 +634,8 @@ private:
     std::function<void()> m_speakerCutsCancel; // the running speaker-cuts analysis (empty = none)
     int m_subtitleTranslateRun = 0;
     std::function<void()> m_subtitleTranslateCancel; // the running subtitle translation (empty = none)
+    int m_subtitleDubRun = 0;
+    std::function<void(bool)> m_subtitleDubCancel; // the running subtitle dub (empty = none; bool = wait for worker)
 
     Engine* m_engine;
     PlayheadMove::Gesture m_playheadMove; // a click/drag of the playhead in the ruler, overview strip, Studio lanes

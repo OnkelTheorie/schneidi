@@ -254,6 +254,9 @@ void TimelineView::subtitleHeaderMenu(int index, const QPoint& globalPos)
     QAction* translate = menu.addAction(T("Übersetzen…"));
     translate->setEnabled(!t.cues.isEmpty());
     connect(translate, &QAction::triggered, this, [this, index] { emit subtitleTranslateRequested(index); });
+    QAction* dub = menu.addAction(T("Nachsprechen…"));
+    dub->setEnabled(!t.cues.isEmpty());
+    connect(dub, &QAction::triggered, this, [this, index] { emit subtitleDubRequested(index); });
     connect(menu.addAction(T("Untertitelspur hinzufügen")), &QAction::triggered, this, [this] { m_editor->addSubtitleTrack(); });
     QAction* remove = menu.addAction(T("Spur löschen"));
     remove->setEnabled(!t.locked);
