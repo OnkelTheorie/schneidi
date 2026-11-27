@@ -286,6 +286,9 @@ void applyOp(Session& s, const QJsonObject& op);
 
 // Helpers for the operations
 const Clip& clipOf(Session& s, const QJsonObject& op, const char* key = "clip");
+// For "no clip with id N": the clip ids there are, per track ("clips here: V1 2, 4; A1 3, 5"), at most ~40; small
+// models guess ids (1, 3) and learn the real ones from this instead of calling `info` again
+QString clipIdsHint(const Timeline& tl);
 // Clip ids of `clips` (or `clip`) with linked partners unless linked:false; cues = subtitle ids allowed too
 QVector<int> clipIds(Session& s, const QJsonObject& op, bool cues = false);
 // Only the clips on video (or audio) tracks; fails if none is left

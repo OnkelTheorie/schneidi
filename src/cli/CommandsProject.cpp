@@ -808,7 +808,20 @@ QJsonObject cmdEdit(const QJsonObject& a, Context&)
     QJsonValue opsValue = a["ops"];
     if (opsValue.isObject()) opsValue = QJsonArray{opsValue};
     QJsonArray ops = opsValue.toArray();
-    if (ops.isEmpty()) fail("BAD_ARGUMENT", "'ops' must be a non-empty list of operations");
+    // What came, with an example: small models (Qwen 4B, 26.11.) sent edit without ops or with an empty list 8 times
+    // and never learned from "must be a non-empty list"
+    if (ops.isEmpty()) {
+        static const QString example = R"(, e.g. ops:[{"op":"move","clips":[3],"to":"2s"}] (`help` with command edit and op all lists the ops))";
+        const QString came = opsValue.isUndefined() || opsValue.isNull() ? QString("missing 'ops'")
+                             : opsValue.isArray()                         ? QString("'ops' is an empty list")
+                                                                          : QString("'ops' is %1, not a list")
+                                                                                .arg(QString::fromUtf8(QJsonDocument(QJsonArray{opsValue})
+                                                                                                           .toJson(QJsonDocument::Compact))
+                                                                                         .mid(1)
+                                                                                         .chopped(1)
+                                                                                         .left(60));
+        fail("BAD_ARGUMENT", came + ": edit needs a non-empty list of operations" + example);
+    }
     // A plan keeps where the app's playhead is now: `speak` without `at` lands there, not where the playhead is when
     // the user runs the plan (the playhead is not part of the plan's base)
     if (plan && s.app.contains("playhead"))
@@ -1711,7 +1724,9 @@ QJsonObject cmdApp(const QJsonObject& a, Context&)
         QSet<int> ids;
         for (const QJsonValue& v : a["clips"].toArray()) {
             const int id = v.toVariant().toInt();
-            if (!TimelineOps::findClip(p->timeline(), id)) fail("NOT_FOUND", QString("no clip with id %1 in the open timeline").arg(id));
+            if (!TimelineOps::findClip(p->timeline(), id))
+                fail("NOT_FOUND",
+                     QString("no clip with id %1 in the open timeline (%2)").arg(id).arg(clipIdsHint(p->timeline())));
             ids.insert(id);
         }
         h->liveSelection()->set(ids);

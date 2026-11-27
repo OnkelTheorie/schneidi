@@ -320,7 +320,9 @@ QJsonObject cmdLoudness(const QJsonObject& a, Context& ctx)
         QJsonArray list;
         for (int i = 0; i < clips.size(); ++i) {
             const Clip* c = TimelineOps::findClip(s.project.timeline(), clips[i].toVariant().toInt());
-            if (!c) fail("NOT_FOUND", "no clip with id " + clips[i].toVariant().toString());
+            if (!c)
+                fail("NOT_FOUND", "no clip with id " + clips[i].toVariant().toString() + " ("
+                                      + clipIdsHint(s.project.timeline()) + ")");
             QJsonObject o{{"clip", c->id}};
             if (const auto l = AudioAnalysis::clipLoudness(f, *c, goOn())) o["loudness"] = loudnessJson(*l);
             else o["no_sound"] = true;

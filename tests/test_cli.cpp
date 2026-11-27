@@ -675,6 +675,21 @@ int runTests(int argc, char** argv)
               .toJson().contains("blur.strength 500 is outside its range: set to 100"));
     CHECK_EQ(tl["subtitles"][0]["cues"].toArray().size(), 2);
     CHECK_EQ(tl["subtitles"][0]["cues"][0]["text"].toString(), QString("Two!"));
+    // Without ops / an empty list: says what came and shows an example (Qwen 4B repeated it 8 times, 26.11.)
+    {
+        const QString missing = messageOf("edit", {{"project", g_path}, {"dry_run", true}});
+        CHECK(missing.contains("BAD_ARGUMENT: missing 'ops'"));
+        CHECK(missing.contains(R"(ops:[{"op":"move")"));
+        CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true}, {"ops", QJsonArray{}}}).contains("'ops' is an empty list"));
+        CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true}, {"ops", 5}}).contains("'ops' is 5, not a list"));
+        // An unknown clip id: the ids there are, per track (models guessed 1 and 3)
+        const QString unknown = messageOf("edit", {{"project", g_path}, {"dry_run", true},
+                                                   {"ops", R"([{"op":"move","clips":[99999],"to":0}])"}});
+        CHECK(unknown.contains("no clip or subtitle with id 99999 (clips here: V1 " + QString::number(firstId)));
+        CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true},
+                                 {"ops", R"([{"op":"trim","clip":99999}])"}})
+                  .contains("no clip with id 99999 (clips here: V1 " + QString::number(firstId)));
+    }
     // move takes subtitle ids too (its comment said so, it answered "no clip with id"); 'to' places the first id given
     {
         const int cue = tl["subtitles"][0]["cues"].toArray().last()["id"].toInt();

@@ -26,6 +26,32 @@
 
 namespace Cli::detail {
 
+QString clipIdsHint(const Timeline& tl)
+{
+    constexpr int kMax = 40;
+    QStringList tracks;
+    int shown = 0, total = 0;
+    const auto add = [&](const QVector<Track>& list, TrackKind kind) {
+        for (int i = 0; i < list.size(); ++i) {
+            QStringList ids;
+            for (const Clip& c : list[i].clips) {
+                ++total;
+                if (shown < kMax) {
+                    ids << QString::number(c.id);
+                    ++shown;
+                }
+            }
+            if (!ids.isEmpty()) tracks << trackShortName({kind, i}) + " " + ids.join(", ");
+        }
+    };
+    add(tl.video, TrackKind::Video);
+    add(tl.audio, TrackKind::Audio);
+    if (total == 0) return "the timeline has no clips yet (add some with op place)";
+    QString text = "clips here: " + tracks.join("; ");
+    if (total > shown) text += QString(" … (%1 more, `info` lists all)").arg(total - shown);
+    return text;
+}
+
 const Clip& clipOf(Session& s, const QJsonObject& op, const char* key)
 {
     QJsonValue v = op.value(key);
@@ -47,7 +73,7 @@ const Clip& clipOf(Session& s, const QJsonObject& op, const char* key)
         fail("BAD_ARGUMENT",
              QString("'%1': %2 is no clip id (a number, as `info` lists them)").arg(key, v.toVariant().toString()));
     const Clip* c = TimelineOps::findClip(s.project.timeline(), id);
-    if (!c) fail("NOT_FOUND", QString("no clip with id %1").arg(id));
+    if (!c) fail("NOT_FOUND", QString("no clip with id %1 (%2)").arg(id).arg(clipIdsHint(s.project.timeline())));
     return *c;
 }
 
@@ -76,7 +102,10 @@ QVector<int> clipIds(Session& s, const QJsonObject& op, bool cues)
             fail("BAD_ARGUMENT", QString("%1 is no clip id (a number, as `info` lists them)")
                                      .arg(jsonSnippet(x)));
         if (!TimelineOps::findClip(s.project.timeline(), id) && !(cues && Subtitles::find(s.project.timeline(), id)))
-            fail("NOT_FOUND", QString("no %1 with id %2").arg(cues ? "clip or subtitle" : "clip").arg(id));
+            fail("NOT_FOUND", QString("no %1 with id %2 (%3)")
+                                  .arg(cues ? "clip or subtitle" : "clip")
+                                  .arg(id)
+                                  .arg(clipIdsHint(s.project.timeline())));
         ids << id;
     }
     if (ids.isEmpty()) fail("BAD_ARGUMENT", "missing 'clips' (list of clip ids)");
