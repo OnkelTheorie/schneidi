@@ -1,0 +1,22 @@
+{
+    "name": "Keep one color",
+    "description": "Turns the whole clip gray except one chosen color (default red).",
+    "name_de": "Farbe behalten",
+    "description_de": "Macht den ganzen Clip grau bis auf eine gewählte Farbe (Standard: Rot).",
+    "name_en": "Keep one color",
+    "description_en": "Turns the whole clip gray except one chosen color (default red).",
+    "graph": {
+        "nodes": [
+            {"id": 1, "type": "clip", "x": 0, "y": 0},
+            {"id": 2, "type": "key", "x": 160, "y": 120, "params": {"mode": "chroma", "color": "#ffff0000", "spill": 0}},
+            {"id": 3, "type": "grade", "x": 320, "y": 60, "params": {"saturation": 0}}
+        ],
+        "links": [[1, 2, "src"], [1, 3, "src"], [2, 3, "mask"]],
+        "out": 3
+    },
+    "slots": {
+        "color": {"type": "color", "description": "color to keep (the rest turns gray)", "targets": ["2.color"]},
+        "tolerance": {"type": "number", "description": "how far from the color still stays colored (0..1)", "targets": ["2.tolerance"]},
+        "softness": {"type": "number", "description": "soft transition between colored and gray (0..1)", "targets": ["2.softness"]}
+    }
+}

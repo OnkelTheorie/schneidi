@@ -129,18 +129,19 @@ int main(int argc, char** argv)
     const QString yellow = saveImage(dir.filePath("sticker.png"), QColor(255, 255, 0));
     g_project = dir.filePath("recipes.schneidi");
     run("new", {{"project", g_project}, {"width", 320}, {"height", 180}, {"fps", 25}, {"media", QJsonArray{figure}}});
-    // Six clips of the figure one after the other, one per recipe
+    // Ten clips of the figure one after the other, one per tested recipe
     QJsonArray place;
-    for (int i = 0; i < 6; ++i) place << QJsonObject{{"op", "append"}, {"media", figure}, {"duration", "1s"}};
+    for (int i = 0; i < 10; ++i) place << QJsonObject{{"op", "append"}, {"media", figure}, {"duration", "1s"}};
     edit(place);
     QVector<int> clips;
     for (const Clip& c : load().timeline.video.value(0).clips) clips << c.id;
-    if (!CHECK_EQ(clips.size(), 6)) return Check::result();
+    if (!CHECK_EQ(clips.size(), 10)) return Check::result();
 
     // The list: the built-in recipes with their slots
-    const QStringList builtIn{"blur_face",     "glitch_title",          "greenscreen",   "parallax_photo",
-                              "pip_frame",     "screen_replace",        "sticker_behind_object",
-                              "sticker_track", "text_behind",           "text_behind_object"};
+    const QStringList builtIn{"background_blur", "blur_face",             "clone",        "glitch_title",
+                              "greenscreen",     "keep_color",            "parallax_photo", "pip_frame",
+                              "screen_replace",  "spotlight",             "sticker_behind_object",
+                              "sticker_track",   "text_behind",           "text_behind_object"};
     {
         const QJsonObject r = run("effects", {{"kind", "recipes"}});
         QStringList ids;
@@ -168,6 +169,7 @@ int main(int argc, char** argv)
         QVariantMap with;
         if (r.id == "sticker_track" || r.id == "sticker_behind_object") with["sticker"] = yellow;
         if (r.id == "screen_replace") with["picture"] = yellow;
+        if (r.id == "clone") with["file"] = blue;
         if (!CHECK(CompRecipes::apply(r, with, &g, &values, &err))) std::printf("       %s: %s\n", qPrintable(r.id), qPrintable(err));
         // Neutral: no glitch above mild, nothing switched on the name does not say
         for (const CompNode& n : g.nodes)
@@ -263,6 +265,81 @@ int main(int argc, char** argv)
         if (!CHECK(near(img.pixel(80, 90), 255, 255, 0))) printPixel("sticker", img.pixel(80, 90));
         CHECK(near(img.pixel(160, 90), 255, 0, 0)); // the figure beside it
         CHECK(near(img.pixel(80, 20), 0, 255, 0));  // 0.2 wide: 64 x 36 pixels
+    }
+
+    // background_blur: applies and validates (cutout needs the model extension; without analysis the clip is blurred)
+    {
+        edit({recipeOp(clips[6], "background_blur", {{"radius", 12}, {"soft", 2}, {"grow", -1}})});
+        const ProjectData d = load();
+        const EffectInstance* e = compOf(d, clips[6]);
+        if (CHECK(e)) {
+            CompGraph g;
+            CHECK(Comp::graphOf(*e, &g) && g.validate(kKinds, nullptr));
+            CHECK(e->params.value("n2.radius").toDouble() == 12);
+            CHECK(e->params.value("n3.soft").toDouble() == 2);
+            CHECK(e->params.value("n3.grow").toDouble() == -1);
+        }
+        const QImage img = frameOf(clips[6]);
+        CHECK(!img.isNull());
+    }
+
+    // clone: left half from the clip, right half from the second file along a soft vertical split line
+    {
+        CHECK(editError(recipeOp(clips[7], "clone")).contains("needs with.file"));
+        edit({recipeOp(clips[7], "clone", {{"file", blue}, {"split", 0.5}, {"soft", 10}, {"offset", 3}})});
+        const ProjectData d = load();
+        const EffectInstance* e = compOf(d, clips[7]);
+        if (CHECK(e)) {
+            CHECK(QFileInfo(e->params.value("n2.path").toString()) == QFileInfo(blue));
+            CHECK(e->params.value("n2.offset").toDouble() == 3);
+            CHECK(qAbs(e->params.value("n3.x").toDouble() - 1.0) < 1e-9);
+            CHECK(e->params.value("n3.soft").toDouble() == 10);
+        }
+        const QImage img = frameOf(clips[7]);
+        if (!CHECK(near(img.pixel(40, 90), 0, 255, 0))) printPixel("clone left bg", img.pixel(40, 90));
+        if (!CHECK(near(img.pixel(135, 90), 255, 0, 0))) printPixel("clone left figure", img.pixel(135, 90));
+        if (!CHECK(near(img.pixel(250, 90), 0, 0, 255))) printPixel("clone right file", img.pixel(250, 90));
+        // Moving the split line to 0.25 puts the centre on the file's side
+        edit({recipeOp(clips[7], "clone", {{"file", blue}, {"split", 0.25}, {"soft", 4}})});
+        const QImage moved = frameOf(clips[7]);
+        CHECK(near(moved.pixel(40, 90), 0, 255, 0));
+        if (!CHECK(near(moved.pixel(160, 90), 0, 0, 255))) printPixel("clone moved split", moved.pixel(160, 90));
+    }
+
+    // spotlight: centre inside the ellipse unchanged, corner outside darkened
+    {
+        edit({recipeOp(clips[8], "spotlight", {{"x", 0.5}, {"y", 0.5}, {"size", 0.35}, {"soft", 20}, {"darkness", 0.6}})});
+        const ProjectData d = load();
+        const EffectInstance* e = compOf(d, clips[8]);
+        if (CHECK(e)) {
+            CHECK(qAbs(e->params.value("n4.gain_y").toDouble() - 0.4) < 1e-9);
+            CHECK(qAbs(e->params.value("n4.saturation").toDouble() - 35.0) < 1e-9);
+        }
+        const QImage img = frameOf(clips[8]);
+        if (!CHECK(near(img.pixel(160, 90), 255, 0, 0, 3))) printPixel("spotlight centre", img.pixel(160, 90));
+        const QRgb corner = img.pixel(10, 10);
+        if (!CHECK(qGreen(corner) < 130 && qGreen(corner) > 40)) printPixel("spotlight corner", corner);
+        // darkness 0 is neutral: the corner stays the original green
+        edit({recipeOp(clips[8], "spotlight", {{"darkness", 0}})});
+        const QImage neutral = frameOf(clips[8]);
+        if (!CHECK(near(neutral.pixel(10, 10), 0, 255, 0, 3))) printPixel("spotlight neutral", neutral.pixel(10, 10));
+    }
+
+    // keep_color: the chosen color (default red) stays, everything else turns gray
+    {
+        edit({recipeOp(clips[9], "keep_color")});
+        const QImage img = frameOf(clips[9]);
+        if (!CHECK(near(img.pixel(160, 90), 255, 0, 0, 10))) printPixel("keep_color red", img.pixel(160, 90));
+        const QRgb bg = img.pixel(20, 20);
+        const bool isGray = std::abs(qRed(bg) - qGreen(bg)) <= 5 && std::abs(qGreen(bg) - qBlue(bg)) <= 5;
+        if (!CHECK(isGray && qGreen(bg) > 100)) printPixel("keep_color gray bg", bg);
+        // Keeping green instead: the green background stays green, the red figure turns gray
+        edit({recipeOp(clips[9], "keep_color", {{"color", "#00ff00"}})});
+        const QImage greenOnly = frameOf(clips[9]);
+        if (!CHECK(near(greenOnly.pixel(20, 20), 0, 255, 0, 10))) printPixel("keep_color green", greenOnly.pixel(20, 20));
+        const QRgb fig = greenOnly.pixel(160, 90);
+        const bool figGray = std::abs(qRed(fig) - qGreen(fig)) <= 5 && std::abs(qGreen(fig) - qBlue(fig)) <= 5;
+        if (!CHECK(figGray && qRed(fig) < 100)) printPixel("keep_color gray figure", fig);
     }
 
     // Errors: unknown recipe, unknown slot (the slots listed), wrong type, out of range, with without recipe; nothing

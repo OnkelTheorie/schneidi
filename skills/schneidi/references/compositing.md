@@ -20,6 +20,13 @@ default, description). Built in:
 - `glitch_title` - a title with a mild glitch (text, color, font, size, x, y, strength, seed).
 - `sticker_track` - a logo/picture stuck onto a surface with a two-point tracker (sticker = file, required; x, y,
   size, opacity); then `track_node` on node 2.
+- `background_blur` - portrait look: person cut out (AI `cutout`) sharp over the blurred clip (radius, soft, grow);
+  then `{"op":"cutout_node","clip":4,"node":3}` (needs the `cutout` extension).
+- `clone` - same person twice via a soft vertical split screen (file = second take, required; split 0..1, soft,
+  offset in frames).
+- `spotlight` - everything darker outside a soft ellipse (x, y, size, soft, darkness 0..1); optional `track_node` on
+  node 2 to follow a moving subject.
+- `keep_color` - everything gray except one chosen color (color, default red; tolerance, softness).
 `with` fills slots (files = media pool items, imported on the way); `"3.size"` sets any node value (`<node id>.<key>`);
 missing slots keep the recipe's values, an unknown slot is an error. The answer's notes give the graph and the next
 step; refine it node by node afterwards. `{"op":"comp","clips":[4],"save_recipe":"My look"}` keeps a graph as own
