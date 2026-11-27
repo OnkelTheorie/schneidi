@@ -413,6 +413,7 @@ int main(int argc, char** argv)
             // the new key parameters are missing in the old file: their defaults apply
             CHECK(qAbs(EffectRegistry::value(l, "chromakey", "softness").toDouble() - 0.2) < 1e-9);
             CHECK(qAbs(EffectRegistry::value(l, "chromakey", "spill").toDouble() - 1.0) < 1e-9);
+            CHECK(qAbs(EffectRegistry::value(l, "chromakey", "spill_edge").toDouble() - 0.0) < 1e-9);
         }
     }
 

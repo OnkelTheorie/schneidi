@@ -243,6 +243,10 @@ const QVector<EffectDescriptor>& registry()
               AnimParam::Count, 0.002, 3, {},
               T("Wie weit von der Key-Farbe der Schimmer entfernt wird: 1 = jeder grünliche Ton, weniger = nur nahe am "
                 "Key (grüne Dinge im Bild behalten ihr Grün)")},
+             {"spill_edge", T("Farbsaum nur an der Kante"), "spill_edge", EffectParam::Double, 0.0, 0.0, 1.0,
+              AnimParam::Count, 0.002, 3, {},
+              T("Entfernt den Farbsaum nur nahe der durchsichtigen Fläche (Finger, Haare, Mikro); grüne Dinge weiter "
+                "weg behalten ihr Grün. 0 = überall")},
          },
          false, {}, true, EffectCategory::Keying},
         // Simple color correction (all values -100..+100, 0 = unchanged). Engine: avfilter.colorchannelmixer

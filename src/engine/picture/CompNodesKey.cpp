@@ -65,24 +65,36 @@ bool evalKey(NodeCtx& ctx, Buf* out)
         p.soft = ctx.num("soft");
         p.invert = ctx.num("invert") > 0.5;
         onRows(b, [&](int y0, int y1) { VideoEffects::lumaKey(px + size_t(y0) * w * 4, w, y1 - y0, p); });
-    } else { // chroma: the Green Screen effect's keyer (per pixel, so bands of rows give the same picture)
+    } else { // chroma: the Green Screen effect's keyer
         VideoEffects::KeyParams p;
         p.color = ctx.color("color");
         p.tolerance = ctx.num("tolerance");
         p.softness = ctx.num("softness");
         p.spill = ctx.num("spill");
         p.spillRange = ctx.num("spill_range");
+        p.spillEdge = ctx.num("spill_edge");
         const bool invert = ctx.num("invert") > 0.5; // the key color solid, the rest transparent (a mask of it)
         const bool sameSize = src->px.size() == b.px.size();
-        onRows(b, [&](int y0, int y1) {
-            uint8_t* row = px + size_t(y0) * w * 4;
-            VideoEffects::key(row, w, y1 - y0, p);
-            if (!invert) return;
+        const auto invertRows = [&](int y0, int y1) {
             // keyed alpha = a * k, so a * (1 - k) = a - keyed (a = the alpha the picture came with)
+            uint8_t* row = px + size_t(y0) * w * 4;
             const uint8_t* in = sameSize ? src->data() + size_t(y0) * w * 4 : nullptr;
             for (size_t i = 3, n = size_t(y1 - y0) * w * 4; i < n; i += 4)
                 row[i] = uint8_t((in ? in[i] : 255) - row[i]);
-        });
+        };
+        if (p.spillEdge > 0 && p.spill > 0) {
+            // Spatial pass (distance to nearest keyed pixel): run once over the whole content area (threads inside key)
+            const QRect a = b.contentArea().intersected(QRect(0, 0, b.w, b.h));
+            if (!a.isEmpty()) {
+                VideoEffects::key(px + size_t(a.top()) * w * 4, w, a.height(), p);
+                if (invert) onRows(b, invertRows);
+            }
+        } else { // per pixel, so bands of rows give the same picture
+            onRows(b, [&](int y0, int y1) {
+                VideoEffects::key(px + size_t(y0) * w * 4, w, y1 - y0, p);
+                if (invert) invertRows(y0, y1);
+            });
+        }
     }
     mixByMask(b, *src, ctx.input("mask")); // keying and spill removal only inside the mask
     *out = std::move(b);
@@ -217,6 +229,10 @@ void registerKeyNodes(QVector<NodeType>& out)
              {},
              T("Wie weit von der Key-Farbe der Schimmer entfernt wird: 1 = jeder grünliche Ton, weniger = nur nahe am "
                "Key (grüne Dinge im Bild behalten ihr Grün)")},
+            {"spill_edge", T("Farbsaum nur an der Kante"), {}, EffectParam::Double, 0.0, 0.0, 1.0, AnimParam::Count,
+             0.002, 3, {},
+             T("Entfernt den Farbsaum nur nahe der durchsichtigen Fläche (Finger, Haare, Mikro); grüne Dinge weiter "
+               "weg behalten ihr Grün. 0 = überall")},
             {"low", T("Untere Grenze"), {}, EffectParam::Double, 0.1, 0.0, 1.0, AnimParam::Count, 0.002, 3, {},
              T("Luma-Key: was dunkler ist, wird durchsichtig")},
             {"high", T("Obere Grenze"), {}, EffectParam::Double, 1.0, 0.0, 1.0, AnimParam::Count, 0.002, 3, {},

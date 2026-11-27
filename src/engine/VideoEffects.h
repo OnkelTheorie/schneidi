@@ -23,6 +23,8 @@ struct KeyParams {
                              // (green fringe, green light on the subject; colors far from the key keep theirs)
     double spillRange = 1.0; // 0..1: how far from the key color the spill is taken out: 1 = up to a pale gray (every
                              // greenish tint), lower = only close to the key (a green poster in the picture keeps it)
+    double spillEdge = 0.0;  // 0..1: remove spill only near keyed pixels (band radius = spillEdge * 10 % of the
+                             // shorter side; 0 = everywhere, as before; green things further away keep their green)
 };
 // Distance of a color from the key in the chroma plane (YCbCr, brightness left out), in units of the key's own
 // chroma: 0 = key color, ~0.6 = gray/white/black, skin ~0.75. Darker or brighter shades of the key count as close.
