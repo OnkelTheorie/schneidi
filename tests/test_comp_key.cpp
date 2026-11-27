@@ -10,8 +10,12 @@
 // - speed: ms per 1080p frame (printed)
 #include "render_check.h"
 
+#include "core/CompGraph.h"
+#include "core/EffectRegistry.h"
 #include "engine/VideoEffects.h"
+#include "engine/picture/CompEval.h"
 #include "engine/picture/CompNodes.h"
+#include "engine/picture/gpu/CompGpu.h"
 
 #include <QElapsedTimer>
 #include <algorithm>
@@ -190,6 +194,161 @@ void testLuma()
     CHECK_EQ(int(px(out, 101, 1)[3]), 255);
     CHECK_EQ(int(px(out, 150, 1)[3]), 0);
     CHECK_EQ(int(px(out, 205, 1)[3]), 255);
+}
+
+void testKeyMask()
+{
+    const auto* keyKind = Picture::Comp::find("key");
+    if (!CHECK(keyKind)) return;
+    CHECK_EQ(keyKind->inputs, QStringList({"src", "mask"}));
+
+    // Green screen with a skin disc in the middle and a greenish stripe across the bottom (affected by spill removal)
+    const int w = 320, h = 180;
+    Buf src = figureOnGreen(w, h, 50, 8);
+    const QColor greenish(96, 128, 72);
+    for (int y = h - 20; y < h; ++y)
+        for (int x = 0; x < w; ++x) setPx(src, x, y, greenish.red(), greenish.green(), greenish.blue(), 255);
+
+    const QVariantMap chromaVals{{"color", kScreen}, {"tolerance", 0.3}, {"softness", 0.2}, {"spill", 1.0}, {"spill_range", 1.0}};
+    Buf unmasked;
+    if (!CHECK(runNode("key", chromaVals, {{"src", src}}, sized(src), &unmasked))) return;
+    // Sanity: the greenish stripe really changes under unmasked spill removal
+    CHECK(px(unmasked, 20, h - 10)[1] < greenish.green());
+
+    // Full-white mask == unmasked bit-identical; full-black mask == src bit-identical
+    Buf whiteMask(Buf::Mask, w, h);
+    std::fill(whiteMask.px.begin(), whiteMask.px.end(), uint8_t(255));
+    Buf blackMask(Buf::Mask, w, h);
+    Buf out;
+    CHECK(runNode("key", chromaVals, {{"src", src}, {"mask", whiteMask}}, sized(src), &out));
+    CHECK(out.px == unmasked.px);
+    CHECK(runNode("key", chromaVals, {{"src", src}, {"mask", blackMask}}, sized(src), &out));
+    CHECK(out.px == src.px);
+
+    // Mask: left (x < 120) = 255 (inside), middle (120..200) = linear soft ramp 255..0, right (x >= 200) = 0 (outside)
+    Buf softMask(Buf::Mask, w, h);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            uint8_t v = 0;
+            if (x <= 120) v = 255;
+            else if (x < 200) v = uint8_t(std::lround(255.0 * (200 - x) / 80.0));
+            softMask.px[size_t(y) * w + x] = v;
+        }
+
+    if (!CHECK(runNode("key", chromaVals, {{"src", src}, {"mask", softMask}}, sized(src), &out))) return;
+    // Inside mask: green keyed out, greenish stripe despilled (bit-identical to unmasked)
+    CHECK_EQ(int(px(out, 20, 20)[3]), 0);
+    CHECK(std::memcmp(px(out, 20, h - 10), px(unmasked, 20, h - 10), 4) == 0);
+    // Outside mask: green stays fully opaque with original color, greenish stripe untouched (no spill removal)
+    CHECK_EQ(int(px(out, 280, 20)[3]), 255);
+    CHECK(std::memcmp(px(out, 280, 20), px(src, 280, 20), 4) == 0);
+    CHECK_EQ(int(px(out, 280, h - 10)[3]), 255);
+    CHECK(std::memcmp(px(out, 280, h - 10), px(src, 280, h - 10), 4) == 0);
+    // Soft mask edge on green background (y = 20): alpha rises monotonically from 0 to 255, original green RGB kept
+    int lastA = 0, softCount = 0;
+    bool monoA = true;
+    for (int x = 120; x <= 200; ++x) {
+        const uint8_t* p = px(out, x, 20);
+        const uint8_t* s = px(src, x, 20);
+        if (p[3] < lastA) monoA = false;
+        if (p[3] > 0 && p[3] < 255) ++softCount;
+        CHECK(p[0] == s[0] && p[1] == s[1] && p[2] == s[2]);
+        lastA = p[3];
+    }
+    CHECK(monoA);
+    CHECK(softCount >= 10);
+    CHECK(std::abs(int(px(out, 160, 20)[3]) - 127) <= 2); // midpoint of the ramp
+    // Soft mask edge on greenish stripe (y = h - 10): green channel rises monotonically from despilled to original
+    int lastG = px(unmasked, 120, h - 10)[1];
+    bool monoG = true;
+    for (int x = 120; x <= 200; ++x) {
+        const int g = px(out, x, h - 10)[1];
+        if (g < lastG) monoG = false;
+        lastG = g;
+    }
+    CHECK(monoG);
+    CHECK(px(out, 160, h - 10)[1] > px(unmasked, 160, h - 10)[1]);
+    CHECK(px(out, 160, h - 10)[1] < greenish.green());
+
+    // RGBA picture used as mask (uses its alpha channel): identical to Buf::Mask
+    Buf rgbaMask(Buf::Rgba, w, h);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) setPx(rgbaMask, x, y, 10, 20, 30, softMask.px[size_t(y) * w + x]);
+    Buf outRgbaMask;
+    CHECK(runNode("key", chromaVals, {{"src", src}, {"mask", rgbaMask}}, sized(src), &outRgbaMask));
+    CHECK(outRgbaMask.px == out.px);
+
+    // Inverted chroma key with mask: inside inverted (green opaque, skin transparent), outside untouched
+    QVariantMap invVals = chromaVals;
+    invVals["invert"] = true;
+    Buf invOut;
+    if (CHECK(runNode("key", invVals, {{"src", src}, {"mask", softMask}}, sized(src), &invOut))) {
+        CHECK_EQ(int(px(invOut, 20, 20)[3]), 255);    // green inside mask: kept opaque
+        CHECK_EQ(int(px(invOut, 118, 90)[3]), 0);     // skin inside mask (disc reaches x 110..210): transparent
+        CHECK_EQ(int(px(invOut, 202, 90)[3]), 255);   // skin outside mask: untouched
+        CHECK_EQ(int(px(invOut, 280, 20)[3]), 255);   // green outside mask: untouched
+        CHECK(std::memcmp(px(invOut, 280, 20), px(src, 280, 20), 4) == 0);
+    }
+
+    // Luma key with mask: inside keyed, outside untouched, soft edge blends
+    const Buf ramp = grayRamp();
+    Buf lumaMask(Buf::Mask, ramp.w, ramp.h);
+    for (int x = 0; x < ramp.w; ++x) {
+        lumaMask.px[size_t(0) * ramp.w + x] = 255; // row 0: inside
+        lumaMask.px[size_t(1) * ramp.w + x] = 128; // row 1: half
+        lumaMask.px[size_t(2) * ramp.w + x] = 0;   // row 2: outside
+        lumaMask.px[size_t(3) * ramp.w + x] = 0;
+    }
+    const QVariantMap lumaVals{{"mode", "luma"}, {"low", 0.4}, {"high", 0.8}, {"soft", 0.0}};
+    Buf lumaOut;
+    if (CHECK(runNode("key", lumaVals, {{"src", ramp}, {"mask", lumaMask}}, sized(ramp), &lumaOut))) {
+        // x = 50 is below low (0.4 -> 102): keyed out inside mask, half at mask=128, opaque outside
+        CHECK_EQ(int(px(lumaOut, 50, 0)[3]), 0);
+        CHECK(std::abs(int(px(lumaOut, 50, 1)[3]) - 127) <= 1);
+        CHECK_EQ(int(px(lumaOut, 50, 2)[3]), 255);
+        CHECK(std::memcmp(px(lumaOut, 50, 2), px(ramp, 50, 2), 4) == 0);
+        // x = 150 is inside luma range: opaque everywhere
+        CHECK_EQ(int(px(lumaOut, 150, 0)[3]), 255);
+        CHECK_EQ(int(px(lumaOut, 150, 2)[3]), 255);
+    }
+
+    // Full graph evaluation & GPU fallback: unmasked key plans for GPU, masked key falls back to CPU
+    auto makeGraph = [](bool withMask) {
+        EffectInstance e;
+        e.effectId = ::Comp::kEffectId;
+        CompGraph g;
+        g.nodes << CompNode{1, "clip", {}} << CompNode{2, "key", {}};
+        g.links << CompLink{1, 2, "src"};
+        if (withMask) {
+            g.nodes << CompNode{3, "mask", {}};
+            g.links << CompLink{3, 2, "mask"};
+            e.params["n3.shape"] = "rect";
+            e.params["n3.x"] = 0.25;
+            e.params["n3.y"] = 0.5;
+            e.params["n3.w"] = 0.5;
+            e.params["n3.h"] = 1.0;
+        }
+        g.out = 2;
+        QString err;
+        CHECK(g.validate(Picture::Comp::kindInfo, &err));
+        ::Comp::setGraph(e, g);
+        e.params["n2.color"] = kScreen.name(QColor::HexArgb);
+        return e;
+    };
+    Picture::Comp::Env env;
+    env.size = QSize(w, h);
+    env.clipPicture = [&src]() { return &src; };
+    QString why;
+    CHECK(Picture::Gpu::planComp(makeGraph(false), env, nullptr, &why) != nullptr);
+    const EffectInstance maskedGraph = makeGraph(true);
+    CHECK(Picture::Gpu::planComp(maskedGraph, env, nullptr, &why) == nullptr);
+    CHECK(why.contains("masked key"));
+    Buf evalOut;
+    if (CHECK(Picture::Comp::evaluate(maskedGraph, env, nullptr, &evalOut))) {
+        CHECK_EQ(int(px(evalOut, 20, 20)[3]), 0);     // left half: inside mask -> keyed
+        CHECK_EQ(int(px(evalOut, 280, 20)[3]), 255);  // right half: outside mask -> untouched
+        CHECK(std::memcmp(px(evalOut, 280, 20), px(src, 280, 20), 4) == 0);
+    }
 }
 
 // A mask with a filled rectangle; width/height of the 255 run through its middle
@@ -391,6 +550,7 @@ int main(int argc, char** argv)
     testChroma();
     testChromaEqualsEffect();
     testLuma();
+    testKeyMask();
     testGrowShrink();
     testClip();
     testSoftAndDefaults();

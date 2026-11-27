@@ -6,7 +6,7 @@
 //
 // Split between CPU and card (decided per frame by planComp, on the CPU side):
 // - nodes the card does: merge (all 8 modes, opacity, mask), mask (rect, ellipse, linear, radial; invert, combine;
-//   not following a tracker), key (chroma with a coloured key, luma), blur (radius up to 64 box pixels, mask),
+//   not following a tracker), key (chroma with a coloured key, luma; without a mask), blur (radius up to 64 box pixels, mask),
 //   transform (not following a tracker, not shrunk below 1/2: no mip levels on node pictures), crop (hard edge),
 //   grade (without LUT file, mask), color
 // - every other node (clip, media, gradient, text, polygon/bezier masks, fx, shadow, glitch, tracker, …) is computed

@@ -68,29 +68,6 @@ inline uint8_t maskWeight(const Buf& mask, size_t i)
     return mask.kind == Buf::Mask ? mask.px[i] : mask.px[i * 4 + 3];
 }
 
-// result = src + (result - src) * mask (an effect only where the mask is)
-void mixByMask(Buf& result, const Buf& src, const Buf* mask)
-{
-    if (!mask || mask->w != result.w || mask->h != result.h || src.px.size() != result.px.size()) return;
-    result.area = {};
-    const int w = result.w;
-    Compose::forRows(result.h, 32, [&](int r0, int r1) {
-        for (int y = r0; y < r1; ++y) {
-            uint8_t* d = result.data() + size_t(y) * w * 4;
-            const uint8_t* s = src.data() + size_t(y) * w * 4;
-            for (int x = 0; x < w; ++x, d += 4, s += 4) {
-                const int k = maskWeight(*mask, size_t(y) * w + x);
-                if (k == 255) continue;
-                if (k == 0) {
-                    std::memcpy(d, s, 4);
-                    continue;
-                }
-                for (int c = 0; c < 4; ++c) d[c] = uint8_t(int(s[c]) + ((int(d[c]) - int(s[c])) * k) / 255);
-            }
-        }
-    });
-}
-
 const QStringList& mergeModes()
 {
     static const QStringList m = {"normal", "add", "screen", "multiply", "overlay", "darken", "lighten", "difference"};
@@ -216,6 +193,29 @@ Compose::Affine transformOf(NodeCtx& ctx, bool* identity, double* seen = nullptr
 }
 
 } // namespace
+
+// result = src + (result - src) * mask (an effect only where the mask is)
+void mixByMask(Buf& result, const Buf& src, const Buf* mask)
+{
+    if (!mask || mask->w != result.w || mask->h != result.h || src.px.size() != result.px.size()) return;
+    result.area = {};
+    const int w = result.w;
+    Compose::forRows(result.h, 32, [&](int r0, int r1) {
+        for (int y = r0; y < r1; ++y) {
+            uint8_t* d = result.data() + size_t(y) * w * 4;
+            const uint8_t* s = src.data() + size_t(y) * w * 4;
+            for (int x = 0; x < w; ++x, d += 4, s += 4) {
+                const int k = maskWeight(*mask, size_t(y) * w + x);
+                if (k == 255) continue;
+                if (k == 0) {
+                    std::memcpy(d, s, 4);
+                    continue;
+                }
+                for (int c = 0; c < 4; ++c) d[c] = uint8_t(int(s[c]) + ((int(d[c]) - int(s[c])) * k) / 255);
+            }
+        }
+    });
+}
 
 QVector<EffectParam> visibleRangeParams()
 {

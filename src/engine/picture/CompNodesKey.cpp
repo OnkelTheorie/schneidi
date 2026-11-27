@@ -84,6 +84,7 @@ bool evalKey(NodeCtx& ctx, Buf* out)
                 row[i] = uint8_t((in ? in[i] : 255) - row[i]);
         });
     }
+    mixByMask(b, *src, ctx.input("mask")); // keying and spill removal only inside the mask
     *out = std::move(b);
     return true;
 }
@@ -199,7 +200,7 @@ void registerKeyNodes(QVector<NodeType>& out)
         k.name = T("Keyer");
         k.description = T("Stellt frei: nach einer Farbe (Greenscreen) oder nach der Helligkeit; das Ergebnis ist das "
                           "Bild mit dem Key im Alpha-Kanal");
-        k.inputs = {"src"};
+        k.inputs = {"src", "mask"};
         EffectParam mode{"mode", T("Art"), {}, EffectParam::Choice, QString("chroma")};
         mode.choices = {"chroma", "luma"};
         mode.choiceLabels = {T("Farbe"), T("Helligkeit")};
