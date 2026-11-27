@@ -229,6 +229,12 @@ void testSnapToSound()
         if (i) CHECK(late[i].from >= late[i - 1].spokenTo);
     }
     if (!CHECK(late[1].from > 111)) std::printf("       %s\n", qPrintable(spread.join(' ')));
+    // Whisper set in late inside the speech (a quick "Ja, ja, ja": sound from 9.7 s, whisper 11.15 s): back to the
+    // onset, more than the 0.4 s window
+    QVector<TranscriptCut::Word> jaja{word(669, 690, "Ja,"), word(690, 696, "ja.")};
+    Captions::snapToSound(jaja, framePeaks(fps, 14, {{2.0, 2.5}, {9.7, 11.6}}, 0.4, 0), fps, 42);
+    CHECK_EQ(jaja[0].from, 582);
+    CHECK(jaja[1].from >= jaja[0].spokenTo);
     // Never over the speaker's phrase before: two sentences in one stretch of speech, the second one's start is not
     // moved back into the first (no clear edge in between)
     QVector<TranscriptCut::Word> joined{word(120, 140, "Eins."), word(150, 170, "Zwei.")};
@@ -236,6 +242,30 @@ void testSnapToSound()
     CHECK_EQ(joined[0].from, 120);
     CHECK_EQ(joined[1].from, 150);
     CHECK(joined[0].spokenTo <= joined[1].from);
+}
+
+// ---- transcribe find: a sentence found where it was said, also heard a bit wrong ----
+void testFindPhrase()
+{
+    std::printf("find a phrase\n");
+    const QStringList words{"Okay,", "wir", "gehen", "jetzt", "zum", "cracker", "rüber.", "Release", "the", "Kraken!",
+                            "Und", "dann", "nach", "Hause."};
+    QVector<Captions::PhraseHit> hits = Captions::findPhrase(words, "zum Kraken");
+    if (CHECK(!hits.isEmpty())) {
+        CHECK_EQ(hits[0].first, 4); // "zum cracker"
+        CHECK_EQ(hits[0].last, 5);
+        CHECK(hits[0].score >= 0.75);
+    }
+    hits = Captions::findPhrase(words, "release the kraken");
+    if (CHECK(!hits.isEmpty())) {
+        CHECK_EQ(hits[0].first, 7);
+        CHECK_EQ(hits[0].last, 9);
+        CHECK(hits[0].score > 0.99);
+    }
+    for (int i = 1; i < hits.size(); ++i) CHECK(hits[i].first > hits[i - 1].last || hits[i].last < hits[i - 1].first);
+    CHECK(Captions::findPhrase(words, "Bananenbrot mit Senf").isEmpty());
+    CHECK(Captions::findPhrase(words, "").isEmpty());
+    CHECK(Captions::findPhrase({}, "zum").isEmpty());
 }
 
 // ---- Two speech models must agree (25.11.: "Warzone." where nothing like it was said, "scheu?" a wrong word - whisper's
@@ -1283,6 +1313,7 @@ int main(int argc, char** argv)
     testSnapToSound();
     testCueAtCut();
     testAgreement();
+    testFindPhrase();
     testStackLanes();
     testEdits();
     testSpeed();

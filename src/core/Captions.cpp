@@ -258,13 +258,15 @@ int snapToSound(QVector<TranscriptCut::Word>& words, const std::vector<float>& f
     const int n = int(framePeaks.size());
     if (words.isEmpty() || n == 0 || fps <= 0) return 0;
     const int window = std::max(1, int(std::lround(o.windowS * fps)));
+    const int back = std::max(window, int(std::lround(o.onsetBackS * fps)));
     const int minLen = std::max(1, int(std::lround(o.minWordS * fps)));
     const int fill = std::max(1, int(std::lround(0.1 * fps)));     // a pause inside a word (a plosive's stop)
     const int minRun = std::max(1, int(std::lround(0.035 * fps))); // a click is no speech
     // Levels (dBFS of the peak; nothing = -100) and the stream's quiet and speech around the words
     std::vector<double> db(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i) db[size_t(i)] = framePeaks[size_t(i)] > 1e-5f ? 20 * std::log10(framePeaks[size_t(i)]) : -100.0;
-    const int a = std::clamp(words.first().from - window, 0, n), b = std::clamp(words.last().spokenTo + window, 0, n);
+    // The quiet and the speech measured over more than the words (a single phrase that is all speech has no quiet in it)
+    const int a = std::clamp(words.first().from - 2 * back - window, 0, n), b = std::clamp(words.last().spokenTo + window, 0, n);
     if (b - a < 2 * window) return 0;
     std::vector<double> sorted(db.begin() + a, db.begin() + b);
     std::sort(sorted.begin(), sorted.end());
@@ -300,7 +302,7 @@ int snapToSound(QVector<TranscriptCut::Word>& words, const std::vector<float>& f
         int start = oldStart;
         if (isOn(oldStart)) {
             int s = oldStart;
-            while (s > oldStart - window && s > before && isOn(s - 1)) --s;
+            while (s > oldStart - back && s > before && isOn(s - 1)) --s;
             if (!isOn(s - 1)) start = s; // else no clear edge (speech on beyond the window or up to the phrase before)
         } else {
             for (int f = oldStart + 1; f <= oldStart + window && f < next && f < n; ++f)
@@ -408,6 +410,61 @@ int editDistance(const QString& a, const QString& b)
 }
 
 } // namespace
+
+namespace {
+
+// Letters that sound alike, folded (speech models mix them up: "cracker"/"Kraken", "Phil"/"Fill")
+QString soundAlike(QString s)
+{
+    s.replace(QLatin1String("ph"), QLatin1String("f")).replace(QLatin1String("th"), QLatin1String("t"));
+    s.replace(QLatin1String("ck"), QLatin1String("k")).replace(QLatin1String("qu"), QLatin1String("kw"));
+    for (QChar& c : s) {
+        if (c == 'c') c = 'k';
+        else if (c == 'y') c = 'i';
+        else if (c == 'z') c = 's';
+    }
+    QString out;
+    for (const QChar c : s)
+        if (out.isEmpty() || out.back() != c) out += c; // doubled letters once
+    return out;
+}
+
+} // namespace
+
+QVector<PhraseHit> findPhrase(const QStringList& words, const QString& query, int max, double minScore)
+{
+    const QStringList q = plainWords(query);
+    if (q.isEmpty() || words.isEmpty() || max <= 0) return {};
+    const QString want = soundAlike(q.join(' '));
+    // Each word plain (empty for punctuation only), so windows count spoken words
+    QStringList plain;
+    for (const QString& w : words) plain << soundAlike(plainWords(w).join(' '));
+    QVector<PhraseHit> all;
+    const int m = int(q.size());
+    for (int i = 0; i < plain.size(); ++i) {
+        if (plain[i].isEmpty()) continue;
+        PhraseHit best{i, i, -1};
+        for (int len = std::max(1, m - 1); len <= m + 1; ++len) {
+            QStringList part;
+            int j = i;
+            for (; j < plain.size() && part.size() < len; ++j)
+                if (!plain[j].isEmpty()) part << plain[j];
+            if (part.size() < len) break;
+            const QString text = part.join(' ');
+            const double score = 1.0 - double(editDistance(text, want)) / std::max(text.size(), want.size());
+            if (score > best.score) best = {i, j - 1, score};
+        }
+        if (best.score >= minScore) all << best;
+    }
+    std::stable_sort(all.begin(), all.end(), [](const PhraseHit& a, const PhraseHit& b) { return a.score > b.score; });
+    QVector<PhraseHit> out;
+    for (const PhraseHit& h : all) {
+        if (out.size() >= max) break;
+        const bool overlaps = std::any_of(out.begin(), out.end(), [&](const PhraseHit& o) { return h.first <= o.last && o.first <= h.last; });
+        if (!overlaps) out << h;
+    }
+    return out;
+}
 
 bool sameWords(const QString& a, const QString& b)
 {

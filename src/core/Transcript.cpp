@@ -40,8 +40,13 @@ bool appendWhisperJson(const QByteArray& json, const std::function<qint64(qint64
     const qsizetype first = out->words.size();
     for (const QJsonValue& v : root["transcription"].toArray()) {
         const QJsonObject seg = v.toObject();
-        const QString text = seg["text"].toString().trimmed();
+        QString text = seg["text"].toString().trimmed();
         if (text.isEmpty() || (text.startsWith('[') && text.endsWith(']'))) continue; // pause, [_BEG_], [Music]
+        // Sung words come wrapped in stars or notes ("*PREASE", "THE", "CRACKING*,", "♪ la"): the words without them
+        // (whisper writes no star or note in spoken text)
+        text.remove('*').remove(QChar(0x266A)).remove(QChar(0x266B));
+        text = text.trimmed();
+        if (text.isEmpty()) continue;
         const QJsonObject off = seg["offsets"].toObject();
         qint64 from = qint64(off["from"].toDouble());
         const qint64 to = qint64(off["to"].toDouble());

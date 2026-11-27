@@ -116,6 +116,9 @@ QVector<QPair<int, int>> phrases(const QVector<TranscriptCut::Word>& words, int 
 // the speaker's phrase before or after it. Returns the number of phrases moved.
 struct SnapOptions {
     double windowS = 0.4;
+    // Whisper's start inside speech: back to the speech onset up to this far (it set in 1.45 s late on a quick "Ja,
+    // ja, ja"); still only at a clear edge and never over the speaker's phrase before
+    double onsetBackS = 1.5;
     double minWordS = 0.08;
     double minContrastDb = 20;
 };
@@ -130,6 +133,15 @@ int snapToSound(QVector<TranscriptCut::Word>& words, const std::vector<float>& f
 // by at most a fifth of the longer text ("leck meine fetten" ~ "leck mal 'ne fette"; "war ich nicht scheu" !~ "war
 // nicht toll"). Two empty texts are the same, one empty one is not.
 bool sameWords(const QString& a, const QString& b);
+// `transcribe find`: where a sentence was said, also when the speech model heard it a bit wrong ("cracker" for
+// "Kraken"): windows of the transcript's words about as long as `query`, compared without case and punctuation and with
+// letters that sound alike folded (c/k, ph/f, th/t, y/i, doubled letters); score 1 = the same, hits of at least
+// `minScore`, best first, never overlapping, at most `max`. first/last index `words`.
+struct PhraseHit {
+    int first = 0, last = 0;
+    double score = 0;
+};
+QVector<PhraseHit> findPhrase(const QStringList& words, const QString& query, int max = 5, double minScore = 0.6);
 // A phrase of `heard` (ms of the source) the check did not confirm, with what the check model heard there
 struct Disagreement {
     qint64 from = 0, to = 0;

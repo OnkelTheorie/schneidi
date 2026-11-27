@@ -100,6 +100,16 @@ void testPieces()
         Transcript::Result plain;
         CHECK(Transcript::parseWhisperJson(R"({"transcription":[{"text":" Hallo","offsets":{"from":500,"to":900}}]})", &plain));
         CHECK_EQ(plain.words.value(0).from, 500);
+        // Sung words without the stars and notes whisper wraps them in; a bare note is no word
+        Transcript::Result sung;
+        CHECK(Transcript::parseWhisperJson(
+            R"({"transcription":[{"text":" *PREASE","offsets":{"from":0,"to":300}},{"text":" THE","offsets":{"from":300,"to":500}},)"
+            R"({"text":" CRACKING*","offsets":{"from":500,"to":900}},{"text":",","offsets":{"from":900,"to":950}},)"
+            R"({"text":" ♪","offsets":{"from":1000,"to":1200}},{"text":" la","offsets":{"from":1200,"to":1400}}]})",
+            &sung));
+        QStringList texts;
+        for (const Transcript::Word& w : sung.words) texts << w.text;
+        CHECK_EQ(texts.join(' '), QString("PREASE THE CRACKING, la"));
     }
     // Packing: short pauses stay, long ones shrink to 400 ms of silence, a piece stays within 28 s
     {

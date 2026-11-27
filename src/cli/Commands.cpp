@@ -1730,6 +1730,8 @@ const QVector<Command>& commands()
           {"model", T::String, "large, turbo, small, base, tiny, parakeet or a model file (default: see quality, else "
                                "the best installed)"},
           {"words", T::Boolean, "also return every word with its time"},
+          {"find", T::String, "a sentence to find: where it was said (found: from/to frames, from_s, text as heard, "
+                              "score 0-1, best first), also when heard a bit wrong (\"cracker\" for \"Kraken\")"},
           {"vocabulary", T::String, "names, slang, game terms whisper should spell like this: comma text (or a JSON list), "
                                   "added to the word list of the app's settings (File > Settings > Transcription) for "
                                   "this call. It biases the spelling, it does not make whisper hear a word; Parakeet "

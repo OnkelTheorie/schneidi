@@ -2,6 +2,7 @@
 // schneidi-cli: looking at the sound of the material (silence, peaks, loudness, transcribe)
 #include "cli/AnalysisDetail.h"
 
+#include "core/Captions.h"
 #include "core/ChannelLayout.h"
 #include "core/Loudness.h"
 #include "core/Subtitles.h"
@@ -603,6 +604,24 @@ QJsonObject cmdTranscribe(const QJsonObject& a, Context& ctx)
                          "watching\" in silence) or of a piece it wrote twice left out")
                      .arg(r.dropped);
     if (!notes.isEmpty()) out["notes"] = notes;
+    if (a.contains("find")) {
+        // Where a sentence was said (also heard a bit wrong): its times, best first
+        QStringList texts;
+        for (const Transcript::Word& w : r.words) texts << w.text;
+        const auto fr = [&](qint64 ms) { return offset + int(std::lround(ms / 1000.0 * f.rate.fps())); };
+        QJsonArray found;
+        for (const Captions::PhraseHit& h : Captions::findPhrase(texts, a["find"].toString())) {
+            QStringList said;
+            for (int i = h.first; i <= h.last; ++i) said << r.words[i].text;
+            const int from = fr(r.words[h.first].from), to = std::max(from + 1, fr(Transcript::spokenEnd(r.words[h.last])));
+            found << QJsonObject{{"from", from}, {"to", to}, {"from_s", std::round(from / f.rate.fps() * 100) / 100},
+                                 {"text", said.join(' ')}, {"score", std::round(h.score * 100) / 100}};
+        }
+        out["found"] = found;
+        if (found.isEmpty())
+            notes << QString("find: '%1' was not said here (nor anything close to it)").arg(a["find"].toString()),
+                out["notes"] = notes;
+    }
     if (a["words"].toBool()) {
         // Word times for cutting: `to` is where the word is spoken to (pauses after it are left out)
         QJsonArray words;
