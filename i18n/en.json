@@ -3769,7 +3769,6 @@
  "Öffnet die Vorlage selbst; Speichern ändert sie": "Opens the template itself; saving changes it",
  "×": "×",
  "Über dem Mischpult misst schneidi beim Abspielen die Lautheit am Master: Integriert (I) sollte beim Ziel liegen, True Peak (TP) unter der Grenze bleiben.": "Above the mixer schneidi measures the loudness at the master while playing: integrated (I) should be at the target, true peak (TP) below the limit.",
- "Überblenden": "Blend frames",
  "Überblendung": "Cross Dissolve",
  "Überblendung +3 dB": "Cross Fade +3 dB",
  "Überblendung -3 dB": "Cross Fade -3 dB",
@@ -3964,5 +3963,8 @@
  "Schwung der Timeline": "Timeline momentum",
  "Wenig": "Low",
  "Wie weit die Timeline nach einem schnellen Wischen weitergleitet. Langsames Ziehen hält an Clip-Anfängen und -Enden kurz an.": "How far the timeline keeps gliding after a quick swipe. Slow dragging stops briefly at the starts and ends of clips.",
- "schneidi darf das Mikrofon nicht benutzen, daher kann keine Aufnahme starten. Erlauben lässt es sich in den Android-Einstellungen unter Apps › schneidi › Berechtigungen › Mikrofon.": "schneidi is not allowed to use the microphone, so no recording can start. You can allow it in the Android settings under Apps › schneidi › Permissions › Microphone."
+ "schneidi darf das Mikrofon nicht benutzen, daher kann keine Aufnahme starten. Erlauben lässt es sich in den Android-Einstellungen unter Apps › schneidi › Berechtigungen › Mikrofon.": "schneidi is not allowed to use the microphone, so no recording can start. You can allow it in the Android settings under Apps › schneidi › Permissions › Microphone.",
+ "B-Roll einfügen": "Insert B-roll",
+ "Bilder überblenden": "Blend frames",
+ "Sprechertext einfügen": "Insert narration"
 }

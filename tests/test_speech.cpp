@@ -484,7 +484,7 @@ void testCliOp(const QString& dir, const QString& voice)
     }
 }
 
-// The dialog: an installed voice is offered, "Einfügen" with word captions makes the file and its words
+// The dialog: an installed voice is offered, "Sprechertext einfügen" with word captions makes the file and its words
 void testDialog(const QString& dir)
 {
     const Extensions::Item* ramona = Extensions::find("piper-voice-de_DE-ramona");
@@ -506,7 +506,7 @@ void testDialog(const QString& dir)
     if (const QString shot = qEnvironmentVariable("SCHNEIDI_TEST_SHOT"); !shot.isEmpty()) dlg.grab().save(shot);
     QPushButton* insert = nullptr;
     for (QPushButton* b : dlg.findChildren<QPushButton*>())
-        if (b->text() == T("Einfügen")) insert = b;
+        if (b->text() == T("Sprechertext einfügen")) insert = b;
     if (!CHECK(insert && insert->isEnabled())) return;
     QEventLoop loop;
     QObject::connect(&dlg, &QDialog::accepted, &loop, &QEventLoop::quit);

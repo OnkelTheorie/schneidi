@@ -44,8 +44,10 @@ public:
 
     // Returns the image for (file, source frame) if already computed; otherwise it is requested.
     // Until then the image of the previous keyframe comes (or an empty one). tolerance: by this many frames the
-    // keyframe may lie before the wanted frame without the exact frame being computed.
-    QImage thumbnail(const QString& path, int frame, int tolerance = 1);
+    // keyframe may lie before the wanted frame without the exact frame being computed. earliest: a keyframe before
+    // it is never used, not even for a moment (the clip starts there: e.g. a piece split at a scene cut must not show
+    // the scene before it); -1 = any.
+    QImage thumbnail(const QString& path, int frame, int tolerance = 1, int earliest = -1);
     // Only look up, request nothing (for substitute images from coarser levels)
     QImage cachedThumbnail(const QString& path, int frame);
 

@@ -132,6 +132,7 @@ target_link_libraries(test_render_max_mb PRIVATE schneidi_cli_lib)
 schneidi_test(test_smart_render)
 schneidi_test(test_storage_thumbs) # Media Storage thumbnails: key frame near 1 s decoded alone (rotation, VP9, 10-bit, MJPEG lowres), disk cache
 schneidi_test(test_filmstrips) # filmstrips + Media Storage previews with the own decoder: same pictures as the ffmpeg command
+schneidi_test(test_timeline_filmstrip) # filmstrip tiles: photos as one strip without bars, a piece split at a cut shows only its own frames
 schneidi_test(test_occlusion)
 schneidi_test(test_picture_passthrough) # export: a plain full-size video hands its decoded planes to the encoder; full-frame stills at the bottom
 schneidi_test(test_video_convert) # toRgba sets the colour matrix per conversion (BT.2020 after/before 601)

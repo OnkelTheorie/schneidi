@@ -62,7 +62,7 @@ SpeechDialog::SpeechDialog(const QString& folder, QWidget* parent) : QDialog(par
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
     m_preview = buttons->addButton(T("Anhören"), QDialogButtonBox::ActionRole);
-    m_insert = buttons->addButton(T("Einfügen"), QDialogButtonBox::AcceptRole);
+    m_insert = buttons->addButton(T("Sprechertext einfügen"), QDialogButtonBox::AcceptRole); // not "Einfügen": Paste
     connect(m_preview, &QPushButton::clicked, this, [this] { make(false); });
     connect(m_insert, &QPushButton::clicked, this, [this] { make(true); });
     connect(buttons, &QDialogButtonBox::rejected, this, &SpeechDialog::reject);

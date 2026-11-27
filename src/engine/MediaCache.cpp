@@ -253,7 +253,7 @@ QImage MediaCache::cachedThumbnail(const QString& path, int frame)
     return {};
 }
 
-QImage MediaCache::thumbnail(const QString& path, int frame, int tolerance)
+QImage MediaCache::thumbnail(const QString& path, int frame, int tolerance, int earliest)
 {
     FileStamp::lookLater(path); // an overwritten file is noticed (throttled, on a pool thread: no stat here)
     QMutexLocker lock(&m_mutex);
@@ -269,7 +269,7 @@ QImage MediaCache::thumbnail(const QString& path, int frame, int tolerance)
     const auto next = std::upper_bound(ki.frames.cbegin(), ki.frames.cend(), frame);
     QImage approx;
     bool enough = false;
-    if (next != ki.frames.cbegin()) {
+    if (next != ki.frames.cbegin() && *(next - 1) >= earliest) {
         const int key = *(next - 1);
         if (const QImage* img = m_thumbs.object(thumbKey(path, key))) {
             approx = *img;
