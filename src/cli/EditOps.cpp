@@ -316,6 +316,18 @@ QColor colorOf(const QJsonValue& v, const QString& what)
     return c;
 }
 
+// "ST1" or 1 -> subtitle track index; missing = -1 (the visible track)
+int parseSubtitleTrack(const QJsonValue& v)
+{
+    if (v.isUndefined() || v.isNull()) return -1;
+    QString str = v.isDouble() ? QString::number(v.toInt()) : v.toString().trimmed().toUpper();
+    if (str.startsWith("ST")) str = str.mid(2);
+    bool ok = false;
+    const int n = str.toInt(&ok);
+    if (!ok || n < 1 || n > 99) fail("BAD_ARGUMENT", "subtitle track must look like ST1 or 1, got " + v.toVariant().toString());
+    return n - 1;
+}
+
 namespace {
 
 // Source range [in, out) of a media file: defaults to the whole file
@@ -353,18 +365,6 @@ void checkPlacedEnd(int at, int in, int out, double speed, const MediaInfo& m)
     if (sIn + len - 1 > double(kMaxFrame)) // a very slow speed: material frames beyond what a project keeps
         fail("BAD_ARGUMENT", QString("at speed %1 the source range reaches material frame %2, beyond the limit of %3")
                                  .arg(speed).arg(sIn + len - 1, 0, 'f', 0).arg(kMaxFrame));
-}
-
-// "ST1" or 1 -> subtitle track index; missing = -1 (the visible track)
-int parseSubtitleTrack(const QJsonValue& v)
-{
-    if (v.isUndefined() || v.isNull()) return -1;
-    QString str = v.isDouble() ? QString::number(v.toInt()) : v.toString().trimmed().toUpper();
-    if (str.startsWith("ST")) str = str.mid(2);
-    bool ok = false;
-    const int n = str.toInt(&ok);
-    if (!ok || n < 1 || n > 99) fail("BAD_ARGUMENT", "subtitle track must look like ST1 or 1, got " + v.toVariant().toString());
-    return n - 1;
 }
 
 // JSON value -> effect parameter value (checked against the effect's description); picture: the size the effect will

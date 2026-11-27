@@ -450,6 +450,9 @@ private:
     // Timeline › Subtitles › Re-split: the subtitle track of the selection (else the visible one) regrouped into cues
     // of this length (Subtitles::readable; stored word times kept, otherwise shared by word length), one undo step
     void resplitSubtitles(Subtitles::CueLength length);
+    // Right-click on a subtitle track header › "Übersetzen…" (MainWindowSubtitleTranslate.cpp)
+    void translateSubtitleTrack(int trackIndex);
+    void cancelSubtitleTranslate();
     void speechDialog();
     MediaInfo probeCached(const QString& path);
     void probeLater(const QString& path); // full probe in the background into m_probeCache
@@ -626,6 +629,8 @@ private:
     std::function<void()> m_scenesCancel; // the running detection (empty = none)
     int m_speakerCutsRun = 0;
     std::function<void()> m_speakerCutsCancel; // the running speaker-cuts analysis (empty = none)
+    int m_subtitleTranslateRun = 0;
+    std::function<void()> m_subtitleTranslateCancel; // the running subtitle translation (empty = none)
 
     Engine* m_engine;
     PlayheadMove::Gesture m_playheadMove; // a click/drag of the playhead in the ruler, overview strip, Studio lanes

@@ -140,6 +140,8 @@ QString trackName(TrackRef r);
 QString silentMixNote(const Timeline& tl);
 // "V1", "A2" or a number (1 = first track); returns the index (0-based)
 int parseTrack(const QJsonValue& v, TrackKind* kind = nullptr);
+// "ST1" or 1 -> subtitle track index; missing = -1 (the visible track)
+int parseSubtitleTrack(const QJsonValue& v);
 // The same, and a track's own name ("Mix", "Stimme 1"; any case) when it is no V1/A2/number
 // only: names of tracks of this kind (mixer: audio)
 int parseTrackIn(const Timeline& tl, const QJsonValue& v, TrackKind* kind = nullptr,

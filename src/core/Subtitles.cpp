@@ -619,7 +619,71 @@ QVector<Token> tokens(const QVector<SubtitleCue>& cues)
     }
     return out;
 }
+
+QString wrapWords(const QStringList& words, int lineChars, int maxLines)
+{
+    if (words.isEmpty()) return {};
+    lineChars = std::max(8, lineChars);
+    const int n = int(words.size());
+    QVector<int> pre(n + 1, 0);
+    for (int i = 0; i < n; ++i) pre[i + 1] = pre[i] + int(words[i].size()) + 1;
+    const auto chars = [&](int a, int b) { return b > a ? pre[b] - pre[a] - 1 : 0; };
+    const auto lineCount = [&] {
+        int count = 1;
+        for (int k = 0, start = 0; k < n; ++k)
+            if (k > start && chars(start, k + 1) > lineChars) start = k, ++count;
+        return count;
+    };
+    if (chars(0, n) <= lineChars || maxLines == 1) return words.join(' ');
+    if (lineCount() <= 2) {
+        int best = -1;
+        double bestCost = 1e18;
+        for (int k = 1; k < n; ++k) {
+            const int l1 = chars(0, k), l2 = chars(k, n);
+            if (l1 > lineChars || l2 > lineChars) continue;
+            // a line ending on a short word ("zu", "the") reads badly
+            const double cost = std::abs(l1 - l2) - (phraseEnd(words[k - 1]) ? 16 : 0)
+                              + (words[k - 1].size() <= 3 ? 6 : 0);
+            if (cost < bestCost) bestCost = cost, best = k;
+        }
+        if (best >= 0) return words.mid(0, best).join(' ') + '\n' + words.mid(best).join(' ');
+        if (maxLines > 0) return words.join(' '); // readable(): a word longer than a line is wrapped by the picture
+    }
+    QStringList rows;
+    int start = 0;
+    for (int k = 0; k < n; ++k)
+        if (k > start && chars(start, k + 1) > lineChars) rows << words.mid(start, k - start).join(' '), start = k;
+    rows << words.mid(start).join(' ');
+    return rows.join('\n');
+}
 } // namespace
+
+QString wrapText(const QString& text, int lineChars)
+{
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty()) return {};
+    // Preserve explicit multi-speaker dialogue breaks ("- A\n- B"), wrapping each speaker's line on its own
+    const QStringList rawLines = trimmed.split('\n');
+    if (rawLines.size() > 1) {
+        bool dialogue = true;
+        QStringList nonEmpty;
+        for (const QString& l : rawLines) {
+            const QString s = l.simplified();
+            if (s.isEmpty()) continue;
+            if (!s.startsWith(QLatin1String("- ")) && !s.startsWith(QStringLiteral("– "))) {
+                dialogue = false;
+                break;
+            }
+            nonEmpty << s;
+        }
+        if (dialogue && nonEmpty.size() > 1) {
+            QStringList out;
+            for (const QString& s : nonEmpty) out << wrapWords(s.split(' ', Qt::SkipEmptyParts), lineChars, 0);
+            return out.join('\n');
+        }
+    }
+    return wrapWords(trimmed.simplified().split(' ', Qt::SkipEmptyParts), lineChars, 0);
+}
 
 QVector<SubtitleCue> readable(const QVector<SubtitleCue>& cues, double fps, const ReadableRules& r)
 {
@@ -729,29 +793,7 @@ QVector<SubtitleCue> readable(const QVector<SubtitleCue>& cues, double fps, cons
         // Lines: one when it fits, else the most even split (a phrase end counts as a few characters closer)
         QStringList words;
         for (int k = a; k < b; ++k) words << tok[k].text;
-        if (chars(a, b) <= lineChars || lines < 2) {
-            c.text = words.join(' ');
-        } else if (lineCount(a, b) <= 2) {
-            int best = -1;
-            double bestCost = 1e18;
-            for (int k = a + 1; k < b; ++k) {
-                const int l1 = chars(a, k), l2 = chars(k, b);
-                if (l1 > lineChars || l2 > lineChars) continue;
-                // a line ending on a short word ("zu", "the") reads badly
-                const double cost = std::abs(l1 - l2) - (phraseEnd(tok[k - 1].text) ? 16 : 0)
-                                  + (tok[k - 1].text.size() <= 3 ? 6 : 0);
-                if (cost < bestCost) bestCost = cost, best = k;
-            }
-            c.text = best < 0 ? words.join(' ') // a word longer than a line: the picture wraps it
-                              : words.mid(0, best - a).join(' ') + '\n' + words.mid(best - a).join(' ');
-        } else { // more lines allowed: filled greedily
-            QStringList rows;
-            int start = a;
-            for (int k = a; k < b; ++k)
-                if (k > start && chars(start, k + 1) > lineChars) rows << words.mid(start - a, k - start).join(' '), start = k;
-            rows << words.mid(start - a).join(' ');
-            c.text = rows.join('\n');
-        }
+        c.text = wrapWords(words, lineChars, lines);
         bool known = true;
         for (int k = a; k < b; ++k) known = known && tok[k].known;
         if (known)

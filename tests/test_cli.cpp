@@ -1044,6 +1044,42 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK_EQ(subs.last()["name"].toString(), QString("DE"));
         CHECK_EQ(subs.last()["style"]["size"].toDouble(), 60.0);
         CHECK(!subs.last()["style"]["box"].toBool());
+        // add_subtitle_track copy_from: copies cues (with fresh ids) and style; original stays untouched
+        {
+            const int srcIdx = int(subs.size());
+            ed(QString(R"([{"op":"subtitle","track":"ST%1","at":10,"to":40,"text":"Hallo Welt"},
+                           {"op":"subtitle","track":"ST%1","at":50,"to":90,"text":"Wie geht's?"}])")
+                   .arg(srcIdx));
+            const QJsonObject copied =
+                ed(QString(R"json([{"op":"add_subtitle_track","copy_from":"ST%1","name":"DE (Englisch)"}])json").arg(srcIdx));
+            const QJsonArray after = copied["timeline"]["subtitles"].toArray();
+            if (CHECK_EQ(int(after.size()), srcIdx + 1)) {
+                const QJsonObject orig = after[srcIdx - 1].toObject();
+                const QJsonObject copy = after[srcIdx].toObject();
+                CHECK_EQ(copy["name"].toString(), QString("DE (Englisch)"));
+                CHECK_EQ(copy["style"]["size"].toDouble(), 60.0);
+                CHECK(!copy["style"]["box"].toBool());
+                const QJsonArray origCues = orig["cues"].toArray(), copyCues = copy["cues"].toArray();
+                if (CHECK_EQ(int(copyCues.size()), 2)) {
+                    CHECK_EQ(copyCues[0]["start"].toInt(), 10);
+                    CHECK_EQ(copyCues[0]["end"].toInt(), 40);
+                    CHECK_EQ(copyCues[0]["text"].toString(), QString("Hallo Welt"));
+                    CHECK(copyCues[0]["id"].toInt() != origCues[0]["id"].toInt());
+                    CHECK_EQ(copyCues[1]["start"].toInt(), 50);
+                    CHECK_EQ(copyCues[1]["end"].toInt(), 90);
+                    CHECK_EQ(copyCues[1]["text"].toString(), QString("Wie geht's?"));
+                    // Updating translated cue text on the copy leaves the original untouched
+                    const QJsonObject updated =
+                        ed(QString(R"([{"op":"subtitle","id":%1,"text":"Hello world"}])").arg(copyCues[0]["id"].toInt()));
+                    const QJsonArray now = updated["timeline"]["subtitles"].toArray();
+                    CHECK_EQ(now[srcIdx - 1]["cues"][0]["text"].toString(), QString("Hallo Welt"));
+                    CHECK_EQ(now[srcIdx]["cues"][0]["text"].toString(), QString("Hello world"));
+                }
+            }
+            CHECK(messageOf("edit", {{"project", g_path}, {"ops", R"([{"op":"add_subtitle_track","copy_from":"ST99"}])"}})
+                      .startsWith("NOT_FOUND"));
+            ed(QString(R"([{"op":"remove_track","track":"ST%1"}])").arg(srcIdx + 1));
+        }
         ed(QString(R"([{"op":"track","track":"V2","lock":false},{"op":"remove_track","track":"ST%1"}])").arg(subs.size()));
         CHECK_EQ(run("info", {{"project", g_path}})["timeline"]["subtitles"].toArray().size(), int(subs.size()) - 1);
         // move_to and lock together: the moved track is locked, not the one that slid into its place

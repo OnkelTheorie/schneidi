@@ -252,6 +252,8 @@ signals:
     void clipMenuRequested(const QPoint& globalPos);
     // Double-click on a subtitle: edit the text in the Inspector
     void subtitleEditRequested(int cueId);
+    // Right-click on a subtitle track header › "Übersetzen…"
+    void subtitleTranslateRequested(int trackIndex);
     // The mic button in an audio track's header: click = arm/disarm it, right-click = its input menu
     void armToggled(int track);
     void armMenuRequested(int track, const QPoint& globalPos);

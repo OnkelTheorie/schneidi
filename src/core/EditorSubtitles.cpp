@@ -100,6 +100,25 @@ int Editor::addSubtitleTrack()
     return index;
 }
 
+int Editor::addSubtitleTrack(const SubtitleTrack& track, const QString& undoText)
+{
+    const Timeline& cur = m_project->timeline();
+    const int index = cur.subtitles.size();
+    const bool anyOn = std::any_of(cur.subtitles.begin(), cur.subtitles.end(), [](const SubtitleTrack& t) { return t.enabled; });
+    Project* p = m_project;
+    m_project->edit(undoText.isEmpty() ? T("Untertitelspur hinzufügen") : undoText, [&](Timeline& tl) {
+        SubtitleTrack t = track;
+        t.name = track.name.simplified();
+        t.enabled = !anyOn;
+        t.locked = false;
+        t.captionGroup = 0;
+        t.cues.clear();
+        placeAll(t, track.cues, p);
+        tl.subtitles << t;
+    });
+    return index;
+}
+
 void Editor::removeSubtitleTrack(int index)
 {
     const Timeline& cur = m_project->timeline();
