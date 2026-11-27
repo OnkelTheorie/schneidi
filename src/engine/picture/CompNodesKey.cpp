@@ -51,6 +51,31 @@ void transposePlane(const uint8_t* src, uint8_t* dst, int w, int h)
     });
 }
 
+// A mask input's weight at pixel i, 0..255 (an Rgba picture given as mask: its alpha)
+inline uint8_t maskWeight(const Buf& mask, size_t i)
+{
+    return mask.kind == Buf::Mask ? mask.px[i] : mask.px[i * 4 + 3];
+}
+
+// dst = src + (dst - src) * mask on rows [y0, y1) (an effect only where the mask is, same formula as CompNodesCore)
+void mixRowsByMask(uint8_t* dst, const uint8_t* src, const Buf& mask, int w, int y0, int y1)
+{
+    for (int y = y0; y < y1; ++y) {
+        uint8_t* d = dst + size_t(y) * w * 4;
+        const uint8_t* s = src + size_t(y) * w * 4;
+        const size_t rowBase = size_t(y) * w;
+        for (int x = 0; x < w; ++x, d += 4, s += 4) {
+            const int k = maskWeight(mask, rowBase + x);
+            if (k == 255) continue;
+            if (k == 0) {
+                std::memcpy(d, s, 4);
+                continue;
+            }
+            for (int c = 0; c < 4; ++c) d[c] = uint8_t(int(s[c]) + ((int(d[c]) - int(s[c])) * k) / 255);
+        }
+    }
+}
+
 bool evalKey(NodeCtx& ctx, Buf* out)
 {
     const Buf* src = ctx.input("src");
@@ -58,13 +83,18 @@ bool evalKey(NodeCtx& ctx, Buf* out)
     Buf b = copyOf(ctx, *src);
     const int w = b.w;
     uint8_t* px = b.data();
+    const Buf* mask = ctx.input("mask");
+    if (mask && (mask->w != b.w || mask->h != b.h || src->px.size() != b.px.size())) mask = nullptr;
     if (ctx.num("mode") >= 0.5) { // luma
         VideoEffects::LumaKeyParams p;
         p.low = ctx.num("low");
         p.high = ctx.num("high");
         p.soft = ctx.num("soft");
         p.invert = ctx.num("invert") > 0.5;
-        onRows(b, [&](int y0, int y1) { VideoEffects::lumaKey(px + size_t(y0) * w * 4, w, y1 - y0, p); });
+        onRows(b, [&](int y0, int y1) {
+            VideoEffects::lumaKey(px + size_t(y0) * w * 4, w, y1 - y0, p);
+            if (mask) mixRowsByMask(px, src->data(), *mask, w, y0, y1);
+        });
     } else { // chroma: the Green Screen effect's keyer (per pixel, so bands of rows give the same picture)
         VideoEffects::KeyParams p;
         p.color = ctx.color("color");
@@ -77,11 +107,13 @@ bool evalKey(NodeCtx& ctx, Buf* out)
         onRows(b, [&](int y0, int y1) {
             uint8_t* row = px + size_t(y0) * w * 4;
             VideoEffects::key(row, w, y1 - y0, p);
-            if (!invert) return;
-            // keyed alpha = a * k, so a * (1 - k) = a - keyed (a = the alpha the picture came with)
-            const uint8_t* in = sameSize ? src->data() + size_t(y0) * w * 4 : nullptr;
-            for (size_t i = 3, n = size_t(y1 - y0) * w * 4; i < n; i += 4)
-                row[i] = uint8_t((in ? in[i] : 255) - row[i]);
+            if (invert) {
+                // keyed alpha = a * k, so a * (1 - k) = a - keyed (a = the alpha the picture came with)
+                const uint8_t* in = sameSize ? src->data() + size_t(y0) * w * 4 : nullptr;
+                for (size_t i = 3, n = size_t(y1 - y0) * w * 4; i < n; i += 4)
+                    row[i] = uint8_t((in ? in[i] : 255) - row[i]);
+            }
+            if (mask) mixRowsByMask(px, src->data(), *mask, w, y0, y1);
         });
     }
     *out = std::move(b);
@@ -199,7 +231,7 @@ void registerKeyNodes(QVector<NodeType>& out)
         k.name = T("Keyer");
         k.description = T("Stellt frei: nach einer Farbe (Greenscreen) oder nach der Helligkeit; das Ergebnis ist das "
                           "Bild mit dem Key im Alpha-Kanal");
-        k.inputs = {"src"};
+        k.inputs = {"src", "mask"};
         EffectParam mode{"mode", T("Art"), {}, EffectParam::Choice, QString("chroma")};
         mode.choices = {"chroma", "luma"};
         mode.choiceLabels = {T("Farbe"), T("Helligkeit")};
