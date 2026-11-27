@@ -4232,5 +4232,19 @@
  "Zum Übersetzen wird ein KI-Anbieter benötigt.\n\n%1\nRichte einen Anbieter unter Einstellungen › KI ein.": "An AI provider is required for translation.\n\n%1\nSet up a provider under Settings › AI.",
  "Übersetzen": "Translate",
  "Übersetzen abgebrochen": "Translation canceled",
- "Übersetzen…": "Translate…"
+ "Übersetzen…": "Translate…",
+ "Audiodatei konnte nicht gelesen werden: %1": "Could not read audio file: %1",
+ "Audiospur konnte nicht angelegt werden.": "Could not create audio track.",
+ "Nachsprechen": "Dub",
+ "Nachsprechen (%1)": "Dub (%1)",
+ "Nachsprechen (%1) – %2/%3": "Dubbing (%1) – %2/%3",
+ "Nachsprechen (%1) – Tempo %2/%3": "Dubbing (%1) – speed %2/%3",
+ "Nachsprechen (%1) – Ton wird angepasst …": "Dubbing (%1) – adjusting audio …",
+ "Nachsprechen abgebrochen": "Dubbing canceled",
+ "Nachsprechen abgebrochen: andere Timeline geöffnet": "Dubbing canceled: another timeline was opened",
+ "Nachsprechen fehlgeschlagen: %1": "Dubbing failed: %1",
+ "Nachsprechen: %1 Zeilen, %2 beschleunigt, %3 zu lang (Untertitel %4)": "Dub: %1 lines, %2 sped up, %3 too long (cues %4)",
+ "Nachsprechen: %1 Zeilen, %2 beschleunigt, 0 zu lang": "Dub: %1 lines, %2 sped up, 0 too long",
+ "Nachsprechen…": "Dub…",
+ "Originalton leiser": "Duck original audio"
 }

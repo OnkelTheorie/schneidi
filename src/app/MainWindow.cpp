@@ -528,6 +528,7 @@ void MainWindow::buildUi()
         m_inspector->editSubtitle(id);
     });
     connect(tv, &TimelineView::subtitleTranslateRequested, this, &MainWindow::translateSubtitleTrack);
+    connect(tv, &TimelineView::subtitleDubRequested, this, &MainWindow::dubSubtitleTrack);
     // Right-click on clips: the matching actions (shortcuts as in the menu)
     connect(tv, &TimelineView::clipMenuRequested, this, [this](const QPoint& pos) {
         QMenu menu(this);

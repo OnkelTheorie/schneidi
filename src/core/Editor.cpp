@@ -448,6 +448,38 @@ int Editor::duck(const QVector<int>& ids, const Ducking::Ranges& ranges, const D
     return ducked;
 }
 
+int Editor::addDubTrack(const QString& trackName, const QVector<Clip>& clips, const Ducking::Ranges& duckRanges,
+                        const Ducking::Params& duckParams, const QString& undoText, int* duckedCount)
+{
+    if (duckedCount) *duckedCount = 0;
+    if (clips.isEmpty()) return -1;
+    int newTrack = -1;
+    int ducked = 0;
+    QVector<int> newIds;
+    m_project->edit(undoText.isEmpty() ? T("Nachsprechen") : undoText, [&](Timeline& tl) {
+        const int existingCount = int(tl.audio.size());
+        if (!duckRanges.isEmpty()) {
+            for (int i = 0; i < existingCount; ++i) {
+                if (tl.audio[i].locked) continue;
+                for (Clip& c : tl.audio[i].clips)
+                    if (Ducking::apply(c, duckRanges, duckParams)) ++ducked;
+            }
+        }
+        newTrack = existingCount;
+        Track track;
+        track.name = trackName.simplified();
+        for (Clip c : clips) {
+            c.id = m_project->newClipId();
+            newIds << c.id;
+            TimelineOps::placeClip(track, c, [this] { return m_project->newClipId(); }, tl.frameRate);
+        }
+        tl.audio << std::move(track);
+    });
+    if (duckedCount) *duckedCount = ducked;
+    if (!newIds.isEmpty()) m_selection->set(QSet<int>(newIds.begin(), newIds.end()));
+    return newTrack;
+}
+
 int Editor::unduck(const QVector<int>& ids)
 {
     const Timeline& cur = m_project->timeline();
