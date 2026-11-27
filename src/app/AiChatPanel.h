@@ -2,7 +2,7 @@
 #pragma once
 // The "AI" panel: chat with an AI that edits the open project (app/AiChat.h). Messages of the user and the AI, the
 // AI's tool steps (one line each, opened with a click: arguments and answer; pictures as thumbnails), the input
-// (Enter sends, Shift+Enter is a new line), Stop while it works, "New chat", "Copy" and the chat's tokens. Review
+// (Enter sends, Shift+Enter is a new line), Stop while it works (a red button, Escape anywhere in the panel), "New chat", "Copy" and the chat's tokens. Review
 // mode: a bar "Accept / Discard" after a request that changed the project. Plan mode: a card per plan of the AI (its
 // steps with reasons, a tick each, "Run" / "Discard"). Without a set-up provider: a short setup
 // (provider, key, model) right here. MainWindow (MainWindowChat.cpp) decides what happens with a request (privacy
@@ -72,6 +72,8 @@ signals:
 
 protected:
     void resizeEvent(QResizeEvent* e) override;
+    bool event(QEvent* e) override;             // Escape while the AI works: ours, not a window shortcut's
+    void keyPressEvent(QKeyEvent* e) override; // Escape while the AI works: stop
 
 private:
     void submit();

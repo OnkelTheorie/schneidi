@@ -697,8 +697,40 @@ void AiChatPanel::updateBusy(bool busy)
     for (QWidget* w : std::as_const(m_widgets)) // a plan runs only while the AI is not working
         if (auto* card = dynamic_cast<PlanCard*>(w)) card->setBusy(busy);
     updateWorking();
-    m_sendButton->setText(busy ? T("Stopp") : T("Senden"));
-    m_sendButton->setToolTip(busy ? T("Die KI anhalten") : T("Senden (Enter)"));
+    // Working: a red stop button that cannot be missed (the colleague's test 26.11.: the AI "just works on", the
+    // send button turned "Stopp" was not seen)
+    m_sendButton->setText(busy ? T("■ Stopp") : T("Senden"));
+    m_sendButton->setToolTip(busy ? T("Die KI anhalten (Esc)") : T("Senden (Enter)"));
+    m_sendButton->setStyleSheet(busy ? QString("QToolButton#ai_send { background: %1; color: white; font-weight: bold; "
+                                               "border: 1px solid %2; border-radius: 3px; padding: 3px 10px; }"
+                                               "QToolButton#ai_send:hover { background: %3; }")
+                                           .arg(Theme::warning.name(), Theme::warning.darker(140).name(),
+                                                Theme::warning.lighter(115).name())
+                                     : QString());
+}
+
+bool AiChatPanel::event(QEvent* e)
+{
+    // Window shortcuts on Escape (drawing, large viewer, voice-over) would take it first: while the AI works it
+    // belongs to the chat (the key reaches the panel from its focused child: the input, the list)
+    if (e->type() == QEvent::ShortcutOverride && m_chat->busy()) {
+        auto* k = static_cast<QKeyEvent*>(e);
+        if (k->key() == Qt::Key_Escape && k->modifiers() == Qt::NoModifier) {
+            e->accept();
+            return true;
+        }
+    }
+    return QWidget::event(e);
+}
+
+void AiChatPanel::keyPressEvent(QKeyEvent* e)
+{
+    if (e->key() == Qt::Key_Escape && e->modifiers() == Qt::NoModifier && m_chat->busy()) {
+        m_chat->stop();
+        e->accept();
+        return;
+    }
+    QWidget::keyPressEvent(e);
 }
 
 void AiChatPanel::updateUsage()

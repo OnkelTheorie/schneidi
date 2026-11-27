@@ -61,10 +61,13 @@
 #include <QPushButton>
 #include <QHash>
 #include <QSettings>
+#include <QShortcut>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QTimer>
+#include <QToolButton>
 #include <QUndoStack>
 #include <clocale>
 #include <cstdio>
@@ -1554,8 +1557,28 @@ void test(const QString& dir)
     settle(120);
     auto* working = panel->findChild<QLabel*>("ai_working"); // nothing streams yet: "the AI is working"
     if (CHECK(working)) CHECK(working->isVisible());
-    chat->stop();
+    // While it works the send button is a red "Stopp" (the colleague missed the old one); Escape in the input stops,
+    // also with a window shortcut on Escape (ShortcutOverride taken by the panel)
+    auto* send = panel->findChild<QToolButton*>("ai_send");
+    if (CHECK(send)) {
+        CHECK_EQ(send->text(), T("■ Stopp"));
+        CHECK(send->styleSheet().contains("background"));
+    }
+    auto* escShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), panel->window());
+    bool windowEscape = false;
+    QObject::connect(escShortcut, &QShortcut::activated, [&windowEscape] { windowEscape = true; });
+    panel->window()->show();
+    panel->window()->activateWindow();
+    CHECK(QTest::qWaitForWindowActive(panel->window()));
+    panel->input()->setFocus();
+    QTest::keyClick(panel->input(), Qt::Key_Escape);
     CHECK(!chat->busy());
+    CHECK(!windowEscape);
+    delete escShortcut;
+    if (send) {
+        CHECK_EQ(send->text(), T("Senden"));
+        CHECK(send->styleSheet().isEmpty());
+    }
     if (working) CHECK(!working->isVisible());
     if (const AiChat::Entry* n = lastOf(chat, AiChat::Entry::Kind::Notice); CHECK(n)) CHECK_EQ(n->text, T("Gestoppt."));
     panel->sendText("Und jetzt?");
