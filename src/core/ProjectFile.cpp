@@ -491,6 +491,10 @@ QJsonObject titleToJson(const TitleStyle& t)
     }
     if (t.enter != TitleAnim::None && t.enterLen != d.enterLen) o["enterLen"] = t.enterLen;
     if (t.exit != TitleAnim::None && t.exitLen != d.exitLen) o["exitLen"] = t.exitLen;
+    // Scrolling text (0.27, only when set; older versions show the text still)
+    for (const auto& sc : kTitleScrolls)
+        if (t.scroll != TitleScroll::None && sc.scroll == t.scroll) o["scroll"] = sc.id;
+    if (t.scroll != TitleScroll::None && t.scrollHold) o["scrollHold"] = true;
     return o;
 }
 
@@ -565,6 +569,9 @@ TitleStyle titleFromJson(const QJsonObject& o)
     }
     t.enterLen = std::clamp(o.value("enterLen").toDouble(t.enterLen), 0.01, 3.0); // the range of op and Inspector
     t.exitLen = std::clamp(o.value("exitLen").toDouble(t.exitLen), 0.01, 3.0);
+    for (const auto& sc : kTitleScrolls) // unknown (newer) kinds of motion: still
+        if (o.value("scroll").toString() == QLatin1String(sc.id)) t.scroll = sc.scroll;
+    t.scrollHold = t.scroll != TitleScroll::None && o.value("scrollHold").toBool();
     return t;
 }
 
@@ -1184,6 +1191,13 @@ QByteArray toJson(const ProjectData& data, const QString& projectPath)
         {"media", media},           {"bins", bins},
         {"timeline", current}, // opened timeline (older versions read only this one)
     };
+    // Smart bins (optional, 0.27; older versions ignore them): saved searches, the rules in op smart_bin's form
+    if (!data.smartBins.isEmpty()) {
+        QJsonArray smart;
+        for (const SmartBin& b : data.smartBins)
+            smart << QJsonObject{{"id", b.id}, {"name", b.name}, {"rules", SmartBins::toJson(b.rules)}};
+        root["smartBins"] = smart;
+    }
     if (!data.views.isEmpty()) { // how each timeline was shown (optional; older versions ignore it)
         QJsonArray views;
         for (const SavedView& v : data.views)
@@ -1388,6 +1402,14 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
         if (b.id <= 0 || b.name.isEmpty()) continue;
         if (std::any_of(d.bins.cbegin(), d.bins.cend(), [&](const MediaBin& x) { return x.id == b.id; })) continue;
         d.bins << b;
+    }
+    for (const QJsonValue& v : root.value("smartBins").toArray()) { // rules a newer version knows are left out
+        const QJsonObject o = v.toObject();
+        SmartBin b{intOf(o.value("id")), o.value("name").toString().trimmed(), {}};
+        if (b.id <= 0 || b.name.isEmpty()) continue;
+        if (std::any_of(d.smartBins.cbegin(), d.smartBins.cend(), [&](const SmartBin& x) { return x.id == b.id; })) continue;
+        SmartBins::fromJson(o.value("rules").toObject(), &b.rules, false);
+        d.smartBins << b;
     }
 
     auto tracks = [&](const QJsonArray& arr, TrackKind kind) {
@@ -1905,7 +1927,7 @@ QStringList missingMedia(const ProjectData& data)
     return missing;
 }
 
-QStringList unusedMedia(const ProjectData& data)
+QSet<QString> usedFiles(const ProjectData& data)
 {
     // Everything that renders or plays reads its files through the one list (core/ProjectRefs); brand kit files count
     // as used (an intro is no less needed for being outside the timelines)
@@ -1914,6 +1936,12 @@ QStringList unusedMedia(const ProjectData& data)
     ProjectRefs::forEach(copy, [&](QString& path, ProjectRefs::Kind kind) {
         if (kind != ProjectRefs::Kind::PoolMedia && kind != ProjectRefs::Kind::WatchFolder) used.insert(path);
     });
+    return used;
+}
+
+QStringList unusedMedia(const ProjectData& data)
+{
+    const QSet<QString> used = usedFiles(data);
     QStringList out;
     for (const MediaInfo& m : data.media)
         if (!used.contains(m.path)) out << m.path;

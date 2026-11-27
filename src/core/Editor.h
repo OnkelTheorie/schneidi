@@ -122,6 +122,9 @@ public:
     // setup: changes the new clip before it is placed (a drawing's first stroke: one undo step with the clip)
     void addTitle(int frame, int track = -1, int length = 0, TitleKind kind = TitleKind::Text,
                   const std::function<void(Clip&)>& setup = {});
+    // Rolling credits (0.27, core/ScrollTitle.h "Abspann"): a text title that rolls, ScrollTitle::kCreditsSeconds
+    // long, placed like addTitle
+    void addCredits(int frame, int track = -1);
     // New length of a title from its start: shorter frees the end, longer overwrites what lies in the new range on
     // its track (like a new title there; nothing after it changes)
     void setTitleLength(int clipId, int length);

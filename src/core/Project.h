@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "core/ProjectFile.h"
+#include "core/SmartBins.h"
 #include "core/Types.h"
 
 #include <QHash>
@@ -25,6 +26,7 @@ struct PoolState {
     QVector<MediaBin> bins;
     QHash<QString, MediaOrg> media;
     QHash<int, int> sequenceBins; // sequence id -> bin (timelines/compound clips in the Media Pool)
+    QVector<SmartBin> smartBins;  // saved searches (0.27)
     bool operator==(const PoolState&) const = default;
 };
 // What undo steps change in the media list (removing from the Media Pool, files of watch folders): files that leave
@@ -212,7 +214,9 @@ public:
     bool binInside(int id, int ancestor) const;   // id == ancestor or below
     int addBin(int parent, const QString& name = {}); // default name "Bin 1", "Bin 2" ...; returns the id
     void renameBin(int id, const QString& name);
-    void removeBin(int id);                       // content (clips, sub-bins) moves into the parent bin
+    // Content (clips, sub-bins) moves into the parent bin, and so does a smart bin's "only in" rule naming it
+    // (SmartRules::bin; the parent is the Master = the whole project): returns those smart bins' names
+    QStringList removeBin(int id);
     void moveBin(int id, int parent);
     void moveMediaToBin(const QStringList& paths, int bin, const QVector<int>& sequences = {}); // also sequences
     void setClipColor(const QStringList& paths, const QString& colorId); // empty = no clip color
@@ -222,6 +226,16 @@ public:
     void setMediaPictureAspect(const QStringList& paths, double aspect);
     PoolState poolState() const;
     void applyPool(const PoolState& state); // only for undo
+    // Smart bins (0.27, core/SmartBins.h): saved searches below the bins, each change an undo step (poolChanged).
+    // The built-in ones (SmartBins::builtIns, ids < 0) are found by smartBin too but cannot be changed.
+    const QVector<SmartBin>& smartBins() const { return m_smartBins; }
+    const SmartBin* smartBin(int id) const;
+    int addSmartBin(const QString& name, const SmartRules& rules); // empty name: "Smart Bin 1" …; returns the id
+    void setSmartBin(int id, const QString& name, const SmartRules& rules);
+    void removeSmartBin(int id);
+    // Every file the project reads besides its Media Pool list (ProjectFile::usedFiles: clips of every timeline and
+    // compound clip, titles' and subtitles' textures, wipes, effect files, compositing nodes, the brand kit)
+    QSet<QString> usedMedia() const;
 
     // Deliver: render queue. No undo (like DaVinci), but counts as a change (saved in the project).
     const QVector<RenderJob>& renderQueue() const { return m_renderQueue; }
@@ -321,6 +335,7 @@ private:
     const Sequence& current() const;
     QVector<MediaInfo> m_media;
     QVector<MediaBin> m_bins;
+    QVector<SmartBin> m_smartBins;
     QVector<RenderJob> m_renderQueue;
     bool m_fixedResolution = false;
     bool m_fixedFrameRate = false;

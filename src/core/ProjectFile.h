@@ -7,11 +7,13 @@
 #include "core/GradeStills.h"
 #include "core/ProjectFormat.h"
 #include "core/RenderJob.h"
+#include "core/SmartBins.h"
 #include "core/StreamPresets.h"
 #include "core/Types.h"
 #include "core/WatchFolders.h"
 
 #include <QHash>
+#include <QSet>
 #include <QJsonObject>
 #include <QLockFile>
 #include <QString>
@@ -71,6 +73,8 @@ struct ProjectData {
     // relative path from that place while the file is still missing, not from the stale absolute path: a project
     // moved (or copied to another OS) before its media keeps finding them once they arrive next to it.
     QHash<QString, QString> missingAt;
+    // Saved searches of the Media Pool (optional, 0.27; at the end: tests build ProjectData by aggregate init)
+    QVector<SmartBin> smartBins;
 };
 
 namespace ProjectFile {
@@ -131,6 +135,9 @@ QStringList missingMedia(const ProjectData& data);
 // Media Pool files nothing of the project reads (core/ProjectRefs: clips, compositing nodes, titles, wipes, effect
 // files, brand kit), in pool order: missing, they cost nothing (the open dialog says so)
 QStringList unusedMedia(const ProjectData& data);
+// The files that count as used for unusedMedia (and the smart bins' "used" rule, Project::usedMedia): every path
+// core/ProjectRefs walks except the Media Pool's own list and watch folders
+QSet<QString> usedFiles(const ProjectData& data);
 // Effects this computer does not know (e.g. frei0r plugin missing, project from another computer), sorted: they stay
 // in the file with their values and keyframes but have no effect
 QStringList missingEffects(const ProjectData& data);

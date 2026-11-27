@@ -10,6 +10,9 @@ and every new recording becomes a cut without anyone clicking - e.g. "new clip â
   `picture_aspect` `"4:3"`: the recorder stretches a 4:3 game to 16:9 - the folder's new videos come in at their
   true 4:3 shape (their clips get `picture_aspect`; off by default).
 - Nothing is watched unless a folder is added (`list` shows them, `remove` stops one; imported files stay).
+- To see what is still waiting to be cut: edit op `smart_bin` (a saved search in the media pool, e.g.
+  `{"op":"smart_bin","name":"New recordings","rules":{"kind":["video"],"used":false}}`). It always shows what matches
+  now; `info` lists each smart bin with the media it shows, the app shows it below the bins.
 - The project comes first, before any recording: `new` with the recorder's frame rate as `fps` (most game clip
   tools record 60). Game recordings with a Mix stream next to the single streams (OBS, clip tools): `template`
   `game` mutes the Mix; for shorts add `width` 1080, `height` 1920. If the first recording has another frame rate

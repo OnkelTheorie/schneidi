@@ -29,6 +29,7 @@
 #include "ui/CompactButton.h"
 #include "ui/ElidedLabel.h"
 #include "ui/PoolFilterButton.h"
+#include "ui/SmartBinDialog.h"
 #include "ui/SearchHitDelegate.h"
 #include "core/NameMatch.h"
 #include "ui/TimelineFormatDialog.h"
@@ -46,6 +47,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QHelpEvent>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -70,6 +72,7 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 #include <QTreeWidget>
 #include <QUndoStack>
 #include <QUrl>
@@ -85,6 +88,14 @@ constexpr QSize kThumb{144, 81};
 constexpr QSize kListIcon{64, 36};
 constexpr QSize kCompactThumb{96, 54}; // the phone's tiles (the pictures are kThumb, drawn smaller)
 constexpr int kColorBarH = 6; // Clip color as a stripe at the bottom of the thumbnail
+// Bin list: a smart bin's id (core/SmartBins.h; its Qt::UserRole is -1 like the "Smart Bins" header's: no bin)
+constexpr int kSmartRole = Qt::UserRole + 1;
+
+// A smart bin's name as shown (the built-in ones in the UI language)
+QString smartName(const SmartBin& b)
+{
+    return b.builtIn() ? T(b.name.toUtf8().constData()) : b.name;
+}
 
 class MediaList : public QListWidget {
 public:
@@ -140,11 +151,33 @@ public:
     }
 
 protected:
+    // The tooltip of a bin whose name the narrow tree cuts ("Smart Bi…"): the whole name first, then its own tooltip
+    bool viewportEvent(QEvent* e) override
+    {
+        if (e->type() == QEvent::ToolTip) {
+            const auto* help = static_cast<QHelpEvent*>(e);
+            if (QTreeWidgetItem* it = itemAt(help->pos()); it && elided(it)) {
+                const QString own = it->toolTip(0);
+                QToolTip::showText(help->globalPos(), own.isEmpty() ? it->text(0) : it->text(0) + '\n' + own, viewport(),
+                                   visualItemRect(it));
+                return true;
+            }
+        }
+        return QTreeWidget::viewportEvent(e);
+    }
+    bool elided(QTreeWidgetItem* it) const
+    {
+        const QRect r = visualItemRect(it);
+        const int icon = it->icon(0).isNull() ? 0 : iconSize().width() > 0 ? iconSize().width() : style()->pixelMetric(QStyle::PM_SmallIconSize);
+        const int room = std::min(r.right(), viewport()->width()) - r.left() - icon - 12; // icon gap and text margins
+        return QFontMetrics(it->font(0)).horizontalAdvance(it->text(0)) > room;
+    }
+
     QStringList mimeTypes() const override { return {MediaPool::BinMimeType, MediaPool::ListMimeType}; }
     QMimeData* mimeData(const QList<QTreeWidgetItem*>& items) const override
     {
         auto* data = new QMimeData;
-        if (!items.isEmpty() && items.first()->data(0, Qt::UserRole).toInt() != 0)
+        if (!items.isEmpty() && items.first()->data(0, Qt::UserRole).toInt() > 0)
             data->setData(MediaPool::BinMimeType, QByteArray::number(items.first()->data(0, Qt::UserRole).toInt()));
         return data;
     }
@@ -160,7 +193,8 @@ protected:
     void dragMoveEvent(QDragMoveEvent* e) override
     {
         QTreeWidgetItem* target = itemAt(e->position().toPoint());
-        bool ok = target != nullptr;
+        // A smart bin shows what its rules find: nothing goes into it (nor into the "Smart Bins" header)
+        bool ok = target != nullptr && target->data(0, Qt::UserRole).toInt() >= 0;
         if (ok && e->mimeData()->hasFormat(MediaPool::BinMimeType))
             ok = canMoveBin(e->mimeData()->data(MediaPool::BinMimeType).toInt(), target->data(0, Qt::UserRole).toInt());
         setHover(ok ? target : nullptr);
@@ -180,7 +214,7 @@ protected:
     {
         setHover(nullptr);
         QTreeWidgetItem* target = itemAt(e->position().toPoint());
-        if (!target) return e->ignore();
+        if (!target || target->data(0, Qt::UserRole).toInt() < 0) return e->ignore();
         const int bin = target->data(0, Qt::UserRole).toInt();
         const QMimeData* mime = e->mimeData();
         e->setDropAction(Qt::MoveAction);
@@ -236,6 +270,26 @@ QPixmap scrubThumb(const QImage& picture, const QPixmap& normal, double fraction
     p.fillRect(QRect(0, y, pm.width(), 3), QColor(0, 0, 0, 150));
     p.fillRect(QRect(0, y, int(pm.width() * fraction + 0.5), 3), Theme::primary);
     return pm;
+}
+
+// Smart bin icon: the folder with a small magnifier at the bottom right (a saved search)
+QIcon smartBinIcon(const QIcon& folder)
+{
+    constexpr int kSize = 32;
+    QPixmap pm = folder.pixmap(kSize, kSize);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QRectF glass(kSize * 0.44, kSize * 0.40, kSize * 0.36, kSize * 0.36);
+    p.setPen(QPen(QColor(0x18, 0x18, 0x1b), 5.5, Qt::SolidLine, Qt::RoundCap));
+    p.drawLine(glass.center() + QPointF(kSize * 0.13, kSize * 0.13), QPointF(kSize * 0.94, kSize * 0.94));
+    p.setBrush(Qt::NoBrush);
+    p.drawEllipse(glass);
+    p.setPen(QPen(Theme::primary, 3, Qt::SolidLine, Qt::RoundCap));
+    p.drawLine(glass.center() + QPointF(kSize * 0.13, kSize * 0.13), QPointF(kSize * 0.92, kSize * 0.92));
+    p.setBrush(Theme::alpha(Theme::primary, 60));
+    p.drawEllipse(glass);
+    p.end();
+    return QIcon(pm);
 }
 
 // Bin icon with a small accent dot at the bottom right: a watch folder brings its new files into this bin
@@ -434,6 +488,12 @@ MediaPool::MediaPool(Project* project, Engine* engine, QWidget* parent)
     });
     m_filterBtn = new PoolFilterButton;
     connect(m_filterBtn, &PoolFilterButton::changed, this, [this] { rebuildClips(); });
+    m_filterBtn->filterMenu()->addSeparator();
+    m_saveSmart = m_filterBtn->filterMenu()->addAction(T("Als Smart Bin speichern…"), this, &MediaPool::saveFilterAsSmartBin);
+    m_saveSmart->setToolTip(T("Suche und Filter als Smart Bin unter den Ordnern: zeigt immer, was gerade passt"));
+    connect(m_filterBtn->filterMenu(), &QMenu::aboutToShow, this, [this] {
+        m_saveSmart->setEnabled(m_filterBtn->filter().active() || !m_search->text().trimmed().isEmpty());
+    });
 
     auto* header = new QHBoxLayout;
     header->setContentsMargins(0, 0, 4, 0);
@@ -480,15 +540,40 @@ MediaPool::MediaPool(Project* project, Engine* engine, QWidget* parent)
     };
     connect(m_bins, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* it) {
         if (!it || m_bins->signalsBlocked()) return;
+        if (const int smart = it->data(0, kSmartRole).toInt()) {
+            if (smart == m_smartBin) return;
+            m_smartBin = smart;
+            m_currentBin = 0; // an import while it is shown lands in the Master
+            rebuildClips();
+            return;
+        }
         const int id = it->data(0, Qt::UserRole).toInt();
-        if (id == m_currentBin) return;
+        if (id < 0 || (id == m_currentBin && !m_smartBin)) return; // the "Smart Bins" header
+        m_smartBin = 0;
         m_currentBin = id;
         rebuildClips();
     });
     connect(m_bins, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* it) { // Rename via double-click
         const int id = it->data(0, Qt::UserRole).toInt();
         const QString name = it->text(0).trimmed();
-        if (id == 0) return;
+        if (const int smart = it->data(0, kSmartRole).toInt()) {
+            const SmartBin* b = m_project->smartBin(smart);
+            if (!b || b->builtIn()) return;
+            if (name.isEmpty() || name == b->name) {
+                QSignalBlocker block(m_bins);
+                it->setText(0, b->name);
+                return;
+            }
+            if (const auto clash = SmartBins::nameClash(name, m_project->smartBins(), smart); clash != SmartBins::NameClash::None) {
+                emit statusMessage(SmartBins::nameClashText(clash, name)); // a built-in's or another one's name: kept
+                QSignalBlocker block(m_bins);
+                it->setText(0, b->name);
+                return;
+            }
+            m_project->setSmartBin(smart, name, b->rules);
+            return;
+        }
+        if (id <= 0) return;
         if (name.isEmpty() || name == m_project->binName(id)) {
             QSignalBlocker block(m_bins);
             it->setText(0, m_project->binName(id));
@@ -620,7 +705,10 @@ MediaPool::MediaPool(Project* project, Engine* engine, QWidget* parent)
     m_removeBinKey = new QAction(T("Ausgewählten Ordner entfernen"), this);
     m_removeBinKey->setShortcuts({QKeySequence(Qt::Key_Delete), QKeySequence(Qt::Key_Backspace)});
     connect(m_removeBinKey, &QAction::triggered, this, [this] {
-        if (QTreeWidgetItem* it = m_bins->currentItem()) removeBin(it->data(0, Qt::UserRole).toInt());
+        if (QTreeWidgetItem* it = m_bins->currentItem()) {
+            if (const int smart = it->data(0, kSmartRole).toInt(); smart > 0) m_project->removeSmartBin(smart);
+            else if (it->data(0, Qt::UserRole).toInt() > 0) removeBin(it->data(0, Qt::UserRole).toInt());
+        }
     });
     m_closeSearchKey = new QAction(T("Suche schließen"), this);
     m_closeSearchKey->setShortcut(QKeySequence(Qt::Key_Escape));
@@ -672,6 +760,20 @@ MediaPool::MediaPool(Project* project, Engine* engine, QWidget* parent)
     connect(m_project, &Project::loaded, this, hitsAnew);
     connect(m_project, &Project::mediaChanged, this, hitsAnew);
     connect(m_project, &Project::timelineChanged, this, &MediaPool::updateSequenceItems);
+    // A smart bin on use in timelines follows the edit (only when the files used change: dragging a clip does not
+    // rebuild the list), one on transcripts a new transcript
+    const auto usageChanged = [this] {
+        const SmartBin* b = shownSmartBin();
+        if (!b) return;
+        if (b->rules.needsUse() && m_project->usedMedia() != m_shownUsed) queueClips();
+        // Timelines found by name or length: a rename or a longer edit
+        else if (smartLooksAtTimelines(b->rules) && sequenceFacts() != m_shownSequences) queueClips();
+    };
+    connect(m_project, &Project::timelineChanged, this, usageChanged);
+    connect(m_project, &Project::sequencesChanged, this, usageChanged);
+    connect(m_project, &Project::transcriptChanged, this, [this] {
+        if (const SmartBin* b = shownSmartBin(); b && b->rules.transcript >= 0) queueClips();
+    });
     // Organization changed: rebuild collected after the current event (may come from itemChanged of the
     // bin list – the item must not be deleted there)
     connect(m_project, &Project::poolChanged, this, [this] {
@@ -932,6 +1034,7 @@ void MediaPool::setCurrentBin(int id)
 {
     if (id != 0 && !m_project->bin(id)) id = 0;
     m_currentBin = id;
+    m_smartBin = 0;
     rebuildBins();
     rebuildClips();
 }
@@ -978,7 +1081,9 @@ void MediaPool::requestFormats()
             this,
             [this, found] {
                 m_formats.insert(found);
-                if (!m_search->text().trimmed().isEmpty()) rebuildClips();
+                const SmartBin* smart = shownSmartBin();
+                if (!m_search->text().trimmed().isEmpty() || (smart && (smart->rules.needsPicture() || !smart->rules.words.isEmpty())))
+                    rebuildClips();
             },
             Qt::QueuedConnection);
     });
@@ -993,6 +1098,123 @@ void MediaPool::setSearch(const QString& text)
 const PoolFilter& MediaPool::filter() const
 {
     return m_filterBtn->filter();
+}
+
+bool MediaPool::smartLooksAtTimelines(const SmartRules& r)
+{
+    return !r.words.trimmed().isEmpty() || r.minSeconds > 0 || r.maxSeconds > 0;
+}
+
+QString MediaPool::sequenceFacts() const
+{
+    QStringList facts;
+    for (const Sequence& q : m_project->sequences())
+        facts << QString("%1:%2:%3").arg(q.id).arg(TimelineOps::endFrame(q.timeline)).arg(q.name);
+    return facts.join('\n');
+}
+
+const SmartBin* MediaPool::shownSmartBin() const
+{
+    return m_smartBin ? m_project->smartBin(m_smartBin) : nullptr;
+}
+
+void MediaPool::queueClips()
+{
+    if (m_clipsQueued) return;
+    m_clipsQueued = true;
+    QTimer::singleShot(0, this, [this] {
+        m_clipsQueued = false;
+        rebuildClips();
+    });
+}
+
+void MediaPool::setCurrentSmartBin(int id)
+{
+    if (!m_project->smartBin(id)) id = 0;
+    m_smartBin = id;
+    if (id) m_currentBin = 0;
+    rebuildBins();
+    rebuildClips();
+}
+
+bool MediaPool::askSmartBin(QString* name, SmartRules* rules, const QString& note, int self)
+{
+    // The name it may take (SmartBins::nameClash): the dialog says it and stays open, the tests' editor is refused
+    const auto clash = [this, self](const QString& n) {
+        return SmartBins::nameClashText(SmartBins::nameClash(n, m_project->smartBins(), self), n);
+    };
+    if (m_smartEditor) {
+        if (!m_smartEditor(name, rules)) return false;
+        if (const QString why = clash(*name); !why.isEmpty()) {
+            emit statusMessage(why);
+            return false;
+        }
+        return true;
+    }
+    // The bins to limit it to, as paths below the Master ("Clips / B-Roll"), in the tree's order
+    QVector<std::pair<int, QString>> bins;
+    const std::function<void(int, const QString&)> add = [&](int parent, const QString& prefix) {
+        for (int id : m_project->childBins(parent)) {
+            const QString path = prefix.isEmpty() ? m_project->binName(id) : prefix + QStringLiteral(" / ") + m_project->binName(id);
+            bins.append({id, path});
+            add(id, path);
+        }
+    };
+    add(0, QString());
+    SmartBinDialog dialog(*name, *rules, bins, this);
+    dialog.setNote(note);
+    dialog.setNameCheck(clash);
+    if (dialog.exec() != QDialog::Accepted) return false;
+    *name = dialog.name();
+    *rules = dialog.rules();
+    return true;
+}
+
+void MediaPool::saveFilterAsSmartBin()
+{
+    // What the list shows now: the shown smart bin's rules (if one is shown) narrowed by the search and filter, and
+    // the bin when they look only there (a filter always does, a search unless "whole project")
+    const SmartBin* shown = shownSmartBin();
+    const QString search = m_search->text().trimmed();
+    const bool inBin = !shown && (m_filterBtn->filter().active() || !search.isEmpty())
+                       && (search.isEmpty() || m_scopeBtn->isChecked());
+    bool exact = true;
+    SmartRules rules = SmartBins::narrowed(shown ? shown->rules : SmartRules{}, m_filterBtn->filter(), search,
+                                           inBin ? m_currentBin : 0, &exact);
+    // (offered free: not the shown one's or a built-in's own name)
+    QString name = SmartBins::freeName(shown ? smartName(*shown) + (search.isEmpty() ? QString() : ' ' + search) : search,
+                                       m_project->smartBins());
+    if (!askSmartBin(&name, &rules,
+                     exact ? QString()
+                           : T("Die Regeln zeigen nicht genau dasselbe wie der Smart Bin mit Suche und Filter – "
+                               "bitte prüfen.")))
+        return;
+    const int id = m_project->addSmartBin(name, rules);
+    // The bin shows what the filter showed: the filter and search are its rules now
+    m_filterBtn->setFilter({});
+    m_searchBtn->setChecked(false);
+    setCurrentSmartBin(id);
+}
+
+void MediaPool::newSmartBin()
+{
+    SmartRules rules;
+    QString name;
+    if (!askSmartBin(&name, &rules)) return;
+    setCurrentSmartBin(m_project->addSmartBin(name, rules));
+}
+
+void MediaPool::editSmartBin(int id)
+{
+    const SmartBin* b = m_project->smartBin(id);
+    if (!b) return;
+    // (a built-in one is edited as a copy: offered under a free name, "Unbenutzt 2")
+    QString name = b->builtIn() ? SmartBins::freeName(smartName(*b), m_project->smartBins()) : b->name;
+    SmartRules rules = b->rules;
+    const bool copy = b->builtIn();
+    if (!askSmartBin(&name, &rules, {}, copy ? 0 : id)) return;
+    if (copy) setCurrentSmartBin(m_project->addSmartBin(name, rules));
+    else m_project->setSmartBin(id, name, rules);
 }
 
 void MediaPool::setFilter(const PoolFilter& filter)
@@ -1156,6 +1378,37 @@ void MediaPool::rebuildBins()
     mark(master, 0);
     addChildren(master, 0);
     master->setExpanded(!collapsed.contains(0));
+    // Smart bins below the bins: built-in ones, then the project's own (sorted by name)
+    if (m_smartBin && !m_project->smartBin(m_smartBin)) m_smartBin = 0;
+    auto* smartHeader = new QTreeWidgetItem(m_bins, {T("Smart Bins")});
+    smartHeader->setData(0, Qt::UserRole, -1);
+    smartHeader->setFlags(Qt::ItemIsEnabled);
+    smartHeader->setForeground(0, Theme::textDim);
+    smartHeader->setToolTip(0, T("Gespeicherte Suchen: zeigen immer die Clips, die gerade passen (Rechtsklick: neuer "
+                                 "Smart Bin; Filter › Als Smart Bin speichern…)"));
+    const QIcon smartIcon = smartBinIcon(folder);
+    QVector<const SmartBin*> smartBins;
+    for (const SmartBin& b : m_project->smartBins()) smartBins << &b;
+    std::stable_sort(smartBins.begin(), smartBins.end(),
+                     [](const SmartBin* a, const SmartBin* b) { return I18n::compareNames(a->name, b->name) < 0; });
+    for (int i = SmartBins::builtIns().size() - 1; i >= 0; --i) smartBins.prepend(&SmartBins::builtIns()[i]);
+    for (const SmartBin* b : smartBins) {
+        auto* it = new QTreeWidgetItem(smartHeader, {smartName(*b)});
+        it->setData(0, Qt::UserRole, -1);
+        it->setData(0, kSmartRole, b->id);
+        it->setIcon(0, smartIcon);
+        it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | (b->builtIn() ? Qt::NoItemFlags : Qt::ItemIsEditable));
+        // Where it looks now (a removed bin moves the scope to its parent) and what it shows there
+        SmartRules shown = b->rules;
+        shown.bin = 0;
+        const QString rules = SmartBins::summary(shown);
+        const QString scope = b->rules.bin > 0 && m_project->bin(b->rules.bin)
+                                  ? T("Sucht nur in „%1“").arg(m_project->binName(b->rules.bin))
+                                  : T("Sucht im ganzen Projekt");
+        it->setToolTip(0, scope + '\n' + (rules.isEmpty() ? T("Alle Clips") : rules));
+        if (b->id == m_smartBin) current = it;
+    }
+    smartHeader->setExpanded(!collapsed.contains(-1));
     m_bins->setCurrentItem(current ? current : master);
     m_editBin = 0;
     if (edit) {
@@ -1182,13 +1435,16 @@ void MediaPool::rebuildClips()
     const QString search = m_search->text().trimmed();
     const QStringList words = NameMatch::queryWords(search);
     const PoolFilter& filter = m_filterBtn->filter();
+    // A smart bin: what its rules find in the whole project (search and filter narrow it further)
+    const SmartBin* smart = shownSmartBin();
+    if (m_smartBin && !smart) m_smartBin = 0;
     // Search and filter look into the sub-bins too, the search into the whole project unless "only this bin"
-    const bool narrowed = !search.isEmpty() || filter.active();
-    const bool wholeProject = !search.isEmpty() && !m_scopeBtn->isChecked();
-    const QString bin = m_project->binName(m_currentBin);
-    QString title = search.isEmpty() ? bin
-                    : wholeProject   ? T("Suche im ganzen Projekt: %1").arg(search)
-                                     : T("Suche in „%1“: %2").arg(bin, search);
+    const bool narrowed = !search.isEmpty() || filter.active() || smart;
+    const bool wholeProject = smart || (!search.isEmpty() && !m_scopeBtn->isChecked());
+    const QString bin = smart ? smartName(*smart) : m_project->binName(m_currentBin);
+    QString title = search.isEmpty()           ? (smart ? T("Smart Bin: %1").arg(bin) : bin)
+                    : wholeProject && !smart ? T("Suche im ganzen Projekt: %1").arg(search)
+                                               : T("Suche in „%1“: %2").arg(bin, search);
     if (filter.active())
         title = search.isEmpty() ? T("Filter in „%1“: %2").arg(bin, filter.summary()) : title + " · " + filter.summary();
     m_binTitle->setFullText(title);
@@ -1207,7 +1463,10 @@ void MediaPool::rebuildClips()
             anySubtitle = true;
         }
     };
-    if (!words.isEmpty()) requestFormats();
+    if (!words.isEmpty() || (smart && (smart->rules.needsPicture() || !smart->rules.words.isEmpty()))) requestFormats();
+    m_shownUsed = smart && smart->rules.needsUse() ? m_project->usedMedia() : QSet<QString>();
+    m_shownSequences = smart && smartLooksAtTimelines(smart->rules) ? sequenceFacts() : QString();
+    const double fps = m_project->format().rate.fps();
 
     // The generators (text, shape): the Master's first tiles; the phone shows the clips first (setGeneratorsLast)
     const auto addGenerators = [&] {
@@ -1253,7 +1512,9 @@ void MediaPool::rebuildClips()
     // Timelines and compound clips of the bin (like DaVinci among the clips; here at the front, by name)
     QVector<const Sequence*> seqs;
     for (const Sequence& q : m_project->sequences())
-        if (inScope(q.bin) && filter.matches(q) && NameMatch::matches(words, QStringList{q.name, T("Timeline"), "timeline"}))
+        if (inScope(q.bin) && filter.matches(q) && NameMatch::matches(words, QStringList{q.name, T("Timeline"), "timeline"})
+            && (!smart || SmartBins::matches(smart->rules, q, fps > 0 ? TimelineOps::endFrame(q.timeline) / fps : 0.0,
+                                             m_project->binInside(q.bin, smart->rules.bin))))
             seqs << &q;
     std::stable_sort(seqs.begin(), seqs.end(), [&](const Sequence* a, const Sequence* b) {
         const int c = I18n::compareNames(a->name, b->name);
@@ -1273,9 +1534,16 @@ void MediaPool::rebuildClips()
     QVector<const MediaInfo*> media;
     for (const MediaInfo& m : m_project->media())
         if (inScope(m.bin) && filter.matches(m)) {
-            if (!words.isEmpty()) {
-                const MediaProbe::PictureFormat f = m_formats.value(m.path);
-                if (!NameMatch::matches(words, QStringList{m.name} + poolSearchWords(m, f.size, f.fps))) continue;
+            const MediaProbe::PictureFormat f = m_formats.value(m.path);
+            if (!words.isEmpty() && !NameMatch::matches(words, QStringList{m.name} + poolSearchWords(m, f.size, f.fps))) continue;
+            if (smart) {
+                SmartBins::Facts facts;
+                facts.picture = f.size;
+                facts.fps = f.fps;
+                facts.used = m_shownUsed.contains(m.path);
+                facts.inBin = m_project->binInside(m.bin, smart->rules.bin);
+                if (smart->rules.needsDate()) facts.date = QFileInfo(m.path).lastModified().date();
+                if (!SmartBins::matches(smart->rules, m, facts, fps)) continue;
             }
             media << &m;
         }
@@ -1324,7 +1592,9 @@ void MediaPool::rebuildClips()
     m_list->verticalScrollBar()->setValue(scroll);
     if (m_viewMode != ViewMode::List) // room for the bin line of other bins' hits
         m_list->setGridSize(tileSize() + QSize(0, anySubtitle ? SearchHitDelegate::subtitleHeight(m_list->font()) : 0));
-    m_emptyHint->setText(filter.active() ? T("Nichts passt zum Filter") : T("Nichts passt zur Suche"));
+    m_emptyHint->setText(smart && search.isEmpty() && !filter.active() ? T("Nichts passt zu diesem Smart Bin")
+                         : filter.active()                         ? T("Nichts passt zum Filter")
+                                                                   : T("Nichts passt zur Suche"));
     m_emptyHint->setVisible(narrowed && m_list->count() == 0);
 }
 
@@ -1858,8 +2128,26 @@ void MediaPool::showBinMenu(const QPoint& pos)
     QTreeWidgetItem* it = m_bins->itemAt(pos);
     if (it) m_bins->setCurrentItem(it); // selects the bin (like DaVinci)
     const int id = it ? it->data(0, Qt::UserRole).toInt() : 0;
+    const int smart = it ? it->data(0, kSmartRole).toInt() : 0;
     QMenu menu(this);
+    if (id < 0) { // a smart bin or their header
+        menu.addAction(T("Neuer Smart Bin…"), this, &MediaPool::newSmartBin);
+        if (const SmartBin* b = m_project->smartBin(smart)) {
+            menu.addAction(b->builtIn() ? T("Als eigenen Smart Bin bearbeiten…") : T("Smart Bin bearbeiten…"), this,
+                           [this, smart] { editSmartBin(smart); });
+            if (!b->builtIn()) {
+                menu.addAction(T("Smart Bin umbenennen"), this, [this, smart] {
+                    for (QTreeWidgetItemIterator i(m_bins); *i; ++i)
+                        if ((*i)->data(0, kSmartRole).toInt() == smart) return m_bins->editItem(*i);
+                });
+                menu.addAction(T("Smart Bin löschen"), this, [this, smart] { m_project->removeSmartBin(smart); });
+            }
+        }
+        menu.exec(m_bins->viewport()->mapToGlobal(pos));
+        return;
+    }
     menu.addAction(T("Neuer Ordner"), this, &MediaPool::newBin);
+    menu.addAction(T("Neuer Smart Bin…"), this, &MediaPool::newSmartBin);
     if (id != 0) {
         // by id: a rebuildBins() while the menu is open (watch folder, HDR scan) frees the item
         menu.addAction(T("Ordner umbenennen"), this, [this, id] {
@@ -1890,7 +2178,12 @@ void MediaPool::removeBin(int id)
                                  QMessageBox::Ok | QMessageBox::Cancel) != QMessageBox::Ok)
         return;
     if (m_currentBin != 0 && m_project->binInside(m_currentBin, id)) m_currentBin = parent;
-    m_project->removeBin(id);
+    // Smart bins that looked only in it look where its clips went: said, not silently wider
+    if (const QStringList widened = m_project->removeBin(id); !widened.isEmpty())
+        emit statusMessage(parent == 0 ? T("Smart Bins, die nur in „%1“ suchten, suchen jetzt im ganzen Projekt: %2")
+                                             .arg(name, widened.join(", "))
+                                       : T("Smart Bins, die nur in „%1“ suchten, suchen jetzt in „%2“: %3")
+                                             .arg(name, m_project->binName(parent), widened.join(", ")));
 }
 
 void MediaPool::dragEnterEvent(QDragEnterEvent* e)

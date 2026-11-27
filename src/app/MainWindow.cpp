@@ -431,6 +431,7 @@ void MainWindow::buildUi()
         ext.exec();
     });
     connect(m_mediaPool, &MediaPool::sourceRequested, this, &MainWindow::showSource);
+    connect(m_mediaPool, &MediaPool::statusMessage, this, [this](const QString& text) { statusBar()->showMessage(text, 10000); });
     connect(m_mediaPool, &MediaPool::sourceRequestedAt, this, [this](const QString& path, int frame) {
         m_sourcePos.insert(path, frame); // a hit of the material search: the source viewer opens there
         showSource(path);
@@ -692,6 +693,7 @@ void MainWindow::buildUi()
     });
     connect(m_effects, &EffectsLibrary::titleRequested, this,
             [this, tv](int kind) { m_editor->addTitle(tv->playhead(), -1, 0, TitleKind(kind)); });
+    connect(m_effects, &EffectsLibrary::creditsRequested, this, [this, tv] { m_editor->addCredits(tv->playhead(), -1); });
     connect(m_effects, &EffectsLibrary::shapeRequested, this, [this, tv](const QString& kind) { addShape(tv->playhead(), -1, kind); });
     connect(m_effects, &EffectsLibrary::drawRequested, this, [this] { setDrawTool(true); });
     m_effects->setHistory([this] { return m_project->undoStack(); }); // recently used = what changed the project
@@ -800,6 +802,10 @@ void MainWindow::onDrop(const QStringList& paths, int frame, int track, PlacePar
         const QString& p = paths.first();
         if (const QString kind = MediaPool::shapeKindOf(p); !kind.isEmpty()) { // a shape of one kind (Effects Library)
             addShape(frame, track, kind);
+            return;
+        }
+        if (p == MediaPool::CreditsItem) {
+            m_editor->addCredits(frame, track);
             return;
         }
         m_editor->addTitle(frame, track, 0,

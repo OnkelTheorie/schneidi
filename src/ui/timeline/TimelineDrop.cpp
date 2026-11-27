@@ -11,6 +11,7 @@
 #include "core/Keyframes.h"
 #include "core/MainTrack.h"
 #include "core/Project.h"
+#include "core/ScrollTitle.h"
 #include "core/Retime.h"
 #include "core/Selection.h"
 #include "core/Subtitles.h"
@@ -188,6 +189,7 @@ void TimelineView::dragEnterEvent(QDragEnterEvent* e)
             // A progress bar spans the whole timeline (Editor::addTitle)
             if (path == MediaPool::ProgressItem)
                 if (const int end = TimelineOps::endFrame(m_editor->project()->timeline()); end > 0) length = end;
+            if (path == MediaPool::CreditsItem) length = ScrollTitle::kCreditsSeconds * m_editor->project()->fps();
             m_dropItems << DropItem{length, true, 0};
             continue;
         }

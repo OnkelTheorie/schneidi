@@ -89,6 +89,7 @@ QString collapseKey(const QTreeWidgetItem* it)
 constexpr const char* kTitleData = "title";
 constexpr const char* kCounterData = "title:counter";
 constexpr const char* kProgressData = "title:progress";
+constexpr const char* kCreditsData = "title:credits"; // a rolling credits title (core/ScrollTitle.h)
 constexpr const char* kShapePrefix = "shape:"; // List entry of a shape kind: "shape:<kind id>"
 constexpr const char* kDrawData = "draw";       // the paint tool
 constexpr const char* kEffectPrefix = "fx:"; // List entry of a filter: "fx:<effect ID>"
@@ -193,6 +194,7 @@ protected:
         if (d == kTitleData) data->setData(MediaPool::MimeType, QByteArray(MediaPool::TitleItem)); // like "Text" in the pool
         else if (d == kCounterData) data->setData(MediaPool::MimeType, QByteArray(MediaPool::CounterItem));
         else if (d == kProgressData) data->setData(MediaPool::MimeType, QByteArray(MediaPool::ProgressItem));
+        else if (d == kCreditsData) data->setData(MediaPool::MimeType, QByteArray(MediaPool::CreditsItem));
         else if (d.startsWith(kShapePrefix))
             data->setData(MediaPool::MimeType, MediaPool::shapeItem(d.mid(int(qstrlen(kShapePrefix)))).toUtf8());
         else if (d.startsWith(kEffectPrefix)) data->setData(EffectsLibrary::EffectMimeType, d.mid(3).toUtf8());
@@ -355,6 +357,24 @@ QPixmap titleIcon(TitleKind kind = TitleKind::Text)
         p.setFont(f);
         p.setPen(kGlyph);
         p.drawText(pm.rect(), Qt::AlignCenter, kind == TitleKind::Counter ? "123" : "T");
+    }
+    frameTile(p, pm);
+    return pm;
+}
+
+// Credits: lines of two columns between arrows going up
+QPixmap creditsIcon()
+{
+    QPixmap pm = titleTile();
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(kGlyph);
+    const double w = pm.width() / pm.devicePixelRatio(), h = pm.height() / pm.devicePixelRatio();
+    for (int i = 0; i < 4; ++i) {
+        const double y = h * (0.22 + 0.17 * i);
+        p.drawRoundedRect(QRectF(w / 2 - 2 - w * 0.22, y, w * 0.22, 2.4), 1.2, 1.2);
+        p.drawRoundedRect(QRectF(w / 2 + 2, y, w * (i % 2 ? 0.16 : 0.24), 2.4), 1.2, 1.2);
     }
     frameTile(p, pm);
     return pm;
@@ -907,6 +927,10 @@ void EffectsLibrary::setHistory(std::function<QUndoStack*()> history) { m_histor
 // What a double-click on an entry does (the paint tool is handled before)
 void EffectsLibrary::applyEntry(const QString& d)
 {
+    if (d == kCreditsData) {
+        emit creditsRequested();
+        return;
+    }
     if (d == kTitleData || d == kCounterData || d == kProgressData) {
         emit titleRequested(int(d == kCounterData    ? TitleKind::Counter
                                 : d == kProgressData ? TitleKind::Progress
@@ -1227,7 +1251,11 @@ void EffectsLibrary::rebuild()
                                       T("Zahl, die über die Länge des Clips hochzählt (z. B. 0 → 1000 Kills)")},
                                 Entry{T("Fortschrittsbalken"), kProgressData, cachedIcon("title:progress", [] { return titleIcon(TitleKind::Progress); }),
                                       T("Balken am Bildrand, der zeigt, wie viel vom Video noch kommt (über die "
-                                        "ganze Timeline)")}};
+                                        "ganze Timeline)")},
+                                Entry{T("Abspann"), kCreditsData, cachedIcon("title:credits", [] { return creditsIcon(); }),
+                                      T("Rolltitel: Namen laufen von unten durchs Bild nach oben (Rolle und Name in "
+                                        "zwei Spalten); Text, Tempo und Laufschrift im Inspector › Animation"),
+                                      true, {"credits", "Rolltitel", "roll", "Laufschrift", "crawl", "scroll", "Nachspann"}}};
     // Shapes & drawing: the paint tool first, then every shape kind (dropped = a shape title of that kind)
     auto shapes = [&] {
         QVector<Entry> out;

@@ -233,6 +233,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/Chapters.h           src/core/Chapters.cpp
     src/core/Voiceover.h          src/core/Voiceover.cpp
     src/core/Generators.h         src/core/Generators.cpp
+    src/core/ScrollTitle.h        src/core/ScrollTitle.cpp
     src/core/Shapes.h             src/core/Shapes.cpp
     src/core/Drawing.h            src/core/Drawing.cpp
     src/core/Fft.h                src/core/Fft.cpp
@@ -262,6 +263,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/ReviewSheet.h        src/core/ReviewSheet.cpp
     src/core/Tours.h              src/core/Tours.cpp
     src/core/PoolFilter.h         src/core/PoolFilter.cpp
+    src/core/SmartBins.h          src/core/SmartBins.cpp
     src/core/NameMatch.h          src/core/NameMatch.cpp
     src/core/IndexSearch.h        src/core/IndexSearch.cpp
     src/core/WatchFolders.h       src/core/WatchFolders.cpp
@@ -467,6 +469,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/ui/EffectsLibrary.h       src/ui/EffectsLibrary.cpp
     src/ui/MediaStorage.h         src/ui/MediaStorage.cpp
     src/ui/PoolFilterButton.h     src/ui/PoolFilterButton.cpp
+    src/ui/SmartBinDialog.h       src/ui/SmartBinDialog.cpp
     src/ui/HoverScrub.h           src/ui/HoverScrub.cpp
     src/ui/SearchHitDelegate.h    src/ui/SearchHitDelegate.cpp
     src/ui/WheelGuard.h           src/ui/WheelGuard.cpp

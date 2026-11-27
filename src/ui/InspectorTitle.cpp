@@ -16,6 +16,7 @@
 #include "core/Project.h"
 #include "core/Selection.h"
 #include "core/Shapes.h"
+#include "core/ScrollTitle.h"
 #include "core/Subtitles.h"
 #include "core/Timecode.h"
 #include "core/TimelineOps.h"
@@ -27,11 +28,13 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QDir>
+#include <QFontMetricsF>
 #include <QComboBox>
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -53,6 +56,29 @@
 using namespace InspectorDetail;
 
 namespace {
+
+// The title's text field: Tab types a tab while the motion is rolling credits (a tab splits a line into role and name),
+// otherwise it goes to the next field; Shift+Tab always leaves the field (setTabChangesFocus decides Tab)
+class TitleTextEdit : public QPlainTextEdit {
+protected:
+    bool event(QEvent* e) override
+    {
+        if (e->type() == QEvent::KeyPress || e->type() == QEvent::ShortcutOverride) {
+            auto* k = static_cast<QKeyEvent*>(e);
+            if (k->key() == Qt::Key_Backtab) {
+                if (e->type() == QEvent::KeyPress) QWidget::focusNextPrevChild(false); // (QPlainTextEdit's refuses while it types tabs)
+                e->accept();
+                return true;
+            }
+            // A typed tab is the field's, not a shortcut's
+            if (e->type() == QEvent::ShortcutOverride && k->key() == Qt::Key_Tab && !tabChangesFocus()) {
+                e->accept();
+                return true;
+            }
+        }
+        return QPlainTextEdit::event(e);
+    }
+};
 // Every widget in grid rows [from, to) (also inside nested layouts): rows to show or hide together
 QVector<QWidget*> rowWidgets(QGridLayout* grid, int from, int to)
 {
@@ -107,10 +133,11 @@ void Inspector::buildTitlePage(QVBoxLayout* page)
             Keys::clear(c, p);
     }, {}, true);
 
-    auto* edit = new QPlainTextEdit;
+    auto* edit = new TitleTextEdit;
+    edit->setObjectName("titleText");
     edit->setFixedHeight(76);
     edit->setPlaceholderText(T("Text"));
-    edit->setTabChangesFocus(true);
+    edit->setTabChangesFocus(true); // (a roll: Tab types a tab, see the refresher)
     // Live: every change immediately into the preview, typing = one undo step
     // (per clip: typing into another title is its own step)
     connect(edit, &QPlainTextEdit::textChanged, this, [this, edit, V, current] {
@@ -122,12 +149,80 @@ void Inspector::buildTitlePage(QVBoxLayout* page)
     m_refreshers << [edit, current] {
         const Clip* c = current();
         if (c) edit->setVisible(c->title.kind == TitleKind::Text); // counter/progress bar: no text of their own
+        if (c) edit->setFixedHeight(c->title.scroll == TitleScroll::Roll ? 180 : 76); // credits: room for the list
+        if (c) edit->setTabChangesFocus(c->title.scroll != TitleScroll::Roll); // credits: Tab = role | name
         if (c && edit->toPlainText() != c->title.text) {
             const QSignalBlocker b(edit);
             edit->setPlainText(c->title.text);
         }
     };
     txt.grid->addWidget(edit, txt.rows++, 0, 1, Touch::modeActive() ? 4 : 3); // (touch: across the keys' column too)
+    // A roll wraps a line too wide for the picture (ScrollTitle::wrapLines); a word with nothing to break at cannot:
+    // a note says so (measured in project pixels, as the export lays it out)
+    auto* wideNote = new QLabel(T("Eine Zeile ist breiter als das Bild: ein Wort ohne Stelle zum Umbrechen ragt über "
+                                  "den Rand."));
+    wideNote->setObjectName("titleTooWide");
+    wideNote->setWordWrap(true);
+    wideNote->setStyleSheet(QString("color: %1;").arg(Theme::textDim.name()));
+    wideNote->hide();
+    txt.grid->addWidget(wideNote, txt.rows++, 0, 1, Touch::modeActive() ? 4 : 3);
+    // A roll faster than one can read (ScrollTitle::kMaxLinesPerSecond): a note with the length that reads well. The
+    // length is the user's: nothing changes it by itself
+    auto* fastNote = new QLabel;
+    fastNote->setObjectName("titleTooFast");
+    fastNote->setWordWrap(true);
+    fastNote->setStyleSheet(QString("color: %1;").arg(Theme::textDim.name()));
+    fastNote->hide();
+    txt.grid->addWidget(fastNote, txt.rows++, 0, 1, Touch::modeActive() ? 4 : 3);
+    const auto updateNotes = [this, wideNote, fastNote, current] {
+        const Clip* c = current();
+        bool wide = false, fast = false;
+        if (c && c->title.kind == TitleKind::Text && c->title.scroll == TitleScroll::Roll && !c->title.text.isEmpty()) {
+            // Measured as the export lays it out (project pixels; Renderer scrollStrip)
+            const TitleStyle& st = c->title;
+            QFont font(st.fontFamily());
+            font.setPixelSize(std::max(1, int(std::lround(st.size))));
+            font.setWeight(st.bold ? QFont::Bold : QFont::Normal);
+            font.setItalic(st.italic);
+            const QFontMetricsF fm(font);
+            const ProjectFormat fmt = m_editor->project()->timelineFormat();
+            const double W = fmt.width, H = fmt.height, em = fm.horizontalAdvance(QLatin1Char('M'));
+            const auto width = [&fm](const QString& t) { return fm.horizontalAdvance(t); };
+            const ScrollTitle::Rooms room = ScrollTitle::rooms(W, W / 2.0 + st.posX, em * 1.2, em);
+            const QVector<ScrollTitle::Line> lines =
+                ScrollTitle::wrapLines(ScrollTitle::rollLines(st.text), width, room.left, room.right, room.full);
+            wide = ScrollTitle::tooWide(lines, width, room);
+            // Speed: the block (its lines) through the picture over the clip, as ScrollTitle::position moves it
+            const double ls = fm.lineSpacing(), lineH = fm.height();
+            const double extent = (lines.size() - 1) * ls + lineH + 4;
+            const int first = ScrollTitle::lastBlockStart(lines);
+            int last = int(lines.size()) - 1;
+            while (last > first && lines[last].blank()) --last;
+            const double stopAt = H / 2.0 - st.posY - (first * ls + last * ls + lineH) / 2;
+            const double fps = std::max(1.0, fmt.rate.fps());
+            const bool hold = st.scrollHold;
+            if (ScrollTitle::linesPerSecond(hold, c->length(), fps, extent, H, stopAt, ls) > ScrollTitle::kMaxLinesPerSecond) {
+                fast = true;
+                int count = 0;
+                for (const ScrollTitle::Line& l : ScrollTitle::rollLines(st.text)) count += l.blank() ? 0 : 1;
+                const auto timeText = [](double seconds) {
+                    const int s = int(std::ceil(seconds));
+                    if (s < 60) return T("%1 s").arg(s);
+                    return T("%1:%2 min").arg(s / 60).arg(s % 60, 2, 10, QLatin1Char('0'));
+                };
+                const int want = ScrollTitle::lengthFor(hold, fps, extent, H, stopAt, ls, ScrollTitle::kComfortLinesPerSecond);
+                // (the suggestion rounded up to 5 s)
+                const double wantSeconds = std::ceil(want / fps / 5.0) * 5.0;
+                fastNote->setText(T("Sehr schnell: %1 Zeilen in %2. Zum Mitlesen etwa %3 (Clip länger ziehen).")
+                                      .arg(count)
+                                      .arg(timeText(c->length() / fps), timeText(wantSeconds)));
+            }
+        }
+        wideNote->setVisible(wide);
+        fastNote->setVisible(fast);
+    };
+    m_refreshers << updateNotes;
+    connect(edit, &QPlainTextEdit::textChanged, wideNote, updateNotes); // (while typing too: the field skips refreshes)
     const int fontRow = txt.rows;
 
     auto* fontBox = new LazyFontBox; // the real QFontComboBox on the first showing (start time)
@@ -516,11 +611,16 @@ void Inspector::buildLookSections(QVBoxLayout* page)
         c.title.exit = d.exit;
         c.title.enterLen = d.enterLen;
         c.title.exitLen = d.exitLen;
+        c.title.scroll = d.scroll;
+        c.title.scrollHold = d.scrollHold;
     }, {}, true);
     auto animRow = [&](const QString& label, const QString& undo, TitleAnim TitleStyle::*field, double TitleStyle::*len,
                        const QString& key) {
         auto* box = combo();
         for (const auto& a : kTitleAnims) box->addItem(T(a.name), int(a.anim));
+        // Expanding: the value column takes the room, not the labels' (a Preferred box stayed at its minimum width, an
+        // entry cut: "Laufschrif" with a large font)
+        box->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         connect(box, &QComboBox::activated, this, [this, V, box, field, undo] {
             const auto a = TitleAnim(box->currentData().toInt());
             apply(V, {}, undo, [a, field](Clip& c) { c.title.*field = a; }, true);
@@ -540,6 +640,51 @@ void Inspector::buildLookSections(QVBoxLayout* page)
     };
     animRow(T("Auftritt"), T("Auftrittsanimation"), &TitleStyle::enter, &TitleStyle::enterLen, "titleEnterLen");
     animRow(T("Abgang"), T("Abgangsanimation"), &TitleStyle::exit, &TitleStyle::exitLen, "titleExitLen");
+
+    // Scrolling text (0.27, core/ScrollTitle.h): credits rolling up or a crawl along the bottom, over the whole clip.
+    // Text titles only; with 3D letters the choice is greyed out and says why
+    auto* scrollBox = combo();
+    scrollBox->setObjectName("titleScroll");
+    for (const auto& sc : kTitleScrolls) scrollBox->addItem(T(sc.name), int(sc.scroll));
+    scrollBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); // (as Auftritt and Abgang)
+    connect(scrollBox, &QComboBox::activated, this, [this, V, scrollBox] {
+        const auto sc = TitleScroll(scrollBox->currentData().toInt());
+        apply(V, {}, T("Bewegung"), [sc](Clip& c) {
+            c.title.scroll = sc;
+            if (sc != TitleScroll::Roll) c.title.scrollHold = false;
+        }, true);
+    });
+    auto* scrollLabel = rowLabel(T("Bewegung"));
+    anim.grid->addWidget(scrollLabel, anim.rows, 0);
+    anim.grid->addWidget(scrollBox, anim.rows++, 1);
+    auto* hold = new QCheckBox(T("Am Ende stehen bleiben"));
+    hold->setObjectName("titleScrollHold");
+    hold->setFocusPolicy(Qt::ClickFocus);
+    hold->setToolTip(T("Der letzte Block (die Zeilen nach der letzten Leerzeile) hält in der Bildmitte an und bleibt "
+                       "die letzten 2 Sekunden stehen"));
+    connect(hold, &QCheckBox::clicked, this, [this, V](bool on) {
+        apply(V, {}, T("Am Ende stehen bleiben"), [on](Clip& c) { c.title.scrollHold = on; }, true);
+    });
+    anim.grid->addWidget(hold, anim.rows++, 1, 1, 2);
+    m_refreshers << [current, scrollBox, scrollLabel, hold] {
+        const Clip* c = current();
+        if (!c) return;
+        const TitleStyle& t = c->title;
+        const bool text = t.kind == TitleKind::Text;
+        scrollLabel->setVisible(text);
+        scrollBox->setVisible(text);
+        hold->setVisible(text && t.scroll == TitleScroll::Roll);
+        const QSignalBlocker b(scrollBox), b2(hold);
+        scrollBox->setCurrentIndex(scrollBox->findData(int(t.scroll)));
+        hold->setChecked(t.scrollHold);
+        scrollBox->setEnabled(!t.look.solidOn);
+        hold->setEnabled(!t.look.solidOn);
+        scrollBox->setToolTip(t.look.solidOn ? T("3D-Buchstaben können nicht rollen: erst 3D ausschalten")
+                                             : T("Rolltitel: der Text läuft von unten durchs Bild nach oben (Abspann; "
+                                                 "Zeilen mit Tab oder „ - “ werden zwei Spalten). Laufschrift: eine "
+                                                 "Zeile läuft unten von rechts nach links. Die Clip-Länge bestimmt das "
+                                                 "Tempo: der Text läuft genau einmal durch."));
+    };
 
     // A progress bar has none of these
     m_refreshers << [shown, current] {
