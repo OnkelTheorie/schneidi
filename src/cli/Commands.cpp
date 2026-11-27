@@ -918,7 +918,20 @@ QString findAsset(Asset kind, const QString& name)
     }
     if (const QString file = absolute(name); QFileInfo::exists(file)) return file;
     static const char* what[] = {"LUT", "luma transition", "effect preset"};
-    fail("NOT_FOUND", QString("no %1 '%2' (`effects` lists them, or give a file)").arg(what[int(kind)], name));
+    // The names there are, the closest first (a 9B model guessed preset 'game' and then never found the list, 26.11.)
+    QStringList names;
+    for (const EffectFolders::LutEntry& e : list) {
+        const QString id = EffectFolders::isBuiltin(e.path) ? EffectFolders::builtinId(e.path) : QString();
+        if (const QString n = id.isEmpty() ? e.name : id; !names.contains(n)) names << n;
+    }
+    QString known;
+    if (const QStringList close = ToolText::nearest(name, names, 3); !close.isEmpty())
+        known = QString(" - did you mean '%1'?").arg(close.join("' or '"));
+    if (!names.isEmpty())
+        known += QString(" There are: %1%2").arg(names.mid(0, 25).join(", "),
+                                                  names.size() > 25 ? QString(" … (%1 more)").arg(names.size() - 25) : QString());
+    fail("NOT_FOUND", QString("no %1 '%2'%3 (`effects` lists them with what they do, or give a file)")
+                          .arg(what[int(kind)], name, known));
 }
 
 QJsonArray timelinesJson(const Project& p, const QHash<int, QVector<Multicam::Angle>>& sync)

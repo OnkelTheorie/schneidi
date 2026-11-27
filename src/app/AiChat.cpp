@@ -345,7 +345,8 @@ QString AiChat::systemPrompt() const
                       "format, a short) goes into a new timeline, not into a separate project file.\n"
                       "- Answer in %1 (the language of the user's schneidi interface) unless the user writes in "
                       "another language. Keep answers short and plain: the user sees your tool steps already. Say what "
-                      "you changed and where.\n"
+                      "you changed and where - only what the tools' answers showed: no counts or contents you did not "
+                      "check (\"3 kills\" only after `highlights` or `frames` found them).\n"
                       "- Every `edit` call is one undo step in the app: put one logical change into one call. Do not "
                       "save the project (`app` save) unless the user asks.\n")
                       .arg(m_language);

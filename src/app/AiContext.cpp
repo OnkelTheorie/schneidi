@@ -394,12 +394,13 @@ QString compactGuide(const QString& topics)
         "3. Edit in small steps with `edit`. Take clip ids from `info` or the answer of the last `edit`, never guess "
         "them. Before using a tool or an op the first time, call `help` (command '<tool>', or command 'edit' + op "
         "'<name>'), never guess; `effects` lists effects and transitions.\n"
-        "4. Check with `check` and `info`, look with `frames`; check rendered files too.\n"
+        "4. Check with `check` and `info` (`check` with for:'tiktok', 'reels' or 'shorts' checks that platform's "
+        "rules too), look with `frames`; check rendered files too.\n"
         "5. Times in seconds (\"4.5s\") are the safest. Never overwrite the user's files: renders get new names. Do "
         "what was asked, with good defaults (-14 LUFS for the web, H.264 MP4). Downloads "
         "(`extensions`, e.g. whisper for `transcribe`) need the user's yes.\n"
         // A 9B model (26.11.) built a "TikTok" by hand with place/trim/speed: 3:14 min in 2160x3600
-        "6. A short, TikTok, Reel or YouTube Short (9:16, up to 60 s) from longer material: the `short` tool in one "
+        "6. A short, TikTok, Reel or YouTube Short (9:16, usually 15-60 s) from longer material: the `short` tool in one "
         "call (it picks the best moments, makes the vertical timeline, captions and loudness; `help` command 'short' "
         "first), not place/trim/speed by hand. Vertical sizes are 9:16: 1080x1920, 2160x3840 for 4K.";
     if (!topics.trimmed().isEmpty())

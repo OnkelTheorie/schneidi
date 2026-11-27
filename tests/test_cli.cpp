@@ -686,6 +686,10 @@ int runTests(int argc, char** argv)
         const QString unknown = messageOf("edit", {{"project", g_path}, {"dry_run", true},
                                                    {"ops", R"([{"op":"move","clips":[99999],"to":0}])"}});
         CHECK(unknown.contains("no clip or subtitle with id 99999 (clips here: V1 " + QString::number(firstId)));
+        // An unknown effect preset names the ones there are (a 9B model guessed 'game', 26.11.)
+        CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true},
+                                 {"ops", QString(R"([{"op":"effect","clips":[%1],"preset":"game"}])").arg(firstId)}})
+                  .contains("There are: edit"));
         CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true},
                                  {"ops", R"([{"op":"trim","clip":99999}])"}})
                   .contains("no clip with id 99999 (clips here: V1 " + QString::number(firstId)));
