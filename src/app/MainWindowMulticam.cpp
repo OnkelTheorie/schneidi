@@ -76,6 +76,8 @@ void MainWindow::buildMulticamActions(QMenu* timeline)
         sw->setEnabled(false);
     }
     menu->addSeparator();
+    makeAction(menu, "multicam_speaker_cuts", T("Nach Sprecher schneiden…"), QKeySequence(),
+               [this] { speakerCutsDialog(); });
     makeAction(menu, "multicam_flatten", T("Multicam-Clip glätten"), QKeySequence(), [this] {
         // Like DaVinci "Flatten Multicam Clip": the selected segments, without a selection the one at the playhead
         QVector<int> ids;
@@ -217,6 +219,7 @@ void MainWindow::addMulticamMenu(QMenu* menu)
         a->setChecked(i == current);
         connect(a, &QAction::triggered, this, [this, ids, i, mode] { m_editor->setMulticamAngle(ids, i, mode); });
     }
+    if (QAction* speaker = InputBindings::instance().action("multicam_speaker_cuts")) menu->addAction(speaker);
     if (QAction* flatten = InputBindings::instance().action("multicam_flatten")) menu->addAction(flatten);
 }
 

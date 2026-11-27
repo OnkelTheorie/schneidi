@@ -3,6 +3,7 @@
 // source markers, cut/switch angles (one or a whole list), flatten, resync and rename angles, all through the
 // Editor like the app; plus the `sync` command that measures the offsets of files by their sound. Angles are
 // 1-based here (like the grid and the keys 1-9), 0-based in the model.
+#include "cli/AnalysisDetail.h"
 #include "cli/CommandsDetail.h"
 
 #include "core/Multicam.h"
@@ -563,17 +564,21 @@ QJsonArray speakerDecision(Session& s, const QJsonObject& op, Context* ctx)
     if (!q) fail("NOT_FOUND", "the multicam clip's content is missing");
     const SpeakerCuts::Params p = speakerParams(s, op, *q);
     std::vector<std::vector<float>> levels(q->angles.size());
-    int withSound = 0;
+    int totalSound = 0;
+    for (const MulticamAngle& a : q->angles)
+        if (!a.audioTracks.isEmpty()) ++totalSound;
+    int withSound = 0, doneSound = 0;
     for (int a = 0; a < q->angles.size(); ++a) {
         if (q->angles[a].audioTracks.isEmpty()) continue;
-        const auto peaks = AudioAnalysis::tracksFramePeaks(s.format(), q->timeline, q->angles[a].audioTracks,
-                                                           [ctx, a, n = q->angles.size()](double x) {
-                                                               if (ctx && ctx->progress) ctx->progress((a + x) / n);
-                                                               return true;
-                                                           });
+        const auto cb = goOn([ctx, doneSound, totalSound](double x) {
+            if (ctx && ctx->progress && totalSound > 0) ctx->progress((doneSound + x) / totalSound);
+        });
+        const auto peaks = AudioAnalysis::tracksFramePeaks(s.format(), q->timeline, q->angles[a].audioTracks, cb);
+        failIfCanceled();
         if (!peaks) fail("FAILED", QString("the sound of angle %1 (%2) cannot be read").arg(a + 1).arg(q->angles[a].name));
         levels[a] = *peaks;
         if (!peaks->empty()) ++withSound;
+        ++doneSound;
     }
     if (withSound < 2)
         fail("BAD_ARGUMENT", QString("speaker_cuts needs a microphone per person: at least two angles with sound of their "
@@ -599,7 +604,12 @@ void opSpeakerCuts(Session& s, const QJsonObject& op)
     const Sequence* q = s.project.sequence(target.sequenceId);
     if (!q) fail("NOT_FOUND", "the multicam clip's content is missing");
     if (op.contains("wide")) checkAngleMode(*q, angleOf(*q, op.value("wide")), mode);
-    const QJsonArray decided = op.contains("_decided") ? op.value("_decided").toArray() : speakerDecision(s, op, nullptr);
+    const QJsonArray decided = op.contains("_decided") ? op.value("_decided").toArray() : speakerDecision(s, op, s.ctx);
+    // Background prepare (app dialog): only compute and return the decision, nothing edited here
+    if (op.value("_prepare").toBool()) {
+        s.notes << QJsonObject{{"speaker_cuts_decided", decided}};
+        return;
+    }
     if (decided.isEmpty()) {
         s.notes << "speaker_cuts: no voice found above the microphones' room noise; nothing cut (above_db lower?)";
         return;
@@ -788,7 +798,7 @@ void addMulticamOps(QVector<OpDef>& ops)
                  "the recordings' sound on tracks of their own), both or audio. Acts on "
                  "`clip`'s multicam clip, else the one at `from` (default: the first), within [from, to). Every cut is "
                  "in this one undo step; dry_run or plan shows them first.",
-                 opSpeakerCuts, {"_decided"}} // withSoundSync: measured by schneidi-cli for the app
+                 opSpeakerCuts, {"_decided", "_prepare"}} // withSoundSync / app background prepare
         << OpDef{"flatten", "{op:'flatten', clips?}",
                  "replace multicam segments by normal clips of their angle (default: all in this timeline)",
                  "Keeps transform, effects, volume and fades of the segments; moves up to a free track where one is "

@@ -105,6 +105,7 @@ public:
     // The edit only shows what it would do (dry_run, plan): ops with effects outside the project (a recipe saved to
     // the library) leave those out
     bool dryRun = false;
+    Context* ctx = nullptr; // optional progress/cancel context of the running command (e.g. background prepare)
     // How the recordings of the multicam clips made in this session were synced (sequence id -> placement); the
     // model keeps only the positions, so `synced`/`via`/`confidence` show in the answer of that edit only
     QHash<int, QVector<Multicam::Angle>> multicamSync;

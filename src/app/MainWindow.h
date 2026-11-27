@@ -93,6 +93,9 @@ public:
     // its source markers (clipId 0). The selection's form: the first selected video clip
     void detectScenes(const QString& path, int clipId);
     void detectScenesOfSelection();
+    // Multicam by speaker (MainWindowSpeakerCuts.cpp, "Nach Sprecher schneiden…"): dialog, background `speaker_cuts`
+    // analysis, then one undo step via `edit`. clipId 0 = selected multicam clip, else the one at the playhead
+    void speakerCutsDialog(int clipId = 0);
     int generateProxies(int scope);
 
     // Pages like in DaVinci (switchable at the bottom). New page: add here + in showPage().
@@ -621,6 +624,8 @@ private:
     void showScenesDialog(const QString& path, int clipId, const QVector<double>& cuts); // (detectScenes)
     int m_scenesRun = 0;
     std::function<void()> m_scenesCancel; // the running detection (empty = none)
+    int m_speakerCutsRun = 0;
+    std::function<void()> m_speakerCutsCancel; // the running speaker-cuts analysis (empty = none)
 
     Engine* m_engine;
     PlayheadMove::Gesture m_playheadMove; // a click/drag of the playhead in the ruler, overview strip, Studio lanes
