@@ -71,6 +71,7 @@ bool evalKey(NodeCtx& ctx, Buf* out)
         p.tolerance = ctx.num("tolerance");
         p.softness = ctx.num("softness");
         p.spill = ctx.num("spill");
+        p.spillRange = ctx.num("spill_range");
         const bool invert = ctx.num("invert") > 0.5; // the key color solid, the rest transparent (a mask of it)
         const bool sameSize = src->px.size() == b.px.size();
         onRows(b, [&](int y0, int y1) {
@@ -211,6 +212,10 @@ void registerKeyNodes(QVector<NodeType>& out)
              T("Breite des Übergangs zwischen durchsichtig und sichtbar")},
             {"spill", T("Farbsaum entfernen"), {}, EffectParam::Double, 1.0, 0.0, 1.0, AnimParam::Count, 0.002, 3, {},
              T("Nimmt den Schimmer der Key-Farbe (grüner Rand, Widerschein) aus dem, was sichtbar bleibt")},
+            {"spill_range", T("Farbsaum-Reichweite"), {}, EffectParam::Double, 1.0, 0.0, 1.0, AnimParam::Count, 0.002, 3,
+             {},
+             T("Wie weit von der Key-Farbe der Schimmer entfernt wird: 1 = jeder grünliche Ton, weniger = nur nahe am "
+               "Key (grüne Dinge im Bild behalten ihr Grün)")},
             {"low", T("Untere Grenze"), {}, EffectParam::Double, 0.1, 0.0, 1.0, AnimParam::Count, 0.002, 3, {},
              T("Luma-Key: was dunkler ist, wird durchsichtig")},
             {"high", T("Obere Grenze"), {}, EffectParam::Double, 1.0, 0.0, 1.0, AnimParam::Count, 0.002, 3, {},

@@ -100,7 +100,8 @@ void testChroma()
 void testChromaEqualsEffect()
 {
     const Buf src = figureOnGreen(1920, 1080, 300, 12);
-    const QVariantMap values{{"color", QColor(30, 220, 60)}, {"tolerance", 0.27}, {"softness", 0.31}, {"spill", 0.7}};
+    const QVariantMap values{{"color", QColor(30, 220, 60)}, {"tolerance", 0.27}, {"softness", 0.31}, {"spill", 0.7},
+                             {"spill_range", 0.45}};
     Buf node;
     if (!CHECK(runNode("key", values, {{"src", src}}, sized(src), &node))) return;
     std::vector<uint8_t> fx = src.px;
@@ -108,7 +109,7 @@ void testChromaEqualsEffect()
     p.has = [](const char*) { return true; };
     p.num = [&](const char* k) {
         const QString key = QString::fromLatin1(k);
-        return key == "1" ? 0.27 : key == "softness" ? 0.31 : 0.7;
+        return key == "1" ? 0.27 : key == "softness" ? 0.31 : key == "spill_range" ? 0.45 : 0.7;
     };
     p.color = [](const char*) { return QColor(30, 220, 60); };
     p.text = [](const char*) { return QString(); };
@@ -129,6 +130,26 @@ void testChromaEqualsEffect()
     for (int y = 100; y < 900 && same; ++y)
         same = std::memcmp(nodeFramed.data() + size_t(y) * 1920 * 4, fxFramed.data() + size_t(y) * 1920 * 4, 1920 * 4) == 0;
     CHECK(same);
+
+    // Spill range: a greenish color well away from the key (an olive poster, distance ~0.5) loses its green with the
+    // default range 1, keeps it with a short one; a fringe right at the soft edge is cleaned with both
+    const QColor keyColor(6, 120, 54);
+    const auto keyed = [&](QColor c, double range) {
+        uint8_t px[4] = {uint8_t(c.red()), uint8_t(c.green()), uint8_t(c.blue()), 255};
+        VideoEffects::KeyParams kp;
+        kp.color = keyColor;
+        kp.tolerance = 0.3;
+        kp.softness = 0.1;
+        kp.spill = 1;
+        kp.spillRange = range;
+        VideoEffects::key(px, 1, 1, kp);
+        return QColor(px[0], px[1], px[2]);
+    };
+    const QColor poster(96, 128, 72);
+    CHECK(keyed(poster, 1.0) != poster);
+    CHECK_EQ(keyed(poster, 0.1), poster);
+    const QColor fringe(70, 120, 80);
+    CHECK(keyed(fringe, 0.1).green() < fringe.green());
 }
 
 // A ramp 0..255 from left to right (gray level = x)

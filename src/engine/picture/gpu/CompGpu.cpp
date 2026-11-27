@@ -129,6 +129,7 @@ Table keyTable(bool luma, QRgb color, double a, double b, double c, double d)
         p.tolerance = a;
         p.softness = b;
         p.spill = c;
+        p.spillRange = d;
         t = std::make_shared<std::vector<uint8_t>>(size_t(VideoEffects::keyTableSide) * VideoEffects::keyTableSide * 4);
         if (!VideoEffects::keyTable(p, t->data())) t.reset();
     }
@@ -255,7 +256,7 @@ CompPlanPtr planComp(const EffectInstance& comp, const Comp::Env& env, Comp::Cac
         if (num(id, k, "mode") >= 0.5)
             return keyTable(true, 0, num(id, k, "low"), num(id, k, "high"), num(id, k, "soft"), num(id, k, "invert") > 0.5);
         return keyTable(false, color(id, k, "color").rgba(), num(id, k, "tolerance"), num(id, k, "softness"),
-                        num(id, k, "spill"), 0);
+                        num(id, k, "spill"), num(id, k, "spill_range"));
     };
 
     // Which nodes the card does (decided from the values at t)

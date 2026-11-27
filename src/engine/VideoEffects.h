@@ -21,6 +21,8 @@ struct KeyParams {
     double softness = 0.2;   // 0..1: width of the soft edge between keyed and kept
     double spill = 1.0;      // 0..1: how much of the key color's tint is taken out of what stays near the key
                              // (green fringe, green light on the subject; colors far from the key keep theirs)
+    double spillRange = 1.0; // 0..1: how far from the key color the spill is taken out: 1 = up to a pale gray (every
+                             // greenish tint), lower = only close to the key (a green poster in the picture keeps it)
 };
 // Distance of a color from the key in the chroma plane (YCbCr, brightness left out), in units of the key's own
 // chroma: 0 = key color, ~0.6 = gray/white/black, skin ~0.75. Darker or brighter shades of the key count as close.

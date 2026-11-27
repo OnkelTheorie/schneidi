@@ -239,6 +239,10 @@ const QVector<EffectDescriptor>& registry()
               {}, T("Breite des Übergangs zwischen durchsichtig und sichtbar")},
              {"spill", T("Farbsaum entfernen"), "spill", EffectParam::Double, 1.0, 0.0, 1.0, AnimParam::Count, 0.002, 3,
               {}, T("Nimmt den Schimmer der Key-Farbe (grüner Rand, Widerschein) aus dem, was sichtbar bleibt")},
+             {"spill_range", T("Farbsaum-Reichweite"), "spill_range", EffectParam::Double, 1.0, 0.0, 1.0,
+              AnimParam::Count, 0.002, 3, {},
+              T("Wie weit von der Key-Farbe der Schimmer entfernt wird: 1 = jeder grünliche Ton, weniger = nur nahe am "
+                "Key (grüne Dinge im Bild behalten ihr Grün)")},
          },
          false, {}, true, EffectCategory::Keying},
         // Simple color correction (all values -100..+100, 0 = unchanged). Engine: avfilter.colorchannelmixer

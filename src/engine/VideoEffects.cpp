@@ -197,18 +197,20 @@ struct KeyEntry {
     int8_t dr, dg, db;
 };
 
-// Spill weight: full up to the end of the soft edge, falling to none at the distance of a pale gray and beyond
-// (a yellow shirt keeps its yellow, a green fringe loses its green)
-inline float spillWeight(float d, float outer) { return std::clamp((1.0f - d) / std::max(0.05f, 1.0f - outer), 0.0f, 1.0f); }
+// Spill weight: full up to the end of the soft edge, falling to none at `end` and beyond - by default the distance of a
+// pale gray (a yellow shirt keeps its yellow, a green fringe loses its green); a smaller spill range ends it closer to
+// the key (green things in the picture that are no fringe keep their green)
+inline float spillWeight(float d, float outer, float end) { return std::clamp((end - d) / std::max(0.05f, end - outer), 0.0f, 1.0f); }
 inline int8_t halfStep(float v) { return int8_t(std::clamp(std::lround(v / 2), -128L, 127L)); }
 
 struct KeyTable {
     QRgb color = 0;
-    float inner = -1, outer = -1, spill = -1;
+    float inner = -1, outer = -1, spill = -1, range = -1;
     std::vector<KeyEntry> entries;
-    void build(const KeyGeometry& g, float in, float out, float sp)
+    void build(const KeyGeometry& g, float in, float out, float sp, float rg)
     {
-        inner = in, outer = out, spill = sp;
+        inner = in, outer = out, spill = sp, range = rg;
+        const float end = outer + range * (1.0f - outer); // range 1: a pale gray (1), as before
         entries.resize(size_t(kChroma) * kChroma);
         for (int i = 0; i < kChroma; ++i)
             for (int j = 0; j < kChroma; ++j) {
@@ -218,7 +220,7 @@ struct KeyTable {
                 e.alpha = byte(255.0f * smoothstep(inner, outer, d));
                 e.dr = e.dg = e.db = 0;
                 if (spill > 0 && p > 0 && e.alpha > 0) {
-                    const float f = spill * spillWeight(d, outer) * std::min(p, 1.0f);
+                    const float f = spill * spillWeight(d, outer, end) * std::min(p, 1.0f);
                     const float dR = -kCr * f * g.kr, dB = -kCb * f * g.kb;
                     const float dG = -(kR * dR + kB * dB) / kG;
                     e.dr = halfStep(dR), e.dg = halfStep(dG), e.db = halfStep(dB);
@@ -238,6 +240,7 @@ void key(uint8_t* rgba, int width, int height, const KeyParams& p)
     const float inner = float(std::clamp(p.tolerance, 0.0, 1.0));
     const float outer = inner + float(std::clamp(p.softness, 0.0, 1.0));
     const float spill = float(std::clamp(p.spill, 0.0, 1.0));
+    const float range = float(std::clamp(p.spillRange, 0.0, 1.0));
     const size_t n = size_t(width) * height;
     if (!g.chroma) { // (almost) gray key: distance in RGB, no spill
         for (size_t i = 0; i < n; ++i, rgba += 4) {
@@ -249,9 +252,10 @@ void key(uint8_t* rgba, int width, int height, const KeyParams& p)
     }
     // Table over the chroma plane, built once per setting per thread (~0.5 ms); the pixel loop is integer only
     thread_local KeyTable table;
-    if (table.color != p.color.rgb() || table.inner != inner || table.outer != outer || table.spill != spill) {
+    if (table.color != p.color.rgb() || table.inner != inner || table.outer != outer || table.spill != spill
+        || table.range != range) {
         table.color = p.color.rgb();
-        table.build(g, inner, outer, spill);
+        table.build(g, inner, outer, spill, range);
     }
     const KeyEntry* entries = table.entries.data();
     for (size_t i = 0; i < n; ++i, rgba += 4) { // without branches: same speed for every picture
@@ -716,6 +720,7 @@ bool apply(const QString& effectId, uint8_t* img, int w, int h, const Params& pa
         p.tolerance = c.num("1", p.tolerance);
         p.softness = c.num("softness", p.softness);
         p.spill = c.num("spill", p.spill);
+        p.spillRange = c.num("spill_range", p.spillRange);
         key(img, w, h, p);
         break;
     }
@@ -927,7 +932,7 @@ bool keyTable(const KeyParams& p, uint8_t* out)
     const float inner = float(std::clamp(p.tolerance, 0.0, 1.0));
     const float outer = inner + float(std::clamp(p.softness, 0.0, 1.0));
     KeyTable table;
-    table.build(g, inner, outer, float(std::clamp(p.spill, 0.0, 1.0)));
+    table.build(g, inner, outer, float(std::clamp(p.spill, 0.0, 1.0)), float(std::clamp(p.spillRange, 0.0, 1.0)));
     std::memcpy(out, table.entries.data(), table.entries.size() * sizeof(KeyEntry));
     return true;
 }
