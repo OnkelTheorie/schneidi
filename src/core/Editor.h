@@ -244,6 +244,13 @@ public:
                      const QString& mergeKey = {});
     // Blade: split clip (with linked partners) or subtitle entry (only this one) at `frame`
     void bladeAt(int clipId, int frame);
+    // Scene detection (`scenes`, "Szenen erkennen…"): the timeline frames where the clip shows these moments of its
+    // file (seconds from the file start, e.g. scene cuts) - those inside the clip, sorted, at most one per frame.
+    // Empty for a clip that is no media clip, a still image, a freeze frame or reversed (*why says so).
+    QVector<int> fileTimesInClip(int clipId, const QVector<double>& seconds, QString* why = nullptr) const;
+    // Splits the clip (with linked partners, like the blade) at these timeline frames: one undo step `text`.
+    // Returns how many cuts were made (0 = nothing changed, e.g. a locked track)
+    int splitClipAt(int clipId, QVector<int> frames, const QString& text);
     // Drag fade handle (only this clip, like DaVinci); frames is limited to the clip length
     void setClipFade(int clipId, TimelineOps::Edge edge, int frames, const QString& mergeKey = {});
     // Ctrl+B: like DaVinci without a selection all clips and subtitles under the playhead (unlocked tracks),
@@ -306,7 +313,10 @@ public:
     void setLinked(const QVector<int>& ids, bool link, const QString& text);
     // Is the clip linked to another clip (sound, picture), not only to its own kill feed copies?
     bool hasPartner(int id) const;
-    void toggleMarker(int frame);
+    void toggleMarker(int frame); // a marker that goes takes its name along
+    // Name of the marker at `frame` (a named marker is a chapter of the export, core/Chapters.h); sets the marker when
+    // there is none; empty = the marker stays without a name. One undo step.
+    void setMarkerName(int frame, const QString& name);
     // In/out point (I/O); -1 = remove. If out is before in, the other point is discarded.
     void setMarkIn(int frame);
     void setMarkOut(int frame);

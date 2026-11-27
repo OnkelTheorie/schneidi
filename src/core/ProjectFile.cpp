@@ -1142,6 +1142,12 @@ QByteArray toJson(const ProjectData& data, const QString& projectPath)
         // Story sections and notes (0.17, optional): older versions keep the cut and only drop them
         if (!timeline.sections.isEmpty()) o["sections"] = TimelineStory::sectionsToJson(timeline.sections);
         if (!timeline.notes.isEmpty()) o["notes"] = TimelineStory::notesToJson(timeline.notes);
+        // Marker names (0.27, optional: frame -> name, only of markers there): older versions keep the markers
+        QJsonObject markerNames;
+        for (auto it = timeline.markerNames.cbegin(); it != timeline.markerNames.cend(); ++it)
+            if (!it.value().isEmpty() && std::binary_search(timeline.markers.cbegin(), timeline.markers.cend(), it.key()))
+                markerNames[QString::number(it.key())] = it.value();
+        if (!markerNames.isEmpty()) o["markerNames"] = markerNames;
         return o;
     };
 
@@ -1532,6 +1538,14 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
         timeline.masterLimiter = tl.value("masterLimiter").toBool(false);
         timeline.masterLimiterDb = std::clamp(tl.value("masterLimiterDb").toDouble(kDefaultLimiterDb), -24.0, 0.0);
         std::sort(timeline.markers.begin(), timeline.markers.end());
+        const QJsonObject markerNames = tl.value("markerNames").toObject();
+        for (auto it = markerNames.begin(); it != markerNames.end(); ++it) {
+            bool ok = false;
+            const int frame = it.key().toInt(&ok);
+            const QString name = it.value().toString().trimmed();
+            if (ok && !name.isEmpty() && std::binary_search(timeline.markers.cbegin(), timeline.markers.cend(), frame))
+                timeline.markerNames.insert(frame, name);
+        }
         timeline.markIn = intOf(tl.value("markIn"), -1);
         timeline.markOut = intOf(tl.value("markOut"), -1);
         timeline.sections = TimelineStory::sectionsFromJson(tl.value("sections").toArray());

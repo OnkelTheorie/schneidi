@@ -229,6 +229,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/Vocabulary.h         src/core/Vocabulary.cpp
     src/core/TimelineStory.h      src/core/TimelineStory.cpp
     src/core/Story.h              src/core/Story.cpp
+    src/core/Chapters.h           src/core/Chapters.cpp
     src/core/Voiceover.h          src/core/Voiceover.cpp
     src/core/Generators.h         src/core/Generators.cpp
     src/core/Shapes.h             src/core/Shapes.cpp
@@ -414,6 +415,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/app/MainWindowMulticam.cpp src/app/MainWindowExchange.cpp
     src/app/MainWindowAudio.cpp
     src/app/MainWindowReframe.cpp
+    src/app/MainWindowScenes.cpp
     src/app/MainWindowNameBlur.cpp
     src/app/MainWindowWatch.cpp
     src/app/MainWindowTours.cpp

@@ -98,6 +98,19 @@ int TimelineView::sectionEdgeAt(const QPoint& pos, bool* left) const
     return best;
 }
 
+int TimelineView::markerAt(const QPoint& pos) const
+{
+    if (pos.x() < kHeaderW || pos.y() >= kRulerH) return -1;
+    int best = -1;
+    double nearest = 7; // px
+    for (int m : m_editor->project()->timeline().markers)
+        if (const double d = std::abs(frameToX(m) - pos.x()); d < nearest) {
+            nearest = d;
+            best = m;
+        }
+    return best;
+}
+
 int TimelineView::noteAt(const QPoint& pos) const
 {
     if (pos.x() < kHeaderW || pos.y() < kSectionBottom || pos.y() >= kRulerH) return 0;
@@ -114,6 +127,9 @@ QString TimelineView::storyToolTip(const QPoint& pos) const
         for (const TimelineNote& n : tl.notes)
             if (n.id == id)
                 return (n.done ? T("Notiz (erledigt)") : T("Notiz")) + QString(" %1: %2").arg(TimelineOptions::formatTime(n.at, m_editor->project()->frameRate()), n.text);
+    if (const int m = markerAt(pos); m >= 0 && pos.y() >= kSectionBottom)
+        if (const QString name = TimelineOps::markerName(tl, m); !name.isEmpty())
+            return T("Marker %1: %2 (Kapitel beim Export)").arg(TimelineOptions::formatTime(m, m_editor->project()->frameRate()), name);
     if (const int i = sectionAt(pos); i >= 0) {
         const StorySection& s = tl.sections[i];
         QString t = T(kindLabel(s.kind));
@@ -173,6 +189,20 @@ bool TimelineView::rulerMenu(const QPoint& pos, const QPoint& globalPos)
         connect(menu.addAction(T("Abschnitt entfernen")), &QAction::triggered, this,
                 [this, frame] { m_editor->removeSectionAt(frame); });
     }
+    menu.addSeparator();
+    // Marker names: a named marker becomes a chapter of the export (core/Chapters.h)
+    const int marker = markerAt(pos);
+    const int at = marker >= 0 ? marker : frame;
+    connect(menu.addAction(marker >= 0 ? T("Marker benennen…") : T("Marker mit Namen hier…")), &QAction::triggered, this,
+            [this, at, marker] {
+        bool ok = false;
+        const QString old = marker >= 0 ? TimelineOps::markerName(m_editor->project()->timeline(), marker) : QString();
+        const QString text = QInputDialog::getText(this, T("Marker benennen"),
+                                                   T("Name des Markers bei %1 (wird beim Export ein Kapitel):")
+                                                       .arg(TimelineOptions::formatTime(at, m_editor->project()->frameRate())),
+                                                   QLineEdit::Normal, old, &ok);
+        if (ok) m_editor->setMarkerName(at, text);
+    });
     menu.addSeparator();
     if (const int id = noteAt(pos)) {
         bool done = false;

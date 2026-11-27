@@ -10,6 +10,7 @@
 #include "core/Keyframes.h"
 #include "core/MediaAspect.h"
 #include "core/Shapes.h"
+#include "core/TimelineOps.h"
 #include "core/TimelineStory.h"
 #include "core/Types.h"
 
@@ -294,8 +295,7 @@ void retimeTimeline(Timeline& tl, FrameRate from, FrameRate to)
             }
         }
     }
-    for (int& m : tl.markers) m = at(m);
-    tl.markers.erase(std::unique(tl.markers.begin(), tl.markers.end()), tl.markers.end());
+    TimelineOps::moveMarkers(tl, [&](int m) { return std::optional<int>(at(m)); });
     for (Track& t : tl.audio) // track automation lies in timeline frames like the markers
         Automation::retimeTrack(t, at);
     tl.markIn = at(tl.markIn);

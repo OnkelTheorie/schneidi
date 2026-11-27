@@ -86,6 +86,11 @@ public:
     // the timeline's selected clips, without any the Media Pool's selected files) and queueing the missing ones
     // (returns how many were queued)
     QStringList proxyFiles(int scope) const; // ProxyChoice::Scope
+    // Scene detection (MainWindowScenes.cpp, "Szenen erkennen…"): `scenes` as a background job, then a small dialog
+    // that cuts the timeline clip at the scenes (clipId) or puts a Media Pool file's scenes onto the timeline / into
+    // its source markers (clipId 0). The selection's form: the first selected video clip
+    void detectScenes(const QString& path, int clipId);
+    void detectScenesOfSelection();
     int generateProxies(int scope);
 
     // Pages like in DaVinci (switchable at the bottom). New page: add here + in showPage().
@@ -294,6 +299,14 @@ public:
     // hands in Cli::Live::runForUser: the user's own undo step, not the AI's). Reply as for setChatRunner.
     using UserRunner = std::function<QJsonObject(const QString& command, const QJsonObject& args, const QString& undoText)>;
     void setUserRunner(const UserRunner& run) { m_userRunner = run; }
+    // A reading command of the command layer as a background job ("Szenen erkennen…"): main.cpp hands in
+    // Cli::Live::runInBackground (the app library does not link the command layer). Returns the job's cancel;
+    // onProgress/onDone run on the UI thread, onDone exactly once (also for a refusal or a cancel), never after
+    // `receiver` is gone. Not set: those menu entries say they are not available.
+    using BackgroundRunner = std::function<std::function<void()>(
+        const QString& command, const QJsonObject& args, const std::function<void(double, const QString&)>& onProgress,
+        const std::function<void(const QJsonObject&)>& onDone, QObject* receiver)>;
+    void setBackgroundRunner(const BackgroundRunner& run) { m_backgroundRunner = run; }
     // Clip › "Musik auf Länge…": the selected song's audio clip cut to the length of the timeline, the In/Out range or
     // a number (FitMusicDialog -> op fit_music, one undo step); errors in the UI language
     void fitMusicDialog();
@@ -596,6 +609,9 @@ private:
     // Hide player names (MainWindowNameBlur.cpp): the selected video clips (none = the whole timeline) get windows
     // that blur or pixelate the text found in them
     void blurNames();
+    void showScenesDialog(const QString& path, int clipId, const QVector<double>& cuts); // (detectScenes)
+    int m_scenesRun = 0;
+    std::function<void()> m_scenesCancel; // the running detection (empty = none)
 
     Engine* m_engine;
     PlayheadMove::Gesture m_playheadMove; // a click/drag of the playhead in the ruler, overview strip, Studio lanes
@@ -849,6 +865,7 @@ private:
     // import (its wait runs an event loop that would deliver live requests), else nothing
     void updateLiveWaiting();
     UserRunner m_userRunner;
+    BackgroundRunner m_backgroundRunner;
     class AiChat* m_chat = nullptr;
     class AiChatPanel* m_chatPanel = nullptr;
     QSplitter* m_chatSplit = nullptr;

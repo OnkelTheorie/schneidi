@@ -907,6 +907,11 @@ void opMarker(Session& s, const QJsonObject& op)
 {
     const int at = timeOf(s, op, "at");
     const bool has = s.project.timeline().markers.contains(at);
+    if (op.contains("name") && !op.value("remove").toBool()) { // a named marker = a chapter of the export
+        if (!op.value("name").isString()) fail("BAD_ARGUMENT", "name must be a text (\"\" = no name)");
+        s.editor.setMarkerName(at, op.value("name").toString());
+        return;
+    }
     if (op.value("remove").toBool() ? has : !has) s.editor.toggleMarker(at);
 }
 
@@ -1221,7 +1226,10 @@ void addEditOps(QVector<OpDef>& ops)
                  "point. The clip length follows the speeds, later clips move. Replaces earlier points. interpolate as "
                  "for speed ('flow' = smooth slow parts).",
                  opSpeedRamp, {"clips"}} // clipOf: a list of one
-        << OpDef{"marker", "{op:'marker', at, remove?}", "at may be {media, source} to mark a moment of the material", {}, opMarker}
+        << OpDef{"marker", "{op:'marker', at, name?, remove?}",
+                 "at may be {media, source} to mark a moment of the material",
+                 "name: the marker's name (also on a marker already there; \"\" = none) - named markers become "
+                 "chapters of a render (render chapters)", opMarker}
         << OpDef{"marks", "{op:'marks', in?, out?, clear?}", "timeline In/Out range (I/O)", {}, opMarks}
         << OpDef{"media", "{op:'media', media, bin?, color?, flags?, in?, out?, picture_aspect?}",
                  "Media Pool: move into a bin (\"Name\" or \"A/B\", created if missing), clip color, flags, source "

@@ -603,6 +603,13 @@ int main(int argc, char* argv[])
     w.setUserRunner([&w](const QString& command, const QJsonObject& args, const QString& undoText) {
         return Cli::Live::runForUser(&w, command, args, undoText);
     });
+    // Analyses from menus ("Szenen erkennen…") as background jobs of the command layer
+    w.setBackgroundRunner([&w](const QString& command, const QJsonObject& args,
+                               const std::function<void(double, const QString&)>& onProgress,
+                               const std::function<void(const QJsonObject&)>& onDone, QObject* receiver) {
+        const Cli::Live::JobHandle h = Cli::Live::runInBackground(command, args, onProgress, onDone, &w, receiver);
+        return std::function<void()>([h] { h.cancel(); });
+    });
     // The Direct page runs the `direct` command (suggestions in the background, Übernehmen = one undo step)
     w.setDirectBackend(std::make_unique<RealDirectBackend>(&w));
 #ifdef Q_OS_ANDROID

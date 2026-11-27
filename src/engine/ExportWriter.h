@@ -19,6 +19,7 @@
 // end the export with smartFailed() (the Exporter renders again without).
 
 #include "engine/ExportHints.h"
+#include "core/Chapters.h"
 #include "core/ProjectFormat.h"
 #include "core/Subtitles.h"
 #include "engine/SmartRender.h"
@@ -62,6 +63,9 @@ public:
         // Text streams (times from the file start): MP4/MOV mov_text, MKV SubRip, WebM WebVTT; other containers
         // get none
         QVector<Subtitles::TextTrack> subtitles;
+        // Chapters (times from the file start): MP4/MOV/M4A as Nero chapters plus a QuickTime chapter track, MKV/WebM
+        // as Matroska chapters (what FFmpeg's muxers write); other containers get none
+        QVector<Chapters::Chapter> chapters;
         // x264/x265 of the extension: its ffmpeg program encodes the video (engine/ExternalEncoder; no smart render)
         QString externalProgram;
         // Own H.264 encoder (videoCodec kOwnH264): output frames that start with a key frame (hard cuts of the

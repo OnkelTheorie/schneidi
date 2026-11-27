@@ -30,6 +30,12 @@ the preset. `help` `render` lists the current set with the user's own presets.
   the FFmpeg has the AC-3 encoder; AAC 5.1 suits upload sites.
 - Subtitles: `subtitles` `burn`, `srt` or `vtt`; `embed_subtitles` true puts them into the file as switchable text
   streams ([subtitles.md](subtitles.md)).
+- Chapters (YouTube, players): name markers in the timeline (`edit` `{op:'marker', at:'1:05', name:'Gameplay'}`);
+  every named marker becomes a chapter of MP4/MOV/MKV/WebM by default (plain markers stay out). The first chapter
+  starts at 0 - "Intro" is added when the first marker is later; `from`/`to` shifts them. The answer's
+  `chapters_text` is YouTube's list ("0:00 Intro") for the video description, `chapters` `"txt"` also writes it as
+  `<name>.chapters.txt`, `chapters` false leaves them out. YouTube shows chapters only with at least 3, each at least
+  10 s: `chapters_youtube` (and `check`) say which rule fails.
 - A version without a track (no voice-over, no music, no facecam): `mute_tracks` `["A2"]` (video tracks like `"V3"`
   are hidden) leaves it out of this render only; the project's mixer stays as it is - no mute, render, unmute.
 - Machine busy (the user plays a game, records, edits): `threads` 2. A render takes all processors by default and

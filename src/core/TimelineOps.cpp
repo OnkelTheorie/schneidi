@@ -75,6 +75,29 @@ QVector<TrackRef> tracksOf(const Timeline& tl, const QVector<int>& clipIds)
     return refs;
 }
 
+void moveMarkers(Timeline& tl, const std::function<std::optional<int>(int)>& to)
+{
+    QVector<QPair<int, QString>> moved;
+    moved.reserve(tl.markers.size());
+    for (int m : std::as_const(tl.markers))
+        if (const auto at = to(m)) moved.append({*at, tl.markerNames.value(m)});
+    std::stable_sort(moved.begin(), moved.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    QVector<int> markers;
+    QMap<int, QString> names;
+    markers.reserve(moved.size());
+    for (const auto& [at, name] : std::as_const(moved)) {
+        if (markers.isEmpty() || markers.last() != at) markers << at;
+        if (!name.isEmpty() && !names.contains(at)) names.insert(at, name);
+    }
+    if (markers != tl.markers) tl.markers = markers;
+    if (names != tl.markerNames) tl.markerNames = names;
+}
+
+QString markerName(const Timeline& tl, int frame)
+{
+    return std::binary_search(tl.markers.cbegin(), tl.markers.cend(), frame) ? tl.markerNames.value(frame) : QString();
+}
+
 void rippleAnnotations(Timeline& tl, const QVector<QPair<int, int>>& shifts, const QVector<TrackRef>& moving,
                        MarkerCut markerCut)
 {
@@ -107,13 +130,7 @@ void rippleAnnotations(Timeline& tl, const QVector<QPair<int, int>>& shifts, con
         if (cut && markerCut == MarkerCut::Delete) return std::nullopt;
         return to;
     };
-    QVector<int> markers;
-    markers.reserve(tl.markers.size());
-    for (int m : std::as_const(tl.markers))
-        if (const auto at = point(m)) markers << *at;
-    std::sort(markers.begin(), markers.end());
-    markers.erase(std::unique(markers.begin(), markers.end()), markers.end());
-    if (markers != tl.markers) tl.markers = markers;
+    moveMarkers(tl, point);
     QVector<TimelineNote> notes;
     notes.reserve(tl.notes.size());
     for (TimelineNote n : std::as_const(tl.notes))

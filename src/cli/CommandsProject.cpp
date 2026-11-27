@@ -7,6 +7,7 @@
 
 #include "core/Accents.h"
 #include "core/ChannelLayout.h"
+#include "core/Chapters.h"
 #include "core/CodeTrust.h"
 #include "core/CompRecipes.h"
 #include "core/Editor.h"
@@ -1071,6 +1072,10 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
             fail("NOT_FOUND", QString("no preset '%1' (there are: %2)").arg(name, names.join(", ")));
         }
         job.settings = p->settings;
+        // Chapters are about the timeline, not the format: a preset (also one saved before this rule) does not change
+        // them - the `chapters` argument does
+        job.settings.chapters = RenderSettings{}.chapters;
+        job.settings.chaptersFile = RenderSettings{}.chaptersFile;
         job.preset = p->name;
     }
     // Format ids are lower case ("H264" from an AI is h264)
@@ -1225,6 +1230,22 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         if (job.settings.embedSubtitles && !job.settings.canEmbedSubtitles())
             fail("BAD_ARGUMENT", "embed_subtitles needs a video file (not audio only, GIF or images)");
     }
+    if (a.contains("chapters")) { // chapters from named markers: in the file (default), off, or also as a text list
+        const QJsonValue v = a["chapters"];
+        const QString c = v.isBool() ? (v.toBool() ? QStringLiteral("true") : QStringLiteral("false"))
+                                     : v.toString().trimmed().toLower();
+        if (QStringList{"true", "on", "yes", "1"}.contains(c)) {
+            job.settings.chapters = true;
+            job.settings.chaptersFile = false;
+        } else if (QStringList{"false", "off", "no", "0", "none"}.contains(c)) {
+            job.settings.chapters = job.settings.chaptersFile = false;
+        } else if (c == "txt") {
+            job.settings.chapters = job.settings.chaptersFile = true;
+        } else {
+            fail("BAD_ARGUMENT", "chapters must be true (in the file, the default), false or \"txt\" (also YouTube's "
+                                 "list in <name>.chapters.txt)");
+        }
+    }
     job.size = job.settings.outputSize(s.project.timelineFormat().size());
     Timeline tl = s.project.renderTimeline();
     // Tracks left out of this render only (a voice-over, a music bed): the project keeps its mixer
@@ -1346,6 +1367,8 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         // The marks drawn onto every frame after compositing; the timeline itself stays as it is
         es.overlay = Picture::reviewOverlay(marks);
         RenderQueue::makeReview(es);
+        // No chapter list next to a review video (the app's review render writes none; the answer names none)
+        es.chaptersPath.clear();
     }
     if (fastS264 && ExportWriter::isOwnH264(es.videoCodec)) es.codecOptions << QStringLiteral("speed=1"); // (not a review's H.264)
     const auto render = [&] {
@@ -1423,6 +1446,19 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
             s.notes << QString("still %1 MB over max_mb after a second try: render again with a lower max_mb")
                            .arg(mb(bytes - sizePlan.limitBytes));
     }
+    if (a.contains("chapters") && job.settings.chapters && ex.chapters().isEmpty() && !srtOnly && !marks) {
+        // Why: the format takes none (GIF, WAV, AVI …) while the range has named markers, or there are none
+        const int rangeFrom = job.inOut ? job.from : 0, rangeTo = job.inOut ? std::min(job.to + 1, end) : end;
+        if (!es.chapters && Chapters::hasNamed(tl, rangeFrom, rangeTo))
+            s.notes << QString("no chapters in the file: %1 takes none (MP4, MOV, MKV, WebM, M4A do); chapters \"txt\" "
+                               "writes YouTube's list next to it")
+                           .arg(QFileInfo(out).suffix().toUpper());
+        else if (Chapters::hasNamed(tl)) // as the app's Deliver page says it: one before the range alone is no list
+            s.notes << QString("no chapters: no named marker inside the range (the one before it alone makes no "
+                               "chapter list)");
+        else
+            s.notes << QString("no chapters: the timeline has no named markers in the range (edit op marker with name)");
+    }
     if (!s.notes.isEmpty()) o["notes"] = s.notes;
     o["threads"] = ex.threads();
     if (ex.threadsLowMemory()) o["threads_reason"] = "low memory"; // fewer than the processors: little RAM free
@@ -1467,6 +1503,21 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         o["height"] = es.size.height();
     }
     if (!job.preset.isEmpty()) o["preset"] = job.preset;
+    // Chapters (named markers in the range): what the file got, YouTube's list and why YouTube would not show them
+    if (!ex.chapters().isEmpty() && !srtOnly && !marks) {
+        const QVector<Chapters::Chapter>& list = ex.chapters();
+        const bool hours = list.last().endMs >= 3600 * 1000;
+        QJsonArray chapters;
+        for (const Chapters::Chapter& c : list)
+            chapters << QJsonObject{{"s", std::round(c.startMs / 10.0) / 100}, {"time", Chapters::clock(c.startMs, hours)},
+                                    {"title", c.title}};
+        o["chapters"] = chapters;
+        if (!es.chapters) o["chapters_in_file"] = false; // the text list only (a container without chapters)
+        o["chapters_text"] = Chapters::youtubeText(list);
+        if (const QStringList problems = Chapters::youtubeProblems(list); !problems.isEmpty())
+            o["chapters_youtube"] = QJsonArray::fromStringList(problems);
+        if (!es.chaptersPath.isEmpty()) o["chapters_txt"] = es.chaptersPath;
+    }
     if (!es.subtitlePath.isEmpty()) {
         o["srt"] = es.subtitlePath;
         const QVector<Subtitles::SrtFile> files = Subtitles::srtFiles(tl, es.subtitlePath);

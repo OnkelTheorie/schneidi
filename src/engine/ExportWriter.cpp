@@ -1754,6 +1754,42 @@ struct ExportWriter::Impl {
         encoderLayout(codec, channels, &aenc->ch_layout);
     }
 
+    // Chapters into the container before its header (libavformat has no public call to add one: the array is filled
+    // here, avformat_free_context frees it). MP4/MOV/M4A: Nero 'chpl' and a QuickTime chapter track; MKV/WebM:
+    // Matroska chapters. Other containers: none (Settings::chapters says which take them)
+    bool addChapters()
+    {
+        if (s.chapters.isEmpty() || oc->nb_chapters > 0) return true;
+        const char* name = oc->oformat->name;
+        const bool takes = std::strcmp(name, "mp4") == 0 || std::strcmp(name, "mov") == 0 || std::strcmp(name, "ipod") == 0
+                           || std::strcmp(name, "matroska") == 0 || std::strcmp(name, "webm") == 0;
+        if (!takes) {
+            qInfo("Export: %s takes no chapters, left out", name);
+            return true;
+        }
+        auto** list = static_cast<AVChapter**>(av_calloc(size_t(s.chapters.size()), sizeof(AVChapter*)));
+        if (!list) {
+            fail(QStringLiteral("out of memory"));
+            return false;
+        }
+        oc->chapters = list;
+        for (int i = 0; i < s.chapters.size(); ++i) {
+            const Chapters::Chapter& c = s.chapters[i];
+            auto* ch = static_cast<AVChapter*>(av_mallocz(sizeof(AVChapter)));
+            if (!ch) {
+                fail(QStringLiteral("out of memory"));
+                return false;
+            }
+            ch->id = i + 1;
+            ch->time_base = AVRational{1, 1000};
+            ch->start = c.startMs;
+            ch->end = std::max(c.endMs, c.startMs + 1);
+            av_dict_set(&ch->metadata, "title", c.title.toUtf8().constData(), 0);
+            oc->chapters[oc->nb_chapters++] = ch;
+        }
+        return true;
+    }
+
     bool writeHeader()
     {
         const QByteArray path = s.path.toUtf8();
@@ -1776,6 +1812,10 @@ struct ExportWriter::Impl {
         if (mov && vst && vst->codecpar->codec_id == AV_CODEC_ID_HEVC) {
             vst->codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');
             sampleEntries = smart;
+        }
+        if (!addChapters()) {
+            av_dict_free(&options);
+            return false;
         }
         r = avformat_write_header(oc, &options);
         av_dict_free(&options);

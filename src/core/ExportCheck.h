@@ -34,7 +34,7 @@ struct Issue {
                      // "story_open_question", "story_no_cta", "story_gap", "retention_drop", "comp_unused_input",
                      // "comp_output_mask", "comp_slow", "key_edges", "custom_effect_skipped", "custom_code_untrusted",
                      // "tracker_lost", "tracker_ended", "shape_follow_missing", "mix_silent" (CLI), "loudness_range",
-                     // "audio_hole"
+                     // "audio_hole", "chapters_youtube"
     QString message; // for people, in the UI language
     int from = -1;   // frames (exclusive end), -1 = whole video
     int to = -1;
@@ -85,6 +85,9 @@ struct Options {
 QVector<Issue> timeline(const Timeline& tl, int from, int to, const ProjectFormat& f, const Options& o = {});
 // Only the length: [from, to) longer than Options::maxLengthS ("too_long"); part of timeline(), for rendered files alone
 QVector<Issue> length(int from, int to, const ProjectFormat& f, const Options& o = {});
+// Chapters of [from, to) from the named markers (core/Chapters.h) that YouTube would not show ("chapters_youtube",
+// info: fewer than 3, one shorter than 10 s). Nothing without named markers; callers ask only when chapters are on
+QVector<Issue> chapters(const Timeline& tl, int from, int to, const ProjectFormat& f);
 
 // The sound is measured at most kMaxSoundHours from `from` (a clip far out on the timeline - frame 2^30 is over a
 // year - must not make the check mix and keep peaks of months of silence): the end of the measured range, and with a

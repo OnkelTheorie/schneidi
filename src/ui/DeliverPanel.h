@@ -7,6 +7,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <utility>
 
 class Project;
 struct Timeline;
@@ -57,6 +58,9 @@ public:
     // Current settings (resolution as timeline / shorter edge / fixed size, depending on the choice)
     RenderSettings settings() const;
     void setSettings(const RenderSettings& s);
+    // "Kapitel kopieren": YouTube's chapter list of the range to the clipboard; the status line says what YouTube
+    // would not take. false = no named markers there (nothing copied)
+    bool copyChapters();
     // Job from the current settings (path, size, range); without confirmation
     RenderJob makeJob() const;
     // With confirmation if the file exists / same target in the queue; false = not added
@@ -97,6 +101,9 @@ private:
     void updateFormat(); // resolutions matching the project settings
     void updateRateLabel(); // timeline entry of the frame rate, with the preset's cap
     void updateControls(); // fields depending on the format (audio only, quality)
+    void updateChapters(); // chapter rows: named markers in the range?, a container with chapters?
+    std::pair<int, int> chapterRange() const; // [from, to) the export renders: the whole timeline or In/Out
+    void setStatus(const QString& text, const QString& tip = {}); // the status line below the buttons (tip: details)
     void updateSourceBitrate(); // quality "like source": its target in the choice ("Wie Quelle (≈ 30 Mbit/s)")
     void reloadPresets(const QString& select = {});
     void syncPresetToSettings(); // setting changed -> matching preset or "Eigene Einstellungen"
@@ -140,6 +147,14 @@ private:
     // the limit at 0
     bool m_smartWanted = true;
     QCheckBox* m_embed = nullptr; // embed the subtitle tracks as text streams
+    // Chapters from named markers (RenderSettings::chapters/chaptersFile) and the copy button for YouTube's list
+    QCheckBox* m_chapters = nullptr;
+    // The user's choice of chapters: the box shows it unchecked where nothing would be written (a format without
+    // chapters, no named marker in the range), back where they would
+    bool m_chaptersWanted = true;
+    QLabel* m_chaptersNote = nullptr; // "no named marker in the range", shown while that is why all is greyed
+    QCheckBox* m_chaptersFile = nullptr;
+    QPushButton* m_copyChapters = nullptr;
     QCheckBox* m_review = nullptr; // review render (RenderJob::review), off by default, not in presets
     QComboBox* m_subtitles; // Subtitles: none / burn in / SRT file (data: RenderSettings::Subtitles)
     bool m_hadRange = false;

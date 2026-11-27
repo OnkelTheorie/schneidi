@@ -579,6 +579,10 @@ target_link_libraries(test_direction_json PRIVATE schneidi_cli_lib)
 schneidi_test(test_direct_cli) # 0.25: `direct` short/highlights suggest -> apply, non-game moments, cancel, sessions
 target_link_libraries(test_direct_cli PRIVATE schneidi_cli_lib)
 add_dependencies(test_direct_cli schneidi-cli) # the command line's own arguments (--session)
+schneidi_test(test_chapters) # 0.27: chapters from named markers (MP4/MKV via ffprobe, range, YouTube list, check)
+target_link_libraries(test_chapters PRIVATE schneidi_cli_lib)
+schneidi_test(test_scenes_app) # 0.27: "Szenen erkennen…": split a clip at its scenes (undo), Media Pool -> clips/markers
+target_link_libraries(test_scenes_app PRIVATE schneidi_cli_lib)
 schneidi_test(test_caption_check) # 25.11.: short captions: voice streams heard in the played parts, model in the cache key, check rules
 target_link_libraries(test_caption_check PRIVATE schneidi_cli_lib)
 

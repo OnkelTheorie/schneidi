@@ -141,6 +141,9 @@ bool prependTeaser(Timeline& tl, int from, int to, const std::function<int()>& n
         tl.subtitles[i].cues = front + tl.subtitles[i].cues;
     }
     shift(tl.sections, tl.notes, tl.markers, 0, length);
+    QMap<int, QString> names; // the markers' names move with them (all by `length`)
+    for (auto it = tl.markerNames.cbegin(); it != tl.markerNames.cend(); ++it) names.insert(it.key() + length, it.value());
+    tl.markerNames = names;
     if (tl.markIn >= 0) tl.markIn += length;
     if (tl.markOut >= 0) tl.markOut += length;
     QHash<int, int> links;

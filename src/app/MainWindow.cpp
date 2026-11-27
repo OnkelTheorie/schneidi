@@ -561,7 +561,7 @@ void MainWindow::buildUi()
             if (!pending.isEmpty())
                 menu.addAction(T("Proxy-Erzeugung abbrechen"), this, [proxies, pending] { proxies->cancel(pending); });
         };
-        for (const char* id : {"clip_speed", "retime_controls", "clip_speed_reset", "curve_editor", "accents", "auto_reframe", "crop_bars", "stretched_43", "blur_names",
+        for (const char* id : {"clip_speed", "retime_controls", "clip_speed_reset", "curve_editor", "accents", "auto_reframe", "scene_detect", "crop_bars", "stretched_43", "blur_names",
                                "normalize_audio", "audio_ducking", "fit_music", "stream_presets_learn", "",
                                "slot_mark", "slot_remove", "",
                                "toggle_enabled", "link_clips",
@@ -613,6 +613,13 @@ void MainWindow::buildUi()
             if (QString(id) == "render_cache_clip") {
                 if (cacheState < 0) continue; // video clips only (no titles)
                 a->setChecked(cacheState == 1);
+            }
+            if (QString(id) == "scene_detect") { // video clips only (no titles, stills, freeze frames)
+                QString why;
+                const int clip = selectedVideoClip();
+                if (!clip) continue;
+                m_editor->fileTimesInClip(clip, {}, &why);
+                if (!why.isEmpty()) continue;
             }
             if (QString(id) == "crop_bars" || QString(id) == "stretched_43") {
                 const QVector<int> media = m_editor->reframeTargets(m_editor->clipIdsOf(m_selection->ids()));
