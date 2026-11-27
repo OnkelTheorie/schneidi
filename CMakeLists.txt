@@ -241,6 +241,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/Beats.h              src/core/Beats.cpp
     src/core/MusicFit.h           src/core/MusicFit.cpp
     src/core/Multicam.h           src/core/Multicam.cpp
+    src/core/SpeakerCuts.h        src/core/SpeakerCuts.cpp
     src/core/Interchange.h        src/core/Interchange.cpp
     src/core/InterchangeEdl.cpp   src/core/InterchangeFcp7.cpp  src/core/InterchangeOtio.cpp
     src/core/StreamPresets.h      src/core/StreamPresets.cpp

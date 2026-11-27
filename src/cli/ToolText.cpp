@@ -290,7 +290,7 @@ const QVector<std::pair<QString, QStringList>>& editOpGroups()
         {"text", {"title", "subtitle", "subtitles", "add_subtitle_track", "captions", "shape", "solid",
                                "clip_shape", "draw"}},
         {"comp", {"comp", "comp_from", "node", "track_node", "pick_region", "cutout_node"}},
-        {"multicam", {"multicam", "angle", "angle_cuts", "flatten", "multicam_nudge", "add_angle", "angle_name",
+        {"multicam", {"multicam", "angle", "angle_cuts", "speaker_cuts", "flatten", "multicam_nudge", "add_angle", "angle_name",
                       "source_marker"}},
         {"pool", {"media", "bin", "smart_bin", "remove_media"}},
         {"slots", {"slot", "fill"}},

@@ -6,7 +6,9 @@
 #include "cli/CommandsDetail.h"
 
 #include "core/Multicam.h"
+#include "core/SpeakerCuts.h"
 #include "core/TimelineOps.h"
+#include "engine/AudioAnalysis.h"
 #include "engine/ClipFormat.h"
 #include "engine/SoundSync.h"
 
@@ -519,6 +521,129 @@ void opAddAngle(Session& s, const QJsonObject& op)
     s.notes << QString("added angle %1 (%2)").arg(index + 1).arg(s.project.sequence(seq)->angles.value(index).name);
 }
 
+// ---------- multicam by speaker ----------
+
+// The multicam clip speaker_cuts acts on: `clip`'s, else the top-most one at `from` (default: the first one)
+const Clip& speakerTarget(Session& s, const QJsonObject& op)
+{
+    const Timeline& tl = s.project.timeline();
+    if (op.contains("clip")) {
+        const Clip& c = clipOf(s, op);
+        if (!c.isMulticam()) fail("BAD_ARGUMENT", QString("clip %1 is not a multicam clip").arg(c.id));
+        return c;
+    }
+    if (op.contains("from"))
+        if (const Clip* c = Multicam::clipAt(tl, timeOf(s, op, "from"))) return *c;
+    const Clip* first = nullptr;
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (const Track& t : tl.tracks(k))
+            for (const Clip& c : t.clips)
+                if (c.isMulticam() && (!first || c.start < first->start)) first = &c;
+    if (!first) fail("NOT_FOUND", "no multicam clip in this timeline (make one with {op:'multicam', …})");
+    return *first;
+}
+
+SpeakerCuts::Params speakerParams(Session& s, const QJsonObject& op, const Sequence& q)
+{
+    SpeakerCuts::Params p;
+    p.fps = s.format().rate.fps();
+    if (op.contains("wide")) p.wide = angleOf(q, op.value("wide"));
+    if (op.contains("min_shot")) p.minShotS = spanOf(s, op, "min_shot") / p.fps;
+    if (op.contains("margin_db")) p.marginDb = numberOf(op, "margin_db", 0, 30);
+    if (op.contains("above_db")) p.aboveFloorDb = numberOf(op, "above_db", 1, 40);
+    return p;
+}
+
+// Who speaks when, in frames of the multicam sequence: from each angle's own sound tracks (an angle without sound is
+// only the wide shot). Decodes the recordings: schneidi-cli does it before the edit goes to the app (withSoundSync)
+QJsonArray speakerDecision(Session& s, const QJsonObject& op, Context* ctx)
+{
+    const Clip& target = speakerTarget(s, op);
+    const Sequence* q = s.project.sequence(target.sequenceId);
+    if (!q) fail("NOT_FOUND", "the multicam clip's content is missing");
+    const SpeakerCuts::Params p = speakerParams(s, op, *q);
+    std::vector<std::vector<float>> levels(q->angles.size());
+    int withSound = 0;
+    for (int a = 0; a < q->angles.size(); ++a) {
+        if (q->angles[a].audioTracks.isEmpty()) continue;
+        const auto peaks = AudioAnalysis::tracksFramePeaks(s.format(), q->timeline, q->angles[a].audioTracks,
+                                                           [ctx, a, n = q->angles.size()](double x) {
+                                                               if (ctx && ctx->progress) ctx->progress((a + x) / n);
+                                                               return true;
+                                                           });
+        if (!peaks) fail("FAILED", QString("the sound of angle %1 (%2) cannot be read").arg(a + 1).arg(q->angles[a].name));
+        levels[a] = *peaks;
+        if (!peaks->empty()) ++withSound;
+    }
+    if (withSound < 2)
+        fail("BAD_ARGUMENT", QString("speaker_cuts needs a microphone per person: at least two angles with sound of their "
+                                     "own (angles: %1)")
+                                 .arg(angleList(*q)));
+    size_t frames = 0;
+    for (const auto& l : levels) frames = std::max(frames, l.size());
+    for (auto& l : levels)
+        if (!l.empty()) l.resize(frames, 0.0f);
+    QJsonArray out;
+    for (const SpeakerCuts::Cut& c : SpeakerCuts::decide(levels, p)) out << QJsonArray{c.frame, c.angle};
+    return out;
+}
+
+void opSpeakerCuts(Session& s, const QJsonObject& op)
+{
+    const Mode mode = op.contains("mode") ? modeOf(op) : Mode::Video; // the sound is not cut to the speaker
+    const Clip& target = speakerTarget(s, op);
+    CutTarget t;
+    t.fixed = true;
+    t.sequenceId = target.sequenceId;
+    TimelineOps::findClip(s.project.timeline(), target.id, &t.ref);
+    const Sequence* q = s.project.sequence(target.sequenceId);
+    if (!q) fail("NOT_FOUND", "the multicam clip's content is missing");
+    if (op.contains("wide")) checkAngleMode(*q, angleOf(*q, op.value("wide")), mode);
+    const QJsonArray decided = op.contains("_decided") ? op.value("_decided").toArray() : speakerDecision(s, op, nullptr);
+    if (decided.isEmpty()) {
+        s.notes << "speaker_cuts: no voice found above the microphones' room noise; nothing cut (above_db lower?)";
+        return;
+    }
+    const int from = op.contains("from") ? timeOf(s, op, "from") : INT_MIN;
+    const int to = op.contains("to") ? timeOf(s, op, "to") : INT_MAX;
+    // The multicam clip's segments on its track: each shows a stretch of the sequence; a decision lands where it shows
+    struct Seg {
+        int start, end, in;
+    };
+    QVector<Seg> segs;
+    for (const Clip& c : s.project.timeline().track(t.ref).clips)
+        if (c.isMulticam() && c.sequenceId == t.sequenceId) segs << Seg{c.start, c.end(), c.in};
+    QVector<QPair<int, int>> cuts; // timeline frame, angle
+    for (const Seg& g : segs) {
+        const int a = std::max(g.start, from), b = std::min(g.end, to);
+        if (a >= b) continue;
+        for (int i = 0; i < decided.size(); ++i) {
+            const int f0 = decided[i][0].toInt(), angle = decided[i][1].toInt();
+            const int f1 = i + 1 < decided.size() ? decided[i + 1][0].toInt() : INT_MAX;
+            // The decision's stretch [f0, f1) in timeline frames of this segment
+            const qint64 t0 = qint64(g.start) + f0 - g.in, t1 = f1 == INT_MAX ? qint64(INT_MAX) : qint64(g.start) + f1 - g.in;
+            const qint64 lo = std::max<qint64>(t0, a), hi = std::min<qint64>(t1, b);
+            if (lo >= hi || angle < 0 || angle >= q->angles.size()) continue;
+            cuts << QPair<int, int>{int(lo), angle};
+        }
+    }
+    std::sort(cuts.begin(), cuts.end());
+    QVector<int> shots(q->angles.size(), 0);
+    int made = 0;
+    for (int i = 0; i < cuts.size(); ++i) {
+        if (i > 0 && cuts[i].first == cuts[i - 1].first) continue;
+        applyCut(s, t, cuts[i].first, cuts[i].second, mode, true);
+        ++shots[cuts[i].second];
+        ++made;
+    }
+    QStringList per;
+    for (int a = 0; a < shots.size(); ++a)
+        if (shots[a] > 0) per << QString("%1 %2×").arg(q->angles[a].name).arg(shots[a]);
+    s.notes << QString("speaker_cuts: %1 shots (%2)%3")
+                   .arg(made)
+                   .arg(per.join(", "), mode == Mode::Video ? ", picture only: the sound keeps its angle" : QString());
+}
+
 void opAngleName(Session& s, const QJsonObject& op)
 {
     const Sequence& q = multicamOf(s, op);
@@ -537,6 +662,18 @@ QJsonObject withSoundSync(const QJsonObject& editArgs, Context& ctx)
     for (int i = 0; i < ops.size(); ++i) {
         QJsonObject op = ops[i].toObject();
         const QString name = op.value("op").toString();
+        if (name == "speaker_cuts" && !op.contains("_decided")) {
+            try {
+                Session s(editArgs.value("project").toString());
+                s.selectTimeline(editArgs.value("timeline"));
+                op["_decided"] = speakerDecision(s, op, &ctx);
+                ops[i] = op;
+                any = true;
+            } catch (const Error&) {
+                // the op reports it where it runs
+            }
+            continue;
+        }
         if ((name != "multicam" && name != "add_angle") || op.contains("_sound")) continue;
         try {
             if (name == "multicam") {
@@ -641,6 +778,17 @@ void addMulticamOps(QVector<OpDef>& ops)
                  "a bad cut (its index is named) or two cuts at the same time apply none of them. mode and clip as in "
                  "'angle'.",
                  opAngleCuts}
+        << OpDef{"speaker_cuts", "{op:'speaker_cuts', clip?, wide?, min_shot?, margin_db?, above_db?, from?, to?, mode?}",
+                 "multicam by speaker: cut to the angle whose microphone has the voice (one microphone per person)",
+                 "Needs at least two angles with sound of their own (each person's microphone on their angle). Per moment "
+                 "the voice clearly above its microphone's room noise (above_db, default 10) and louder than the others "
+                 "pick up of it; several at once (within margin_db, default 6) = the wide angle (wide: number or name; "
+                 "none = the loudest). A shot stays at least min_shot (default \"2s\"); each cut comes 0.2 s before the "
+                 "voice. mode: video (default: picture only, the sound keeps its angle; to hear every microphone at once put "
+                 "the recordings' sound on tracks of their own), both or audio. Acts on "
+                 "`clip`'s multicam clip, else the one at `from` (default: the first), within [from, to). Every cut is "
+                 "in this one undo step; dry_run or plan shows them first.",
+                 opSpeakerCuts, {"_decided"}} // withSoundSync: measured by schneidi-cli for the app
         << OpDef{"flatten", "{op:'flatten', clips?}",
                  "replace multicam segments by normal clips of their angle (default: all in this timeline)",
                  "Keeps transform, effects, volume and fades of the segments; moves up to a free track where one is "

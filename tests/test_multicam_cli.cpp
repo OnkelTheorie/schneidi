@@ -6,6 +6,7 @@
 #include "cli/Commands.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
+#include "core/SpeakerCuts.h"
 
 #include "check.h"
 
@@ -13,6 +14,7 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QtEndian>
 
@@ -360,6 +362,95 @@ void testSyncCommandAndSoundSync(const QString& dir)
 
 } // namespace
 
+// Multicam by speaker (0.27): the decision on levels alone, then the op on two recordings with a microphone each
+void testSpeakerCuts(const QString& dir)
+{
+    // ---- decide: A speaks 0.5-5 s, B 5-10 s (A's voice is heard 18 dB lower in B's microphone), A again from
+    // 10 s with a 0.6 s interjection of B at 12 s (shorter than a shot: no cut), both at once from 15 s ----
+    {
+        const double fps = 25;
+        const int n = 20 * 25;
+        std::vector<std::vector<float>> lv(3);
+        lv[0].assign(n, 0.003f);
+        lv[1].assign(n, 0.003f);
+        // lv[2]: the wide camera has no sound of its own
+        const auto on = [&](double t, double a, double b) { return t >= a && t < b; };
+        for (int f = 0; f < n; ++f) {
+            const double t = f / fps;
+            const bool a = on(t, 0.5, 5) || on(t, 10, 20), b = on(t, 5, 10) || on(t, 12, 12.6) || on(t, 15, 20);
+            if (a) lv[0][f] = 0.5f, lv[1][f] = std::max(lv[1][f], 0.06f);
+            if (b) lv[1][f] = 0.5f, lv[0][f] = std::max(lv[0][f], 0.06f);
+        }
+        SpeakerCuts::Params p;
+        p.fps = fps;
+        QVector<SpeakerCuts::Cut> cuts = SpeakerCuts::decide(lv, p);
+        QStringList got;
+        for (const SpeakerCuts::Cut& c : cuts) got << QString("%1@%2").arg(c.angle).arg(c.frame);
+        // Without a wide angle: A, B (5 s less the 0.2 s lead), A; the interjection and "both" stay with A or B
+        if (CHECK(cuts.size() >= 3)) {
+            CHECK(cuts[0].frame == 0 && cuts[0].angle == 0);
+            CHECK_EQ(cuts[1].angle, 1);
+            CHECK(std::abs(cuts[1].frame - (125 - 5)) <= 3);
+            CHECK_EQ(cuts[2].angle, 0);
+            CHECK(std::abs(cuts[2].frame - (250 - 5)) <= 3);
+        }
+        for (int i = 1; i < cuts.size(); ++i) CHECK(cuts[i].frame - cuts[i - 1].frame >= 2 * 25 - 3); // min shot
+        // With the wide angle: it takes "both at once"; the 0.5 s before A starts is too short for a wide shot
+        p.wide = 2;
+        cuts = SpeakerCuts::decide(lv, p);
+        if (CHECK(!cuts.isEmpty())) {
+            CHECK_EQ(cuts.first().angle, 0);
+            CHECK_EQ(cuts.last().angle, 2);
+            CHECK(std::abs(cuts.last().frame - (375 - 5)) <= 3);
+        }
+        // Nobody speaks: no cuts
+        CHECK(SpeakerCuts::decide({std::vector<float>(n, 0.003f), std::vector<float>(n, 0.003f)}, {}).isEmpty());
+    }
+
+    // ---- the op: two recordings in sync (start), each with its person's microphone ----
+    if (!Check::haveFfmpeg()) return;
+    const auto voice = [](double hz, const QString& when) {
+        return QString("0.4*sin(2*PI*%1*t)*(%2)+0.003*(random(0)-0.5)").arg(hz).arg(when);
+    };
+    const QString onA = "between(t,0.5,5)+between(t,10,14)", onB = "between(t,5,10)";
+    const auto make = [&](const QString& path, const QString& color, const QString& expr) {
+        return Check::makeMedia(path, {"-f", "lavfi", "-i", QString("color=%1:size=160x90:rate=25:duration=15").arg(color),
+                                       "-f", "lavfi", "-i", QString("aevalsrc='%1':s=48000:d=15").arg(expr), "-c:v",
+                                       "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le",
+                                       "-shortest"});
+    };
+    // Each microphone hears the other person 20 dB lower
+    const QString va = make(dir + "/talkA.mkv", "red", voice(300, onA) + "+" + voice(450, onB).replace("0.4*", "0.04*"));
+    const QString vb = make(dir + "/talkB.mkv", "blue", voice(450, onB) + "+" + voice(300, onA).replace("0.4*", "0.04*"));
+    if (!CHECK(!va.isEmpty() && !vb.isEmpty())) return;
+    QTemporaryDir pdir;
+    g_path = pdir.filePath("talk.schneidi");
+    CHECK(run("new", {{"project", g_path}, {"fps", 25}}).contains("project"));
+    edit(QString(R"([{"op":"multicam","name":"Talk","sync":"start","files":["%1","%2"],"at":0}])").arg(va, vb));
+    const QJsonObject r = edit(R"([{"op":"speaker_cuts"}])");
+    CHECK(QJsonDocument(r["notes"].toArray()).toJson().contains("speaker_cuts: 3 shots"));
+    const QString shots = v1();
+    std::printf("       speaker_cuts: %s\n", qPrintable(shots));
+    // A at 0, B a little before 5 s (125), A a little before 10 s (250): the 0.2 s lead, a few frames of smoothing
+    const ProjectData d = saved();
+    QVector<QPair<int, int>> got;
+    for (const Clip& c : d.timeline.video.value(0).clips)
+        if (c.isMulticam()) got << QPair<int, int>{c.start, c.angle};
+    if (CHECK_EQ(got.size(), 3)) {
+        CHECK(got[0] == (QPair<int, int>{0, 0}));
+        CHECK(got[1].second == 1 && std::abs(got[1].first - 120) <= 4);
+        CHECK(got[2].second == 0 && std::abs(got[2].first - 245) <= 4);
+    }
+    // The sound stays on one angle (mode video: the audio segments are cut too but keep their angle)
+    QSet<int> audioAngles;
+    for (const Clip& c : d.timeline.audio.value(0).clips)
+        if (c.isMulticam()) audioAngles.insert(c.angle);
+    CHECK_EQ(audioAngles.size(), 1);
+    // One microphone only is refused, the edit saves nothing
+    QString message;
+    CHECK_EQ(editError(R"([{"op":"speaker_cuts","wide":"Talk-9"}])", &message), QString("BAD_ARGUMENT"));
+}
+
 int main(int argc, char** argv)
 {
     Check::initEnv();
@@ -376,5 +467,6 @@ int main(int argc, char** argv)
     testMulticamErrors();
     Check::initEngine();
     testSyncCommandAndSoundSync(dir.path());
+    testSpeakerCuts(dir.path());
     return Check::result();
 }
