@@ -113,8 +113,9 @@ void TourManager::ask(const Tour& tour, bool firstStart)
     const QString text = firstStart ? T("Neu hier? Soll ich dir schneidi kurz zeigen? (ca. 1 Minute)")
                                     : T("Soll ich dir das kurz zeigen? (ca. 1 Minute)");
     QVector<TourOverlay::Choice> choices;
-    if (firstStart)
-        choices.push_back({"tour_never", T("Keine Rundgänge anbieten"),
+    // On every question (was the first start only: who took "Later" there was asked again on every page, with no
+    // way out but the Help menu; user 26.11.)
+    choices.push_back({"tour_never", firstStart ? T("Keine Rundgänge anbieten") : T("Keine Rundgänge mehr anbieten"),
                            [this] {
                                TourState::answer(m_asking, TourState::Answer::Never);
                                if (m_offerAction) m_offerAction->setChecked(false);

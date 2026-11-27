@@ -786,6 +786,10 @@ void testMenuAndQuestions(MainWindow& w)
         b->click();
         CHECK(tours->asking());
         dump(&w, "question-comp");
+        // The way out on every page's question too (it was there at the first start only)
+        if (auto* never = button(o, "tour_never"); CHECK(never)) CHECK_EQ(never->text(), T("Keine Rundgänge mehr anbieten"));
+        QTest::qWait(50);
+        CHECK(bubbleProblems(o).isEmpty());
         if (auto* later = button(o, "tour_later")) later->click();
         CHECK_EQ(TourState::state("compositing"), QString("later"));
         if (auto* edit = w.findChild<QAbstractButton*>("pageButton_edit")) edit->click();
