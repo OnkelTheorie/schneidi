@@ -1494,10 +1494,11 @@ void testReviewFixes(Engine& engine, const QString& voiceFile, const QString& mu
                 const double now = vertical ? p->timeline().audio[0].volumeDb : p->timeline().audio[0].pan;
                 Check::report(now == moved, vertical ? "fader drag ended" : "pan drag ended", __FILE__, __LINE__,
                               QString("%1 -> %2").arg(moved).arg(now));
-                // The merge is closed: the next drag (same merge key) is a step of its own
+                // The merge is closed: the next drag (same merge key) is a step of its own. It goes further than the
+                // first: one ending at the same value changes nothing and leaves no step (an undo that does nothing)
                 mouse(control, QEvent::MouseButtonPress, c, Qt::LeftButton);
-                mouse(control, QEvent::MouseMove, c + step, Qt::LeftButton);
-                mouse(control, QEvent::MouseButtonRelease, c + step, Qt::NoButton);
+                mouse(control, QEvent::MouseMove, c + 3 * step, Qt::LeftButton);
+                mouse(control, QEvent::MouseButtonRelease, c + 3 * step, Qt::NoButton);
                 settle();
                 CHECK_EQ(undo->index(), at + 1);
                 while (undo->index() > at - 1) undo->undo();

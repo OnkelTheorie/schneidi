@@ -999,7 +999,7 @@ void test(const QString& dir)
             names << t["function"]["name"].toString();
             if (t["function"]["name"].toString() == "edit") {
                 const QString ops = t["function"]["parameters"]["properties"]["ops"]["description"].toString();
-                CHECK(ops.contains("split(at, clip?)") && !ops.contains("A timeline position"));
+                CHECK(ops.contains("split(at, clip?, group?)") && !ops.contains("A timeline position"));
             }
         }
         CHECK_EQ(names, tools);

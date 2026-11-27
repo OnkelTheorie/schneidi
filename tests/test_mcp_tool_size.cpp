@@ -220,7 +220,7 @@ int main(int argc, char** argv)
         };
         const QByteArray text = helpText({{"command", "edit"}});
         std::printf("       help edit: %lld characters\n", qlonglong(text.size()));
-        CHECK(text.size() < 12000);
+        CHECK(text.size() < 13000); // 106 ops since 0.27 (groups, smart bins, slideshow …): ~3,000 tokens
         const QJsonObject o = QJsonDocument::fromJson(text).object()["commands"][0].toObject();
         int lines = 0;
         for (const QJsonValue& g : o["ops"].toObject()) lines += int(g.toArray().size());
