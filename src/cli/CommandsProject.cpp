@@ -805,7 +805,7 @@ QJsonObject runPlan(const QJsonObject& a)
 
 } // namespace
 
-QJsonObject cmdEdit(const QJsonObject& a, Context&)
+QJsonObject cmdEdit(const QJsonObject& a, Context& ctx)
 {
     if (a.contains("plan_id")) return runPlan(a);
     if (a.contains("run") || a.contains("discard"))
@@ -813,6 +813,7 @@ QJsonObject cmdEdit(const QJsonObject& a, Context&)
     const bool plan = a["plan"].toBool();
     const bool dry = a["dry_run"].toBool() || plan;
     Session s(a["project"].toString(), dry ? Session::Access::Read : Session::Access::Write);
+    s.ctx = &ctx;
     const QByteArray base = plan ? planBase(s, s.path) : QByteArray();
     s.selectTimeline(a["timeline"]);
     const int sequence = s.project.currentSequence();

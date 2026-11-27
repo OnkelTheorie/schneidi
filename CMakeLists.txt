@@ -422,6 +422,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/app/MainWindowAudio.cpp
     src/app/MainWindowReframe.cpp
     src/app/MainWindowScenes.cpp
+    src/app/MainWindowSpeakerCuts.cpp
     src/app/MainWindowNameBlur.cpp
     src/app/MainWindowWatch.cpp
     src/app/MainWindowTours.cpp
@@ -441,6 +442,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/app/TemplateDialogs.h src/app/TemplateDialogs.cpp
     src/app/DuckingDialog.h src/app/DuckingDialog.cpp
     src/app/MulticamDialog.h src/app/MulticamDialog.cpp
+    src/app/SpeakerCutsDialog.h src/app/SpeakerCutsDialog.cpp
     src/app/ExtensionsDialog.h  src/app/ExtensionsDialog.cpp
     src/app/TranscribeDialog.h  src/app/TranscribeDialog.cpp
     src/app/SpeechDialog.h      src/app/SpeechDialog.cpp

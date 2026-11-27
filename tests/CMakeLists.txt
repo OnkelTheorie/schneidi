@@ -593,6 +593,8 @@ schneidi_test(test_chapters) # 0.27: chapters from named markers (MP4/MKV via ff
 target_link_libraries(test_chapters PRIVATE schneidi_cli_lib)
 schneidi_test(test_scenes_app) # 0.27: "Szenen erkennen…": split a clip at its scenes (undo), Media Pool -> clips/markers
 target_link_libraries(test_scenes_app PRIVATE schneidi_cli_lib)
+schneidi_test(test_speaker_cuts_app) # 0.27: "Nach Sprecher schneiden…": multicam speaker cuts dialog, background job, undo
+target_link_libraries(test_speaker_cuts_app PRIVATE schneidi_cli_lib)
 schneidi_test(test_caption_check) # 25.11.: short captions: voice streams heard in the played parts, model in the cache key, check rules
 target_link_libraries(test_caption_check PRIVATE schneidi_cli_lib)
 

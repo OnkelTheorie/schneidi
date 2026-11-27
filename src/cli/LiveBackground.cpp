@@ -66,8 +66,19 @@ bool reading(const QString& command, const QJsonObject& args, QString* why)
         if (why) *why = text;
         return false;
     };
-    if (!commands.contains(command))
+    if (!commands.contains(command)) {
+        // An edit only runs in the background for a read-only speaker_cuts prepare pass (dry_run + _prepare)
+        if (command == "edit" && args.value("dry_run").toBool() && !args.value("plan").toBool() && !args.contains("plan_id")) {
+            const QJsonValue v = args.value("ops");
+            const QJsonArray ops = v.isObject() ? QJsonArray{v} : v.toArray();
+            if (!ops.isEmpty() && std::all_of(ops.begin(), ops.end(), [](const QJsonValue& item) {
+                    const QJsonObject o = item.toObject();
+                    return o.value("op").toString() == QLatin1String("speaker_cuts") && o.value("_prepare").toBool();
+                }))
+                return true;
+        }
         return no(QString("'%1' does not run in the background (only %2)").arg(command, commands.join(", ")));
+    }
     const auto given = [&args](const char* key) {
         const QJsonValue v = args.value(key);
         return !(v.isUndefined() || v.isNull() || v == QJsonValue(false) || (v.isString() && v.toString().isEmpty())
