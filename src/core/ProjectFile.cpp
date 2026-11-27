@@ -1332,7 +1332,11 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
     const int fileVersion = std::max(1, root.value("version").toInt(1));
     migrate(root);
 
-    const QDir projectDir = QFileInfo(projectPath).absoluteDir();
+    // A backup copy (backup()) names the project it was made of: paths stored relative (a collected project) are
+    // relative to that project's folder, not to the backups folder the copy lies in (all media were offline there,
+    // and `restore` saved those wrong paths into the project)
+    const QString backupOf = root.value("backupOf").toString();
+    const QDir projectDir = QFileInfo(!backupOf.isEmpty() && QDir::isAbsolutePath(backupOf) ? backupOf : projectPath).absoluteDir();
     ProjectData d;
     // Project settings; older files know only "fps" (integer) and were always 1920 x 1080
     const QJsonObject fmt = root.value("format").toObject();
@@ -1805,7 +1809,15 @@ QString backup(const QString& projectPath, int keep)
 {
     QFile current(projectPath);
     if (!current.open(QIODevice::ReadOnly)) return {}; // never saved yet
-    const QByteArray bytes = current.readAll();
+    QByteArray bytes = current.readAll();
+    // Which project it is a copy of, as the first key (fromJson resolves relative paths against that project's
+    // folder); the rest stays byte for byte. A file that is no JSON object is copied as it is.
+    if (const qsizetype brace = bytes.indexOf('{');
+        brace >= 0 && bytes.left(brace).trimmed().isEmpty() && !bytes.mid(brace + 1).trimmed().startsWith('}')
+        && !bytes.contains("\"backupOf\"")) {
+        const QByteArray name = QJsonDocument(QJsonArray{QFileInfo(projectPath).absoluteFilePath()}).toJson(QJsonDocument::Compact);
+        bytes.insert(brace + 1, "\"backupOf\":" + name.mid(1, name.size() - 2) + ",");
+    }
     const QDir dir(backupDir(projectPath));
     if (!QDir().mkpath(dir.path())) return {};
     QStringList existing = backupsOldestFirst(dir);

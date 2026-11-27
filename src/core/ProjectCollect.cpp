@@ -171,6 +171,10 @@ ProjectData redirected(const ProjectData& d, const QHash<QString, QString>& move
     });
     for (auto it = c.missingAt.begin(); it != c.missingAt.end();)
         it = moved.contains(it.key()) ? c.missingAt.erase(it) : std::next(it);
+    // Folders of this machine stay behind (review 27.11.): watch folders and the render queue's targets would point
+    // at /home/… or C:/… on the other computer (the original project keeps both)
+    c.watchFolders.clear();
+    c.renderQueue.clear();
     return c;
 }
 

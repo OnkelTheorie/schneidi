@@ -342,6 +342,11 @@ int main(int argc, char* argv[])
     run("edit", {{"project", project}, {"ops", QString(R"([{"op":"slideshow","folder":"%1","motion":"spin"}])").arg(dir)}},
         &code);
     CHECK_EQ(code, QString("BAD_ARGUMENT"));
+    // A show beyond the frame limit is refused (three pictures of 500,000,000 frames overflowed the frame count, review 27.11.)
+    code.clear();
+    run("edit", {{"project", project}, {"ops", QString(R"([{"op":"slideshow","folder":"%1","each":500000000}])").arg(dir)}},
+        &code);
+    CHECK_EQ(code, QString("BAD_ARGUMENT"));
     // Pictures go on a video track: "A2" is refused, not placed on V2
     code.clear();
     run("edit", {{"project", project}, {"ops", QString(R"([{"op":"slideshow","files":["%1"],"track":"A2"}])").arg(wide)}},

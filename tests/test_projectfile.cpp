@@ -272,7 +272,38 @@ void testBackups(const QString& dir)
     for (int i = 0; i < files.size() && i < 4; ++i) {
         QFile f(bdir.filePath(files[i]));
         CHECK(f.open(QIODevice::ReadOnly));
-        CHECK(f.readAll() == states[2 + i].toUtf8());
+        // The state byte for byte, with the project it is a copy of as the first key
+        const QByteArray copy = f.readAll(), state = states[2 + i].toUtf8();
+        CHECK(copy.startsWith("{\"backupOf\":"));
+        CHECK(copy.contains(QFileInfo(path).absoluteFilePath().toUtf8()));
+        CHECK(copy.endsWith(state.mid(state.indexOf('{') + 1)));
+    }
+    // A collected project stores its paths relative ("media/a.mp4"): a backup copy of it still finds them beside the
+    // project, not in the backups folder (review 27.11.: offline media, and `restore` saved the wrong paths)
+    {
+        const QString rel = dir + "/collected/rel.schneidi";
+        QDir().mkpath(dir + "/collected/media");
+        ProjectData r;
+        MediaInfo m;
+        m.path = dir + "/collected/media/a.mp4";
+        m.name = "a.mp4";
+        r.media << m;
+        CHECK(ProjectFile::save(r, rel, &err));
+        QFile f(rel);
+        CHECK(f.open(QIODevice::ReadOnly));
+        QByteArray json = f.readAll();
+        f.close();
+        json.replace((QDir(dir).absolutePath() + "/collected/").toUtf8(), QByteArray());
+        CHECK(json.contains("\"media/a.mp4\""));
+        CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(json) == json.size());
+        f.close();
+        const QString copy = ProjectFile::backup(rel);
+        if (CHECK(!copy.isEmpty())) {
+            ProjectData back;
+            CHECK(ProjectFile::load(copy, &back, &err));
+            if (CHECK_EQ(back.media.size(), 1))
+                CHECK_EQ(back.media[0].path, QDir::cleanPath(QDir(dir).absolutePath() + "/collected/media/a.mp4"));
+        }
     }
     // Clock change (autumn: clock jumps back) -> new copy has an "earlier" name; it stays anyway,
     // the oldest is cleared away

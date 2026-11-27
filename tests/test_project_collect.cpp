@@ -260,6 +260,18 @@ int main(int argc, char* argv[])
     }
 
     // ---- ZIP: unpacked elsewhere, the project opens with its media ----
+    // A watch folder and a render job of this machine stay behind (review 27.11.: /home/… on the other computer)
+    {
+        ProjectData d = load(project);
+        WatchFolder w;
+        w.path = base;
+        d.watchFolders << w;
+        RenderJob j;
+        j.path = base + "/out.mp4";
+        d.renderQueue << j;
+        QString err;
+        CHECK(ProjectFile::save(d, project, &err));
+    }
     const QJsonObject z = run("collect", {{"project", project}, {"out", base + "/trip.zip"}});
     CHECK(z["zip"].toBool());
     CHECK_EQ(z["out"].toString(), base + "/trip.zip");
@@ -277,6 +289,8 @@ int main(int argc, char* argv[])
         QFile f(unpacked + "/trip/trip.schneidi");
         CHECK(f.open(QIODevice::ReadOnly));
         CHECK(!f.readAll().contains(base.toUtf8())); // relative paths only in the ZIP's project too
+        CHECK(d.watchFolders.isEmpty() && d.renderQueue.isEmpty());
+        CHECK(!load(project).watchFolders.isEmpty()); // the original keeps them
     }
     // A relative path in a project file is relative to the project's folder, never to the working directory: a
     // file of the same name in the working directory is not taken

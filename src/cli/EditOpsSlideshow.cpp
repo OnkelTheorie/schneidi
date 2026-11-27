@@ -94,6 +94,13 @@ void opSlideshow(Session& s, const QJsonObject& op)
     if (kind != TrackKind::Video)
         fail("BAD_ARGUMENT", "track is a video track for pictures (V1, V2 …), not " + op.value("track").toString());
     const int at = timeOf(s, op, "at", TimelineOps::endFrame(s.project.timeline()));
+    // The whole show within the frame limit (each:"20000h" overflowed the frame count: clips at negative frames)
+    if (const qint64 end = std::max(0, at) + qint64(std::max<qint64>(1, std::llround(o.eachSeconds * fps))) * files.size();
+        end > kMaxFrame)
+        fail("BAD_ARGUMENT", QString("the slideshow would end at frame %1, beyond the limit of %2: a shorter each or "
+                                     "fewer pictures")
+                                 .arg(end)
+                                 .arg(kMaxFrame));
     const QVector<int> ids = s.editor.addSlideshow(files, at, track, o);
     if (ids.isEmpty()) fail("BAD_ARGUMENT", QString("nothing placed (track V%1 locked?)").arg(track + 1));
     // Which pictures Fit::Auto fitted with a blurred background (another shape than the frame)

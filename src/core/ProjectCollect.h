@@ -6,7 +6,7 @@
 // project files (core/ProjectRefs.h): clips' media, LUTs and other effect files, compositing node files, title and
 // subtitle textures, wipe images, the project brand kit's logo/intro/outro, and the Media Pool (only the items in use,
 // or all of them). Not copied: proxies, the render cache and analysis caches (made again from the media), watch folders
-// (folders of this machine), fonts (titles and the brand kit name installed fonts, not files: `fonts` lists them to
+// and the render queue (folders of this machine: left out of the copy), fonts (titles and the brand kit name installed fonts, not files: `fonts` lists them to
 // install there).
 // Transcripts are part of the project file already.
 //
