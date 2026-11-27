@@ -171,6 +171,9 @@ bool rangeVaries(const QVariantMap& values);
 
 // The alpha of a picture's content area scaled by `opacity` (0..1; a generator's "opacity": fade a text in or out)
 void fadeContent(Buf& b, double opacity);
+// result = src + (result - src) * mask: a node's effect only where its "mask" input is (nothing without a mask or
+// when sizes differ); used by blur, grade, fx and key
+void mixByMask(Buf& result, const Buf& src, const Buf* mask);
 
 void registerCoreNodes(QVector<NodeType>& out);  // A: clip, media, color, gradient, merge, transform, crop, blur, color grade, fx
 void registerMaskNodes(QVector<NodeType>& out);  // B: mask, matte
