@@ -820,6 +820,7 @@ void Inspector::refresh()
     const int count = int(groups.size());
     QString name = m_editor->project()->clipName(*shown); // compound clips: name of the sequence
     if (count > 1) name += QString("  (+%1)").arg(count - 1);
+    if (const int g = m_editor->selectionGroup()) name += QString("  · %1").arg(m_editor->groupLabel(g)); // its group
     m_clipName->setFullText(name);
     m_clipName->setToolTip(shown->mediaPath);
 

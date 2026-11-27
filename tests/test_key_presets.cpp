@@ -12,6 +12,8 @@
 #include "app/KeyTrainer.h"
 #include "app/MainWindow.h"
 #include "app/Theme.h"
+#include "core/Editor.h"
+#include "core/Project.h"
 #include "core/I18n.h"
 #include "engine/Engine.h"
 
@@ -25,12 +27,15 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QSpinBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QUndoStack>
 #include <algorithm>
 #include <clocale>
 #include <functional>
@@ -216,6 +221,43 @@ void testLayoutNeutralKeys()
     CHECK_EQ(in("trim_end"), QStringList({"Shift+]", "Shift+W"}));
     CHECK_EQ(in("split_alt"), QStringList({"", ""}));
     CHECK(b.action("trim_end")->shortcuts().contains(QKeySequence("Shift+W")));
+    b.applyPreset("standard");
+}
+
+// A keybindings.json of version 4 with the Kdenlive or Vegas set (review 2026-11-26 M3): their group key (Ctrl+G, G,
+// Vegas' U) was on link_clips and moves to the real clip groups; a key the user changed stays
+void testGroupKeysMigrated()
+{
+    InputBindings& b = InputBindings::instance();
+    const auto load = [&](const char* json) {
+        b.applyPreset("standard");
+        QFile f(b.filePath());
+        if (CHECK(f.open(QIODevice::WriteOnly))) f.write(json);
+        f.close();
+        b.load();
+    };
+    load(R"({"version": 4, "preset": "kdenlive", "shortcuts": {"link_clips": "Ctrl+G"}})");
+    CHECK_EQ(in("group_clips").value(0), QString("Ctrl+G"));
+    CHECK_EQ(in("ungroup_clips").value(0), QString("Ctrl+Shift+G"));
+    CHECK_EQ(in("link_clips").value(0), QString("Ctrl+Alt+L"));
+    CHECK(b.action("group_clips")->shortcuts().contains(QKeySequence("Ctrl+G")));
+    load(R"({"version": 4, "preset": "vegas", "shortcuts": {"link_clips": "G", "edit_point_type": "U"}})");
+    CHECK_EQ(in("group_clips").value(0), QString("G"));
+    CHECK_EQ(in("ungroup_clips").value(0), QString("U"));
+    CHECK_EQ(in("edit_point_type").value(0), QString());
+    // The user's own keys stay: link_clips on another key, Vegas' U given to something else
+    load(R"({"version": 4, "preset": "kdenlive", "shortcuts": {"link_clips": "Ctrl+K"}})");
+    CHECK_EQ(in("link_clips").value(0), QString("Ctrl+K"));
+    CHECK_EQ(in("group_clips").value(0), QString("Ctrl+G"));
+    load(R"({"version": 4, "preset": "vegas", "shortcuts": {"link_clips": "G", "edit_point_type": "Shift+U",
+             "go_start": "U"}})");
+    CHECK_EQ(in("group_clips").value(0), QString("G"));
+    CHECK_EQ(in("ungroup_clips").value(0), QString("Ctrl+Shift+G"));
+    CHECK_EQ(in("go_start").value(0), QString("U"));
+    // Another set (or none) is not touched
+    load(R"({"version": 4, "shortcuts": {"link_clips": "Ctrl+G"}})");
+    CHECK_EQ(in("link_clips").value(0), QString("Ctrl+G"));
+    CHECK_EQ(in("group_clips").value(0), QString()); // Ctrl+G is the user's link key
     b.applyPreset("standard");
 }
 
@@ -505,6 +547,8 @@ void testPresets()
     CHECK_EQ(in("show_timeline"), QStringList({"", ""}));        // Q = Ripple Trim Previous
     CHECK_EQ(in("import_timeline"), QStringList({"", ""}));      // Ctrl+Shift+I clears the in point
     CHECK_EQ(in("curve_editor").value(0), QString("Shift+C"));   // free: stays
+    CHECK_EQ(in("group_clips").value(0), QString("Ctrl+G"));     // Group / Ungroup
+    CHECK_EQ(in("ungroup_clips").value(0), QString("Ctrl+Shift+G"));
     CHECK_EQ(in("color_bypass").value(0), QString("Shift+D"));
     // Takes effect on the actions right away
     CHECK(b.action("split")->shortcuts().contains(QKeySequence("Ctrl+K")));
@@ -591,7 +635,9 @@ void testPresets()
     CHECK_EQ(in("frame_prev"), QStringList({"Alt+Left", "Left"}));
     CHECK_EQ(in("play_pause"), QStringList({"Space", "Return"}));
     CHECK_EQ(in("trim_end"), QStringList({"Alt+]", "Shift+W"}));
-    CHECK_EQ(in("link_clips").value(0), QString("G"));
+    CHECK_EQ(in("group_clips").value(0), QString("G")); // Group selected events (a real group since 0.27)
+    CHECK_EQ(in("ungroup_clips").value(0), QString("U"));
+    CHECK_EQ(in("link_clips").value(0), QString("Ctrl+Alt+L")); // schneidi's own, free there
     CHECK_EQ(in("loop_inout").value(0), QString("Q"));
     CHECK_EQ(in("show_timeline"), QStringList({"", ""})); // Q loops there
     CHECK(b.wheelAction(Qt::NoModifier) == WheelAction::Zoom);
@@ -774,6 +820,59 @@ void testEscapeModesWin(MainWindow& w)
     CHECK(!large->isChecked());
     CHECK(deselect->shortcuts().contains(QKeySequence(Qt::Key_Escape)));
     b.applyPreset("standard");
+}
+
+// Ctrl+Z in a text field with nothing of its own to undo goes to the edit history (click test 2026-11-26 F8: after
+// Ctrl+G with the focus in the Inspector's title box, Ctrl+Z did nothing); with own edits the field undoes them
+void testFieldUndo(MainWindow& w)
+{
+    InputBindings::instance().applyPreset("standard");
+    Editor* editor = w.editor();
+    QUndoStack* undo = editor->project()->undoStack();
+    auto* line = new QLineEdit(w.centralWidget());
+    line->show();
+    w.activateWindow();
+    if (!QTest::qWaitForWindowActive(&w)) {
+        std::printf("       (no active window: field undo not tried)\n");
+        delete line;
+        return;
+    }
+    editor->project()->edit("test step", [](Timeline& tl) { tl.markIn = 5; });
+    const int before = undo->index();
+    line->setFocus();
+    QApplication::processEvents();
+    if (!CHECK(line->hasFocus())) {
+        delete line;
+        return;
+    }
+    press(line, "Ctrl+Z"); // nothing typed: the edit's undo
+    CHECK_EQ(undo->index(), before - 1);
+    press(line, "Ctrl+Shift+Z"); // and redo
+    CHECK_EQ(undo->index(), before);
+    QTest::keyClicks(line, "ab");
+    press(line, "Ctrl+Z"); // typed: the field's own undo first
+    CHECK_EQ(undo->index(), before);
+    CHECK(line->text().isEmpty());
+    press(line, "Ctrl+Z"); // then the history again
+    CHECK_EQ(undo->index(), before - 1);
+    // Redo mirrors that: the history's step comes back, not the field's stale "ab" (click test round 2, G)
+    press(line, "Ctrl+Shift+Z");
+    CHECK_EQ(undo->index(), before);
+    CHECK(line->text().isEmpty());
+    press(line, "Ctrl+Z");
+    CHECK_EQ(undo->index(), before - 1);
+    delete line;
+    // A spin box (the Inspector's number fields): the same (review 2026-11-26 round 2, finding 7)
+    undo->redo();
+    auto* spin = new QSpinBox(w.centralWidget());
+    spin->show();
+    spin->setFocus();
+    QApplication::processEvents();
+    if (CHECK(spin->hasFocus())) {
+        press(spin, "Ctrl+Z");
+        CHECK_EQ(undo->index(), before - 1);
+    }
+    delete spin;
 }
 
 void testTrainer(MainWindow& w)
@@ -1002,10 +1101,12 @@ int main(int argc, char** argv)
         testKysContexts();
         testDuplicates();
         testLayoutNeutralKeys();
+        testGroupKeysMigrated();
         testCaptureLayouts();
         testCaptureEscape();
         testPresetPreviewKeepsActions();
         testEscapeModesWin(w);
+        testFieldUndo(w);
         testTrainer(w);
     }
     testLanguages(engine);

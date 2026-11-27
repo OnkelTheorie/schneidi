@@ -89,7 +89,14 @@
 #include <QScreen>
 #include <QActionGroup>
 #include <QApplication>
+#include <QAbstractSpinBox>
+#include <QComboBox>
+#include <QKeyEvent>
+#include <QLineEdit>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
+#include <QTextDocument>
+#include <QTextEdit>
 #include <QButtonGroup>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -565,7 +572,7 @@ void MainWindow::buildUi()
         for (const char* id : {"clip_speed", "retime_controls", "clip_speed_reset", "curve_editor", "accents", "auto_reframe", "scene_detect", "crop_bars", "stretched_43", "blur_names",
                                "normalize_audio", "audio_ducking", "fit_music", "stream_presets_learn", "",
                                "slot_mark", "slot_remove", "",
-                               "toggle_enabled", "link_clips",
+                               "toggle_enabled", "link_clips", "group_clips", "ungroup_clips", "rename_group",
                                "render_cache_clip", "proxies", "save_effect_preset", "", "comp_open", "comp_from", "compound_create", "compound_open", "compound_decompose", "",
                                "delete", "ripple_delete"}) {
             if (!*id) {
@@ -595,6 +602,10 @@ void MainWindow::buildUi()
             if ((QString(id) == "normalize_audio" || QString(id) == "audio_ducking" || QString(id) == "fit_music") && !audio)
                 continue;
             if (QString(id) == "stream_presets_learn" && !streamPresetsClip()) continue;
+            // Only the group entry that fits the selection
+            if (QString(id) == "group_clips" && !m_editor->canGroupSelection()) continue;
+            if (QString(id) == "ungroup_clips" && !m_editor->selectionHasGroup()) continue;
+            if (QString(id) == "rename_group" && !m_editor->selectionGroup()) continue;
             if (QString(id) == "slot_mark" || QString(id) == "slot_remove") { // the one that fits the clips
                 const QVector<int> ids = m_editor->clipIdsOf(m_selection->ids());
                 const bool marked = std::any_of(ids.begin(), ids.end(), [this](int cid) {
@@ -1276,9 +1287,42 @@ void MainWindow::onTimelineFormatChanged()
     m_inspector->setFrameSize(f.size());
 }
 
+bool MainWindow::fieldHasNoUndo(QObject* obj, const QKeyEvent* key) const
+{
+    const bool undo = key->matches(QKeySequence::Undo), redo = key->matches(QKeySequence::Redo);
+    auto* w = qobject_cast<QWidget*>(obj);
+    if ((!undo && !redo) || !w || w->window() != this) return false;
+    QLineEdit* line = qobject_cast<QLineEdit*>(w);
+    // A spin box or an editable combo box is the focus widget itself (its line edit has it as focus proxy)
+    if (!line && (qobject_cast<QAbstractSpinBox*>(w) || qobject_cast<QComboBox*>(w)))
+        if (!(line = w->findChild<QLineEdit*>())) return false;
+    bool own = false;
+    if (line) {
+        own = undo ? line->isUndoAvailable() : line->isRedoAvailable();
+    } else {
+        const QTextDocument* doc = nullptr;
+        if (auto* text = qobject_cast<QTextEdit*>(w)) doc = text->document();
+        else if (auto* plain = qobject_cast<QPlainTextEdit*>(w)) doc = plain->document();
+        if (!doc) return false;
+        own = undo ? doc->isUndoAvailable() : doc->isRedoAvailable();
+    }
+    // Redo mirrors undo: after an undo that went to the history from this field, the redo goes there too (else it
+    // redid the field's stale typing, which the field then committed on leaving it)
+    if (undo) m_undoPassedFrom = own ? nullptr : w;
+    else if (m_undoPassedFrom == w) return true;
+    return !own;
+}
+
 bool MainWindow::eventFilter(QObject* obj, QEvent* event)
 {
     const QEvent::Type t = event->type();
+    // A text field with nothing of its own to undo (or redo) lets Ctrl+Z / Ctrl+Shift+Z go to the edit history: a
+    // Ctrl+G pressed while the Inspector's title box had the focus reached the timeline, the Ctrl+Z after it did
+    // nothing (the field kept it; click test 2026-11-26 F8). With own edits the field undoes them first.
+    if (t == QEvent::ShortcutOverride && fieldHasNoUndo(obj, static_cast<QKeyEvent*>(event))) {
+        event->ignore();
+        return true;
+    }
     // The timeline's "+ Videos hinzufügen" follows V1 and the lanes' edge
     if (t == QEvent::Resize && m_addMediaButton && obj == m_timeline->view()) updateAddMediaButton();
     // Double-click on a clip with a compositing graph in the timeline: open it on the Comp page (the press before

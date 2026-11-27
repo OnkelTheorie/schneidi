@@ -63,6 +63,9 @@ public:
         const auto* o = static_cast<const SnapshotCommand*>(other);
         if (o->m_mergeKey != m_mergeKey || o->m_sequence != m_sequence) return false;
         m_after = o->m_after;
+        // Back where it started (typed and the text field's own undo took it back): no step at all - an undo
+        // that changes nothing looked like a dead Ctrl+Z
+        if (m_after == m_before) setObsolete(true);
         return true;
     }
     bool continuedBy(const QString& key, int sequence) const { return !key.isEmpty() && key == m_mergeKey && sequence == m_sequence; }
@@ -485,9 +488,15 @@ void Project::edit(const QString& text, const std::function<void(Timeline&)>& fn
     // A clip overwritten in place: its kill feed copy is cut the same way (every overwrite path at once)
     TimelineOps::cutCopiesLikeBases(timeline(), after, [this] { return newClipId(); });
     TimelineOps::resolvePendingLinks(after, [this] { return newLinkId(); }); // leftover pieces from clearRange
+    TimelineOps::dropLoneGroups(after); // a group the edit left with one clip is none
     Shapes::keepFollowing(timeline(), after); // a shape following a cut clip whose left piece went: the right piece
-    // The magnetic main track closes what the edit opened on V1 (the same undo step); gaps that were there stay
-    const QString gapKept = magnetActive() ? magnetize(after) : QString();
+    // A ripple edit (GroupFollow): the groups it moved part of follow (TimelineOps::followGroups)
+    QVector<int> left;
+    const QSet<int> ignore = m_followIgnore.value_or(QSet<int>());
+    if (m_followIgnore) left = TimelineOps::followGroups(timeline(), after, ignore);
+    // The magnetic main track closes what the edit opened on V1 (the same undo step); gaps that were there stay. The
+    // groups its pack tore follow it too (their V2 title, a sound on A2 not linked to the V1 clip)
+    const QString gapKept = magnetize(after, &left, ignore);
     TimelineOps::unpairBrokenDissolves(timeline(), after);
     TimelineOps::keepFadesApart(timeline(), after);
     TimelineOps::forgetSlotLengths(timeline(), after); // (the fill itself goes through editSequences)
@@ -505,6 +514,23 @@ void Project::edit(const QString& text, const std::function<void(Timeline&)>& fn
     m_undo->push(new SnapshotCommand(this, text, m_current, timeline(), after, key)); // push calls redo()
     m_editSeries = false;
     if (!gapKept.isEmpty()) emit magneticGapKept(gapKept);
+    if (!left.isEmpty()) emit groupsLeft(groupsLeftNote(after, left));
+}
+
+QString Project::groupsLeftNote(const Timeline& tl, const QVector<int>& groups)
+{
+    QVector<int> sorted = groups;
+    std::sort(sorted.begin(), sorted.end());
+    QStringList names;
+    for (int g : std::as_const(sorted)) {
+        const QString name = tl.groupNames.value(g);
+        names << (name.isEmpty() ? T("Gruppe %1").arg(g) : QStringLiteral("„%1“").arg(name));
+    }
+    // The result first and short (the status line is narrow); after the line break the reason, which the status
+    // line shows as its tooltip (MainWindow::showStatusText)
+    return T("%1 nicht mitgerückt (Clip im Weg oder gesperrte Spur)").arg(names.join(", ")) + '\n'
+           + T("Ein Clip der Gruppe käme auf einen anderen Clip oder vor den Anfang der Timeline oder liegt auf einer "
+               "gesperrten Spur – ihre Clips liegen jetzt gegeneinander verschoben.");
 }
 
 bool Project::magnetActive() const
@@ -514,11 +540,14 @@ bool Project::magnetActive() const
     return !(s && s->multicam);
 }
 
-QString Project::magnetize(Timeline& after) const
+QString Project::magnetize(Timeline& after, QVector<int>* groupsLeft, const QSet<int>& ignore) const
 {
     if (!magnetActive() || !MainTrack::touched(timeline(), after, MainTrack::kMain)) return {};
     QString why;
+    const Timeline unpacked = after;
     MainTrack::pack(after, MainTrack::kMain, {}, &why, MainTrack::keptGaps(timeline(), after, MainTrack::kMain));
+    for (int g : TimelineOps::followGroups(unpacked, after, ignore)) // the groups the pack tore follow it
+        if (groupsLeft && !groupsLeft->contains(g)) *groupsLeft << g;
     return why;
 }
 
@@ -669,7 +698,10 @@ void Project::editSequences(const QString& text, const std::function<void(QVecto
     int cur = m_current;
     fn(after, cur);
     if (after.isEmpty()) return;
-    for (Sequence& seq : after) TimelineOps::resolvePendingLinks(seq.timeline, [this] { return newLinkId(); });
+    for (Sequence& seq : after) {
+        TimelineOps::resolvePendingLinks(seq.timeline, [this] { return newLinkId(); });
+        TimelineOps::dropLoneGroups(seq.timeline);
+    }
     if (std::none_of(after.begin(), after.end(), [&](const Sequence& s) { return s.id == cur; })) cur = after[0].id;
     m_undo->push(new SequencesCommand(this, text, m_sequences, m_current, after, cur)); // push calls redo()
 }

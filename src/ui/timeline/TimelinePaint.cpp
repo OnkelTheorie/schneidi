@@ -317,7 +317,15 @@ void TimelineView::drawTracks(QPainter& p)
     if (m_liveTake) drawLiveTake(p);
 
     // Moved clips at the target position
+    m_ghostRects.clear();
     if (moving) {
+        // The tracks the drop will make above the top one: a marked row each (the rows lie lower meanwhile)
+        if (m_dragNewVideo > 0 && !tl.video.isEmpty())
+            if (const auto top = rowFor({TrackKind::Video, int(tl.video.size()) - 1}))
+                for (int k = 1; k <= m_dragNewVideo; ++k) {
+                    const QRect band(0, top->y - k * top->h, width(), top->h);
+                    p.fillRect(band, QColor(Theme::primary.red(), Theme::primary.green(), Theme::primary.blue(), 28));
+                } // (their headers: drawHeaders)
         for (int id : m_dragIds) {
             TrackRef ref;
             const Clip* c = TimelineOps::findClip(tl, id, &ref);
@@ -329,6 +337,13 @@ void TimelineView::drawTracks(QPainter& p)
                 const int extra = ref.index - int(tl.audio.size());
                 row = Row{ref, last.y + last.h + extra * audioRowHeight(), audioRowHeight()};
             }
+            // A video track above the top one (a group over several tracks moved up): made on release, drawn above
+            // the top row (at most up to the ruler)
+            if (!row && ref.kind == TrackKind::Video && !tl.video.isEmpty())
+                if (const auto top = rowFor({TrackKind::Video, int(tl.video.size()) - 1})) {
+                    const int extra = ref.index - (int(tl.video.size()) - 1);
+                    row = Row{ref, top->y - extra * top->h, top->h}; // (rows() leaves that room: m_dragNewVideo)
+                }
             if (!row) continue;
             Clip moved = *c;
             TimelineOps::shiftFine(moved, m_dragFine);
@@ -336,6 +351,7 @@ void TimelineView::drawTracks(QPainter& p)
                           QPoint(int(frameToX(moved.endPos())) - 1, row->y + row->h - row->lane - 3));
             const QColor col = clipColor(m_editor->project(), *c, ref.index < tl.tracks(ref.kind).size() ? &tl.track(ref) : nullptr);
             drawClip(p, r, moved, ref.kind, true, true, {}, col);
+            m_ghostRects << qMakePair(id, r);
         }
     }
 
@@ -713,6 +729,28 @@ void TimelineView::drawClip(QPainter& p, const QRect& r, const Clip& c, TrackKin
         p.drawText(fx, Qt::AlignCenter, "fx");
         fxW += 4;
     }
+    // Clip group (Ctrl+G): a stripe along the bottom and a small badge of two overlapping frames before "fx", both in
+    // the group's colour (which clips belong together at a glance; the tooltip names the group)
+    if (c.groupId && r.height() >= 12 && r.width() > 6) {
+        // Inside the selection outline (2 px), a dark line above it: it stays visible on a selected clip too
+        const QRect stripe(r.left() + 2, r.bottom() - 4, r.width() - 4, 3);
+        p.fillRect(stripe.adjusted(0, -1, 0, -stripe.height()), QColor(0, 0, 0, 150));
+        p.fillRect(stripe, groupColor(c.groupId));
+    }
+    if (c.groupId && r.width() > 44 + fxW && barH >= 10) {
+        const int h = std::max(8, barH - 4), w = h + 4;
+        const QRect g(r.right() - fxW - w - 2, r.top() + 2, w, h);
+        p.setPen(Qt::NoPen);
+        p.setBrush(groupColor(c.groupId).darker(115));
+        p.drawRoundedRect(g, 2, 2);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor(0xf0, 0xf0, 0xf0), 1));
+        const int side = std::max(3, h / 2 - 1);
+        const QPoint at(g.left() + (w - side - 3) / 2, g.top() + (h - side - 3) / 2);
+        p.drawRect(QRect(at, QSize(side, side)));
+        p.drawRect(QRect(at + QPoint(3, 3), QSize(side, side)));
+        fxW += w + 4;
+    }
 
     // Flags of the Media Pool clip at the front of the title bar (like DaVinci)
     int flagW = 0;
@@ -840,7 +878,7 @@ void TimelineView::drawClip(QPainter& p, const QRect& r, const Clip& c, TrackKin
 
 // Filmstrip like in DaVinci: tiles from the clip start, each shows the frame at its position.
 // The source frames are rounded to powers of two so that images are reused when zooming.
-void TimelineView::updateTrimFrames(const Timeline& preview, const TimelineOps::TrimEdit& edit, int delta)
+void TimelineView::updateTrimFrames(const Timeline& preview, const TimelineOps::TrimEdit& edit, int delta, bool plainTrim)
 {
     const Project* project = m_editor->project();
     TrimFrames::View v = TrimFrames::compute(
@@ -850,6 +888,7 @@ void TimelineView::updateTrimFrames(const Timeline& preview, const TimelineOps::
         endTrimFrames();
         return;
     }
+    v.plainTrim = plainTrim;
     if (m_trimFramesShown && v == m_trimFrames) return;
     m_trimFrames = v;
     m_trimFramesShown = true;
@@ -1054,6 +1093,16 @@ void TimelineView::drawHeaders(QPainter& p)
     p.save();
     p.setClipRect(0, kRulerH, kHeaderW, height() - kRulerH);
     p.fillRect(QRect(0, kRulerH, kHeaderW, height() - kRulerH), Theme::window);
+    // The tracks a move drag will make above the top one (m_dragNewVideo): a header saying so
+    if (m_dragNewVideo > 0 && !tl.video.isEmpty())
+        if (const auto top = rowFor({TrackKind::Video, int(tl.video.size()) - 1}))
+            for (int k = 1; k <= m_dragNewVideo; ++k) {
+                const QRect r(0, top->y - k * top->h, kHeaderW - 1, top->h - 1);
+                p.fillRect(r, QColor(Theme::primary.red(), Theme::primary.green(), Theme::primary.blue(), 40));
+                p.setPen(Theme::text);
+                p.drawText(r.adjusted(10, 0, -6, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                           T("V%1 (neu)").arg(int(tl.video.size()) + k));
+            }
     for (const Row& row : rows()) {
         const Track& t = tl.track(row.ref);
         const QRect r(0, row.y, kHeaderW - 1, row.h - 1);

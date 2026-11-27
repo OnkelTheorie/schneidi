@@ -8,7 +8,8 @@
 // the view follows the playing playhead only by choice (page/centre) and stops when the user scrolls or zooms;
 // a click into the tracks sets the playhead by choice; snapping remembered, its targets and reach by choice;
 // thumbnail tiles for each choice (filmstrip, first, first and last, none); waveform height (dB/linear) and shape;
-// the magnetic main track by mouse (shorter: no gap, along V1: reorder, longer: pushes).
+// the magnetic main track by mouse (shorter: no gap, along V1: reorder, longer: pushes); clip groups (a click selects
+// the group, Alt-click one clip, the frame touching one selects all, a drag moves all, an edge trims one).
 #include "check.h"
 #include "timeline_guard.h"
 
@@ -790,6 +791,170 @@ void testStoryBand()
 }
 
 // Alt+wheel (the default zoom binding) at x, one notch in (or out with in = false)
+// Click test round 2 (B, C): a group on V1+V2 dragged up a track - while dragging every member is drawn one row up,
+// the one going to the track the drop makes in the room above the top row (the rows lie lower meanwhile); dragged
+// down into the audio rows by its V1 clip, it says why it stays, as when grabbed by the upper clip
+void testGroupDragPreview()
+{
+    Fixture f;
+    if (!CHECK(f.editor.groupClips({1, 3}) > 0)) return;
+    QImage frame;
+    const auto paint = [&] { frame = f.tv.grab().toImage(); };
+    const auto ghost = [&](int id) {
+        for (const auto& [gid, r] : f.tv.ghostRects())
+            if (gid == id) return r;
+        return QRect();
+    };
+    const QPoint from{f.x(20), 120};
+    mouse(f.tv, QEvent::MouseButtonPress, from, Qt::LeftButton);
+    mouse(f.tv, QEvent::MouseMove, {f.x(20), 90}, Qt::LeftButton);
+    mouse(f.tv, QEvent::MouseMove, {f.x(20), 60}, Qt::LeftButton);
+    paint();
+    const QRect one = ghost(1), three = ghost(3);
+    if (!CHECK(!one.isNull() && !three.isNull())) {
+        mouse(f.tv, QEvent::MouseButtonRelease, {f.x(20), 60}, Qt::NoButton);
+        return;
+    }
+    // Rows: room for V3 from y 30, V2 from 94, V1 from 158 - clip 3's ghost in the room, clip 1's on V2
+    CHECK(three.top() >= 30 && three.bottom() < 94);
+    CHECK(one.top() >= 94 && one.bottom() < 158);
+    CHECK(!one.intersects(three));
+    // Painted there: the ghost's middle is not the room's empty band further right
+    const qreal dpr = frame.devicePixelRatio();
+    const auto at = [&](QPoint p) { return frame.pixelColor(QPoint(int(p.x() * dpr), int(p.y() * dpr))); };
+    CHECK(at(three.center()) != at(QPoint(f.tv.width() - 10, three.center().y())));
+    mouse(f.tv, QEvent::MouseButtonRelease, {f.x(20), 60}, Qt::NoButton);
+    TrackRef r1, r3;
+    CHECK(TimelineOps::findClip(f.project.timeline(), 1, &r1) && TimelineOps::findClip(f.project.timeline(), 3, &r3));
+    CHECK(r1.index == 1 && r3.index == 2);
+    f.project.undoStack()->undo();
+    // C: by the V1 clip down into the audio rows - the note, and the group stays on its tracks
+    QStringList said;
+    QObject::connect(&f.tv, &TimelineView::message, [&said](const QString& t) { said << t; });
+    f.sel.clear();
+    drag(f.tv, {f.x(20), 120}, {f.x(30), 180});
+    if (!CHECK(said.size() == 1 && said.value(0).startsWith("Nicht tiefer"))) std::printf("       said %s\n", qPrintable(said.join(" | ")));
+    CHECK(TimelineOps::findClip(f.project.timeline(), 1, &r1) && r1.kind == TrackKind::Video && r1.index == 0);
+    said.clear();
+    drag(f.tv, {f.x(95), 60}, {f.x(105), 120}); // by the upper clip (60..130 now) onto V1: the same note
+    CHECK(said.size() == 1 && said.value(0).startsWith("Nicht tiefer"));
+}
+
+// The same drag grabbed by the group's top member (the usual way): pulled above the top row (over the ruler), the
+// room for the new track appears and the drop makes it; a lone clip on the top track pulled up stays where it is
+void testGroupDragFromTop()
+{
+    const auto ghost = [](const TimelineView& tv, int id) {
+        for (const auto& [gid, r] : tv.ghostRects())
+            if (gid == id) return r;
+        return QRect();
+    };
+    {
+        Fixture f;
+        if (!CHECK(f.editor.groupClips({1, 3}) > 0)) return;
+        const QPoint from{f.x(85), 60}; // clip 3 on V2 [50, 120)
+        mouse(f.tv, QEvent::MouseButtonPress, from, Qt::LeftButton);
+        mouse(f.tv, QEvent::MouseMove, {f.x(85), 45}, Qt::LeftButton);
+        mouse(f.tv, QEvent::MouseMove, {f.x(85), 15}, Qt::LeftButton); // over the ruler
+        (void)f.tv.grab();
+        const QRect one = ghost(f.tv, 1), three = ghost(f.tv, 3);
+        CHECK(!three.isNull() && three.top() >= 30 && three.bottom() < 94); // in the room "V3 (neu)"
+        CHECK(!one.isNull() && one.top() >= 94 && one.bottom() < 158);     // on V2 (the rows lie lower)
+        mouse(f.tv, QEvent::MouseMove, {f.x(85), 20}, Qt::LeftButton); // stays (no flicker back)
+        (void)f.tv.grab();
+        CHECK(ghost(f.tv, 3) == three);
+        mouse(f.tv, QEvent::MouseButtonRelease, {f.x(85), 20}, Qt::NoButton);
+        TrackRef r1, r3;
+        CHECK(TimelineOps::findClip(f.project.timeline(), 1, &r1) && TimelineOps::findClip(f.project.timeline(), 3, &r3));
+        CHECK(r1.index == 1 && r3.index == 2 && f.project.timeline().video.size() == 3);
+        CHECK(TimelineOps::findClip(f.project.timeline(), 3)->start == 50); // only up, not in time
+        // The rows are back where they were: V3 from 30 now (a real track), V2 94, V1 158 - and nothing shifted
+        // while no drag runs
+        f.project.undoStack()->undo();
+        CHECK(f.project.timeline().video.size() == 2);
+    }
+    {
+        Fixture f; // a lone clip on the top track: no new track, as before
+        f.sel.set({3});
+        mouse(f.tv, QEvent::MouseButtonPress, {f.x(85), 60}, Qt::LeftButton);
+        mouse(f.tv, QEvent::MouseMove, {f.x(85), 45}, Qt::LeftButton);
+        mouse(f.tv, QEvent::MouseMove, {f.x(85), 15}, Qt::LeftButton);
+        (void)f.tv.grab();
+        const QRect three = ghost(f.tv, 3);
+        CHECK(!three.isNull() && three.top() >= 30 && three.bottom() < 94); // on V2, the rows where they are
+        mouse(f.tv, QEvent::MouseButtonRelease, {f.x(85), 15}, Qt::NoButton);
+        TrackRef r3;
+        CHECK(TimelineOps::findClip(f.project.timeline(), 3, &r3) && r3.index == 1);
+        CHECK(f.project.timeline().video.size() == 2);
+        CHECK_EQ(f.project.undoStack()->count(), 0); // nothing moved
+    }
+}
+
+void testGroups()
+{
+    Fixture f;
+    // Clip 1 (V1) and 3 (V2) are a group; 2 and 4 are in none
+    if (!CHECK(f.editor.groupClips({1, 3}) > 0)) return;
+    const auto click = [&](QPoint at, Qt::KeyboardModifiers mods = {}) {
+        mouse(f.tv, QEvent::MouseButtonPress, at, Qt::LeftButton, mods);
+        mouse(f.tv, QEvent::MouseButtonRelease, at, Qt::NoButton, mods);
+    };
+    click({f.x(20), 120});
+    CHECK(f.sel.ids() == (QSet<int>{1, 3}));
+    click({f.x(20), 120}, Qt::AltModifier); // Alt: only this clip of the group
+    CHECK(f.sel.ids() == QSet<int>{1});
+    click({f.x(180), 120}); // a clip in no group: itself
+    CHECK(f.sel.ids() == QSet<int>{2});
+    click({f.x(180), 120}, Qt::ControlModifier); // Ctrl toggles; on a group member: the whole group
+    click({f.x(60), 60}, Qt::ControlModifier);
+    CHECK(f.sel.ids() == (QSet<int>{1, 3}));
+    // The frame touching only clip 3 selects its group
+    click({f.x(130), 120});
+    drag(f.tv, {f.x(130), 40}, {f.x(115), 50}); // from the empty V2 after it
+    CHECK(f.sel.ids() == (QSet<int>{1, 3}));
+    // Dragging one clip of the group moves the group
+    drag(f.tv, {f.x(30), 120}, {f.x(50), 120});
+    const Clip* one = TimelineOps::findClip(f.project.timeline(), 1);
+    const Clip* three = TimelineOps::findClip(f.project.timeline(), 3);
+    CHECK(one && three && one->start > 0 && three->start - 50 == one->start);
+    const int threeStart = three ? three->start : 0, threeLength = three ? three->length() : 0;
+    // An edge trims only the clip dragged
+    const int end = one ? one->end() : 0;
+    drag(f.tv, {f.x(end) - 2, 120}, {f.x(end - 10) - 2, 120});
+    one = TimelineOps::findClip(f.project.timeline(), 1);
+    three = TimelineOps::findClip(f.project.timeline(), 3);
+    CHECK(one && one->end() < end);
+    CHECK(three && three->start == threeStart && three->length() == threeLength);
+    // Its identity (F1): the tooltip names the group and its size, the colour comes from a fixed palette by id
+    const int g = one ? one->groupId : 0;
+    CHECK(f.tv.groupToolTip(1).contains(f.editor.groupLabel(g)) && f.tv.groupToolTip(1).contains("2 Clips"));
+    CHECK(f.tv.groupToolTip(2).isEmpty());
+    CHECK(TimelineView::groupColor(1) != TimelineView::groupColor(2) && TimelineView::groupColor(1) == TimelineView::groupColor(9));
+    // Neighbouring ids differ strongly in hue, none is the selection outline's orange (click test round 2, D)
+    const auto hueGap = [](const QColor& a, const QColor& b) {
+        const int d = std::abs(a.hsvHue() - b.hsvHue());
+        return std::min(d, 360 - d);
+    };
+    for (int id = 1; id <= 8; ++id) {
+        CHECK(hueGap(TimelineView::groupColor(id), TimelineView::groupColor(id + 1)) >= 60);
+        CHECK(hueGap(TimelineView::groupColor(id), Theme::primary) >= 15);
+    }
+    // Dragged up a track as a whole (F3): V1 -> V2 and V2 -> a new V3, one step; back with undo
+    const int tracks = int(f.project.timeline().video.size());
+    drag(f.tv, {f.x(one ? one->start + 5 : 25), 120}, {f.x(one ? one->start + 5 : 25), 60});
+    TrackRef r1, r3;
+    CHECK(TimelineOps::findClip(f.project.timeline(), 1, &r1) && TimelineOps::findClip(f.project.timeline(), 3, &r3));
+    CHECK(r1.index == 1 && r3.index == 2 && int(f.project.timeline().video.size()) == tracks + 1);
+    f.project.undoStack()->undo();
+    one = TimelineOps::findClip(f.project.timeline(), 1);
+    CHECK(TimelineOps::findClip(f.project.timeline(), 1, &r1) && r1.index == 0);
+    // Ungrouped: a click selects the one clip again
+    f.editor.ungroupSelection();
+    click({f.x(130), 120});
+    click({f.x(one ? one->start + 5 : 25), 120});
+    CHECK(f.sel.ids() == QSet<int>{1});
+}
+
 static void wheelZoom(TimelineView& tv, double x, bool in = true)
 {
     const QPointF at(x, 60);
@@ -1389,6 +1554,9 @@ int main(int argc, char** argv)
     testTrimOverwrite();
     testMagneticMain();
     testStoryBand();
+    testGroups();
+    testGroupDragPreview();
+    testGroupDragFromTop();
     testWheelZoomAnchor();
     testWheelSideways();
     testMiddleDragPans();

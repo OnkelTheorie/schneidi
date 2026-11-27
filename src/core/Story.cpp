@@ -147,12 +147,18 @@ bool prependTeaser(Timeline& tl, int from, int to, const std::function<int()>& n
     if (tl.markIn >= 0) tl.markIn += length;
     if (tl.markOut >= 0) tl.markOut += length;
     QHash<int, int> links;
+    QHash<int, int> groups; // the teaser's copies of a clip group form one of their own (as pasted copies)
+    int nextGroup = TimelineOps::newGroupId(tl);
     for (Piece p : pieces) {
         p.clip.id = newClipId();
         p.clip.start -= from;
         if (p.clip.linkId) {
             if (!links.contains(p.clip.linkId)) links[p.clip.linkId] = newLinkId();
             p.clip.linkId = links[p.clip.linkId];
+        }
+        if (p.clip.groupId) {
+            if (!groups.contains(p.clip.groupId)) groups[p.clip.groupId] = nextGroup++;
+            p.clip.groupId = groups[p.clip.groupId];
         }
         TimelineOps::placeClip(tl.track(p.ref), p.clip, newClipId, tl.frameRate);
     }

@@ -239,6 +239,8 @@ bool Editor::decomposeCompoundClips(const QVector<int>& ids)
         auto newId = [p] { return p->newClipId(); };
         // Links inside are kept but get their own ids (per compound group)
         QHash<QPair<int, int>, int> links; // (group, old linkId) -> new
+        QHash<QPair<int, int>, int> clipGroups; // (group, old groupId) -> new: clip groups inside stay groups here
+        int nextGroup = TimelineOps::newGroupId(tl);
         // Groups: video and audio part of a compound clip; if one part is missing, the other brings both kinds along
         QSet<int> done;
         for (int id : compounds) {
@@ -337,6 +339,11 @@ bool Editor::decomposeCompoundClips(const QVector<int>& ids)
                                 const QPair<int, int> key{group.first(), n.linkId};
                                 if (!links.contains(key)) links.insert(key, p->newLinkId());
                                 x.linkId = links.value(key);
+                            }
+                            if (x.groupId) {
+                                const QPair<int, int> key{group.first(), n.groupId};
+                                if (!clipGroups.contains(key)) clipGroups.insert(key, nextGroup++);
+                                x.groupId = clipGroups.value(key);
                             }
                             if (!cc.enabled) x.enabled = false;
                             TimelineOps::ensureTracks(tl, kind, target + 1);

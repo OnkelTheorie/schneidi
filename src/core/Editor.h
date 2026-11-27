@@ -256,8 +256,9 @@ public:
     // copy is a crop of the same picture; ungraded it looked washed out above the graded clip, duel 18.11.)
     void modifyGrade(const QVector<int>& ids, const QString& text, const std::function<void(Clip&)>& fn,
                      const QString& mergeKey = {});
-    // Blade: split clip (with linked partners) or subtitle entry (only this one) at `frame`
-    void bladeAt(int clipId, int frame);
+    // Blade: split clip (with linked partners) or subtitle entry (only this one) at `frame`; a grouped clip: the
+    // clips of its group under `frame` too (group = false: only this clip with its partners)
+    void bladeAt(int clipId, int frame, bool group = true);
     // Scene detection (`scenes`, "Szenen erkennen…"): the timeline frames where the clip shows these moments of its
     // file (seconds from the file start, e.g. scene cuts) - those inside the clip, sorted, at most one per frame.
     // Empty for a clip that is no media clip, a still image, a freeze frame or reversed (*why says so).
@@ -322,6 +323,33 @@ public:
     int selectionRenderCacheState() const;
     // Link selected clips, or unlink them if they are already linked
     void toggleLinkSelection();
+    // Clip groups (Clip::groupId, any clips on any tracks; subtitles are in none): `ids` with all clips of their
+    // groups and the linked partners of all (withLinked), never on locked tracks - what a click on a grouped clip
+    // selects (Alt-click: the one clip). Moving, deleting, copying, enabling act on the selection, so on the group.
+    QVector<int> withGroups(const QVector<int>& ids) const;
+    // Group the clips among `ids` (at least two; subtitles, kill feed copies and locked tracks left out) as one new
+    // group; clips in another group leave it. A group all of whose clips on unlocked tracks are among `ids` grows
+    // instead (its clips on locked tracks and its name stay). name: optional (CLI). One undo step; returns the group
+    // id (0 = nothing grouped).
+    int groupClips(const QVector<int>& ids, const QString& name = {});
+    // Dissolve the groups `groups` (all their clips on unlocked tracks; clips on locked tracks stay grouped, with the
+    // name). One undo step; returns how many groups.
+    int ungroup(const QVector<int>& groups);
+    // Group the selected clips (Ctrl+G) / dissolve the groups of the selection (Ctrl+Shift+G)
+    void groupSelection();
+    void ungroupSelection();
+    // At least two clips selected that are not one group already / a selected clip is grouped (menu entries)
+    bool canGroupSelection() const;
+    bool selectionHasGroup() const;
+    // The one group of the selected clips (0 = none or several): rename it, the Inspector shows its name
+    int selectionGroup() const;
+    // What a group is called: its name, else "Gruppe N" (translated); its clips (on all tracks)
+    QString groupLabel(int groupId) const;
+    int groupSize(int groupId) const;
+    // Longest group name (the rename dialog's limit; the CLI refuses longer ones, groupClips/renameGroup cut them)
+    static constexpr int kGroupNameMax = TimelineOps::kGroupNameMax;
+    // Name group `groupId` (empty = no name, "Gruppe N"); one undo step, false = no such group or nothing changes
+    bool renameGroup(int groupId, const QString& name);
     // Link `ids` together (link) or unlink them (also the CLI ops link/unlink); their kill feed copies keep following
     // them (Editor::followingCopies). One undo step, none when nothing changes.
     void setLinked(const QVector<int>& ids, bool link, const QString& text);

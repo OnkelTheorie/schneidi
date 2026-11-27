@@ -66,6 +66,36 @@ void insertSubtitleGap(Timeline& tl, int frame, int length, const IdGen& newId);
 // All clips with the same linkId (including the clip itself).
 QVector<int> linkedGroup(const Timeline& tl, int clipId);
 
+// Clip groups (Clip::groupId, Ctrl+G): all clips of the clip's group, the clip first ({clipId} when in none, empty
+// when there is no such clip)
+QVector<int> groupOf(const Timeline& tl, int clipId);
+// The group ids of `clipIds` (sorted, without 0)
+QVector<int> groupsOf(const Timeline& tl, const QVector<int>& clipIds);
+// A group id no clip and no name of the timeline uses yet (ids are per timeline)
+int newGroupId(const Timeline& tl);
+// Longest group name (the rename dialog's limit; the CLI refuses longer ones)
+constexpr int kGroupNameMax = 60;
+// `name` trimmed and cut to kGroupNameMax characters (never between the two halves of a surrogate pair)
+QString groupNameWithin(const QString& name);
+// The name for the right group of a cut through group `name`: the name with the next free number ("Intro" ->
+// "Intro 2"; "Intro 2" -> "Intro 3" while a group "Intro" exists - a number of the name itself, "Round 16", stays:
+// "Round 16 2"), shortened to stay within kGroupNameMax
+QString nextGroupName(const Timeline& tl, const QString& name);
+// A group left with one clip (the others deleted, moved into a compound clip, cut off) is none: the clip's groupId
+// goes back to 0; names of groups without clips go. Called by Project::edit/editSequences.
+void dropLoneGroups(Timeline& tl);
+// After a ripple (`before` -> `after`: a ripple delete, an insert, a speed change moving the following clips, the
+// magnetic main track closing a gap): the clips of a group the ripple left behind follow the ones it moved, so a group
+// is never torn apart by clips moving that the user did not touch. Per group: its clips that only moved (same track,
+// same length, not in `ignore` - the clips the edit changed on purpose) by one offset d drive; the group's clips that
+// did not move and start at or after where the moved time begins (the drivers' first start, minus |d| when they moved
+// left), on tracks where none of its clips moved (a clip the ripple left on the drivers' own track stays there on
+// purpose), move by d too, with all their linked partners wherever those start. A group the ripple moved by different
+// offsets (time taken out between its clips) stays. Where a follower or partner would go before frame 0 or onto
+// another clip (checked against where every follower of every group ends up), lies on a locked track or was changed
+// otherwise, that whole group stays as the ripple left it: returns those groups' ids (sorted).
+QVector<int> followGroups(const Timeline& before, Timeline& after, const QSet<int>& ignore = {});
+
 // The audio clips among `clipIds` whose sound already plays over their whole length: other enabled clips (not in
 // `clipIds`) on unmuted tracks play the same stream of the same file at the same source time (a second copy of a
 // moment for picture-in-picture or a blurred background would play it twice). Retimed clips never count.
@@ -143,13 +173,18 @@ RippleResult rippleDelete(Timeline& tl, const QVector<int>& clipIds);
 // Splits the clips at frame `frame`. Right halves get new IDs; linked
 // pairs stay linked (new common linkId for the right parts; a partner that was not split and plays in sync with a
 // right part only - an L-cut's sound starting after `frame` - goes with it, see resolvePendingLinks).
+// Grouped clips: the right parts stay in their clip's group, unless cutGroups (the user's own cut through the clips:
+// blade, split at the playhead): then the right parts of a group's clips form a new group (with the group's name)
+// together with the group's clips on unlocked tracks that start at or after `frame`; the left parts stay in the old
+// group with the clips before (and those on locked tracks). Edits that only cut to make room (an insert, a multicam
+// angle cut) keep groups whole.
 // Returns the IDs of the new right parts.
 QVector<int> splitAt(Timeline& tl, const QVector<int>& clipIds, int frame,
-                     const IdGen& newClipId, const IdGen& newLinkId);
+                     const IdGen& newClipId, const IdGen& newLinkId, bool cutGroups = false);
 
 // Limits the track offset so that all clips move equally far (like DaVinci: V1->V2 takes A1->A2 along):
-// no track below V1/A1, tracks of kind `anchorKind` stay within the existing range,
-// the other kind may need new tracks (created when moving).
+// no track below V1/A1; the lowest clip of kind `anchorKind` stays within the existing tracks (clips above it - a
+// group or selection over several tracks moved up - and the other kind may need new tracks, created when moving).
 int clampTrackDelta(const Timeline& tl, const QVector<int>& clipIds, TrackKind anchorKind, int trackDelta);
 
 // Moves clips by deltaFrames and trackDelta tracks (see clampTrackDelta).

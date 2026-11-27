@@ -277,8 +277,8 @@ const QVector<std::pair<QString, QStringList>>& editOpGroups()
 {
     static const QVector<std::pair<QString, QStringList>> groups{
         {"cut", {"append", "place", "keep", "insert", "copy", "fit_to_fill", "split", "trim", "move", "delete",
-                 "delete_range", "clear", "enable", "link", "align", "cut_pauses", "jl_cut", "rough_cut", "best_takes",
-                 "hide_jumps", "broll", "slideshow"}},
+                 "delete_range", "clear", "enable", "link", "group", "ungroup", "align", "cut_pauses", "jl_cut",
+                 "rough_cut", "best_takes", "hide_jumps", "broll", "slideshow"}},
         {"timeline", {"timeline", "new_timeline", "rename_timeline", "duplicate_timeline", "remove_timeline", "format",
                       "add_track", "remove_track", "track", "compound", "decompose", "place_timeline", "marker", "marks",
                       "section", "sections", "note", "hook_variants"}},

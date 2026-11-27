@@ -48,6 +48,8 @@ void Editor::trimClip(int clipId, TimelineOps::Edge edge, int delta, bool overwr
     const int clamped = TimelineOps::clampTrim(roomy ? *roomy : m_project->timeline(), ids, edge, delta, sourceLength(), overwrite);
     if (clamped == 0) return;
     if (roomy) delta = clamped;
+    std::optional<Project::GroupFollow> follow; // V1 makes room: a group whose V1 clips move aside follows them
+    if (roomy) follow.emplace(m_project, ids);
     m_project->edit(T("Trimmen"), [&](Timeline& tl) {
         if (roomy) MainTrack::openGap(tl, MainTrack::kMain, at, room); // (a gap left over closes in Project::edit)
         if (overwrite) TimelineOps::trimClipsOver(tl, ids, edge, delta, sourceLength(), [this] { return m_project->newClipId(); });
@@ -64,7 +66,9 @@ Timeline Editor::previewTrim(int clipId, TimelineOps::Edge edge, int delta, bool
     int nextId = -1; // a preview never keeps its ids (and an extended edge splits no neighbor)
     if (overwrite) TimelineOps::trimClipsOver(tl, ids, edge, delta, sourceLength(), [&nextId] { return nextId--; });
     else TimelineOps::trimClips(tl, ids, edge, delta, sourceLength());
-    m_project->magnetize(tl); // the magnetic main track: as the trim will leave it
+    const QSet<int> trimmed(ids.begin(), ids.end());
+    if (roomy) TimelineOps::followGroups(m_project->timeline(), tl, trimmed); // V1 made room: groups follow (as trimClip)
+    m_project->magnetize(tl, nullptr, trimmed); // the magnetic main track (and the groups it moves): as the trim leaves it
     return tl;
 }
 
@@ -157,6 +161,8 @@ void Editor::applyTrimEdit(const TimelineOps::TrimEdit& e, int delta)
                          : e.kind == TrimKind::Roll ? T("Schnittpunkt verschieben")
                          : e.kind == TrimKind::Slip ? T("Inhalt im Clip verschieben")
                                                     : T("Clip zwischen den Nachbarn gleiten lassen");
+    std::optional<Project::GroupFollow> follow; // a ripple trim: a group the following clips move part of follows
+    if (e.kind == TrimKind::Ripple) follow.emplace(m_project, e.ids + e.rightIds);
     m_project->edit(text, [&](Timeline& tl) {
         const Timeline before = tl;
         TimelineOps::applyTrimEdit(tl, e, delta, sourceLength());

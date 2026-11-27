@@ -442,7 +442,11 @@ void MainWindow::showStatusText(const QString& text)
 {
     if (!m_statusText) return;
     // A message in the normal text color, else the name and version dimmed
-    m_statusText->setFullText(text.isEmpty() ? appName() : text);
+    // A message with a line break: the first line in the bar, all of it in the tooltip (a long reason would only be
+    // cut off at the end of a narrow bar)
+    const qsizetype cut = text.indexOf('\n');
+    m_statusText->setFullText(text.isEmpty() ? appName() : cut < 0 ? text : text.left(cut));
+    if (cut >= 0) m_statusText->setToolTip(text);
     m_statusText->setStyleSheet(text.isEmpty() ? QString("color: %1; font-weight: 600;").arg(Theme::textDim.name())
                                                : QString("color: %1;").arg(Theme::text.name()));
 }

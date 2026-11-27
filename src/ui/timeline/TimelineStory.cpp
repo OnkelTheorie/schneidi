@@ -139,6 +139,28 @@ QString TimelineView::storyToolTip(const QPoint& pos) const
     return {};
 }
 
+QColor TimelineView::groupColor(int groupId)
+{
+    // Eight hues, neighbouring ids far apart (cool and warm in turn), none the orange of the selection outline, all
+    // dark enough for the white badge glyph
+    static const QRgb palette[] = {0x3d7be0, 0xc9a227, 0x3a9f57, 0xc4479c, 0x22a3bf, 0xd24545, 0x8a5bd8, 0x86a12c};
+    constexpr int n = int(sizeof(palette) / sizeof(palette[0]));
+    return QColor(palette[(std::max(1, groupId) - 1) % n]);
+}
+
+QString TimelineView::groupToolTip(int clipId) const
+{
+    const Clip* c = TimelineOps::findClip(m_editor->project()->timeline(), clipId);
+    if (!c || !c->groupId) return {};
+    // Counted like the Inspector's "(+N)": a picture with its linked sound is one clip
+    QSet<int> clips;
+    for (int id : TimelineOps::groupOf(m_editor->project()->timeline(), clipId))
+        if (const Clip* m = TimelineOps::findClip(m_editor->project()->timeline(), id)) clips.insert(m->linkId > 0 ? -m->linkId : m->id);
+    return T("Gruppe „%1“ · %2 Clips · Klick wählt die Gruppe, Alt-Klick nur diesen Clip")
+        .arg(m_editor->groupLabel(c->groupId))
+        .arg(clips.size());
+}
+
 bool TimelineView::event(QEvent* e)
 {
     if (e->type() == QEvent::ToolTip) {
@@ -155,6 +177,10 @@ bool TimelineView::event(QEvent* e)
             if (const int id = clipAt(help->pos()))
                 if (const Clip* c = TimelineOps::findClip(m_editor->project()->timeline(), id); c && c->slot.isSet())
                     tip = SlotText::tooltip(c->slot, m_editor->project()->format().rate.fps());
+        // A grouped clip: its group (after a placeholder's text)
+        if (help->pos().x() >= kHeaderW && help->pos().y() >= kRulerH)
+            if (const QString group = groupToolTip(clipAt(help->pos())); !group.isEmpty())
+                tip = tip.isEmpty() ? group : tip + "\n" + group;
         if (!tip.isEmpty()) QToolTip::showText(help->globalPos(), tip, this);
         else QToolTip::hideText();
         return true;

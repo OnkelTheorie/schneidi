@@ -822,6 +822,83 @@ void opLink(Session& s, const QJsonObject& op, bool link)
     s.editor.setLinked(ids, link, link ? "Link clips" : "Unlink clips"); // kill feed copies keep following
 }
 
+// ---------- group ----------
+
+// Clip groups: group the named clips (their linked partners too unless linked:false) as one new group; ungroup
+// dissolves the groups of the named clips or the group ids given
+void opGroup(Session& s, const QJsonObject& op)
+{
+    if (op.contains("name") && !op.value("name").isString()) fail("BAD_ARGUMENT", "'name' must be a string");
+    if (const QString name = op.value("name").toString().trimmed(); name.size() > Editor::kGroupNameMax)
+        fail("BAD_ARGUMENT", QString("'name' is %1 characters long; at most %2 (as in the app)")
+                                 .arg(name.size())
+                                 .arg(Editor::kGroupNameMax));
+    const QVector<int> named = s.editor.clipIdsOf([&] {
+        const QVector<int> v = clipIds(s, op, true);
+        return QSet<int>(v.begin(), v.end());
+    }());
+    const QVector<int> ids = s.editor.editable(named);
+    QJsonArray locked; // the named clips on locked tracks: left out (a locked track does not change)
+    const QJsonValue given = op.contains("clips") ? op.value("clips") : op.value("clip");
+    for (const QJsonValue& v : given.isArray() ? given.toArray() : QJsonArray{given})
+        if (const int id = v.toInt(); v.isDouble() && TimelineOps::isLocked(s.project.timeline(), id)) locked << id;
+    if (!locked.isEmpty())
+        s.notes << QString("group: clips %1 lie on locked tracks and were left out (unlock the track to group them)")
+                       .arg(QString::fromUtf8(QJsonDocument(locked).toJson(QJsonDocument::Compact)));
+    if (ids.size() < 2) fail("BAD_ARGUMENT", "group needs at least two clips (not subtitles, not on locked tracks)");
+    const QVector<int> before = TimelineOps::groupsOf(s.project.timeline(), ids);
+    const int group = s.editor.groupClips(ids, op.value("name").toString());
+    if (!group) fail("FAILED", "the clips could not be grouped");
+    QJsonArray left;
+    for (int g : before)
+        if (g != group) left << g;
+    if (!left.isEmpty())
+        s.notes << QString("group: the clips left their groups %1 (a group of one clip is none)")
+                       .arg(QString::fromUtf8(QJsonDocument(left).toJson(QJsonDocument::Compact)));
+    QJsonArray members;
+    for (int id : ids) members << id;
+    s.notes << QString("group: clips %1 are group %2")
+                   .arg(QString::fromUtf8(QJsonDocument(members).toJson(QJsonDocument::Compact)))
+                   .arg(group);
+}
+
+void opUngroup(Session& s, const QJsonObject& op)
+{
+    const bool byClips = op.contains("clips") || op.contains("clip");
+    if (byClips && op.contains("group"))
+        fail("BAD_ARGUMENT", "give either 'clips' (their groups are dissolved) or 'group' (group ids), not both");
+    if (!byClips && !op.contains("group"))
+        fail("BAD_ARGUMENT", "missing 'clips' or 'group' (the clips whose groups to dissolve, or group ids)");
+    const Timeline& tl = s.project.timeline();
+    QVector<int> groups;
+    if (op.contains("group")) {
+        QSet<int> exist; // the timeline's groups
+        for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+            for (const Track& t : tl.tracks(k))
+                for (const Clip& c : t.clips)
+                    if (c.groupId) exist.insert(c.groupId);
+        const QJsonValue v = op.value("group");
+        for (const QJsonValue& g : v.isArray() ? v.toArray() : QJsonArray{v}) {
+            if (!g.isDouble() || g.toInt() <= 0 || g.toDouble() != g.toInt())
+                fail("BAD_ARGUMENT", QString("'group' takes group ids (numbers, as `info` lists them), not %1")
+                                         .arg(QString::fromUtf8(QJsonDocument(QJsonArray{g}).toJson(QJsonDocument::Compact))));
+            if (!exist.contains(g.toInt()))
+                fail("NOT_FOUND", QString("no such group: %1 (`info` lists the timeline's groups)").arg(g.toInt()));
+            groups << g.toInt();
+        }
+    } else {
+        QJsonObject alone = op;
+        alone["linked"] = false;
+        groups = TimelineOps::groupsOf(tl, clipIds(s, alone, true));
+        if (groups.isEmpty()) { // nothing to dissolve: done, said (the clips are as asked)
+            s.notes << "ungroup: none of the clips is in a group - nothing changed";
+            return;
+        }
+    }
+    if (s.editor.ungroup(groups) == 0)
+        s.notes << "ungroup: the groups' clips all lie on locked tracks - nothing changed (unlock the tracks)";
+}
+
 // ---------- speed ----------
 
 void opSpeed(Session& s, const QJsonObject& op)
@@ -1158,7 +1235,8 @@ void opRemoveMedia(Session& s, const QJsonObject& op)
 
 void opCopy(Session& s, const QJsonObject& op)
 {
-    const QVector<int> ids = clipIds(s, op);
+    // group:true: the clips' groups too, the copies form a group of their own
+    const QVector<int> ids = withGroups(s, op, clipIds(s, op), "copy");
     const int at = timeOf(s, op, "at");
     qint64 first = kMaxFrame, last = 0;
     for (int id : ids)
@@ -1313,6 +1391,31 @@ void addEditOps(QVector<OpDef>& ops)
         << OpDef{"link", "{op:'link'|'unlink', clips}", "link clips (move/cut together) or unlink them", {},
                  [](Session& s, const QJsonObject& op) { opLink(s, op, true); }}
         << OpDef{"unlink", {}, {}, {}, [](Session& s, const QJsonObject& op) { opLink(s, op, false); }}
+        << OpDef{"group", "{op:'group', clips, name?}",
+                 "group clips of any tracks (a click in the app selects the group; ops take it along with group:true)",
+                 "The named clips (with their linked partners unless linked:false; at least two, no subtitles) become "
+                 "one new group; a clip in another group leaves it (a group whose clips on unlocked tracks are all "
+                 "named grows instead and keeps its name). name: optional, at most 60 characters, `info` shows it; "
+                 "clips on locked tracks are left out (a note names them). A cut's right group gets the name with "
+                 "the next free number (\"Intro 2\"). Ripples and the magnetic V1 (delete with ripple, insert, speed "
+                 "with ripple, a V1 gap closing) take the rest of a group along when they move part of it; when "
+                 "that cannot be done (onto another clip, before 0, a locked track) the group stays and a note says "
+                 "so. In `info` each "
+                 "clip of a group has `group` (its id) and the timeline lists `groups` [{id, clips, name}]. Ops "
+                 "move, delete, enable/disable and copy act on the named clips (and their links) unless group:true: "
+                 "then the named clips' whole groups go along with all their linked partners (a note says which "
+                 "clips; clips on locked tracks stay); trim, fade, speed, effects act on the named clips only. A "
+                 "split through a group's clips (split without clip, or with clip and group:true) cuts the group in "
+                 "two: the pieces before the cut stay one group, those after become another; split with clip alone "
+                 "cuts only that clip and its partners. Edits that cut to make room (insert) keep a group whole. "
+                 "Copies get a group of their own.",
+                 opGroup, kClipKeys}
+        << OpDef{"ungroup", "{op:'ungroup', clips|group}",
+                 "dissolve the groups of the named clips (or group ids from `info`)",
+                 "clips or group, not both. Clips in no group: nothing changes (ok, a note says so); a group id the "
+                 "timeline does not have fails NOT_FOUND.",
+                 opUngroup,
+                 QStringList{"clip"}} // the named clips' own groups: no `linked` (it would change nothing)
         << OpDef{"speed", "{op:'speed', clips, speed?, reverse?, freeze?, keep_pitch?, interpolate?, ripple?:true}",
                  "clip speed (1 = normal, 0.01..100), reverse, freeze frame; ripple: length follows, later clips move",
                  "interpolate = what fills the time between two source frames when slower than the source: 'repeat' "
@@ -1373,7 +1476,8 @@ void addEditOps(QVector<OpDef>& ops)
                  "Mit Sprache/With speech. `info` lists the project's smart bins with their rules and matching media. "
                  "Example: {op:'smart_bin', name:'Vertical 60', rules:{kind:['video'], shape:'portrait', fps:{min:50}}}.",
                  opSmartBin}
-        << OpDef{"copy", "{op:'copy', clips, at}", "copy clips to `at` (same tracks, overwrites)", {}, opCopy, kClipKeys}
+        << OpDef{"copy", "{op:'copy', clips, at, group?}", "copy clips to `at` (same tracks, overwrites)", {}, opCopy,
+                 kClipKeys}
         << OpDef{"insert", "{op:'insert'|'replace'|'place_on_top'|'ripple_overwrite', media, at, in?, out?, track?}",
                  "source edits like F9–F12: insert (later clips move right), replace (the clip under `at`, keeps its "
                  "length), place_on_top (first free track above), ripple_overwrite (replace, the rest moves by the "

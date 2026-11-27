@@ -74,7 +74,7 @@ void TimelineView::updateRubber(const QPoint& pos)
             for (const Clip& c : tl.track(row.ref).clips)
                 if (c.start < f1 && c.end() > f0) hit << c.id;
         }
-        hit = m_editor->withLinked(hit);
+        hit = m_editor->withGroups(hit); // a touched clip of a group selects the group
         for (const SubRow& row : subRows()) {
             if (m_editor->isSubtitleTrackLocked(row.index) || row.y + row.h <= r.top() || row.y > r.bottom()) continue;
             for (const SubtitleCue& c : tl.subtitles[row.index].cues)
@@ -255,7 +255,7 @@ void TimelineView::mousePressEvent(QMouseEvent* e)
         if (id) {
             int frame = int(std::lround(xToFrame(pos.x())));
             frame += snapDelta({frame}, {});
-            m_editor->bladeAt(id, frame);
+            m_editor->bladeAt(id, frame, !(e->modifiers() & Qt::AltModifier)); // Alt: not the clip's group
         }
         return;
     }
@@ -380,13 +380,17 @@ void TimelineView::mousePressEvent(QMouseEvent* e)
             }
         }
         const QVector<int> group = m_editor->withLinked({hit->clipId});
-        if (!sel->ids().contains(hit->clipId)) sel->set(QSet<int>(group.begin(), group.end()));
+        if (!sel->ids().contains(hit->clipId)) { // selected like a click (its clip group), trimmed alone
+            const QVector<int> all = m_editor->withGroups({hit->clipId});
+            sel->set(QSet<int>(all.begin(), all.end()));
+        }
         m_trim = *hit;
         m_trimIds = m_editor->withCopies(group); // as Editor::trimClip trims
         m_trimDelta = 0;
         m_trimOverwrite = TimelineOptions::trimOverwrites(); // for the whole drag
         m_drag = Drag::Trim;
-        updateTrimFrames(m_editor->project()->timeline(), {TimelineOps::TrimKind::Ripple, m_trimIds, {}, m_trim.edge}, 0);
+        updateTrimFrames(m_editor->project()->timeline(), {TimelineOps::TrimKind::Ripple, m_trimIds, {}, m_trim.edge}, 0,
+                         true); // (the selection tool's trim moves nothing after it)
         update();
         return;
     }
@@ -405,9 +409,10 @@ void TimelineView::mousePressEvent(QMouseEvent* e)
         startRubber(e->modifiers());
         return;
     }
-    // Alt-click: only this part of a linked clip (like DaVinci), e.g. move the audio alone
+    // Alt-click: only this part of a linked clip (like DaVinci), e.g. move the audio alone; also only this clip of a
+    // clip group (otherwise a click selects the whole group)
     const bool alone = e->modifiers() & Qt::AltModifier;
-    const QVector<int> group = alone ? m_editor->editable({id}) : m_editor->withLinked({id});
+    const QVector<int> group = alone ? m_editor->editable({id}) : m_editor->withGroups({id});
     QSet<int> ids = sel->ids();
     if (e->modifiers() & Qt::ControlModifier) {
         const bool remove = ids.contains(id);
@@ -429,6 +434,8 @@ void TimelineView::mousePressEvent(QMouseEvent* e)
     m_dragFine = 0;
     m_dragAnchorId = id;
     m_dragTrackDelta = 0;
+    m_dragTrackHeld = false;
+    m_dragNewVideo = 0;
     m_drag = Drag::MaybeMove;
 }
 
@@ -562,10 +569,43 @@ void TimelineView::dragMove(const QPoint& pos, Qt::KeyboardModifiers mods)
         }
 
         m_dragTrackDelta = 0;
-        if (const auto row = rowAt(pos.y()); row && row->ref.kind == m_anchorRef.kind)
-            m_dragTrackDelta = m_editor->clampTrackDelta(m_dragIds, m_anchorRef.kind, row->ref.index - m_anchorRef.index);
+        bool held = false;
+        {
+            std::optional<int> wanted;
+            const auto row = rowAt(pos.y());
+            const auto top = tl.video.isEmpty() ? std::nullopt : rowFor({TrackKind::Video, int(tl.video.size()) - 1});
+            if (row && row->ref.kind == m_anchorRef.kind) {
+                wanted = row->ref.index - m_anchorRef.index;
+            } else if (row) { // the other kind's rows (audio below the video, video above A1): as far as it goes
+                wanted = -(m_anchorRef.index + 1);
+            } else if (top && m_anchorRef.kind == TrackKind::Video && pos.y() < top->y) {
+                // Above the top video row - in the room for new tracks, or over the ruler/subtitles above it: that
+                // many tracks above the top one (the room appears for the clips that go there, whichever member was
+                // grabbed; clampTrackDelta keeps the lowest clip within the tracks there are, so a lone clip on the
+                // top track stays where it is)
+                const int room = m_dragNewVideo * top->h;
+                const int above = pos.y() >= top->y - room ? (top->y - pos.y() + top->h - 1) / top->h : m_dragNewVideo + 1;
+                wanted = int(tl.video.size()) - 1 + above - m_anchorRef.index;
+            }
+            if (wanted) {
+                m_dragTrackDelta = m_editor->clampTrackDelta(m_dragIds, m_anchorRef.kind, *wanted);
+                held = m_dragTrackDelta > *wanted; // lower than the lowest clip can go (higher is simply the top)
+            }
+        }
+        // A selection or group over several tracks pointed lower than its lowest clip can go: said, not silently held
+        if (held && !m_dragTrackHeld)
+            emit message(m_anchorRef.kind == TrackKind::Video // (A1 is the top audio row)
+                             ? T("Nicht tiefer: Ein Clip der Auswahl liegt schon auf der untersten Spur")
+                             : T("Nicht höher: Ein Clip der Auswahl liegt schon auf A1"));
+        m_dragTrackHeld = held;
         for (TrackRef ref : TimelineOps::tracksOf(tl, m_dragIds)) // never onto a locked track
             if (m_editor->isTrackLocked({ref.kind, ref.index + m_dragTrackDelta})) m_dragTrackDelta = 0;
+        // Tracks the drop will make above the top video track: room for their ghosts (the rows move down meanwhile)
+        int newVideo = 0;
+        for (TrackRef ref : TimelineOps::tracksOf(tl, m_dragIds))
+            if (ref.kind == TrackKind::Video)
+                newVideo = std::max(newVideo, ref.index + m_dragTrackDelta - (int(tl.video.size()) - 1));
+        m_dragNewVideo = newVideo;
         update();
         return;
     }
@@ -626,7 +666,7 @@ void TimelineView::dragMove(const QPoint& pos, Qt::KeyboardModifiers mods)
         const int clamped = m_editor->clampTrim(m_trim.clipId, m_trim.edge, delta, m_trimOverwrite);
         if (clamped != m_trimDelta || !m_trimPreview) { // timeline and trim view: as after release (no ripple)
             m_trimPreview = m_editor->previewTrim(m_trim.clipId, m_trim.edge, clamped, m_trimOverwrite);
-            updateTrimFrames(*m_trimPreview, {TimelineOps::TrimKind::Ripple, m_trimIds, {}, m_trim.edge}, clamped);
+            updateTrimFrames(*m_trimPreview, {TimelineOps::TrimKind::Ripple, m_trimIds, {}, m_trim.edge}, clamped, true);
         }
         m_trimDelta = clamped;
         update();
@@ -848,6 +888,7 @@ void TimelineView::mouseReleaseEvent(QMouseEvent* e)
             if (const auto row = rowFor(m_trackDragRef)) headerMenu(*row, mapToGlobal(e->position().toPoint()));
         return;
     }
+    m_dragNewVideo = 0; // the rows go back to their places (the drop makes the tracks)
     if (m_drag == Drag::Move && (m_dragFine != 0 || m_dragTrackDelta != 0)) {
         // (the magnetic main track is the Editor's: along V1 a reorder, onto it an insert, off it no gap)
         m_editor->moveClipsFine(m_dragIds, m_dragFine, m_anchorRef.kind, m_dragTrackDelta);

@@ -66,6 +66,12 @@ public:
     static constexpr int kSubtitleTrackH = 34; // Subtitle track (fixed, narrow like DaVinci)
     // DaVinci "Insufficient handles": ask whether to trim the clips so a transition fits
     static bool confirmTrimForTransition(QWidget* parent);
+    // The moved clips' ghosts as the last paint drew them (clip id, rect), for tests
+    const QVector<QPair<int, QRect>>& ghostRects() const { return m_ghostRects; }
+    // The colour of clip group `groupId` (badge and stripe on its clips): a small fixed palette, by id
+    static QColor groupColor(int groupId);
+    // The tooltip of a grouped clip: the group's name, how many clips, what a click and Alt-click do (empty: none)
+    QString groupToolTip(int clipId) const;
     // The thumbnail tiles of a video clip starting at clipX (widget x) between left and right: their x from the
     // clip's start and the clip frame each shows (TimelineOptions::Thumbnails; a filmstrip only where it is visible)
     static QVector<QPair<double, int>> thumbnailTiles(TimelineOptions::Thumbnails mode, double clipX, int clipFrames,
@@ -622,6 +628,11 @@ private:
     int m_dragFine = 0; // Shift in 1/100 frame (audio clips fine, otherwise m_dragDelta * 100)
     int m_dragAnchorId = 0;
     int m_dragTrackDelta = 0;
+    bool m_dragTrackHeld = false; // the drag points at a track the clips cannot reach (told once, see message)
+    // Video tracks a move drag would make above the top one (a group over several tracks moved up): while it lasts
+    // the rows lie that many video rows lower, the ghosts of the clips going there are drawn in the room above
+    int m_dragNewVideo = 0;
+    QVector<QPair<int, QRect>> m_ghostRects; // the moved clips' ghosts of the last paint (clip id, rect; tests)
 
     // Trimming (drag edge)
     EdgeHit m_trim{0, TimelineOps::Edge::Start};
@@ -639,7 +650,8 @@ private:
     // Trim view: last emitted frames (only changes are sent); shown = trimFramesChanged sent since the press
     TrimFrames::View m_trimFrames;
     bool m_trimFramesShown = false;
-    void updateTrimFrames(const Timeline& preview, const TimelineOps::TrimEdit& edit, int delta);
+    // plainTrim: the selection tool's edge trim (passed as kind Ripple), labelled as a trim, not "Nachrücken"
+    void updateTrimFrames(const Timeline& preview, const TimelineOps::TrimEdit& edit, int delta, bool plainTrim = false);
     void endTrimFrames();
 
     // Drag volume line (like DaVinci); Shift = fine

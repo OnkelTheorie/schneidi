@@ -5,10 +5,12 @@
 #include "core/Types.h"
 
 #include <QHash>
+#include <QSet>
 #include <QObject>
 #include <QUndoStack>
 #include <functional>
 #include <memory>
+#include <optional>
 
 // Empty timeline with the default tracks (new project, new timeline)
 Timeline emptyTimeline();
@@ -102,9 +104,30 @@ public:
     private:
         Project* m_p;
     };
+    // Clip groups and ripples (TimelineOps::followGroups): the magnet's pack in edit() always lets the groups it tore
+    // follow; while a GroupFollow lives (the Editor's ripple edits: ripple delete, deleting ranges, insert, speed with
+    // the following clips, a reorder along V1, a ripple trim) the whole edit does, `ignore` being the clips it changes
+    // on purpose. A group that cannot follow stays as it is and edit() emits groupsLeft.
+    class GroupFollow {
+    public:
+        GroupFollow(Project* p, const QVector<int>& ignore) : m_p(p), m_prev(p->m_followIgnore)
+        {
+            p->m_followIgnore = QSet<int>(ignore.begin(), ignore.end());
+        }
+        ~GroupFollow() { m_p->m_followIgnore = m_prev; }
+        GroupFollow(const GroupFollow&) = delete;
+        GroupFollow& operator=(const GroupFollow&) = delete;
+    private:
+        Project* m_p;
+        std::optional<QSet<int>> m_prev;
+    };
+    // The note for groups that could not follow (followGroups' answer), translated: a short first line, the reason
+    // after a line break
+    static QString groupsLeftNote(const Timeline& tl, const QVector<int>& groups);
     // What edit() does to `after` (an edit of the open timeline) when the magnetic main track is on; for previews.
-    // Returns why a gap stays (empty = packed or nothing to do).
-    QString magnetize(Timeline& after) const;
+    // The groups the pack tears follow it (TimelineOps::followGroups with `ignore`; those that cannot are added to
+    // *groupsLeft). Returns why a gap stays (empty = packed or nothing to do).
+    QString magnetize(Timeline& after, QVector<int>* groupsLeft = nullptr, const QSet<int>& ignore = {}) const;
     // During timelineChanged: this edit continues the undo step before it (a handle or slider dragged, many per second)
     bool inEditSeries() const { return m_editSeries; }
     // The undo steps after `fromIndex` (QUndoStack::index()) become one step called `text`, e.g. an AI chat turn the
@@ -319,6 +342,9 @@ signals:
     void watchFoldersChanged(); // the list of watch folders (also after load())
     void undoStackChanged(); // undoStack() is another one now (setHistoryAside)
     void magneticGapKept(const QString& why); // the magnetic main track could not close a gap (see setMagneticMain)
+    // Clip groups a ripple moved part of that could not follow (onto another clip, before frame 0, a locked track):
+    // why, translated
+    void groupsLeft(const QString& why);
     void loaded(); // another project (or a new empty one) replaced everything, after the other signals of load()
 
 private:
@@ -368,6 +394,7 @@ private:
     bool m_editSeries = false;
     bool m_magneticMain = false;
     int m_magnetHold = 0;
+    std::optional<QSet<int>> m_followIgnore; // a GroupFollow lives
     void editPool(const QString& text, const std::function<void(PoolState&)>& fn);
     void sanitizePool(); // references to missing bins -> Master, resolve parent cycles
     bool m_mediaDirty = false;

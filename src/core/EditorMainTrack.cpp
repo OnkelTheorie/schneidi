@@ -130,13 +130,28 @@ bool Editor::moveOnMain(const QVector<int>& ids, int deltaFrames, TrackKind kind
         QVector<int> movedMain;
         for (const Clip* c : onMain) movedMain << c->id;
         const QHash<int, int> keep = keptOnReorder(cur.video[0], movedMain);
+        const QSet<int> dragged(ids.begin(), ids.end());
+        QVector<int> groupsLeft;
         const auto apply = [&](Timeline& tl, QString* why) {
             if (reordered) TimelineOps::detachTransitions(tl, mainMoved);
+            const Timeline unpacked = tl;
             const MainTrack::Result r = MainTrack::pack(tl, MainTrack::kMain, order, why, keep);
             if (r == MainTrack::Result::Refused) return r;
             const Clip* moved = TimelineOps::findClip(std::as_const(tl), anchorId);
             int offset = moved ? moved->start - anchorStart : 0;
             if (earliest != INT_MAX) offset = std::max(offset, -earliest);
+            // The groups of the V1 clips moved aside follow them (their V2 titles), before the dragged others land:
+            // those are lifted out meanwhile (a title of the dragged group goes where the follower's title was)
+            QVector<QPair<TrackRef, Clip>> lifted;
+            for (int id : others)
+                if (TrackRef ref; const Clip* c = TimelineOps::findClip(std::as_const(tl), id, &ref)) lifted << qMakePair(ref, *c);
+            for (const auto& [ref, c] : std::as_const(lifted)) TimelineOps::removeClip(tl, c.id);
+            groupsLeft = TimelineOps::followGroups(unpacked, tl, dragged);
+            for (const auto& [ref, c] : std::as_const(lifted)) {
+                QVector<Clip>& clips = tl.track(ref).clips;
+                clips << c;
+                std::sort(clips.begin(), clips.end(), [](const Clip& a, const Clip& b) { return a.start < b.start; });
+            }
             if (offset != 0 && !others.isEmpty()) {
                 TimelineOps::detachTransitions(tl, others);
                 TimelineOps::moveClips(tl, others, offset, kind, 0, newId);
@@ -151,6 +166,7 @@ bool Editor::moveOnMain(const QVector<int>& ids, int deltaFrames, TrackKind kind
             return true;
         }
         p->edit(T("Clips verschieben"), [&](Timeline& tl) { apply(tl, nullptr); });
+        if (!groupsLeft.isEmpty()) tell(Project::groupsLeftNote(m_project->timeline(), groupsLeft), false);
         return true;
     }
     if (arriving.isEmpty()) return false;
@@ -169,6 +185,7 @@ bool Editor::moveOnMain(const QVector<int>& ids, int deltaFrames, TrackKind kind
     bool room = false;
     if (!mainInsert(at, last - first, &room, first - earliest)) return true;
     const int delta = at - first;
+    const Project::GroupFollow follow(p, ids); // (as above: the V1 clips making room)
     p->edit(T("Clips verschieben"), [&](Timeline& tl) {
         if (room) MainTrack::openGap(tl, MainTrack::kMain, at, last - first);
         TimelineOps::detachTransitions(tl, ids);

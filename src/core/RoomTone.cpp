@@ -64,6 +64,7 @@ QVector<int> fill(Timeline& tl, int track, const Fill& f, int fileLength, const 
 
     Clip piece = f.take; // file, stream, pan and the take's audio effects (it should sound like the take)
     piece.linkId = 0;
+    piece.groupId = 0; // the take's clip group (Ctrl+G) is not the room tone's: a click on the take selects no pieces
     piece.subframe = 0;
     piece.keys.clear();
     piece.transIn = piece.transOut = 0;

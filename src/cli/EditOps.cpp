@@ -116,6 +116,53 @@ QVector<int> clipIds(Session& s, const QJsonObject& op, bool cues)
     return s.editor.withLinked(clips) + subtitles;
 }
 
+bool groupFlag(const QJsonObject& op)
+{
+    if (!op.contains("group")) return false;
+    const QJsonValue v = op.value("group");
+    if (!v.isBool()) fail("BAD_ARGUMENT", "'group' must be true or false (true: the named clips' whole groups too)");
+    return v.toBool();
+}
+
+QVector<int> withGroups(Session& s, const QJsonObject& op, const QVector<int>& ids, const QString& what)
+{
+    const bool whole = groupFlag(op);
+    const Timeline& tl = s.project.timeline();
+    QVector<int> clips;
+    for (int id : ids)
+        if (!s.editor.isSubtitle(id)) clips << id;
+    const QVector<int> groups = TimelineOps::groupsOf(tl, clips);
+    if (groups.isEmpty()) return ids;
+    const auto list = [](const QVector<int>& v) {
+        QJsonArray a;
+        for (int id : v) a << id;
+        return QString::fromUtf8(QJsonDocument(a).toJson(QJsonDocument::Compact));
+    };
+    // Without group:true the op acts on what it named (and the links it chose): a sound clip named alone stays alone
+    if (!whole) {
+        s.notes << QString("%1: clips in groups %2 - only the named clips (and their links) were taken; group:true "
+                           "takes the whole groups")
+                       .arg(what, list(groups));
+        return ids;
+    }
+    // The groups' clips on unlocked tracks (a locked one stays where it is), with the linked partners of all of them
+    // unless linked:false: a sound clip named alone brings its own picture too, as a click on it in the app does
+    QVector<int> members;
+    for (int id : clips)
+        for (int m : TimelineOps::groupOf(tl, id))
+            if (!members.contains(m)) members << m;
+    members = s.editor.editable(members);
+    QVector<int> out = ids, along;
+    for (int id : op.value("linked").toBool(true) ? s.editor.withLinked(clips + members) : members)
+        if (!out.contains(id)) {
+            out << id;
+            along << id;
+        }
+    if (!along.isEmpty())
+        s.notes << QString("%1: the clips' groups went along: %2 (ungroup dissolves a group)").arg(what, list(along));
+    return out;
+}
+
 namespace {
 
 // Timeline frame where clip c plays source frame `source` (file frames in the project rate, as `probe` with a
@@ -751,7 +798,8 @@ QVector<int> pictureTakesSound(Session& s, const QJsonObject& op, const QString&
 void opDelete(Session& s, const QJsonObject& op)
 {
     // A ripple moves the partners' tracks too: they go along unless linked:false
-    const QVector<int> ids = op.value("ripple").toBool() ? clipIds(s, op, true) : pictureTakesSound(s, op, "delete");
+    const QVector<int> ids = withGroups(s, op, op.value("ripple").toBool() ? clipIds(s, op, true)
+                                                                           : pictureTakesSound(s, op, "delete"), "delete");
     s.selection.set(QSet<int>(ids.begin(), ids.end()));
     if (op.value("ripple").toBool()) s.editor.rippleDeleteSelection();
     else s.editor.deleteSelection();
@@ -762,7 +810,7 @@ void opDelete(Session& s, const QJsonObject& op)
 void opEnable(Session& s, const QJsonObject& op, bool on)
 {
     QVector<int> ids;
-    for (int id : pictureTakesSound(s, op, on ? "enable" : "disable"))
+    for (int id : withGroups(s, op, pictureTakesSound(s, op, on ? "enable" : "disable"), on ? "enable" : "disable"))
         if (s.editor.isSubtitle(id)) fail("BAD_ARGUMENT", QString("%1 is a subtitle: delete it or change its text").arg(id));
         else ids << id;
     s.editor.modifyClips(s.editor.withCopies(ids), on ? "Enable" : "Disable", [on](Clip& c) { c.enabled = on; });
@@ -772,8 +820,9 @@ void opMove(Session& s, const QJsonObject& op)
 {
     const QJsonValue by = op.value("by");
     int delta = parseSignedTime(by, s.format(), "by");
-    // Subtitle ids too: Editor::moveClips moves them along in time (clipIds puts them behind the clips)
-    const QVector<int> ids = clipIds(s, op, true);
+    // Subtitle ids too: Editor::moveClips moves them along in time (clipIds puts them behind the clips); group:true
+    // moves the clips' groups along
+    const QVector<int> ids = withGroups(s, op, clipIds(s, op, true), "move");
     const Timeline& tl = s.project.timeline();
     if (op.contains("to")) {
         // 'to' places the first id given, a clip or a subtitle
@@ -788,10 +837,48 @@ void opMove(Session& s, const QJsonObject& op)
         else if (const SubtitleCue* q = Subtitles::find(tl, id)) lastEnd = std::max<qint64>(lastEnd, q->end);
     checkFrameLimit(lastEnd + delta, "move: the last clip");
     const int trackDelta = op.value("track_delta").toInt();
+    // A whole group changes tracks as one or not at all (findings 2026-11-26 F3): a clamped track_delta or a locked
+    // target track is refused, never answered with a move that left the tracks as they were
+    const bool whole = groupFlag(op) && !TimelineOps::groupsOf(tl, ids).isEmpty();
+    if (whole && trackDelta != 0) {
+        const QVector<int> moving = s.editor.withCopies(s.editor.editable(ids));
+        const int dt = s.editor.clampTrackDelta(moving, TrackKind::Video, trackDelta);
+        if (dt != trackDelta)
+            fail("BAD_ARGUMENT",
+                 trackDelta < 0
+                     ? QString("move: the group cannot move %1 tracks - its lowest clip would go below the first track "
+                               "(at most %2 here); nothing moved")
+                           .arg(trackDelta)
+                           .arg(dt)
+                     : QString("move: the group cannot move %1 tracks up - its lowest clip would go past the last "
+                               "track (clips above it get new tracks, the lowest one does not; add_track makes more; "
+                               "at most %2 here); nothing moved")
+                           .arg(trackDelta)
+                           .arg(dt));
+        for (const TrackRef& r : TimelineOps::tracksOf(tl, moving))
+            if (s.editor.isTrackLocked({r.kind, r.index + dt}))
+                fail("BAD_ARGUMENT", QString("move: track %1 is locked - the group cannot move onto it; nothing moved")
+                                         .arg(trackShortName({r.kind, r.index + dt})));
+    }
+    const Timeline before = tl; // (a group move that overwrites says so)
     TrackRef from;
     const Clip* first = TimelineOps::findClip(s.project.timeline(), ids.first(), &from);
     const int startBefore = first ? first->start : 0;
     s.editor.moveClips(ids, delta, TrackKind::Video, trackDelta);
+    if (whole) {
+        QJsonArray hit; // clips outside the move that it cut or removed
+        const QSet<int> moved(ids.begin(), ids.end());
+        for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+            for (const Track& t : before.tracks(k))
+                for (const Clip& c : t.clips) {
+                    if (moved.contains(c.id)) continue;
+                    const Clip* now = TimelineOps::findClip(s.project.timeline(), c.id);
+                    if (!now || now->length() != c.length()) hit << c.id; // (moved up by the magnet: no hit)
+                }
+        if (!hit.isEmpty())
+            s.notes << QString("move: the group overwrote clips %1 (cut or removed where it landed; undo brings them back)")
+                           .arg(QString::fromUtf8(QJsonDocument(hit).toJson(QJsonDocument::Compact)));
+    }
     // Less than asked (before the timeline start, past the first or last track): say so (12-B8)
     TrackRef to;
     const Clip* after = TimelineOps::findClip(s.project.timeline(), ids.first(), &to);
@@ -1194,9 +1281,13 @@ QVector<OpDef> makeOps()
          "enough material at the clip's edge: it slips as far as it can (the answer's notes say so). accent: a preset "
          "('hit', 'drop', …; true = hit) puts accents on the events where they ended up, strength scales them",
          opAlign},
-        {"split", "{op:'split', at, clip?}", "cut all clips under `at` (or one clip)", {},
+        {"split", "{op:'split', at, clip?, group?}",
+         "cut all clips under `at` (or one clip with its linked partners; group:true: its group's clips under `at` "
+         "too)",
+         {},
          [](Session& s, const QJsonObject& op) {
              const int at = timeOf(s, op, "at");
+             const bool group = groupFlag(op); // (a wrong type fails before anything is cut)
              // A cut at a clip's edge or outside the clips changes nothing: say so (12-B8)
              const auto across = [at](const Clip& c) { return c.start < at && at < c.end(); };
              bool any = false;
@@ -1214,10 +1305,10 @@ QVector<OpDef> makeOps()
                                 .arg(tc(at, s.format()));
                  return;
              }
-             if (op.contains("clip")) s.editor.bladeAt(clipOf(s, op).id, at);
+             if (op.contains("clip")) s.editor.bladeAt(clipOf(s, op).id, at, group);
              else s.editor.splitAtPlayhead(at); // no selection: every clip under `at`
          }},
-        {"delete", "{op:'delete', clips:[ids], ripple?:false}", "clips or subtitles",
+        {"delete", "{op:'delete', clips:[ids], ripple?:false, group?}", "clips or subtitles",
          "A video clip takes its linked sound along; sound clips named alone go alone (the picture and the other "
          "streams stay, linked). linked:true = all partners, false = exactly the given clips. ripple:true closes the "
          "gap and takes the partners along unless linked:false; only the deleted time free on all affected tracks is "
@@ -1250,12 +1341,18 @@ QVector<OpDef> makeOps()
              const bool ripple = op.value("ripple").toBool(true);
              s.editor.deleteRanges(ranges, ripple, ripple ? "Delete ranges with ripple" : "Delete ranges");
          }},
-        {"move", "{op:'move', clips, by|to, track_delta?}", "clips may hold subtitle ids too (they move in time only); "
-         "'to' places the first id given", {}, opMove, kClipKeys},
+        {"move", "{op:'move', clips, by|to, track_delta?, group?}",
+         "clips may hold subtitle ids too (they move in time only); 'to' places the first id given",
+         "track_delta: clips above the lowest one may get new tracks; with group:true a track_delta that cannot be "
+         "done whole (below the first track, the lowest clip past the last one, a locked target track) fails "
+         "instead of moving less, and a group move that cuts or removes other clips names them in a note.",
+         opMove,
+         kClipKeys},
         {"fade", "{op:'fade', clips, in?, out?, linked?}", "fade handles (video: to the track below/black, audio: volume); "
          "a video clip's sound fades along unless linked:false; sound alone fades without its picture unless linked:true",
          {}, opFade, kClipKeys},
-        {"enable", "{op:'enable'|'disable', clips, linked?}", "switch clips on or off (an off clip is not seen or heard)",
+        {"enable", "{op:'enable'|'disable', clips, linked?, group?}",
+         "switch clips on or off (an off clip is not seen or heard)",
          "A video clip takes its linked sound along; sound clips named alone go alone (the Mix stream of a game "
          "clip off while its picture and the single streams play on). linked:true = all partners, false = exactly "
          "the given clips. A disabled picture leaves black (or the track below) where it was.",
@@ -1574,7 +1671,8 @@ void applyOp(Session& s, const QJsonObject& given)
     def->run(s, op);
     // The editor refused (a ripple would take linked clips apart) or did not do all of it: an error the AI can act on,
     // resp. a note
-    if (const Editor::Notice n = s.editor.takeNotice(); !n.text.isEmpty()) {
+    if (Editor::Notice n = s.editor.takeNotice(); !n.text.isEmpty()) {
+        n.text.replace('\n', QStringLiteral(" – ")); // (a status line's short line and its tooltip: one note)
         if (n.refused) fail("OUT_OF_SYNC", QString("%1: %2").arg(name, n.text));
         s.notes << QString("%1: %2").arg(name, n.text);
     }

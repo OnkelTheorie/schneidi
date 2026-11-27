@@ -671,6 +671,7 @@ Clip keepCopy(const Clip& base, const Keep& k, double mediaAspect, QSizeF frame,
     Clip c = base;
     c.id = 0;
     c.linkId = 0;
+    c.groupId = 0; // follows its base (Editor::withCopies), never a member of the base's clip group
     c.renderCache = false;
     c.keepRegion = k.id.isEmpty() ? QStringLiteral("custom") : k.id;
     for (AnimParam a : {AnimParam::ZoomX, AnimParam::ZoomY, AnimParam::PosX, AnimParam::PosY, AnimParam::Rotation,

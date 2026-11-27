@@ -501,6 +501,35 @@ void MainWindow::buildActions()
                [this] { saveEffectPreset(); });
     makeAction(clipMenu, "link_clips", T("Clips verknüpfen/trennen"), QKeySequence("Ctrl+Alt+L"),
                [this] { m_editor->toggleLinkSelection(); });
+    // Clip groups (any clips of any tracks): a click selects the group, Alt-click one clip of it
+    QAction* groupClips = makeAction(clipMenu, "group_clips", T("Clips gruppieren"), QKeySequence("Ctrl+G"),
+                                     [this] { m_editor->groupSelection(); });
+    QAction* ungroupClips = makeAction(clipMenu, "ungroup_clips", T("Gruppierung aufheben"), QKeySequence("Ctrl+Shift+G"),
+                                       [this] { m_editor->ungroupSelection(); });
+    // A name for the selection's group (shown in its tooltip, the Inspector and `info`); empty = "Gruppe N" again
+    QAction* renameGroup = makeAction(clipMenu, "rename_group", T("Gruppe umbenennen…"), QKeySequence(), [this] {
+        const int g = m_editor->selectionGroup();
+        if (!g) return;
+        QInputDialog dialog(this);
+        dialog.setWindowTitle(T("Gruppe umbenennen"));
+        // Wide enough for its title in the window frame (else "Gruppe ...enennen")
+        dialog.setMinimumWidth(dialog.fontMetrics().horizontalAdvance(dialog.windowTitle()) * 2 + 160);
+        dialog.setLabelText(T("Name der Gruppe (leer: „%1“):").arg(T("Gruppe %1").arg(g)));
+        dialog.setTextValue(m_editor->project()->timeline().groupNames.value(g));
+        if (auto* line = dialog.findChild<QLineEdit*>()) line->setMaxLength(Editor::kGroupNameMax);
+        if (dialog.exec() == QDialog::Accepted) m_editor->renameGroup(g, dialog.textValue());
+    });
+    // Greyed out only while the menu shows (the keys stay live: they check the selection themselves)
+    connect(clipMenu, &QMenu::aboutToShow, this, [this, groupClips, ungroupClips, renameGroup] {
+        groupClips->setEnabled(m_editor->canGroupSelection());
+        ungroupClips->setEnabled(m_editor->selectionHasGroup());
+        renameGroup->setEnabled(m_editor->selectionGroup() != 0);
+    });
+    connect(clipMenu, &QMenu::aboutToHide, this, [groupClips, ungroupClips, renameGroup] {
+        groupClips->setEnabled(true);
+        ungroupClips->setEnabled(true);
+        renameGroup->setEnabled(true);
+    });
     // Like DaVinci "Render Cache Clip Output": preview plays the pre-rendered clip output (Playback > Render Cache)
     auto* cacheClip = makeAction(clipMenu, "render_cache_clip", T("Render-Cache Clip-Ausgabe"), QKeySequence(),
                                  [this] { m_editor->toggleSelectionRenderCache(); });

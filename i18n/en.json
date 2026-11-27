@@ -4161,5 +4161,17 @@
  "s": "s",
  "von": "from",
  "–": "–",
- "„%1“ ist der Name eines eingebauten Smart Bins – bitte einen anderen wählen": "“%1” is the name of a built-in smart bin – please choose another one"
+ "„%1“ ist der Name eines eingebauten Smart Bins – bitte einen anderen wählen": "“%1” is the name of a built-in smart bin – please choose another one",
+ "%1 nicht mitgerückt (Clip im Weg oder gesperrte Spur)": "%1 did not follow (a clip in the way or a locked track)",
+ "Clips gruppieren": "Group Clips",
+ "Ein Clip der Gruppe käme auf einen anderen Clip oder vor den Anfang der Timeline oder liegt auf einer gesperrten Spur – ihre Clips liegen jetzt gegeneinander verschoben.": "A clip of the group would land on another clip or before the start of the timeline, or lies on a locked track – its clips are now out of step.",
+ "Gruppe %1": "Group %1",
+ "Gruppe umbenennen": "Rename Group",
+ "Gruppe umbenennen…": "Rename Group…",
+ "Gruppe „%1“ · %2 Clips · Klick wählt die Gruppe, Alt-Klick nur diesen Clip": "Group “%1” · %2 clips · a click selects the group, Alt-click only this clip",
+ "Gruppierung aufheben": "Ungroup Clips",
+ "Name der Gruppe (leer: „%1“):": "Group name (empty: “%1”):",
+ "Nicht höher: Ein Clip der Auswahl liegt schon auf A1": "No higher: a clip of the selection is on A1 already",
+ "Nicht tiefer: Ein Clip der Auswahl liegt schon auf der untersten Spur": "No lower: a clip of the selection is on the lowest track already",
+ "V%1 (neu)": "V%1 (new)"
 }
