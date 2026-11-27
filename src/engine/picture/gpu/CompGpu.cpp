@@ -276,6 +276,8 @@ CompPlanPtr planComp(const EffectInstance& comp, const Comp::Env& env, Comp::Cac
             // of pixels keyed to alpha 0 along soft mask edges; fall back to CPU when a mask is connected
             if (g.linkInto(id, QStringLiteral("mask"))) return fail(reason, "masked key");
             if (num(id, *k, "mode") < 0.5 && num(id, *k, "invert") > 0.5) return fail(reason, "inverted color key");
+            // Edge-limited spill removal needs a distance transform over the whole picture; GPU pass later
+            if (num(id, *k, "mode") < 0.5 && num(id, *k, "spill_edge") > 0.0) return fail(reason, "key spill_edge");
             return keyTableOf(id, *k) || fail(reason, "gray key");
         }
         if (t == QLatin1String("blur")) {

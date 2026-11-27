@@ -351,6 +351,212 @@ void testKeyMask()
     }
 }
 
+void testSpillEdge()
+{
+    const QColor keyColor(40, 230, 50);
+    const QColor tinted(100, 140, 90);  // greenish gray subject touching the screen
+    const QColor poster(96, 128, 72);   // green poster inside the subject, far from the screen
+
+    // Synthetic scene: left half green background, right half tinted subject with a separate green poster far away
+    auto makeScene = [&](int w, int h) {
+        Buf b(Buf::Rgba, w, h);
+        const int split = w / 2;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                QColor c = x < split ? keyColor : tinted;
+                if (x >= w * 3 / 4 && x < w * 7 / 8 && y >= h / 4 && y < h * 3 / 4) c = poster;
+                setPx(b, x, y, c.red(), c.green(), c.blue(), 255);
+            }
+        return b;
+    };
+
+    const int w = 600, h = 300; // shorter side 300 -> spill_edge 0.3 gives r = 9.0 px (0.5r = 4.5 px)
+    const Buf src = makeScene(w, h);
+
+    // 1. spill_edge == 0 is bit-identical to default (old output)
+    //    softness = 0.1 (outer = 0.4): poster chroma distance ~0.47 stays fully opaque (alpha 255) yet inside spill range
+    VideoEffects::KeyParams kpDef;
+    kpDef.color = keyColor;
+    kpDef.tolerance = 0.3;
+    kpDef.softness = 0.1;
+    kpDef.spill = 1.0;
+    kpDef.spillRange = 1.0;
+    std::vector<uint8_t> oldOut = src.px;
+    VideoEffects::key(oldOut.data(), w, h, kpDef);
+
+    VideoEffects::KeyParams kpZero = kpDef;
+    kpZero.spillEdge = 0.0;
+    std::vector<uint8_t> zeroOut = src.px;
+    VideoEffects::key(zeroOut.data(), w, h, kpZero);
+    CHECK(zeroOut == oldOut);
+
+    // Sanity: with spill_edge = 0, BOTH the tinted edge and the distant poster lose green
+    const int pxEdgeX = w / 2 + 1;
+    const int pxPosterX = w * 13 / 16, pxPosterY = h / 2;
+    CHECK(oldOut[(size_t(pxPosterY) * w + pxEdgeX) * 4 + 1] < tinted.green());
+    CHECK(oldOut[(size_t(pxPosterY) * w + pxPosterX) * 4 + 1] < poster.green());
+
+    // 2. spill_edge == 0.3: tinted edge near background is cleaned, distant poster keeps its exact color, alpha identical
+    VideoEffects::KeyParams kpEdge = kpDef;
+    kpEdge.spillEdge = 0.3;
+    std::vector<uint8_t> edgeOut = src.px;
+    VideoEffects::key(edgeOut.data(), w, h, kpEdge);
+
+    bool alphaSame = true;
+    for (size_t i = 3; i < edgeOut.size() && alphaSame; i += 4) alphaSame = edgeOut[i] == oldOut[i];
+    CHECK(alphaSame);
+    // Pixels right next to the background (d = 1..4 <= 0.5r = 4.5): full spill removal == spill_edge 0
+    for (int d = 1; d <= 4; ++d)
+        CHECK(std::memcmp(edgeOut.data() + (size_t(pxPosterY) * w + (w / 2 - 1 + d)) * 4,
+                          oldOut.data() + (size_t(pxPosterY) * w + (w / 2 - 1 + d)) * 4, 4)
+              == 0);
+    // Transition band (d = 5..10): green channel rises monotonically from despilled back to original tinted gray
+    int lastG = edgeOut[(size_t(pxPosterY) * w + (w / 2 + 3)) * 4 + 1];
+    bool mono = true;
+    for (int d = 5; d <= 10; ++d) {
+        const int g = edgeOut[(size_t(pxPosterY) * w + (w / 2 - 1 + d)) * 4 + 1];
+        if (g < lastG) mono = false;
+        lastG = g;
+    }
+    CHECK(mono);
+    CHECK_EQ(int(edgeOut[(size_t(pxPosterY) * w + (w / 2 - 1 + 9)) * 4 + 1]), tinted.green()); // d == r -> w == 0
+    // Distant poster keeps every byte unchanged
+    bool posterExact = true;
+    for (int y = h / 4; y < h * 3 / 4 && posterExact; ++y)
+        for (int x = w * 3 / 4; x < w * 7 / 8 && posterExact; ++x)
+            posterExact = std::memcmp(edgeOut.data() + (size_t(y) * w + x) * 4, px(src, x, y), 4) == 0;
+    CHECK(posterExact);
+
+    // 3. Exact 2D Euclidean distance (single keyed pixel at (50, 50) in a 200x200 tinted image, r = 10.0)
+    //    and incoming alpha < 128 on a non-keyed color does NOT count as keyed (table alpha is used)
+    {
+        const int s = 200;
+        Buf dot(Buf::Rgba, s, s);
+        for (int y = 0; y < s; ++y)
+            for (int x = 0; x < s; ++x) setPx(dot, x, y, tinted.red(), tinted.green(), tinted.blue(), 255);
+        setPx(dot, 50, 50, keyColor.red(), keyColor.green(), keyColor.blue(), 255);
+        // Far away pixel with low incoming alpha but non-keyed color (table alpha = 255)
+        setPx(dot, 150, 150, tinted.red(), tinted.green(), tinted.blue(), 20);
+        VideoEffects::KeyParams kp = kpDef;
+        kp.spillEdge = 0.5; // r = 0.5 * 0.1 * 200 = 10.0 px
+        std::vector<uint8_t> out = dot.px;
+        VideoEffects::key(out.data(), s, s, kp);
+        auto greenAt = [&](int x, int y) { return int(out[(size_t(y) * s + x) * 4 + 1]); };
+        CHECK(greenAt(57, 56) < tinted.green());     // hypot(7, 6) = 9.22 < 10 -> partially despilled
+        CHECK_EQ(greenAt(58, 56), tinted.green());   // hypot(8, 6) = 10.0 == r -> untouched
+        CHECK(greenAt(59, 50) < tinted.green());     // d = 9.0 < 10 -> partially despilled
+        CHECK_EQ(greenAt(60, 50), tinted.green());   // d = 10.0 == r -> untouched
+        CHECK_EQ(greenAt(150, 150), tinted.green()); // low incoming alpha did NOT seed EDT
+        CHECK_EQ(greenAt(151, 150), tinted.green());
+    }
+
+    // 4. Node == clip effect bit-identical with spill_edge > 0 (plain, inverted, and with mask)
+    const QVariantMap nodeVals{{"color", keyColor}, {"tolerance", 0.3}, {"softness", 0.1},
+                               {"spill", 1.0},      {"spill_range", 1.0}, {"spill_edge", 0.3}};
+    auto runClipEffect = [&](const Buf& in, double spillEdgeVal) {
+        std::vector<uint8_t> fx = in.px;
+        VideoEffects::Params p;
+        p.has = [](const char*) { return true; };
+        p.num = [&](const char* k) {
+            const QString key = QString::fromLatin1(k);
+            if (key == "1") return 0.3;
+            if (key == "softness") return 0.1;
+            if (key == "spill") return 1.0;
+            if (key == "spill_range") return 1.0;
+            if (key == "spill_edge") return spillEdgeVal;
+            return 0.0;
+        };
+        p.color = [&](const char*) { return keyColor; };
+        p.text = [](const char*) { return QString(); };
+        CHECK(VideoEffects::apply("chromakey", fx.data(), in.w, in.h, p, 0));
+        return fx;
+    };
+
+    const std::vector<uint8_t> fxEdge = runClipEffect(src, 0.3);
+    CHECK(fxEdge == edgeOut);
+    Buf nodeOut;
+    if (CHECK(runNode("key", nodeVals, {{"src", src}}, sized(src), &nodeOut))) CHECK(nodeOut.px == fxEdge);
+
+    // Inverted: RGB bit-identical to clip effect, alpha = src.a - fx.a
+    QVariantMap invVals = nodeVals;
+    invVals["invert"] = true;
+    Buf nodeInv;
+    if (CHECK(runNode("key", invVals, {{"src", src}}, sized(src), &nodeInv))) {
+        std::vector<uint8_t> expectedInv = fxEdge;
+        for (size_t i = 3; i < expectedInv.size(); i += 4) expectedInv[i] = uint8_t(src.px[i] - fxEdge[i]);
+        CHECK(nodeInv.px == expectedInv);
+    }
+
+    // Mask input: white == effect, black == src, soft mask == mixByMask(effect, src, mask)
+    Buf whiteMask(Buf::Mask, w, h);
+    std::fill(whiteMask.px.begin(), whiteMask.px.end(), uint8_t(255));
+    Buf blackMask(Buf::Mask, w, h);
+    Buf softMask(Buf::Mask, w, h);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            softMask.px[size_t(y) * w + x] = x < 200 ? 255 : x < 400 ? uint8_t((400 - x) * 255 / 200) : 0;
+
+    Buf maskedOut;
+    CHECK(runNode("key", nodeVals, {{"src", src}, {"mask", whiteMask}}, sized(src), &maskedOut));
+    CHECK(maskedOut.px == fxEdge);
+    CHECK(runNode("key", nodeVals, {{"src", src}, {"mask", blackMask}}, sized(src), &maskedOut));
+    CHECK(maskedOut.px == src.px);
+    if (CHECK(runNode("key", nodeVals, {{"src", src}, {"mask", softMask}}, sized(src), &maskedOut))) {
+        Buf expected(Buf::Rgba, w, h);
+        expected.px = fxEdge;
+        Picture::Comp::mixByMask(expected, src, &softMask);
+        CHECK(maskedOut.px == expected.px);
+    }
+
+    // 5. Picture size not divisible by thread bands or column strips (333 x 197)
+    const Buf oddSrc = makeScene(333, 197);
+    QVariantMap oddVals = nodeVals;
+    oddVals["spill_edge"] = 0.35;
+    const std::vector<uint8_t> oddFx = runClipEffect(oddSrc, 0.35);
+    Buf oddNode;
+    if (CHECK(runNode("key", oddVals, {{"src", oddSrc}}, sized(oddSrc), &oddNode))) {
+        CHECK(oddNode.px == oddFx);
+        // Edge pixel right next to split is cleaned, distant poster keeps exact color
+        const int split = 333 / 2;
+        CHECK(oddNode.px[(size_t(100) * 333 + split + 1) * 4 + 1] < tinted.green());
+        const int pxX = 333 * 13 / 16, pxY = 197 / 2;
+        CHECK(std::memcmp(px(oddNode, pxX, pxY), px(oddSrc, pxX, pxY), 4) == 0);
+    }
+
+    // 6. GPU fallback: chroma key with spill_edge > 0 falls back to CPU; spill_edge == 0 and luma key stay on GPU
+    auto makeGraph = [&](const QString& mode, double spillEdgeVal) {
+        EffectInstance e;
+        e.effectId = ::Comp::kEffectId;
+        CompGraph g;
+        // Include a GPU-eligible node before key (transform identity) so planComp reports key's exact fallback reason
+        g.nodes << CompNode{1, "clip", {}} << CompNode{3, "transform", {}} << CompNode{2, "key", {}};
+        g.links << CompLink{1, 3, "src"} << CompLink{3, 2, "src"};
+        g.out = 2;
+        QString err;
+        CHECK(g.validate(Picture::Comp::kindInfo, &err));
+        ::Comp::setGraph(e, g);
+        e.params["n2.mode"] = mode;
+        e.params["n2.color"] = keyColor.name(QColor::HexArgb);
+        e.params["n2.tolerance"] = 0.3;
+        e.params["n2.softness"] = 0.1;
+        e.params["n2.spill"] = 1.0;
+        e.params["n2.spill_range"] = 1.0;
+        e.params["n2.spill_edge"] = spillEdgeVal;
+        return e;
+    };
+    Picture::Comp::Env env;
+    env.size = QSize(w, h);
+    env.clipPicture = [&src]() { return &src; };
+    QString why;
+    CHECK(Picture::Gpu::planComp(makeGraph("chroma", 0.0), env, nullptr, &why) != nullptr);
+    const EffectInstance edgeGraph = makeGraph("chroma", 0.3);
+    CHECK(Picture::Gpu::planComp(edgeGraph, env, nullptr, &why) == nullptr);
+    CHECK(why.contains("spill_edge"));
+    CHECK(Picture::Gpu::planComp(makeGraph("luma", 0.3), env, nullptr, &why) != nullptr);
+    Buf evalOut;
+    if (CHECK(Picture::Comp::evaluate(edgeGraph, env, nullptr, &evalOut))) CHECK(evalOut.px == fxEdge);
+}
+
 // A mask with a filled rectangle; width/height of the 255 run through its middle
 Buf rectMask(int w, int h, QRect r)
 {
@@ -524,6 +730,13 @@ void testSpeed()
                 ms("matte_tune", {}));
     std::printf("  key chroma      %6.2f | %6.2f\n", ms("key", {}),
                 msSingle([](uint8_t* p) { VideoEffects::key(p, 1920, 1080, {}); }));
+    std::printf("  key spill_edge  %6.2f | %6.2f\n", ms("key", {{"color", kScreen}, {"spill_edge", 0.3}}),
+                msSingle([](uint8_t* p) {
+                    VideoEffects::KeyParams kp;
+                    kp.color = kScreen;
+                    kp.spillEdge = 0.3;
+                    VideoEffects::key(p, 1920, 1080, kp);
+                }));
     std::printf("  key luma        %6.2f | %6.2f\n", ms("key", {{"mode", "luma"}}),
                 msSingle([](uint8_t* p) { VideoEffects::lumaKey(p, 1920, 1080, {}); }));
     std::printf("  matte_tune clip %6.2f\n", ms("matte_tune", {{"white", 0.8}, {"black", 0.1}}));
@@ -551,6 +764,7 @@ int main(int argc, char** argv)
     testChromaEqualsEffect();
     testLuma();
     testKeyMask();
+    testSpillEdge();
     testGrowShrink();
     testClip();
     testSoftAndDefaults();

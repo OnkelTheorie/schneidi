@@ -191,10 +191,10 @@ QStringList CompInspector::shownKeys(const Clip& c) const
                  : shape == QLatin1String("linear") || shape == QLatin1String("radial") ? 2
                                                                                          : 0;
     }
-    // Key: only the values of the chosen kind (chroma: color/tolerance/softness/spill, luma: low/high/soft; both: invert)
+    // Key: only the values of the chosen kind (chroma: color/tolerance/softness/spill*, luma: low/high/soft; both: invert)
     const bool key = k->id == QLatin1String("key");
     const bool luma = key && PC::textValue(*k, values, QStringLiteral("mode")) == QLatin1String("luma");
-    static const QStringList chromaKeys{"color", "tolerance", "softness", "spill"};
+    static const QStringList chromaKeys{"color", "tolerance", "softness", "spill", "spill_range", "spill_edge"};
     static const QStringList lumaKeys{"low", "high", "soft"};
     static const QStringList maskBoxKeys{"x", "y", "w", "h"};
     for (const EffectParam& p : k->params) {

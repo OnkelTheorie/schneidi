@@ -30,6 +30,8 @@
         "tolerance": {"type": "number", "description": "how far from the screen color still counts as screen (0..1)", "targets": ["2.tolerance"]},
         "softness": {"type": "number", "description": "soft edge of the key (0..1)", "targets": ["2.softness"]},
         "spill": {"type": "number", "description": "removes the screen color's tint on the subject (0..1)", "targets": ["2.spill"]},
+        "spill_range": {"type": "number", "description": "how far from the screen color spill is removed (0..1; 1 = everywhere)", "targets": ["2.spill_range"]},
+        "spill_edge": {"type": "number", "description": "removes spill only near the keyed edge (0..1; 0 = everywhere)", "targets": ["2.spill_edge"]},
         "grow": {"type": "number", "description": "moves the matte edge in project pixels (negative = shrink)", "targets": ["3.grow"]},
         "soften": {"type": "number", "description": "blurs the matte edge in project pixels", "targets": ["3.soft"]}
     }
