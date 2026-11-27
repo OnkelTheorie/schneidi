@@ -3,6 +3,7 @@
 
 #include "engine/video/Blend.h"
 #include "engine/video/Compose.h"
+#include "engine/video/Distance.h"
 
 #include <algorithm>
 #include <atomic>
@@ -232,57 +233,6 @@ struct KeyTable {
 
 inline uint8_t clampByte(int v) { return uint8_t(v < 0 ? 0 : v > 255 ? 255 : v); }
 
-constexpr int32_t kEdtInf = 1 << 29; // larger than any squared band radius; 2 * kEdtInf still fits in int32
-
-// Exact 1D squared Euclidean distance transform (Felzenszwalb-Huttenlocher):
-// out[q] = min_p ((q - p)^2 + f[p]), treating f[p] >= kEdtInf as +infinity.
-// v (size n) and z (size n + 1) are caller-owned scratch buffers reused across columns.
-void edt1d(const int32_t* f, int32_t* out, int n, int* v, double* z)
-{
-    constexpr double kHuge = 1e30;
-    int k = -1;
-    for (int q = 0; q < n; ++q) {
-        const int32_t fq = f[q];
-        if (fq >= kEdtInf) continue;
-        // An interior 0 of a run of 0s can never be closer to any y != q than its 0-neighbors; out[q] = 0 directly
-        if (fq == 0 && q > 0 && f[q - 1] == 0 && q + 1 < n && f[q + 1] == 0) continue;
-        if (k < 0) {
-            k = 0;
-            v[0] = q;
-            z[0] = -kHuge;
-            z[1] = kHuge;
-            continue;
-        }
-        double s = 0.0;
-        for (;;) {
-            const int p = v[k];
-            // Intersection of (x - q)^2 + f[q] and (x - p)^2 + f[p]
-            s = double(fq - f[p]) / double(2 * (q - p)) + 0.5 * double(q + p);
-            if (s > z[k]) break;
-            if (--k < 0) break;
-        }
-        ++k;
-        v[k] = q;
-        z[k] = k == 0 ? -kHuge : s;
-        z[k + 1] = kHuge;
-    }
-    if (k < 0) {
-        std::fill(out, out + n, kEdtInf);
-        return;
-    }
-    int j = 0;
-    for (int q = 0; q < n; ++q) {
-        if (f[q] == 0) {
-            out[q] = 0;
-            continue;
-        }
-        while (z[j + 1] < double(q)) ++j;
-        const int d = q - v[j];
-        const int64_t d2 = int64_t(d) * d + f[v[j]];
-        out[q] = d2 < kEdtInf ? int32_t(d2) : kEdtInf;
-    }
-}
-
 } // namespace
 
 void key(uint8_t* rgba, int width, int height, const KeyParams& p)
@@ -322,55 +272,41 @@ void key(uint8_t* rgba, int width, int height, const KeyParams& p)
         }
         return;
     }
-    // Edge-limited spill: two passes + exact separable EDT from keyed pixels (table alpha < 128).
-    // rowDx packs 1D row distance (0..rCeil in bits 0..14) and a hasSpill flag (bit 15) so pass 2 skips pixels and
-    // whole columns without spill delta; kept thread_local to avoid per-frame page faults on 1080p+ frames.
+    // Edge-limited spill: alpha keying + shared exact 2D squared EDT from keyed pixels (table alpha < 128),
+    // then weighted spill within `radius`. Scratch buffers kept thread_local to avoid per-frame page faults on 1080p+.
     const float radius = edge * 0.1f * float(std::min(width, height));
     const float r2 = radius * radius;
     const float rHalf = 0.5f * radius;
     const float rHalf2 = rHalf * rHalf;
-    const int rCeil = std::min(32767, std::max(1, int(std::ceil(radius))));
-    constexpr uint16_t kSpillBit = 0x8000u;
-    constexpr uint16_t kDxMask = 0x7FFFu;
-    thread_local std::vector<uint16_t> rowDx;
-    if (rowDx.size() < n) rowDx.resize(n);
-    uint16_t* dxBuf = rowDx.data();
+    const int rCeil = std::min(Distance::kMaxDist, std::max(1, int(std::ceil(radius))));
+    thread_local std::vector<uint8_t> seed;
+    thread_local std::vector<int32_t> dist2;
+    if (seed.size() < n) seed.resize(n);
+    if (dist2.size() < n) dist2.resize(n);
+    uint8_t* seedBuf = seed.data();
+    int32_t* distBuf = dist2.data();
     std::atomic_bool anyKeyed{false};
     std::atomic_bool anySpill{false};
 
-    // Pass 1 (rows): alpha keying + exact 1D row distance to nearest keyed pixel (capped at rCeil)
+    // Pass 1 (rows): alpha keying + seed plane for keyed pixels (table alpha < 128)
     const int minRows = std::max(1, 32768 / std::max(1, width));
     Compose::forRows(height, minRows, [&](int y0, int y1) {
         bool foundKey = false, foundSpill = false;
         for (int y = y0; y < y1; ++y) {
             uint8_t* row = rgba + size_t(y) * width * 4;
-            uint16_t* drow = dxBuf + size_t(y) * width;
-            int dx = rCeil;
+            uint8_t* srow = seedBuf + size_t(y) * width;
             for (int x = 0; x < width; ++x) {
                 uint8_t* px = row + size_t(x) * 4;
                 const int r = px[0], gr = px[1], b = px[2];
                 const KeyEntry e = entries[(chromaB(r, gr, b) + 128) * kChroma + chromaR(r, gr, b) + 128];
                 px[3] = uint8_t((px[3] * e.alpha * 257 + 32896) >> 16); // a * alpha / 255, rounded
                 if (e.alpha < 128) {
-                    dx = 0;
+                    srow[x] = 1;
                     foundKey = true;
-                } else if (dx < rCeil) {
-                    ++dx;
-                }
-                const uint16_t spillFlag = (e.dr | e.dg | e.db) != 0 ? kSpillBit : 0;
-                if (spillFlag) foundSpill = true;
-                drow[x] = uint16_t(dx) | spillFlag;
-            }
-            dx = rCeil;
-            for (int x = width - 1; x >= 0; --x) {
-                const uint16_t raw = drow[x];
-                const int cur = raw & kDxMask;
-                if (cur == 0) {
-                    dx = 0;
                 } else {
-                    if (dx < rCeil) ++dx;
-                    if (dx < cur) drow[x] = uint16_t(dx) | (raw & kSpillBit);
+                    srow[x] = 0;
                 }
+                if ((e.dr | e.dg | e.db) != 0) foundSpill = true;
             }
         }
         if (foundKey) anyKeyed.store(true, std::memory_order_relaxed);
@@ -378,63 +314,30 @@ void key(uint8_t* rgba, int width, int height, const KeyParams& p)
     });
     if (!anyKeyed.load(std::memory_order_relaxed) || !anySpill.load(std::memory_order_relaxed)) return;
 
-    // Pass 2 (columns in cache-friendly strips): Felzenszwalb-Huttenlocher 1D EDT + weighted spill
-    constexpr int kColStrip = 16; // 16 pixels = 32 bytes of rowDx / 64 bytes of RGBA per row
-    const int colStrips = (width + kColStrip - 1) / kColStrip;
-    const int minStrips = std::max(1, 32768 / std::max(1, kColStrip * height));
-    Compose::forRows(colStrips, minStrips, [&](int s0, int s1) {
-        const size_t h = size_t(height);
-        thread_local std::vector<int32_t> colIn, colOut;
-        thread_local std::vector<uint8_t> colSpill;
-        thread_local std::vector<int> v;
-        thread_local std::vector<double> z;
-        if (colIn.size() < size_t(kColStrip) * h) {
-            colIn.resize(size_t(kColStrip) * h);
-            colOut.resize(size_t(kColStrip) * h);
-            colSpill.resize(size_t(kColStrip) * h);
-        }
-        if (v.size() < h) v.resize(h);
-        if (z.size() < h + 1) z.resize(h + 1);
-        for (int strip = s0; strip < s1; ++strip) {
-            const int x0 = strip * kColStrip;
-            const int cols = std::min(kColStrip, width - x0);
-            uint8_t colHasSpill[kColStrip] = {};
-            uint8_t colHasFinite[kColStrip] = {};
-            for (int y = 0; y < height; ++y) {
-                const uint16_t* src = dxBuf + size_t(y) * width + x0;
-                for (int c = 0; c < cols; ++c) {
-                    const uint16_t raw = src[c];
-                    const int dx = raw & kDxMask;
-                    const int32_t f = dx < rCeil ? dx * dx : kEdtInf;
-                    colIn[size_t(c) * h + y] = f;
-                    const uint8_t sp = (raw & kSpillBit) ? 1 : 0;
-                    colSpill[size_t(c) * h + y] = sp;
-                    colHasSpill[c] |= sp;
-                    colHasFinite[c] |= uint8_t(dx < rCeil);
-                }
-            }
-            for (int c = 0; c < cols; ++c) {
-                if (!colHasSpill[c] || !colHasFinite[c]) continue;
-                edt1d(colIn.data() + size_t(c) * h, colOut.data() + size_t(c) * h, height, v.data(), z.data());
-                const int32_t* dcol = colOut.data() + size_t(c) * h;
-                const uint8_t* scol = colSpill.data() + size_t(c) * h;
-                for (int y = 0; y < height; ++y) {
-                    if (!scol[y]) continue;
-                    const int32_t d2 = dcol[y];
-                    if (d2 != 0 && float(d2) >= r2) continue;
-                    uint8_t* px = rgba + (size_t(y) * width + x0 + c) * 4;
-                    const int r0 = px[0], gr = px[1], b = px[2];
-                    const KeyEntry e = entries[(chromaB(r0, gr, b) + 128) * kChroma + chromaR(r0, gr, b) + 128];
-                    if (d2 == 0 || float(d2) <= rHalf2) {
-                        px[0] = clampByte(r0 + 2 * e.dr);
-                        px[1] = clampByte(gr + 2 * e.dg);
-                        px[2] = clampByte(b + 2 * e.db);
-                    } else {
-                        const float w = 1.0f - smoothstep(rHalf, radius, std::sqrt(float(d2)));
-                        px[0] = clampByte(r0 + int(std::lround(2.0f * e.dr * w)));
-                        px[1] = clampByte(gr + int(std::lround(2.0f * e.dg * w)));
-                        px[2] = clampByte(b + int(std::lround(2.0f * e.db * w)));
-                    }
+    // Pass 2: exact 2D squared Euclidean distance to nearest keyed pixel (capped at rCeil)
+    if (!Distance::squaredEdt(seedBuf, width, height, rCeil, distBuf)) return;
+
+    // Pass 3 (rows): weighted spill removal within `radius` of a keyed pixel
+    Compose::forRows(height, minRows, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uint8_t* row = rgba + size_t(y) * width * 4;
+            const int32_t* drow = distBuf + size_t(y) * width;
+            for (int x = 0; x < width; ++x) {
+                const int32_t d2 = drow[x];
+                if (d2 != 0 && float(d2) >= r2) continue;
+                uint8_t* px = row + size_t(x) * 4;
+                const int r0 = px[0], gr = px[1], b = px[2];
+                const KeyEntry e = entries[(chromaB(r0, gr, b) + 128) * kChroma + chromaR(r0, gr, b) + 128];
+                if ((e.dr | e.dg | e.db) == 0) continue;
+                if (d2 == 0 || float(d2) <= rHalf2) {
+                    px[0] = clampByte(r0 + 2 * e.dr);
+                    px[1] = clampByte(gr + 2 * e.dg);
+                    px[2] = clampByte(b + 2 * e.db);
+                } else {
+                    const float w = 1.0f - smoothstep(rHalf, radius, std::sqrt(float(d2)));
+                    px[0] = clampByte(r0 + int(std::lround(2.0f * e.dr * w)));
+                    px[1] = clampByte(gr + int(std::lround(2.0f * e.dg * w)));
+                    px[2] = clampByte(b + int(std::lround(2.0f * e.db * w)));
                 }
             }
         }

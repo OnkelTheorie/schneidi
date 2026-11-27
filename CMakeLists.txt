@@ -326,6 +326,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/engine/video/Compose.h    src/engine/video/Compose.cpp
     src/engine/video/Convert.h    src/engine/video/Convert.cpp
     src/engine/video/Deinterlace.h src/engine/video/Deinterlace.cpp
+    src/engine/video/Distance.h   src/engine/video/Distance.cpp
     src/engine/FfmpegLog.h        src/engine/FfmpegLog.cpp
     src/engine/OpenMedia.h        src/engine/OpenMedia.cpp
     src/engine/ContentUri.h       src/engine/ContentUri.cpp

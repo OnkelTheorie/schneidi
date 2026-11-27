@@ -296,7 +296,8 @@ void testFileKeys()
                                              [&](const EffectParam& p) { return p.key == key; });
                 if (!CHECK(has)) qWarning() << "missing" << k.id << key;
             }
-    for (const char* kind : {"media", "grade", "text", "blur", "crop", "mask", "shadow", "glitch", "matte_tune"})
+    for (const char* kind :
+         {"media", "grade", "text", "blur", "crop", "mask", "shadow", "glitch", "outline", "light_wrap", "matte_tune"})
         CHECK(find(QString::fromLatin1(kind)) != nullptr);
     // The core's mask kinds are exactly the engine's kinds with a mask output
     for (const NodeType& k : all())

@@ -242,6 +242,8 @@ const KindKeys kPixelKeys[] = {
     {"mask", {"soft"}},
     {"shadow", {"x", "y", "soft"}},
     {"glitch", {"rgb"}},
+    {"outline", {"width", "soft"}},
+    {"light_wrap", {"width"}},
     {"cutout", {"soft", "grow"}},
     {"text3d", {"size", "depth", "bevel"}},
     {"matte_tune", {"grow", "soft"}},

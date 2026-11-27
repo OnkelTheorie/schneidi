@@ -153,8 +153,10 @@ bool rangeGraph(CompGraph& g, const EffectInstance& comp, double t, double fps, 
         ::Comp::rangeAt(comp, clip, id, t, &from, &until);
         if (::Comp::inRange(from, until, s)) continue;
         const CompLink* l = nullptr;
-        for (const char* name : {"src", "bg", "fg"})
-            if ((l = g.linkInto(id, QString::fromLatin1(name)))) break;
+        if (n->type == QLatin1String("light_wrap")) l = g.linkInto(id, QStringLiteral("fg"));
+        if (!l)
+            for (const char* name : {"src", "bg", "fg"})
+                if ((l = g.linkInto(id, QString::fromLatin1(name)))) break;
         int from_ = l ? l->from : -1;
         // A node that places something gives nothing outside its range, not its input unplaced over the whole frame:
         // a corner pin always, a transform of anything but the clip's own picture (a sticker, a text, an image)
