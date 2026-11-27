@@ -127,6 +127,9 @@ QVector<QPair<int, int>> silentStretches(const std::vector<float>& framePeaks, i
 // ---- Layout and hook of vertical videos (9:16 and narrower: what phones show full screen)
 
 bool isVertical(const ProjectFormat& f);
+// A vertical frame that is no 9:16 (more than 2 % off: 2160x3600 from an AI asked for "TikTok 4K"): the 9:16 size of
+// the same width (2160x3840); an invalid QSize for 9:16 and for frames that are not vertical (4:5, 1:1 are fine)
+QSize verticalNot916(const ProjectFormat& f);
 // The block a title clip (text, counter, shape, drawing) covers at its first frame in a W x H frame, in pixels (y down),
 // as `check` measures it for the safe areas
 QRectF overlayBlock(const Clip& c, double W, double H);

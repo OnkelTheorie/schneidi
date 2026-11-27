@@ -94,6 +94,33 @@ int main(int argc, char** argv)
     Check::initApp("check");
     const ProjectFormat f; // 1920x1080, 25 fps
 
+    // --- Vertical but no 9:16 (2160x3600 from a 9B model asked for a 4K TikTok): a warning with the 9:16 size;
+    // 9:16 itself, a few pixels off, 4:5 and landscape are fine
+    {
+        Timeline tl;
+        tl.video.resize(1);
+        tl.video[0].clips << clip(1, 0, 100);
+        ProjectFormat odd;
+        odd.width = 2160;
+        odd.height = 3600;
+        CHECK_EQ(ExportCheck::verticalNot916(odd), QSize(2160, 3840));
+        if (const auto* a = find(ExportCheck::timeline(tl, 0, 100, odd), "aspect"); CHECK(a)) {
+            CHECK(a->severity == ExportCheck::Severity::Warning);
+            CHECK(a->message.contains("2160×3840"));
+        }
+        ProjectFormat phone; // 20:9 phone screen
+        phone.width = 1080;
+        phone.height = 2400;
+        CHECK_EQ(ExportCheck::verticalNot916(phone), QSize(1080, 1920));
+        for (const QSize ok : {QSize(1080, 1920), QSize(2160, 3840), QSize(1080, 1918), QSize(1080, 1350), QSize(1920, 1080)}) {
+            ProjectFormat g;
+            g.width = ok.width();
+            g.height = ok.height();
+            CHECK(!ExportCheck::verticalNot916(g).isValid());
+            CHECK(!find(ExportCheck::timeline(tl, 0, 100, g), "aspect"));
+        }
+    }
+
     // --- Picture: a forgotten frame between clips, a hidden track and a disabled clip do not count as picture
     {
         Timeline tl;

@@ -280,6 +280,16 @@ QVector<Issue> timeline(const Timeline& tl, int from, int to, const ProjectForma
     const double fps = f.rate.fps();
 
     out += length(from, to, f, o);
+    // Vertical but no 9:16: the platforms for vertical video (TikTok, Reels, Shorts) add bars or crop
+    if (const QSize want = verticalNot916(f); want.isValid())
+        out << issue(Severity::Warning, "aspect",
+                     T("%1×%2 ist kein 9:16: TikTok, Reels und Shorts zeigen dann Ränder oder schneiden ab – 9:16 wäre "
+                       "%3×%4")
+                         .arg(f.width)
+                         .arg(f.height)
+                         .arg(want.width())
+                         .arg(want.height()),
+                     from, to);
     // A shape following a tracker that is gone (clip deleted, node removed): it stays where it was drawn
     for (const Track& t : tl.video) {
         if (t.hidden) continue;
@@ -583,6 +593,14 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
 }
 
 bool isVertical(const ProjectFormat& f) { return f.width > 0 && f.height > 0 && double(f.width) / f.height <= 0.63; }
+
+QSize verticalNot916(const ProjectFormat& f)
+{
+    if (!isVertical(f)) return {};
+    const double ratio = double(f.width) / f.height, want = 9.0 / 16.0;
+    if (std::abs(ratio - want) <= 0.02 * want) return {};
+    return {f.width, int(std::lround(f.width * 16.0 / 9.0 / 2)) * 2};
+}
 
 QVector<Issue> layout(const Timeline& tl, int from, int to, const ProjectFormat& f, const Options& o)
 {

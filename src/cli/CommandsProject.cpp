@@ -10,6 +10,7 @@
 #include "core/CodeTrust.h"
 #include "core/CompRecipes.h"
 #include "core/Editor.h"
+#include "core/ExportCheck.h"
 #include "core/Presets.h"
 #include "core/SfxSynth.h"
 #include "core/Shapes.h"
@@ -363,6 +364,14 @@ QJsonObject cmdNew(const QJsonObject& a, Context&)
     o["template"] = QJsonObject{{"id", t.id}, {"name", t.displayName()}};
     if (!formatFrom.isEmpty()) o["format_from"] = formatFrom; // the video whose frame rate/size the project took
     if (!backup.isEmpty()) o["backup"] = backup;
+    QJsonArray notes;
+    if (const QSize want = ExportCheck::verticalNot916(p.format()); want.isValid())
+        notes << QString("%1x%2 is vertical but no 9:16: TikTok, Reels and Shorts add bars or crop; for them use %3x%4 "
+                         "(1080x1920 is enough for most, 2160x3840 for \"4K vertical\")")
+                     .arg(p.format().width)
+                     .arg(p.format().height)
+                     .arg(want.width())
+                     .arg(want.height());
     // Not chosen: say which template it was (the user's default can be a game template with a muted Mix track)
     if (a["template"].toString().trimmed().isEmpty() && t.id != QLatin1String(StartTemplates::NeutralId)) {
         QStringList muted;
@@ -377,8 +386,9 @@ QJsonObject cmdNew(const QJsonObject& a, Context&)
         if (!muted.isEmpty())
             note += QString("; it has muted track(s) %1 (a file with a single audio stream goes onto an unmuted one)")
                         .arg(muted.join(", "));
-        o["notes"] = QJsonArray{note};
+        notes << note;
     }
+    if (!notes.isEmpty()) o["notes"] = notes;
     return o;
 }
 
@@ -1080,6 +1090,13 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         fail("BAD_ARGUMENT", "unknown format " + formatId + " (" + ids.join(", ") + ", srt)");
     }
     if (!formatNote.isEmpty()) s.notes << formatNote;
+    if (const QSize want = ExportCheck::verticalNot916(s.format()); want.isValid())
+        s.notes << QString("the project is %1x%2, vertical but no 9:16: TikTok, Reels and Shorts add bars or crop (9:16 "
+                           "would be %3x%4: `edit` op format, or `new` with that size)")
+                       .arg(s.format().width)
+                       .arg(s.format().height)
+                       .arg(want.width())
+                       .arg(want.height());
     if (!srtOnly && !HardwareEncoders::formatAvailable(formatId)) {
         QStringList ids;
         for (const RenderFormatInfo& i : formats) // (not the experimental s264 as a suggestion)

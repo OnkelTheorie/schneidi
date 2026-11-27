@@ -2092,7 +2092,14 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         // own picture - a crop, a region and the scopes are parts of it, not of a letterboxed 9:16 frame (the crop of
         // the kill feed came out black)
         const QString tall = dir.filePath("tall.schneidi");
-        run("new", {{"project", tall}, {"fps", 50}, {"width", 1080}, {"height", 1920}});
+        CHECK(!QJsonDocument(run("new", {{"project", tall}, {"fps", 50}, {"width", 1080}, {"height", 1920}})["notes"].toArray())
+                   .toJson()
+                   .contains("9:16"));
+        // A vertical size that is no 9:16: `new` says so with the 9:16 size (a 9B model made 2160x3600)
+        CHECK(QJsonDocument(run("new", {{"project", dir.filePath("odd.schneidi")}, {"width", 2160}, {"height", 3600}})["notes"]
+                                .toArray())
+                  .toJson()
+                  .contains("use 2160x3840"));
         Cli::Context ctxTall;
         ctxTall.mcp = true;
         const QJsonObject inTall = frames->run(
