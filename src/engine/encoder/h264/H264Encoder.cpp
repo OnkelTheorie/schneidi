@@ -829,7 +829,8 @@ void checkConfig(const EncoderConfig& c)
         throw std::invalid_argument("s264: qp " + std::to_string(c.qp) + " outside 0..51");
     if (c.refs < 1 || c.refs > 16)
         throw std::invalid_argument("s264: refs " + std::to_string(c.refs) + " outside 1..16");
-    if (!std::isfinite(c.fps) || c.fps > 100000.0)
+    // (Below 0.001 fps no time_scale fits 32 bits: it came out 0, E.2.1 wants > 0. 0 itself means "unknown": 60.)
+    if (!std::isfinite(c.fps) || c.fps > 100000.0 || (c.fps > 0 && c.fps < 0.001))
         throw std::invalid_argument("s264: frame rate " + std::to_string(c.fps) + " not supported");
     if (std::isnan(c.crf))
         throw std::invalid_argument("s264: crf is not a number");
@@ -843,7 +844,7 @@ void checkConfig(const EncoderConfig& c)
 
 // max_num_ref_frames of the SPS for the encoder's (adjusted) configuration: bframes > 0 only where B pictures are
 // coded. B pictures keep the reference pictures on both sides (two frames at least), the B pyramid one more.
-bool spsPyramid(const EncoderConfig& c) { return c.bframes >= 3 && c.bPyramid && c.refs < 16; }
+bool spsPyramid(const EncoderConfig& c) { return c.bframes >= 3 && c.bPyramid && c.refs < 15; } // as usePyramid()
 uint32_t spsRefFrames(const EncoderConfig& c)
 {
     return uint32_t(std::max(c.bframes > 0 ? 2 : 1, c.refs) + (spsPyramid(c) ? 1 : 0));
@@ -937,6 +938,15 @@ const std::vector<uint8_t>& Encoder::reconY() const { return alt_ ? alt_->recon(
 const std::vector<uint8_t>& Encoder::reconU() const { return alt_ ? alt_->recon(1) : (last_ ? last_ : coders_[0].get())->recU_; }
 const std::vector<uint8_t>& Encoder::reconV() const { return alt_ ? alt_->recon(2) : (last_ ? last_ : coders_[0].get())->recV_; }
 
+int maxDecFrameBuffering(const EncoderConfig& cfg)
+{
+    // As headers() writes it, for the configuration the encoder adjusts to (B pictures only with CABAC and a GOP)
+    EncoderConfig c = cfg;
+    if (!(c.bframes > 0 && c.cabac && c.mode != IntraMode::Pcm && c.gop > 1))
+        c.bframes = 0;
+    return int(spsRefFrames(c)) + (spsPyramid(c) ? 1 : 0);
+}
+
 int levelIdcFor(const EncoderConfig& cfg)
 {
     struct Level {
@@ -957,7 +967,7 @@ int levelIdcFor(const EncoderConfig& cfg)
     const bool high = cfg.cabac && cfg.transform8x8 && cfg.mode != IntraMode::Pcm;
     const double brFactor = high ? 1250.0 : 1000.0;
     const bool bPictures = cfg.bframes > 0 && cfg.cabac && cfg.mode != IntraMode::Pcm && cfg.gop > 1;
-    const bool pyramid = bPictures && cfg.bPyramid && std::min(cfg.bframes, 8) >= 3 && cfg.refs < 16;
+    const bool pyramid = bPictures && cfg.bPyramid && std::min(cfg.bframes, 8) >= 3 && cfg.refs < 15;
     const int64_t dpb = std::max(bPictures ? 2 : 1, cfg.refs) + (pyramid ? 2 : 0); // max_dec_frame_buffering
     for (const Level& l : kLevels) {
         const int64_t side = int64_t(std::sqrt(double(l.maxFs) * 8.0)); // A.3.1: width and height in macroblocks
@@ -965,7 +975,7 @@ int levelIdcFor(const EncoderConfig& cfg)
             continue;
         if (fs * dpb > l.maxDpbMbs)
             continue;
-        if (cfg.bitrateKbps > 0 && cfg.bitrateKbps * 1.5 * 1000.0 > double(l.maxBr) * brFactor)
+        if (const int kbps = cfg.levelKbps > 0 ? cfg.levelKbps : cfg.bitrateKbps; kbps > 0 && kbps * 1.5 * 1000.0 > double(l.maxBr) * brFactor)
             continue;
         if (cfg.vbvMaxrateKbps > 0 && cfg.vbvBufsizeKbits > 0) {
             // NAL HRD (Table A-1, cpbBrNalFactor of Table A-2): MaxCPB per level, in the order of kLevels.
@@ -1859,6 +1869,8 @@ EncoderConfig ChunkPlan::configFor(const EncoderConfig& cfg, int i, int threads)
     if (crfComplexity >= 0)
         c.crfClipComplexity = crfComplexity;
     if (size_t(i) < bitrateKbps.size()) {
+        if (c.levelKbps <= 0)
+            c.levelKbps = cfg.bitrateKbps; // the clip's level in every chunk (a calm chunk's lower rate named a lower one)
         c.bitrateKbps = bitrateKbps[size_t(i)];
         c.firstPass = firstPass[size_t(i)];
     }

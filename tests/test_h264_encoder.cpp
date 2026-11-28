@@ -2528,7 +2528,32 @@ int main()
         if (std::abs(kbps - 1000.0) >= 250.0)
             std::fprintf(stderr, "chunks: %.0f kbit/s instead of 1000\n", kbps);
         CHECK(std::abs(kbps - 1000.0) < 250.0);
+        // Every chunk names the clip's level (a calm chunk's lower rate once named a lower one: one stream, two SPS)
+        for (int i = 0; i < 3; ++i)
+            CHECK(levelIdcFor(rated.configFor(c, i, 1)) == levelIdcFor(c));
     }
+    }
+    // max_dec_frame_buffering never above 16 (E.2.1): refs 15 with the B pyramid once named 17
+    for (int refs = 1; refs <= 16; ++refs)
+        for (int bframes : {0, 3, 8}) {
+            EncoderConfig c = config(320, 192, IntraMode::Auto, 30);
+            c.refs = refs;
+            c.bframes = bframes;
+            c.bPyramid = true;
+            CHECK(maxDecFrameBuffering(c) <= 16);
+            CHECK(maxDecFrameBuffering(c) >= refs);
+        }
+    // A frame rate too small for the VUI's 32-bit time_scale is refused (it came out 0)
+    {
+        EncoderConfig c = config(64, 64, IntraMode::Auto, 30);
+        c.fps = 0.0001;
+        bool refused = false;
+        try {
+            Encoder e(c);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        CHECK(refused);
     }
     // Failures on the encoder's own threads come out of the caller's next call (not std::terminate),
     // and the encoder stays failed; a new encoder works again.
