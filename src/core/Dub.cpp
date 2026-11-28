@@ -27,6 +27,7 @@ Plan plan(const QVector<LineInput>& inputs, double fps, double maxSpeed)
     const double cap = std::clamp(maxSpeed, kMinMaxSpeed, kMaxMaxSpeed);
     const int tailFrames = int(std::lround(kLastCueTailSeconds * rate));
     out.lines.reserve(inputs.size());
+    out.trimFrames = int(std::lround(kTrimSeconds * rate));
 
     for (int i = 0; i < inputs.size(); ++i) {
         const LineInput& in = inputs[i];
@@ -91,10 +92,13 @@ Lanes lanes(const Plan& plan, const QVector<int>& spokenFrames)
     for (int i = 0; i < n; ++i) {
         const int start = startOf(i);
         const int length = (i < spokenFrames.size() && spokenFrames[i] > 0) ? spokenFrames[i] : 1;
-        // A line the plan let fit (not too long) that runs on anyway: Piper keeps the pause between sentences at
-        // every speed and lengths round, so a few frames (mostly silence) - trimmed, never a second track for them
+        // A line the plan let fit (not too long) that runs on a little anyway: Piper keeps the pause between
+        // sentences at every speed and lengths round, so a few frames (mostly silence) - trimmed, never a second
+        // track for them. More than trimFrames would cut words: it keeps its length and the next goes over
         for (int lane = 0; lane < 2; ++lane)
-            if (laneLast[lane] >= 0 && start < laneEnd[lane] && !plan.lines[laneLast[lane]].tooLong) trimTo(lane, start);
+            if (laneLast[lane] >= 0 && start < laneEnd[lane] && !plan.lines[laneLast[lane]].tooLong
+                && laneEnd[lane] - start <= plan.trimFrames)
+                trimTo(lane, start);
         const bool busy0 = laneLast[0] >= 0 && start < laneEnd[0];
         const bool busy1 = laneLast[1] >= 0 && start < laneEnd[1];
 

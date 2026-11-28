@@ -198,6 +198,12 @@ void testLanesCore()
         }
         CHECK_EQ(l.secondTrackCount, 0);
         CHECK_EQ(l.cutCount, 0);
+        // ... but a whole second more (words, not the pause) is kept: the next line goes on the second track
+        const Dub::Lanes far = Dub::lanes(p, {125, 30});
+        if (CHECK_EQ(int(far.lines.size()), 2)) {
+            CHECK_EQ(far.lines[0].out, 124);
+            CHECK_EQ(far.lines[1].lane, 1);
+        }
     }
 
     // One runs over: line 0 [0, 120) on lane 0 pushes line 1 [100, 150) onto lane 1; both keep full length.

@@ -18,6 +18,7 @@ inline constexpr double kDefaultMaxSpeed = 1.25;
 inline constexpr double kMinMaxSpeed = 1.0;
 inline constexpr double kMaxMaxSpeed = 1.5;
 inline constexpr double kLastCueTailSeconds = 1.0;
+inline constexpr double kTrimSeconds = 0.3;
 
 struct LineInput {
     int cueNumber = 0;     // 1-based cue number in the subtitle track (0 -> filled in as i + 1)
@@ -43,6 +44,9 @@ struct Plan {
     int spedUpCount = 0;
     int tooLongCount = 0;
     QVector<int> tooLongCues; // 1-based cue numbers that stay too long at maxSpeed
+    // How far a line that fits by this plan may run into the next one and be trimmed there (Piper's fixed sentence
+    // pause, rounding): kTrimSeconds in frames. Longer: it keeps its length like a too-long line
+    int trimFrames = 0;
 };
 
 struct LinePlacement {
@@ -72,8 +76,8 @@ Plan plan(const QVector<LineInput>& inputs, double fps, double maxSpeed = kDefau
 
 // Assign every line to lane 0 (main track) or lane 1 (overflow track) without moving any line in time.
 // `spokenFrames[i]` is the probed duration in timeline frames of line `i`'s spoken audio.
-// Rule: a line the plan let fit (not tooLong) that still runs into the next line's start is trimmed there (Piper's
-// fixed sentence pause, rounding: a few frames). A too-long line keeps its length; the next line then goes on the
+// Rule: a line the plan let fit (not tooLong) that still runs into the next line's start by at most plan.trimFrames
+// is trimmed there (Piper's fixed sentence pause, rounding: a few frames, mostly silence). A too-long line keeps its length; the next line then goes on the
 // other lane. Both lanes busy: the line that ends sooner is cut at `start` (counted in `cutCount`) and its lane taken.
 Lanes lanes(const Plan& plan, const QVector<int>& spokenFrames);
 
