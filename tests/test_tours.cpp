@@ -1162,6 +1162,18 @@ void testCutTourEdges(MainWindow& w, const QString& run)
                       __LINE__, run);
         Check::report(!bubbleText(o).contains(undoKey), "no 'all gone' hint after back", __FILE__, __LINE__,
                       run + ": " + bubbleText(o));
+        // The user's own redo brings the drag back: the step goes on by itself, the redo runs once
+        QUndoStack* practice = p->undoStack(); // the tour's own history (the user's waits aside)
+        const int count = practice->count();
+        practice->redo();
+        QTest::qWait(60);
+        Check::report(r->index() == 4 && hasVideoClip(p) && practice->index() == count && practice->count() == count,
+                      "redo after back: on again, once", __FILE__, __LINE__,
+                      run + QString(": step %1, undo %2/%3").arg(r->index() + 1).arg(practice->index()).arg(practice->count()));
+        go("tour_back");
+        go("tour_next"); // nothing new done: the drag comes back with Next
+        Check::report(r->index() == 4 && hasVideoClip(p) && practice->index() == count, "next after back redoes",
+                      __FILE__, __LINE__, run);
         tours->stop();
     }
 

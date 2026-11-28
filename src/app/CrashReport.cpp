@@ -50,6 +50,7 @@ constexpr const char* kLogMark = "\n--- log of the crashed run (schneidi.log) --
 // Prepared at install(): the handler may neither allocate nor format (async-signal-safe)
 QByteArray s_path;   // native encoding (POSIX) resp. UTF-16 via s_wpath (Windows)
 QByteArray s_header; // version, system, start time
+std::atomic<bool> s_testRun{false}; // markTestRun: the handler writes kTestRunLine after the header
 #ifdef Q_OS_WIN
 std::wstring s_wpath;
 #endif
@@ -130,6 +131,7 @@ Handle begin(const char* reason)
 {
     const Handle h = openReport();
     put(h, s_header.constData(), size_t(s_header.size()));
+    if (s_testRun.load(std::memory_order_relaxed)) put(h, kTestRunLine);
     put(h, "Reason: ");
     put(h, reason);
     put(h, "\n");
@@ -307,9 +309,7 @@ void install()
                         now.toString(Qt::ISODate))
                    .toUtf8();
     // A run without a screen (offscreen: --screenshot, package smoke tests, CI) is no run of the user's: its report
-    // stays in the folder but is never offered (pending). markTestRun() adds the line for --demo/--actions later on;
-    // room for it now, so that the handler never sees the header moved
-    s_header.reserve(s_header.size() + 64);
+    // stays in the folder but is never offered (pending); main marks --demo/--actions before install
     if (QGuiApplication::platformName() == QLatin1String("offscreen")) markTestRun();
 
 #ifdef SCHNEIDI_HAVE_BACKTRACE
@@ -348,15 +348,16 @@ void install()
 
 void markTestRun()
 {
-    if (!s_header.isEmpty() && !s_header.contains(kTestRunLine)) s_header.append(kTestRunLine);
+    s_testRun.store(true, std::memory_order_relaxed);
 }
 
 bool isTestRun(const QString& file)
 {
     QFile f(file);
     if (!f.open(QIODevice::ReadOnly)) return false;
-    const QByteArray head = f.read(2048); // the header comes first, before the call stack
-    return head.left(head.indexOf("\nCall stack:")).contains(kTestRunLine);
+    const QByteArray head = f.read(2048); // the header comes first, up to the reason (no log line counts)
+    const qsizetype reason = head.indexOf("\nReason: ");
+    return reason >= 0 && head.left(reason + 1).contains(kTestRunLine);
 }
 
 QStringList pending()
@@ -381,7 +382,7 @@ void offer(QWidget* parent)
 
     // When and with which version (an older one than this run: maybe fixed already)
     QString when, version;
-    for (const QString& line : text.left(text.indexOf("\nCall stack:")).split('\n')) {
+    for (const QString& line : text.left(text.indexOf("\nReason: ")).split('\n')) {
         if (line.startsWith("Started: ")) when = QLocale().toString(QDateTime::fromString(line.mid(9), Qt::ISODate),
                                                                    QLocale::ShortFormat);
         if (line.startsWith("Version: ")) version = line.mid(9).trimmed();

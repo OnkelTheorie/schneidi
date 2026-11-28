@@ -36,6 +36,12 @@ int main(int argc, char** argv)
     const QString test = writeReport("crash-20261125-221104.txt", "Test run: yes\n");
     const QString logged = writeReport("crash-20261125-221110.txt", {},
                                        "\n--- log of the crashed run (schneidi.log) ---\nTest run: yes\n");
+    // No call stack on some platforms: the header still ends at the reason
+    const QString bare = QDir(CrashReport::directory()).filePath("crash-20261125-221120.txt");
+    if (QFile f(bare); f.open(QIODevice::WriteOnly))
+        f.write("schneidi crash report\nVersion: 0.0.1\nStarted: 2026-11-25T22:11:20\nReason: SIGSEGV\n\n"
+                "(no call stack on this platform)\n\n--- log of the crashed run (schneidi.log) ---\nTest run: yes\n");
+    CHECK(!CrashReport::isTestRun(bare));
     if (!CHECK(!user.isEmpty() && !test.isEmpty() && !logged.isEmpty())) return Check::result();
 
     CHECK(!CrashReport::isTestRun(user));

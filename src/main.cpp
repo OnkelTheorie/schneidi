@@ -514,6 +514,9 @@ int main(int argc, char* argv[])
     GpuAdapter::logChoice(); // (chosen before the application object, logged now that the log file is there)
     DisplayLoss::install(); // after the log: the display gone ends the program at once, logged (app/DisplayLoss.h)
     Extensions::cleanUp(); // old versions a running program held at its update
+    // A crash of a test run is no crash of the user's (never offered; offscreen runs are marked by install itself)
+    if (!screenshot.isEmpty() || app.arguments().contains("--demo") || app.arguments().contains("--actions"))
+        CrashReport::markTestRun();
     CrashReport::install(); // after the log: attaches the previous run's log to its crash report
     HangWatch::install(); // after the log: a GUI thread that stops answering for 3 s is logged with its call stack
     // Test aid: --lang <code> (en, de, fr, …) only applies to this run (the setting stays unchanged)
@@ -663,7 +666,6 @@ int main(int argc, char* argv[])
     // Test runs (--demo/--actions) leave the user's automatic backup alone
     const bool testRun = demo || !actions.isEmpty() || !screenshot.isEmpty();
     if (testRun) w.disableAutosave();
-    if (testRun) CrashReport::markTestRun(); // a crash of a test run is no crash of the user's
     // In-app tours never ask in test runs or without a screen (core/Tours.h)
     if (testRun || QGuiApplication::platformName() == QLatin1String("offscreen")) TourState::setSuppressed(true);
     // Settings › AI › "Connect with Claude": the same as `schneidi-cli setup claude` (Claude Code and Desktop)

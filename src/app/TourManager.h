@@ -145,5 +145,6 @@ private:
     QHash<int, Arrival> m_arrivals; // per step index: how the step was when last reached going forward
     int m_lastIndex = -1;           // the step shown before (back = a lower index)
     QMetaObject::Connection m_arrivalWatch; // until the event that entered the step is done (arrive)
+    bool m_byNext = false;                  // the step change comes from the Next button
     QStringList m_notes;      // German keys shown below the step's text until the next step
 };
