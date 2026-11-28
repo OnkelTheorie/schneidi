@@ -447,6 +447,23 @@ void testSpeakerCuts(const QString& dir)
             const QVector<SpeakerCuts::Cut> gated = SpeakerCuts::decide({a, b}, pg);
             if (CHECK_EQ(gated.size(), 4)) CHECK(gated[0].angle == 0 && gated[1].angle == 1 && gated[2].angle == 0);
         }
+        // An angle with a 30 s gap of zeros between its files, next to an ungated mic: its bleed does not win
+        {
+            const int m = 300 * 25;
+            std::vector<float> a(m, 0.0018f), b(m, 0.0018f); // room about -55 dB
+            for (int f = 0; f < m; ++f) {
+                const bool gap = f >= 100 * 25 && f < 130 * 25, aTurn = (f / (20 * 25)) % 2 == 0;
+                if (gap) a[f] = 0.0f;
+                if (aTurn && !gap) a[f] = 0.18f, b[f] = 0.0056f; // A -15 dB, its bleed on B -45 dB
+                if (!aTurn) b[f] = 0.18f, a[f] = gap ? 0.0f : 0.0056f;
+            }
+            SpeakerCuts::Params pg;
+            pg.fps = 25;
+            const QVector<SpeakerCuts::Cut> gap = SpeakerCuts::decide({a, b}, pg);
+            int bShots = 0;
+            for (const SpeakerCuts::Cut& c : gap) bShots += c.angle == 1;
+            CHECK(bShots >= 6); // B is shown in its turns (7 turns of 20 s), not drowned by A's bleed
+        }
         // A recording that starts 4 s late (zero there): its floor is its room, not the digital silence
         {
             const int m = 60 * 25;
@@ -521,6 +538,29 @@ void testSpeakerCuts(const QString& dir)
         CHECK(ranged[0] == (QPair<int, int>{0, 0}));
         CHECK(ranged[1].second == 1 && std::abs(ranged[1].first - 120) <= 4);
         CHECK(ranged[2] == (QPair<int, int>{200, 0}));
+    }
+
+    // mode both on an already cut clip, only 4 s to 8 s: picture and sound get A there, and at 8 s both come back to
+    // B (the right pieces of the first run have new links; the sound once kept A after 8 s)
+    {
+        QTemporaryDir bdir;
+        const QString keep = g_path;
+        g_path = bdir.filePath("both.schneidi");
+        CHECK(run("new", {{"project", g_path}, {"fps", 25}}).contains("project"));
+        edit(QString(R"([{"op":"multicam","name":"Talk","sync":"start","files":["%1","%2"],"at":0}])").arg(va, vb));
+        edit(R"([{"op":"speaker_cuts","mode":"both"}])");
+        edit(R"([{"op":"speaker_cuts","mode":"both","min_shot":"20s","from":"4s","to":"8s"}])");
+        const ProjectData bd = saved();
+        const auto angleAt = [](const Track& t, int f) {
+            for (const Clip& c : t.clips)
+                if (c.isMulticam() && c.start <= f && f < c.end()) return c.angle;
+            return -1;
+        };
+        CHECK_EQ(angleAt(bd.timeline.video.value(0), 150), 0);
+        CHECK_EQ(angleAt(bd.timeline.audio.value(0), 150), 0);
+        CHECK_EQ(angleAt(bd.timeline.video.value(0), 210), 1);
+        CHECK_EQ(angleAt(bd.timeline.audio.value(0), 210), 1);
+        g_path = keep;
     }
 
     // Run again with a long min_shot (one shot: A all through): every segment of the first run goes back to A

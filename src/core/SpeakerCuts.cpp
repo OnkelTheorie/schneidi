@@ -9,7 +9,8 @@ namespace SpeakerCuts {
 namespace {
 
 constexpr int kHold = -2;          // nobody speaks: the shot before stays
-constexpr double kSilentDb = -60;  // below this a microphone is silent whatever its floor
+constexpr double kSilentDb = -60;
+constexpr double kMinFloorDb = -70; // the quietest room floor taken (see decide)  // below this a microphone is silent whatever its floor
 constexpr double kBlockS = 0.1;    // levels are judged in blocks of this length
 constexpr double kSmoothS = 0.5;   // ... averaged over this long (a word's gaps do not switch)
 
@@ -57,7 +58,9 @@ QVector<Cut> decide(const std::vector<std::vector<float>>& levels, const Params&
         std::sort(sorted.begin(), sorted.end());
         // A low percentile: the room between words and turns. 5 %, not more: one person who talks 90 % of the time
         // would otherwise set the floor to their own voice and never count as speaking
-        floorDb[a] = std::max(-100.0, sorted[size_t(sorted.size() * 0.05)]);
+        // Never below a real room (-70 dB): a gate's zeros or a gap between an angle's files would otherwise put
+        // this microphone 50 dB "above its floor" on mere bleed and steal the shots
+        floorDb[a] = std::max(kMinFloorDb, sorted[size_t(sorted.size() * 0.05)]);
     }
 
     // Who speaks per block: above the own floor; the strongest (against its floor), several close together = wide

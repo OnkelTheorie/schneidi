@@ -526,7 +526,8 @@ void opAddAngle(Session& s, const QJsonObject& op)
 
 // ---------- multicam by speaker ----------
 
-// The multicam clip speaker_cuts acts on: `clip`'s, else the top-most one at `from` (default: the first one)
+// The multicam clip speaker_cuts acts on: `clip`'s, else the one at `from` (default: the first one in time), on the
+// kind of track the mode cuts
 const Clip& speakerTarget(Session& s, const QJsonObject& op)
 {
     const Timeline& tl = s.project.timeline();
@@ -654,13 +655,16 @@ void opSpeakerCuts(Session& s, const QJsonObject& op)
     QVector<Restore> restore;
     if (to != INT_MAX) {
         const Timeline& tl = s.project.timeline();
-        const int link = target.linkId;
+        // The piece on the target's track at `to` and its linked parts (an earlier cut gave right pieces new links)
+        QVector<int> group;
+        for (const Clip& c : tl.track(t.ref).clips)
+            if (c.isMulticam() && c.sequenceId == t.sequenceId && c.start <= to && to < c.end()) group = TimelineOps::linkedGroup(tl, c.id);
+        if (group.isEmpty()) group = TimelineOps::linkedGroup(tl, target.id); // an L-cut's tail past the picture
         for (TrackKind k : {TrackKind::Video, TrackKind::Audio}) {
             if ((k == TrackKind::Video && mode == Mode::Audio) || (k == TrackKind::Audio && mode == Mode::Video)) continue;
             for (int ti = 0; ti < tl.tracks(k).size(); ++ti)
                 for (const Clip& c : tl.tracks(k)[ti].clips) {
-                    const bool ours = c.sequenceId == t.sequenceId && (c.id == target.id || (link != 0 && c.linkId == link)
-                                                                       || TrackRef{k, ti} == t.ref);
+                    const bool ours = c.sequenceId == t.sequenceId && (group.contains(c.id) || TrackRef{k, ti} == t.ref);
                     if (c.isMulticam() && ours && c.start < to && to < c.end()) {
                         CutTarget rt = t;
                         rt.ref = TrackRef{k, ti};
