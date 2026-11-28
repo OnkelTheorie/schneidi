@@ -127,6 +127,7 @@ void MainWindow::dubSubtitleTrack(int trackIndex)
         int index = voiceCombo->findData(saved);
         if (index < 0) index = voiceCombo->findData(Tts::defaultVoice());
         voiceCombo->setCurrentIndex(std::max(0, index));
+        voiceCombo->setEnabled(voiceCombo->count() > 0); // no voice installed: no empty list to open
     };
 
     const auto updateState = [voiceCombo, missing, extensionsBtn, ok] {

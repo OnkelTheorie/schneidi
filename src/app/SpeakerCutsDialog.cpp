@@ -86,7 +86,7 @@ SpeakerCutsDialog::SpeakerCutsDialog(const Sequence& multicam, bool hasInOut, QW
     m_aboveDb->setSuffix(T(" dB"));
     m_aboveDb->setValue(def.aboveDb);
     m_aboveDb->setToolTip(T("Wie weit eine Stimme über dem Raumrauschen ihres Mikros liegen muss. Weniger = empfindlicher"));
-    form->addRow(T("Empfindlichkeit"), m_aboveDb);
+    form->addRow(T("Stimme über Rauschen"), m_aboveDb); // "sensitivity" in dB read the wrong way round
 
     m_whole = new QRadioButton(T("Ganzer Clip"));
     m_whole->setObjectName("speaker_cuts_whole");

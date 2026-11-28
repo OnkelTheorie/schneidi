@@ -4188,7 +4188,6 @@
  " dB": " dB",
  "%1 Einstellungen: %2": "%1 shots: %2",
  "1 Einstellung: %1": "1 shot: %1",
- "Empfindlichkeit": "Sensitivity",
  "Ganzer Clip": "Whole clip",
  "Keine Stimme gefunden – Empfindlichkeit ggf. niedriger stellen": "No voice found – try a lower sensitivity",
  "Mindestdauer einer Einstellung": "Minimum shot length",
@@ -4246,5 +4245,6 @@
  "Nachsprechen: %1 Zeilen, %2 beschleunigt, %3 zu lang (Untertitel %4)": "Dub: %1 lines, %2 sped up, %3 too long (cues %4)",
  "Nachsprechen: %1 Zeilen, %2 beschleunigt, 0 zu lang": "Dub: %1 lines, %2 sped up, 0 too long",
  "Nachsprechen…": "Dub…",
- "Originalton leiser": "Duck original audio"
+ "Originalton leiser": "Duck original audio",
+ "Stimme über Rauschen": "Voice above noise"
 }
