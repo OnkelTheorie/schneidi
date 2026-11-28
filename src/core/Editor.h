@@ -230,10 +230,11 @@ public:
     // during `ranges` (timeline frames where the 'under' tracks have sound, AudioAnalysis::soundRanges). Locked clips
     // stay. Returns how many clips got lowered; no clip or no range = nothing changes. One undo step.
     int duck(const QVector<int>& ids, const Ducking::Ranges& ranges, const Ducking::Params& params);
-    // Dub a subtitle track (core/Dub.h): creates one new audio track named `trackName` at the bottom, places all voice
-    // `clips` on it, and when `duckRanges` is non-empty lowers all existing unlocked audio clips with `duckParams`.
-    // Everything happens in one undo step `undoText`. Returns the new audio track index (-1 if `clips` is empty).
-    int addDubTrack(const QString& trackName, const QVector<Clip>& clips, const Ducking::Ranges& duckRanges,
+    // Dub a subtitle track (core/Dub.h): creates a new audio track named `trackName` at the bottom for lane 0, and a
+    // second track "<trackName> 2" only when lane 1 has clips; places each lane's voice clips on its track, and when
+    // `duckRanges` is non-empty lowers all existing unlocked audio clips with `duckParams`. Everything happens in one
+    // undo step `undoText`. Returns the first new audio track index (-1 if all lanes are empty).
+    int addDubTrack(const QString& trackName, const QVector<QVector<Clip>>& lanes, const Ducking::Ranges& duckRanges,
                     const Ducking::Params& duckParams, const QString& undoText = {}, int* duckedCount = nullptr);
     // Ducking off (Studio page, op duck remove:true): the volume keyframes of the audio clips `ids` go, their clip
     // volume stays (the level ducking dipped from). Locked clips stay. Returns how many changed; one undo step.

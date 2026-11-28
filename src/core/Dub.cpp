@@ -71,40 +71,127 @@ Plan plan(const QVector<LineInput>& inputs, double fps, double maxSpeed)
     return out;
 }
 
+Lanes lanes(const Plan& plan, const QVector<int>& spokenFrames)
+{
+    Lanes result;
+    const int n = int(plan.lines.size());
+    result.lines.reserve(n);
+    int laneLast[2] = {-1, -1};
+    int laneEnd[2] = {0, 0};
+
+    for (int i = 0; i < n; ++i) {
+        const int start = std::max(0, plan.lines[i].start);
+        const int length = (i < spokenFrames.size() && spokenFrames[i] > 0) ? spokenFrames[i] : 1;
+        const int out = length - 1;
+        const bool busy0 = laneLast[0] >= 0 && start < laneEnd[0];
+        const bool busy1 = laneLast[1] >= 0 && start < laneEnd[1];
+
+        int lane = 0;
+        if (busy0) {
+            lane = 1;
+            if (busy1) {
+                const int prevIdx = laneLast[1];
+                const int prevStart = std::max(0, plan.lines[prevIdx].start);
+                if (start > prevStart) {
+                    result.lines[prevIdx].out = std::min(result.lines[prevIdx].out, start - prevStart - 1);
+                } else {
+                    result.lines[prevIdx].out = 0;
+                }
+                result.lines[prevIdx].cut = true;
+                ++result.cutCount;
+            }
+        }
+
+        if (lane == 1) ++result.secondTrackCount;
+        result.lines << LinePlacement{lane, out, false};
+        laneLast[lane] = i;
+        laneEnd[lane] = start + length;
+    }
+    return result;
+}
+
+ClipLanes buildClips(const Plan& plan, const QVector<SpokenFile>& files)
+{
+    ClipLanes out;
+    const int n = int(std::min(plan.lines.size(), files.size()));
+    if (n <= 0) return out;
+
+    QVector<int> spokenFrames;
+    spokenFrames.reserve(n);
+    for (int i = 0; i < n; ++i) spokenFrames << files[i].length;
+    out.placement = lanes(plan, spokenFrames);
+
+    bool hasSecondLane = false;
+    for (int i = 0; i < n; ++i)
+        if (out.placement.lines[i].lane == 1) {
+            hasSecondLane = true;
+            break;
+        }
+    out.clips.resize(hasSecondLane ? 2 : 1);
+    for (int i = 0; i < n; ++i) {
+        const LinePlacement& lp = out.placement.lines[i];
+        Clip c;
+        c.kind = ClipKind::Media;
+        c.mediaPath = files[i].mediaPath;
+        c.start = std::max(0, plan.lines[i].start);
+        c.in = 0;
+        c.out = lp.out;
+        c.audioStream = 0;
+        out.clips[lp.lane] << std::move(c);
+    }
+    return out;
+}
+
 QString defaultTrackName(const QString& subtitleTrackName)
 {
     const QString name = subtitleTrackName.simplified();
     return name.isEmpty() ? T("Nachsprechen") : T("Nachsprechen (%1)").arg(name);
 }
 
-QString summaryNote(const Plan& plan)
+QString summaryNote(const Plan& plan, const Lanes& placement)
 {
     const int total = int(plan.lines.size());
-    if (plan.tooLongCount <= 0)
-        return QStringLiteral("%1 lines, %2 sped up, 0 too long").arg(total).arg(plan.spedUpCount);
-    QStringList nums;
-    nums.reserve(plan.tooLongCues.size());
-    for (int n : plan.tooLongCues) nums << QString::number(n);
-    return QStringLiteral("%1 lines, %2 sped up, %3 too long (cue numbers %4)")
-        .arg(total)
-        .arg(plan.spedUpCount)
-        .arg(plan.tooLongCount)
-        .arg(nums.join(QStringLiteral(", ")));
+    QString note;
+    if (plan.tooLongCount <= 0) {
+        note = QStringLiteral("%1 lines, %2 sped up, 0 too long").arg(total).arg(plan.spedUpCount);
+    } else {
+        QStringList nums;
+        nums.reserve(plan.tooLongCues.size());
+        for (int n : plan.tooLongCues) nums << QString::number(n);
+        note = QStringLiteral("%1 lines, %2 sped up, %3 too long (cue numbers %4)")
+                   .arg(total)
+                   .arg(plan.spedUpCount)
+                   .arg(plan.tooLongCount)
+                   .arg(nums.join(QStringLiteral(", ")));
+    }
+    if (placement.secondTrackCount > 0)
+        note += QStringLiteral(", %1 on a second track").arg(placement.secondTrackCount);
+    if (placement.cutCount > 0)
+        note += QStringLiteral(", %1 cut").arg(placement.cutCount);
+    return note;
 }
 
-QString statusSummary(const Plan& plan)
+QString statusSummary(const Plan& plan, const Lanes& placement)
 {
     const int total = int(plan.lines.size());
-    if (plan.tooLongCount <= 0)
-        return T("Nachsprechen: %1 Zeilen, %2 beschleunigt, 0 zu lang").arg(total).arg(plan.spedUpCount);
-    QStringList nums;
-    nums.reserve(plan.tooLongCues.size());
-    for (int n : plan.tooLongCues) nums << QString::number(n);
-    return T("Nachsprechen: %1 Zeilen, %2 beschleunigt, %3 zu lang (Untertitel %4)")
-        .arg(total)
-        .arg(plan.spedUpCount)
-        .arg(plan.tooLongCount)
-        .arg(nums.join(QStringLiteral(", ")));
+    QString note;
+    if (plan.tooLongCount <= 0) {
+        note = T("Nachsprechen: %1 Zeilen, %2 beschleunigt, 0 zu lang").arg(total).arg(plan.spedUpCount);
+    } else {
+        QStringList nums;
+        nums.reserve(plan.tooLongCues.size());
+        for (int n : plan.tooLongCues) nums << QString::number(n);
+        note = T("Nachsprechen: %1 Zeilen, %2 beschleunigt, %3 zu lang (Untertitel %4)")
+                   .arg(total)
+                   .arg(plan.spedUpCount)
+                   .arg(plan.tooLongCount)
+                   .arg(nums.join(QStringLiteral(", ")));
+    }
+    if (placement.secondTrackCount > 0)
+        note += QStringLiteral(", ") + T("%1 auf zweiter Spur").arg(placement.secondTrackCount);
+    if (placement.cutCount > 0)
+        note += QStringLiteral(", ") + T("%1 gekürzt").arg(placement.cutCount);
+    return note;
 }
 
 } // namespace Dub

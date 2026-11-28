@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Subtitle track header › "Nachsprechen…" (0.27): speaks every cue of a subtitle track with Piper (engine/Tts),
-// speeds up lines that exceed their room up to 1.25x (core/Dub), places all clips on one new audio track
-// "Nachsprechen (<track name>)", and optionally ducks the original audio under them — all asynchronously
-// (BackgroundJobs, ✕ cancel, GUI never blocks) and in one undo step.
+// speeds up lines that exceed their room up to 1.25x (core/Dub), places clips on a new audio track
+// "Nachsprechen (<track name>)" (plus "<name> 2" if a line runs over), and optionally ducks the original audio under
+// both lanes — all asynchronously (BackgroundJobs, ✕ cancel, GUI never blocks) and in one undo step.
 #include "app/MainWindow.h"
 
 #include "app/ExtensionsDialog.h"
@@ -271,7 +271,7 @@ void MainWindow::dubSubtitleTrack(int trackIndex)
 
         struct WorkerOut {
             QVector<MediaInfo> probed;
-            QVector<Clip> clips;
+            Dub::ClipLanes built;
             Ducking::Ranges duckRanges;
             Ducking::Params duckParams;
             QString error;
@@ -293,32 +293,31 @@ void MainWindow::dubSubtitleTrack(int trackIndex)
                 out->probed << *info;
             }
             const int n = int(plan.lines.size());
-            out->clips.reserve(n);
+            QVector<Dub::SpokenFile> files;
+            files.reserve(n);
             for (int i = 0; i < n; ++i) {
                 const MediaInfo& m = byPath[paths[i]];
-                Clip c;
-                c.kind = ClipKind::Media;
-                c.mediaPath = m.path;
-                c.start = std::max(0, plan.lines[i].start);
-                c.in = 0;
-                int maxOut = std::max(0, m.length - 1);
-                if (i + 1 < n) {
-                    const int nextStart = std::max(0, plan.lines[i + 1].start);
-                    if (nextStart > c.start) maxOut = std::min(maxOut, nextStart - c.start - 1);
-                }
-                c.out = maxOut;
-                c.audioStream = 0;
-                out->clips << c;
+                files << Dub::SpokenFile{m.path, m.length};
             }
+            out->built = Dub::buildClips(plan, files);
             if (wantDuck && !cancelFlag->load()) {
                 Timeline probeTl = renderTl;
-                Track voiceTrack;
-                voiceTrack.clips = out->clips;
-                probeTl.audio << voiceTrack;
-                const auto ranges = AudioAnalysis::soundRanges(
-                    format, probeTl, {int(probeTl.audio.size()) - 1}, out->duckParams,
-                    [cancelFlag](double) { return !cancelFlag->load(); });
-                if (ranges) out->duckRanges = *ranges;
+                QVector<int> under;
+                under.reserve(out->built.clips.size());
+                for (const QVector<Clip>& lane : out->built.clips) {
+                    if (lane.isEmpty()) continue;
+                    Track voiceTrack;
+                    voiceTrack.kind = TrackKind::Audio;
+                    voiceTrack.clips = lane;
+                    under << int(probeTl.audio.size());
+                    probeTl.audio << std::move(voiceTrack);
+                }
+                if (!under.isEmpty()) {
+                    const auto ranges = AudioAnalysis::soundRanges(
+                        format, probeTl, under, out->duckParams,
+                        [cancelFlag](double) { return !cancelFlag->load(); });
+                    if (ranges) out->duckRanges = *ranges;
+                }
             }
         });
         state->worker = thread;
@@ -340,13 +339,13 @@ void MainWindow::dubSubtitleTrack(int trackIndex)
                 if (!m_project->mediaInfo(info.path)) m_project->addMedia(info);
             const QString trackName = Dub::defaultTrackName(state->oldName);
             int duckedCount = 0;
-            const int newTrack =
-                m_editor->addDubTrack(trackName, out->clips, out->duckRanges, out->duckParams, trackName, &duckedCount);
+            const int newTrack = m_editor->addDubTrack(trackName, out->built.clips, out->duckRanges, out->duckParams,
+                                                       trackName, &duckedCount);
             if (newTrack < 0) {
                 failJob(T("Audiospur konnte nicht angelegt werden."));
                 return;
             }
-            const QString doneText = Dub::statusSummary(state->plan);
+            const QString doneText = Dub::statusSummary(state->plan, out->built.placement);
             if (m_backgroundJobs) m_backgroundJobs->finishJob(kJobId, doneText);
             statusBar()->showMessage(doneText, 6000);
         });

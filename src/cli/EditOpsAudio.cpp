@@ -1252,32 +1252,22 @@ DubSynthesis synthesizeDub(const Session& s, const QJsonObject& op, const std::f
     return DubSynthesis{trackIndex, subtitleTrackDisplayName(st, trackIndex), voice, std::move(plan), std::move(results)};
 }
 
-// Subtitle track -> spoken voice track (Piper) on one new audio track, ducking the original sound under it
+// Subtitle track -> spoken voice track (Piper) on new audio track(s) (second track when a line runs over),
+// ducking the original sound under both lanes
 void opDub(Session& s, const QJsonObject& op)
 {
     const DubSynthesis synth = synthesizeDub(s, op);
     const int n = int(synth.plan.lines.size());
-    QVector<Clip> clips;
-    clips.reserve(n);
+    QVector<Dub::SpokenFile> files;
+    files.reserve(n);
     for (int i = 0; i < n; ++i) {
         const MediaInfo& m = s.media(synth.results[i].path);
         if (m.length <= 0) fail("TTS_FAILED", "spoken file has no audio: " + synth.results[i].path);
-        Clip c;
-        c.kind = ClipKind::Media;
-        c.mediaPath = m.path;
-        c.start = std::max(0, synth.plan.lines[i].start);
-        c.in = 0;
-        int maxOut = std::max(0, m.length - 1);
-        // Never split a too-long clip past the next cue on the same track; the last cue keeps its full length
-        if (i + 1 < n) {
-            const int nextStart = std::max(0, synth.plan.lines[i + 1].start);
-            if (nextStart > c.start) maxOut = std::min(maxOut, nextStart - c.start - 1);
-        }
-        c.out = maxOut;
-        c.audioStream = 0;
-        checkFrameLimit(qint64(c.start) + c.length(), "dub");
-        clips << c;
+        files << Dub::SpokenFile{m.path, m.length};
     }
+    const Dub::ClipLanes built = Dub::buildClips(synth.plan, files);
+    for (const QVector<Clip>& lane : built.clips)
+        for (const Clip& c : lane) checkFrameLimit(qint64(c.start) + c.length(), "dub");
 
     const bool wantDuck = op.value("duck").toBool(true);
     const Ducking::Params duckParams = Ducking::defaults(s.format().rate.fps());
@@ -1291,22 +1281,33 @@ void opDub(Session& s, const QJsonObject& op)
         }
     if (wantDuck && hasExistingAudio) {
         Timeline probeTl = s.project.renderTimeline();
-        Track voiceTrack;
-        voiceTrack.clips = clips;
-        probeTl.audio << voiceTrack;
-        if (const auto ranges = AudioAnalysis::soundRanges(s.format(), probeTl, {int(probeTl.audio.size()) - 1}, duckParams))
-            duckRanges = *ranges;
+        QVector<int> under;
+        under.reserve(built.clips.size());
+        for (const QVector<Clip>& lane : built.clips) {
+            if (lane.isEmpty()) continue;
+            Track voiceTrack;
+            voiceTrack.kind = TrackKind::Audio;
+            voiceTrack.clips = lane;
+            under << int(probeTl.audio.size());
+            probeTl.audio << std::move(voiceTrack);
+        }
+        if (!under.isEmpty())
+            if (const auto ranges = AudioAnalysis::soundRanges(s.format(), probeTl, under, duckParams))
+                duckRanges = *ranges;
     }
 
     const QString customName = op.value("name").toString().simplified();
     const QString label = customName.isEmpty() ? Dub::defaultTrackName(synth.sourceTrackName) : customName;
     int duckedCount = 0;
-    const int newTrack = s.editor.addDubTrack(label, clips, duckRanges, duckParams, label, &duckedCount);
+    const int newTrack = s.editor.addDubTrack(label, built.clips, duckRanges, duckParams, label, &duckedCount);
     if (newTrack < 0) fail("FAILED", "could not create the dub audio track");
 
-    QString note = Dub::summaryNote(synth.plan)
-                   + QString(" on %1 \"%2\" (voice %3)")
-                         .arg(trackName({TrackKind::Audio, newTrack}), label, Extensions::voiceName(synth.voice));
+    const QString tracksDesc =
+        built.clips.size() > 1
+            ? QString("%1/%2").arg(trackName({TrackKind::Audio, newTrack}), trackName({TrackKind::Audio, newTrack + 1}))
+            : trackName({TrackKind::Audio, newTrack});
+    QString note = Dub::summaryNote(synth.plan, built.placement)
+                   + QString(" on %1 \"%2\" (voice %3)").arg(tracksDesc, label, Extensions::voiceName(synth.voice));
     if (wantDuck && duckedCount > 0)
         note += QString(", ducked %1 clip(s) by %2 dB").arg(duckedCount).arg(duckParams.amountDb, 0, 'f', 1);
     s.notes << note;
@@ -1619,10 +1620,12 @@ void addAudioOps(QVector<OpDef>& ops)
                  "piper with a voice) or the path of a piper .onnx voice; default: an installed voice of the app's "
                  "language. max_speed 1..1.5 (default 1.25): a line longer than its room until the next cue (or cue end "
                  "+ 1 s for the last one) is re-spoken faster by Piper up to max_speed; lines still too long stay at "
-                 "max_speed without moving other lines and are listed in the notes. duck: true (default) lowers existing "
-                 "unlocked audio tracks under the voice lines with the ducking defaults (-12 dB). name: label of the new "
-                 "audio track (default \"Nachsprechen (<track name>)\"). Uses the same '<project name>-tts/' cache as "
-                 "`speak` (same text, voice and speed = same file). One undo step.",
+                 "max_speed without moving other lines, keep their full length, and place an overlapping next line on "
+                 "a second audio track \"<name> 2\" (created only when needed; only when both tracks are busy is the "
+                 "earlier second-track line cut, counted in the notes). duck: true (default) lowers existing unlocked "
+                 "audio tracks under the voice lines of both tracks with the ducking defaults (-12 dB). name: label of "
+                 "the new audio track (default \"Nachsprechen (<track name>)\"). Uses the same '<project name>-tts/' "
+                 "cache as `speak` (same text, voice and speed = same file). One undo step.",
                  opDub}
         << OpDef{"voiceover", "{op:'voiceover', file, at?, track?}",
                  "a recorded voice (or any audio file) at `at` on an audio track",
