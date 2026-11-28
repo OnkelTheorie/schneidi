@@ -437,6 +437,16 @@ void testSpeakerCuts(const QString& dir)
             CHECK(turns.size() >= 6);
             for (int i = 1; i < turns.size(); ++i) CHECK(turns[i].frame - turns[i - 1].frame >= 48 - 5);
         }
+        // Noise-gated microphones: exact zeros between turns are their room, the voices are still found
+        {
+            const int m = 40 * 25;
+            std::vector<float> a(m, 0.0f), b(m, 0.0f);
+            for (int f = 0; f < m; ++f) ((f / 250) % 2 ? b : a)[f] = f % 2 ? 0.35f : 0.15f;
+            SpeakerCuts::Params pg;
+            pg.fps = 25;
+            const QVector<SpeakerCuts::Cut> gated = SpeakerCuts::decide({a, b}, pg);
+            if (CHECK_EQ(gated.size(), 4)) CHECK(gated[0].angle == 0 && gated[1].angle == 1 && gated[2].angle == 0);
+        }
         // A recording that starts 4 s late (zero there): its floor is its room, not the digital silence
         {
             const int m = 60 * 25;
@@ -513,7 +523,16 @@ void testSpeakerCuts(const QString& dir)
         CHECK(ranged[2] == (QPair<int, int>{200, 0}));
     }
 
-    // mode audio: the sound follows the speaker (A, B, A), the picture stays; with `to` the sound comes back
+    // Run again with a long min_shot (one shot: A all through): every segment of the first run goes back to A
+    edit(R"([{"op":"speaker_cuts","min_shot":"20s"}])");
+    {
+        QSet<int> angles;
+        for (const Clip& c : saved().timeline.video.value(0).clips)
+            if (c.isMulticam()) angles.insert(c.angle);
+        if (!CHECK(angles == QSet<int>{0})) std::printf("       rerun: %s\n", qPrintable(v1()));
+    }
+
+    // mode audio: the sound follows the speaker (A, B, A), the picture stays
     QTemporaryDir adir;
     g_path = adir.filePath("audio.schneidi");
     CHECK(run("new", {{"project", g_path}, {"fps", 25}}).contains("project"));
