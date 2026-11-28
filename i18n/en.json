@@ -4246,5 +4246,7 @@
  "Nachsprechen: %1 Zeilen, %2 beschleunigt, %3 zu lang (Untertitel %4)": "Dub: %1 lines, %2 sped up, %3 too long (cues %4)",
  "Nachsprechen: %1 Zeilen, %2 beschleunigt, 0 zu lang": "Dub: %1 lines, %2 sped up, 0 too long",
  "Nachsprechen…": "Dub…",
- "Originalton leiser": "Duck original audio"
+ "Originalton leiser": "Duck original audio",
+ "%1 auf zweiter Spur": "%1 on a second track",
+ "%1 gekürzt": "%1 cut"
 }

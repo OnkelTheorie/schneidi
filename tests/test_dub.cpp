@@ -148,6 +148,141 @@ void testPlanCore()
     }
 }
 
+void testLanesCore()
+{
+    std::printf("dub lanes core\n");
+    // Empty plan
+    {
+        const Dub::Lanes l = Dub::lanes({}, {});
+        CHECK(l.lines.isEmpty());
+        CHECK_EQ(l.secondTrackCount, 0);
+        CHECK_EQ(l.cutCount, 0);
+    }
+
+    // All fit (including exact abutment 50 + 50 == 100): only lane 0, no second track, no cuts
+    {
+        const Dub::Plan p = Dub::plan({{1, 0, 40, 40}, {2, 50, 90, 50}, {3, 100, 130, 30}}, 25.0);
+        const Dub::Lanes l = Dub::lanes(p, {40, 50, 30});
+        if (CHECK_EQ(int(l.lines.size()), 3)) {
+            CHECK_EQ(l.lines[0].lane, 0);
+            CHECK_EQ(l.lines[0].out, 39);
+            CHECK(!l.lines[0].cut);
+            CHECK_EQ(l.lines[1].lane, 0);
+            CHECK_EQ(l.lines[1].out, 49);
+            CHECK(!l.lines[1].cut);
+            CHECK_EQ(l.lines[2].lane, 0);
+            CHECK_EQ(l.lines[2].out, 29);
+            CHECK(!l.lines[2].cut);
+        }
+        CHECK_EQ(l.secondTrackCount, 0);
+        CHECK_EQ(l.cutCount, 0);
+        CHECK_EQ(Dub::summaryNote(p, l), QString("3 lines, 0 sped up, 0 too long"));
+        CHECK(!Dub::statusSummary(p, l).contains("zweiter Spur"));
+        CHECK(!Dub::statusSummary(p, l).contains("gekürzt"));
+
+        const Dub::ClipLanes built = Dub::buildClips(p, {{"/a.wav", 40}, {"/b.wav", 50}, {"/c.wav", 30}});
+        CHECK_EQ(int(built.clips.size()), 1);
+        CHECK_EQ(int(built.clips[0].size()), 3);
+    }
+
+    // One runs over: line 0 [0, 120) on lane 0 pushes line 1 [100, 150) onto lane 1; both keep full length.
+    // Line 2 at 130 finds lane 0 free (>= 120) and returns to lane 0.
+    {
+        const Dub::Plan p = Dub::plan({{1, 0, 50, 160}, {2, 100, 120, 50}, {3, 130, 160, 40}}, 25.0);
+        const Dub::Lanes l = Dub::lanes(p, {120, 50, 40});
+        if (CHECK_EQ(int(l.lines.size()), 3)) {
+            CHECK_EQ(l.lines[0].lane, 0);
+            CHECK_EQ(l.lines[0].out, 119);
+            CHECK(!l.lines[0].cut);
+            CHECK_EQ(l.lines[1].lane, 1);
+            CHECK_EQ(l.lines[1].out, 49);
+            CHECK(!l.lines[1].cut);
+            CHECK_EQ(l.lines[2].lane, 0);
+            CHECK_EQ(l.lines[2].out, 39);
+            CHECK(!l.lines[2].cut);
+        }
+        CHECK_EQ(l.secondTrackCount, 1);
+        CHECK_EQ(l.cutCount, 0);
+        CHECK(Dub::summaryNote(p, l).endsWith(", 1 on a second track"));
+        CHECK(!Dub::summaryNote(p, l).contains("cut"));
+        CHECK(Dub::statusSummary(p, l).endsWith(", 1 auf zweiter Spur"));
+        CHECK(!Dub::statusSummary(p, l).contains("gekürzt"));
+
+        const Dub::ClipLanes built = Dub::buildClips(p, {{"/a.wav", 120}, {"/b.wav", 50}, {"/c.wav", 40}});
+        if (CHECK_EQ(int(built.clips.size()), 2)) {
+            CHECK_EQ(int(built.clips[0].size()), 2);
+            CHECK_EQ(built.clips[0][0].start, 0);
+            CHECK_EQ(built.clips[0][0].end(), 120);
+            CHECK_EQ(built.clips[0][1].start, 130);
+            CHECK_EQ(built.clips[0][1].end(), 170);
+            CHECK_EQ(int(built.clips[1].size()), 1);
+            CHECK_EQ(built.clips[1][0].start, 100);
+            CHECK_EQ(built.clips[1][0].end(), 150);
+        }
+    }
+
+    // Three overlapping: lane 0 [0, 150), lane 1 [50, 200), third at 100 finds both busy -> placed on lane 1,
+    // cuts the earlier lane-1 line cleanly at 100 ([50, 100)), counted as cut.
+    {
+        const Dub::Plan p = Dub::plan({{1, 0, 40, 200}, {2, 50, 90, 200}, {3, 100, 140, 60}}, 25.0);
+        const Dub::Lanes l = Dub::lanes(p, {150, 150, 60});
+        if (CHECK_EQ(int(l.lines.size()), 3)) {
+            CHECK_EQ(l.lines[0].lane, 0);
+            CHECK_EQ(l.lines[0].out, 149);
+            CHECK(!l.lines[0].cut);
+            CHECK_EQ(l.lines[1].lane, 1);
+            CHECK_EQ(l.lines[1].out, 49); // 50 + 49 + 1 == 100
+            CHECK(l.lines[1].cut);
+            CHECK_EQ(l.lines[2].lane, 1);
+            CHECK_EQ(l.lines[2].out, 59);
+            CHECK(!l.lines[2].cut);
+        }
+        CHECK_EQ(l.secondTrackCount, 2);
+        CHECK_EQ(l.cutCount, 1);
+        CHECK(Dub::summaryNote(p, l).endsWith(", 2 on a second track, 1 cut"));
+        CHECK(Dub::statusSummary(p, l).endsWith(", 2 auf zweiter Spur, 1 gekürzt"));
+
+        const Dub::ClipLanes built = Dub::buildClips(p, {{"/a.wav", 150}, {"/b.wav", 150}, {"/c.wav", 60}});
+        if (CHECK_EQ(int(built.clips.size()), 2)) {
+            CHECK_EQ(int(built.clips[0].size()), 1);
+            CHECK_EQ(built.clips[0][0].end(), 150);
+            if (CHECK_EQ(int(built.clips[1].size()), 2)) {
+                CHECK_EQ(built.clips[1][0].start, 50);
+                CHECK_EQ(built.clips[1][0].end(), 100);
+                CHECK_EQ(built.clips[1][1].start, 100);
+                CHECK_EQ(built.clips[1][1].end(), 160);
+            }
+        }
+    }
+
+    // The last cue: alone and too long -> stays on lane 0 with full spoken length; preceded by an overrun ->
+    // goes on lane 1 with full spoken length (never cut).
+    {
+        const Dub::Plan alone = Dub::plan({{1, 100, 150, 150}}, 25.0);
+        const Dub::Lanes lAlone = Dub::lanes(alone, {120});
+        if (CHECK_EQ(int(lAlone.lines.size()), 1)) {
+            CHECK_EQ(lAlone.lines[0].lane, 0);
+            CHECK_EQ(lAlone.lines[0].out, 119);
+            CHECK(!lAlone.lines[0].cut);
+        }
+        CHECK_EQ(lAlone.secondTrackCount, 0);
+        CHECK_EQ(lAlone.cutCount, 0);
+
+        const Dub::Plan withOverrun = Dub::plan({{1, 0, 40, 120}, {2, 50, 100, 150}}, 25.0);
+        const Dub::Lanes lOver = Dub::lanes(withOverrun, {90, 120});
+        if (CHECK_EQ(int(lOver.lines.size()), 2)) {
+            CHECK_EQ(lOver.lines[0].lane, 0);
+            CHECK_EQ(lOver.lines[0].out, 89);
+            CHECK(!lOver.lines[0].cut);
+            CHECK_EQ(lOver.lines[1].lane, 1);
+            CHECK_EQ(lOver.lines[1].out, 119);
+            CHECK(!lOver.lines[1].cut);
+        }
+        CHECK_EQ(lOver.secondTrackCount, 1);
+        CHECK_EQ(lOver.cutCount, 0);
+    }
+}
+
 void testEditorOneUndoStep(const QString& dir)
 {
     std::printf("editor addDubTrack one undo step\n");
@@ -180,9 +315,10 @@ void testEditorOneUndoStep(const QString& dir)
     const Ducking::Params params = Ducking::defaults(25.0);
     const Ducking::Ranges ranges{{25, 55}};
 
+    // One lane (and an empty second lane) -> creates exactly one track
     const int undoBefore = project.undoStack()->index();
     int ducked = 0;
-    const int newTrack = editor.addDubTrack("Nachsprechen (Englisch)", {voiceClip}, ranges, params,
+    const int newTrack = editor.addDubTrack("Nachsprechen (Englisch)", {{voiceClip}, {}}, ranges, params,
                                             "Nachsprechen (Englisch)", &ducked);
     CHECK_EQ(newTrack, beforeTracks);
     CHECK_EQ(ducked, 1);
@@ -193,6 +329,34 @@ void testEditorOneUndoStep(const QString& dir)
     CHECK(Keys::animated(project.timeline().audio[0].clips[0], AnimParam::Volume));
 
     // One undo removes the dub track AND restores the original audio's un-ducked volume
+    project.undoStack()->undo();
+    CHECK_EQ(int(project.timeline().audio.size()), beforeTracks);
+    CHECK(!Keys::animated(project.timeline().audio[0].clips[0], AnimParam::Volume));
+
+    // Two lanes -> creates two tracks ("<name>" and "<name> 2"), returns the first index, one undo removes both
+    Clip overflowClip;
+    overflowClip.kind = ClipKind::Media;
+    overflowClip.mediaPath = voiceWav;
+    overflowClip.start = 40;
+    overflowClip.in = 0;
+    overflowClip.out = 29;
+    const Ducking::Ranges bothRanges{{25, 70}};
+
+    const int undoBeforeTwo = project.undoStack()->index();
+    ducked = 0;
+    const int firstTrack = editor.addDubTrack("Nachsprechen (Englisch)", {{voiceClip}, {overflowClip}}, bothRanges,
+                                              params, "Nachsprechen (Englisch)", &ducked);
+    CHECK_EQ(firstTrack, beforeTracks);
+    CHECK_EQ(ducked, 1);
+    CHECK_EQ(project.undoStack()->index(), undoBeforeTwo + 1);
+    if (CHECK_EQ(int(project.timeline().audio.size()), beforeTracks + 2)) {
+        CHECK_EQ(project.timeline().audio[firstTrack].name, QString("Nachsprechen (Englisch)"));
+        CHECK_EQ(int(project.timeline().audio[firstTrack].clips.size()), 1);
+        CHECK_EQ(project.timeline().audio[firstTrack + 1].name, QString("Nachsprechen (Englisch) 2"));
+        CHECK_EQ(int(project.timeline().audio[firstTrack + 1].clips.size()), 1);
+    }
+    CHECK(Keys::animated(project.timeline().audio[0].clips[0], AnimParam::Volume));
+
     project.undoStack()->undo();
     CHECK_EQ(int(project.timeline().audio.size()), beforeTracks);
     CHECK(!Keys::animated(project.timeline().audio[0].clips[0], AnimParam::Volume));
@@ -283,7 +447,8 @@ void testCliOpDub(const QString& dir, const QString& voice, const QString& log)
         return;
     }
     const QString notes = QJsonDocument(o.value("notes").toArray()).toJson();
-    CHECK(notes.contains("4 lines, 2 sped up, 1 too long (cue numbers 3)"));
+    CHECK(notes.contains("4 lines, 2 sped up, 1 too long (cue numbers 3), 1 on a second track"));
+    CHECK(!notes.contains("cut"));
 
     // 3 unique natural texts (cue 4 reused cue 1's cached file) + 2 sped-up re-speaks = 5 piper calls
     CHECK_EQ(fakeRuns(log), 5);
@@ -298,8 +463,8 @@ void testCliOpDub(const QString& dir, const QString& voice, const QString& log)
         CHECK(in.open(QIODevice::ReadOnly));
         CHECK(ProjectFile::fromJson(in.readAll(), path, &back, nullptr));
     }
-    if (!CHECK_EQ(int(back.timeline.audio.size()), 2)) return;
-    // Original A1 audio got ducked under the voice lines
+    if (!CHECK_EQ(int(back.timeline.audio.size()), 3)) return;
+    // Original A1 audio got ducked under the voice lines of both tracks
     if (CHECK_EQ(int(back.timeline.audio[0].clips.size()), 1)) {
         const Clip& a1 = back.timeline.audio[0].clips[0];
         CHECK(Keys::animated(a1, AnimParam::Volume));
@@ -308,20 +473,23 @@ void testCliOpDub(const QString& dir, const QString& voice, const QString& log)
             if (k.value <= -11.0) hasDuckedKey = true;
         CHECK(hasDuckedKey);
     }
-    // New dub track A2
+    // New dub track A2 (main) and A3 (overflow for cue 4 because cue 3 runs past frame 225)
     const Track& dubTrack = back.timeline.audio[1];
+    const Track& overflowTrack = back.timeline.audio[2];
     CHECK_EQ(dubTrack.name, QString("Nachsprechen (Englisch)"));
-    if (CHECK_EQ(int(dubTrack.clips.size()), 4)) {
+    CHECK_EQ(overflowTrack.name, QString("Nachsprechen (Englisch) 2"));
+    if (CHECK_EQ(int(dubTrack.clips.size()), 3) && CHECK_EQ(int(overflowTrack.clips.size()), 1)) {
         CHECK_EQ(dubTrack.clips[0].start, 0);
         CHECK_EQ(dubTrack.clips[1].start, 100);
         CHECK_EQ(dubTrack.clips[2].start, 175);
-        CHECK_EQ(dubTrack.clips[3].start, 225);
+        CHECK_EQ(overflowTrack.clips[0].start, 225);
         // Piper speed was used, NOT clip time-stretch
         for (const Clip& c : dubTrack.clips) CHECK(std::abs(c.speed - 1.0) < 1e-6);
-        // Too-long clip 3 stops cleanly at clip 4's start (never moves clip 4 or splits after it)
-        CHECK_EQ(dubTrack.clips[2].end(), 225);
-        // Cue 1 and Cue 4 share the exact same cached WAV file
-        CHECK_EQ(dubTrack.clips[0].mediaPath, dubTrack.clips[3].mediaPath);
+        for (const Clip& c : overflowTrack.clips) CHECK(std::abs(c.speed - 1.0) < 1e-6);
+        // Too-long clip 3 keeps its full spoken length (> 225) instead of being cut at cue 4's start
+        CHECK(dubTrack.clips[2].end() > 225);
+        // Cue 1 (A2) and Cue 4 (A3) share the exact same cached WAV file
+        CHECK_EQ(dubTrack.clips[0].mediaPath, overflowTrack.clips[0].mediaPath);
     }
 
     // Second run with numeric track 2, duck:false, custom name -> 100% cache hit (0 new piper calls!)
@@ -333,9 +501,11 @@ void testCliOpDub(const QString& dir, const QString& voice, const QString& log)
         CHECK(in.open(QIODevice::ReadOnly));
         CHECK(ProjectFile::fromJson(in.readAll(), path, &back, nullptr));
     }
-    if (CHECK_EQ(int(back.timeline.audio.size()), 3)) {
-        CHECK_EQ(back.timeline.audio[2].name, QString("Custom Dub"));
-        CHECK_EQ(int(back.timeline.audio[2].clips.size()), 4);
+    if (CHECK_EQ(int(back.timeline.audio.size()), 5)) {
+        CHECK_EQ(back.timeline.audio[3].name, QString("Custom Dub"));
+        CHECK_EQ(int(back.timeline.audio[3].clips.size()), 3);
+        CHECK_EQ(back.timeline.audio[4].name, QString("Custom Dub 2"));
+        CHECK_EQ(int(back.timeline.audio[4].clips.size()), 1);
     }
 
     // prepareSpeech: delete cache, run prepareSpeech (simulating schneidi-cli before sending to app), verify opDub runs 0 piper calls
@@ -371,6 +541,7 @@ int main(int argc, char** argv)
     if (!CHECK(tmp.isValid())) return Check::result();
 
     testPlanCore();
+    testLanesCore();
     testEditorOneUndoStep(tmp.path());
 
     // Fake piper + dummy voice file (same setup as test_speech.cpp)

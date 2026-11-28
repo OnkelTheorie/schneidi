@@ -448,11 +448,17 @@ int Editor::duck(const QVector<int>& ids, const Ducking::Ranges& ranges, const D
     return ducked;
 }
 
-int Editor::addDubTrack(const QString& trackName, const QVector<Clip>& clips, const Ducking::Ranges& duckRanges,
+int Editor::addDubTrack(const QString& trackName, const QVector<QVector<Clip>>& lanes, const Ducking::Ranges& duckRanges,
                         const Ducking::Params& duckParams, const QString& undoText, int* duckedCount)
 {
     if (duckedCount) *duckedCount = 0;
-    if (clips.isEmpty()) return -1;
+    bool hasClips = false;
+    for (const QVector<Clip>& lane : lanes)
+        if (!lane.isEmpty()) {
+            hasClips = true;
+            break;
+        }
+    if (!hasClips) return -1;
     int newTrack = -1;
     int ducked = 0;
     QVector<int> newIds;
@@ -465,15 +471,23 @@ int Editor::addDubTrack(const QString& trackName, const QVector<Clip>& clips, co
                     if (Ducking::apply(c, duckRanges, duckParams)) ++ducked;
             }
         }
-        newTrack = existingCount;
-        Track track;
-        track.name = trackName.simplified();
-        for (Clip c : clips) {
-            c.id = m_project->newClipId();
-            newIds << c.id;
-            TimelineOps::placeClip(track, c, [this] { return m_project->newClipId(); }, tl.frameRate);
+        const QString baseName = trackName.simplified();
+        int created = 0;
+        for (const QVector<Clip>& lane : lanes) {
+            if (lane.isEmpty()) continue;
+            Track track;
+            track.kind = TrackKind::Audio;
+            track.name = created == 0 ? baseName
+                                      : (baseName.isEmpty() ? QString() : QStringLiteral("%1 %2").arg(baseName).arg(created + 1));
+            for (Clip c : lane) {
+                c.id = m_project->newClipId();
+                newIds << c.id;
+                TimelineOps::placeClip(track, c, [this] { return m_project->newClipId(); }, tl.frameRate);
+            }
+            if (newTrack < 0) newTrack = int(tl.audio.size());
+            tl.audio << std::move(track);
+            ++created;
         }
-        tl.audio << std::move(track);
     });
     if (duckedCount) *duckedCount = ducked;
     if (!newIds.isEmpty()) m_selection->set(QSet<int>(newIds.begin(), newIds.end()));
