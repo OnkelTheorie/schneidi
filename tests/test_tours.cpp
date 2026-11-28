@@ -1142,6 +1142,54 @@ void testCutTourEdges(MainWindow& w, const QString& run)
         tours->stop();
     }
 
+    // Back to the drag step after skipping it: the clip the next step placed goes again, the step waits as at first
+    if (start("first_steps")) {
+        while (r->running() && r->index() < 3) go("tour_next");
+        CHECK(!hasVideoClip(p));
+        go("tour_next"); // skipped: the next step places a clip
+        CHECK_EQ(r->index(), 4);
+        CHECK(hasVideoClip(p));
+        go("tour_back");
+        Check::report(r->index() == 3 && r->waiting() && !hasVideoClip(p), "skipped drag step: back = as at first",
+                      __FILE__, __LINE__, run + ": " + bubbleText(o));
+        // Dragged by the user this time: on by itself, and back takes the dragged clip away again
+        auto* tv = w.findChild<TimelineView*>();
+        if (CHECK(tv)) emit tv->dropRequested({p->media().value(0).path}, 0, 0, PlaceParts::Both);
+        QTest::qWait(60);
+        CHECK_EQ(r->index(), 4);
+        go("tour_back");
+        Check::report(r->index() == 3 && r->waiting() && !hasVideoClip(p), "dragged clip gone after back", __FILE__,
+                      __LINE__, run);
+        Check::report(!bubbleText(o).contains(undoKey), "no 'all gone' hint after back", __FILE__, __LINE__,
+                      run + ": " + bubbleText(o));
+        // The user's own redo brings the drag back: the step goes on by itself, the redo runs once
+        QUndoStack* practice = p->undoStack(); // the tour's own history (the user's waits aside)
+        const int count = practice->count();
+        practice->redo();
+        QTest::qWait(60);
+        Check::report(r->index() == 4 && hasVideoClip(p) && practice->index() == count && practice->count() == count,
+                      "redo after back: on again, once", __FILE__, __LINE__,
+                      run + QString(": step %1, undo %2/%3").arg(r->index() + 1).arg(practice->index()).arg(practice->count()));
+        go("tour_back");
+        go("tour_next"); // nothing new done: the drag comes back with Next
+        Check::report(r->index() == 4 && hasVideoClip(p) && practice->index() == count, "next after back redoes",
+                      __FILE__, __LINE__, run);
+        tours->stop();
+    }
+
+    // Back in the cutting tour: the cut made at the step after it is undone
+    if (start("editing")) {
+        CHECK_EQ(r->index(), 0);
+        const int before = clipsIn(p, p->currentSequence());
+        go("tour_next");
+        pressBound(w, "split");
+        QTest::qWait(60);
+        go("tour_back");
+        Check::report(r->index() == 0 && clipsIn(p, p->currentSequence()) == before, "back undoes the later step's cut",
+                      __FILE__, __LINE__, run + QString(": %1 -> %2 clips").arg(before).arg(clipsIn(p, p->currentSequence())));
+        tours->stop();
+    }
+
     // The last step
     if (start("editing")) {
         while (r->running() && r->index() + 1 < r->count()) go("tour_next");

@@ -13,6 +13,7 @@
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QTimer>
+#include <QUndoStack>
 #include <utility>
 
 TourManager::TourManager(QMainWindow* window, Project* project, Host host)
@@ -21,6 +22,7 @@ TourManager::TourManager(QMainWindow* window, Project* project, Host host)
     // Before a step's condition is first tested: the clips the user deleted are back (the step then waits as usual)
     m_runner.setConditions(
         [this](const TourStep& s) {
+            arrive();
             prepare(s);
             begin(s);
         },
@@ -28,7 +30,11 @@ TourManager::TourManager(QMainWindow* window, Project* project, Host host)
     connect(&m_runner, &TourRunner::stepChanged, this, &TourManager::enterStep);
     connect(&m_runner, &TourRunner::waitingChanged, this, &TourManager::showStep);
     connect(&m_runner, &TourRunner::finished, this, &TourManager::finished);
-    connect(m_overlay, &TourOverlay::nextClicked, &m_runner, &TourRunner::next);
+    connect(m_overlay, &TourOverlay::nextClicked, this, [this] {
+        m_byNext = true; // arrive: only this way the steps undone by Back are redone
+        m_runner.next();
+        m_byNext = false;
+    });
     connect(m_overlay, &TourOverlay::backClicked, &m_runner, &TourRunner::back);
     connect(m_overlay, &TourOverlay::endClicked, &m_runner, &TourRunner::finish);
     connect(m_overlay, &TourOverlay::offerClicked, this, [this] {
@@ -188,6 +194,8 @@ void TourManager::launch(const Tour& t)
     m_hadClip = false;
     m_lostShown = false;
     m_notes.clear();
+    m_arrivals.clear();
+    m_lastIndex = -1;
     emit runningChanged(true);
     m_runner.start(t);
 }
@@ -253,6 +261,60 @@ QString TourManager::shownText() const
                                                       "hole ich sie beim nächsten Schritt zurück.")};
     for (const QString& n : std::as_const(notes)) out += "<br><br><i>" + richText(n) + "</i>";
     return out;
+}
+
+namespace {
+// The undo step just below `at` (nullptr at the bottom): tells whether the steps undone by Back are still there to redo
+const QUndoCommand* commandBelow(const QUndoStack* undo, int at)
+{
+    return at > 0 && at <= undo->count() ? undo->command(at - 1) : nullptr;
+}
+} // namespace
+
+void TourManager::arrive()
+{
+    const int index = m_runner.index();
+    const bool back = m_lastIndex >= 0 && index < m_lastIndex;
+    m_lastIndex = index;
+    QUndoStack* undo = m_project->undoStack();
+    if (m_arrivalWatch) disconnect(m_arrivalWatch);
+    if (!back || !m_arrivals.contains(index)) {
+        // Next again after Back, nothing new done meanwhile (the steps undone by Back are still there to redo): the
+        // step as the user left it, the clip they dragged, the example they made. Something new done instead (QUndoStack
+        // dropped the redo steps): the step as it is now. Only on the Next button: a step that goes on by itself may do
+        // so inside an undo or redo of the user's (setIndex there would run the command twice)
+        if (const auto it = m_arrivals.constFind(index); m_byNext && it != m_arrivals.cend()
+                                                          && undo->index() < it->undoIndex
+                                                          && commandBelow(undo, it->undoIndex) == it->top) {
+            m_busy = true;
+            undo->setIndex(it->undoIndex);
+            m_busy = false;
+            m_hadClip = it->hadClip;
+        }
+        m_arrivals.insert(index, {undo->index(), commandBelow(undo, undo->index()), m_hadClip});
+        if (m_byNext) return;
+        // A step done by the user (a drop) goes on while its undo step is still being pushed (QUndoStack::push calls
+        // redo() first): that step counts to what came before, so its index is taken once the push is done (the first
+        // change only). The tour's own steps (a placed clip: m_busy) come after the arrival and are undone by Back
+        m_arrivalWatch = connect(undo, &QUndoStack::indexChanged, this, [this, index, undo](int at) {
+            if (m_busy) return;
+            disconnect(m_arrivalWatch);
+            if (m_runner.index() == index) m_arrivals[index] = {at, commandBelow(undo, at), m_arrivals.value(index).hadClip};
+        });
+        QTimer::singleShot(0, this, [this, watch = m_arrivalWatch] { disconnect(watch); });
+        return;
+    }
+    // Back: the practice project as it was when the user first came to this step (the clip dragged or placed since,
+    // the cut, the import gone), so the step makes sense again. Only steps made since then are undone: below that
+    // (the user undid more themself) nothing is redone
+    const Arrival a = m_arrivals.value(index);
+    if (undo->index() > a.undoIndex) {
+        m_busy = true;
+        undo->setIndex(a.undoIndex);
+        m_busy = false;
+    }
+    m_hadClip = a.hadClip;
+    m_lostShown = false;
 }
 
 void TourManager::prepare(const TourStep& step)

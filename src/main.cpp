@@ -514,6 +514,9 @@ int main(int argc, char* argv[])
     GpuAdapter::logChoice(); // (chosen before the application object, logged now that the log file is there)
     DisplayLoss::install(); // after the log: the display gone ends the program at once, logged (app/DisplayLoss.h)
     Extensions::cleanUp(); // old versions a running program held at its update
+    // A crash of a test run is no crash of the user's (never offered; offscreen runs are marked by install itself)
+    if (!screenshot.isEmpty() || app.arguments().contains("--demo") || app.arguments().contains("--actions"))
+        CrashReport::markTestRun();
     CrashReport::install(); // after the log: attaches the previous run's log to its crash report
     HangWatch::install(); // after the log: a GUI thread that stops answering for 3 s is logged with its call stack
     // Test aid: --lang <code> (en, de, fr, …) only applies to this run (the setting stays unchanged)
