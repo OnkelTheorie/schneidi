@@ -4189,7 +4189,6 @@
  "%1 Einstellungen: %2": "%1 shots: %2",
  "1 Einstellung: %1": "1 shot: %1",
  "Ganzer Clip": "Whole clip",
- "Keine Stimme gefunden – Empfindlichkeit ggf. niedriger stellen": "No voice found – try a lower sensitivity",
  "Mindestdauer einer Einstellung": "Minimum shot length",
  "Nach Sprecher schneiden": "Cut by Speaker",
  "Nach Sprecher schneiden abgebrochen": "Cut by speaker canceled",
@@ -4246,5 +4245,6 @@
  "Nachsprechen: %1 Zeilen, %2 beschleunigt, 0 zu lang": "Dub: %1 lines, %2 sped up, 0 too long",
  "Nachsprechen…": "Dub…",
  "Originalton leiser": "Duck original audio",
- "Stimme über Rauschen": "Voice above noise"
+ "Stimme über Rauschen": "Voice above noise",
+ "Keine Stimme gefunden – „Stimme über Rauschen“ ggf. niedriger stellen": "No voice found – try a lower “voice above noise”"
 }

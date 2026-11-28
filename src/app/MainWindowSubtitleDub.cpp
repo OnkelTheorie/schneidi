@@ -6,6 +6,7 @@
 #include "app/MainWindow.h"
 
 #include "app/ExtensionsDialog.h"
+#include "app/SpeechDialog.h"
 #include "core/Dub.h"
 #include "core/Ducking.h"
 #include "core/Editor.h"
@@ -114,20 +115,9 @@ void MainWindow::dubSubtitleTrack(int trackIndex)
     lay->addWidget(buttons);
 
     const auto fillVoices = [voiceCombo] {
-        const QString current = voiceCombo->currentData().toString();
         QSettings s;
-        const QString saved = !current.isEmpty() ? current
-                              : !s.value("dub/voice").toString().isEmpty() ? s.value("dub/voice").toString()
-                                                                           : s.value("speech/voice").toString();
-        voiceCombo->clear();
-        for (const QString& id : Extensions::installedVoices()) {
-            const Extensions::Item* item = Extensions::find(id);
-            voiceCombo->addItem(item ? T(item->name) : Extensions::voiceName(id), id);
-        }
-        int index = voiceCombo->findData(saved);
-        if (index < 0) index = voiceCombo->findData(Tts::defaultVoice());
-        voiceCombo->setCurrentIndex(std::max(0, index));
-        voiceCombo->setEnabled(voiceCombo->count() > 0); // no voice installed: no empty list to open
+        SpeechDialog::fillVoiceCombo(voiceCombo, {voiceCombo->currentData().toString(), s.value("dub/voice").toString(),
+                                                  s.value("speech/voice").toString()});
     };
 
     const auto updateState = [voiceCombo, missing, extensionsBtn, ok] {
