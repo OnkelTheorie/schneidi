@@ -23,6 +23,9 @@ public:
     const Tts::Result& result() const { return m_speaker.result(); }
     bool captions() const; // word captions of it (result().words)
     void reject() override;
+    // The installed Piper voices into `combo` (names, voice id as data), the first of `preferred` found selected (else
+    // the default voice); disabled when there is none, so no empty list opens. Shared with "Nachsprechen…"
+    static void fillVoiceCombo(QComboBox* combo, const QStringList& preferred);
 
 signals:
     void openExtensions(); // piper or a voice is missing / more voices

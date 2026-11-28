@@ -341,7 +341,11 @@ int snapToSound(QVector<TranscriptCut::Word>& words, const std::vector<float>& f
         QVector<TranscriptCut::Word> trial = words.mid(p, q - p + 1);
         trial.first().from = start;
         trial.last().spokenTo = end;
-        if (!fits(trial)) {
+        // Only the edges moved: fine for a small shift. A big one would hang it all on the first word (whisper 1.5 s
+        // late -> word 1 lit for 1.8 s, the rest flashing at the end): then spread over the phrase
+        const int firstOld = words[p].spokenTo - words[p].from;
+        const bool lopsided = q > p && trial.first().spokenTo - trial.first().from > 2 * std::max(firstOld, minLen);
+        if (lopsided || !fits(trial)) {
             // ... or spread in proportion
             trial = words.mid(p, q - p + 1);
             const double k = double(end - start) / std::max(1, oldEnd - oldStart);
@@ -385,7 +389,8 @@ QStringList plainWords(const QString& text)
         {"six", "sechs"}, {"seven", "sieben"}, {"eight", "acht"}, {"nine", "neun"}, {"ten", "zehn"}, {"eleven", "elf"},
         {"twelve", "zwölf"}, {"ein", "eins"}};
     QStringList out;
-    for (QString w : text.toLower().replace(QChar(0xdf), QLatin1String("ss")).split(QRegularExpression(QStringLiteral("[\\s\\-]+")), Qt::SkipEmptyParts)) {
+    static const QRegularExpression gaps(QStringLiteral("[\\s\\-]+"));
+    for (QString w : text.toLower().replace(QChar(0xdf), QLatin1String("ss")).split(gaps, Qt::SkipEmptyParts)) {
         w.removeIf([](QChar c) { return !c.isLetterOrNumber(); });
         if (w.isEmpty()) continue;
         out << same.value(w, w);
@@ -436,23 +441,32 @@ QVector<PhraseHit> findPhrase(const QStringList& words, const QString& query, in
     const QStringList q = plainWords(query);
     if (q.isEmpty() || words.isEmpty() || max <= 0) return {};
     const QString want = soundAlike(q.join(' '));
-    // Each word plain (empty for punctuation only), so windows count spoken words
+    // Each word plain (empty for punctuation only); windows are measured in plain parts on both sides, so
+    // "E-Mail-Adresse" finds "E Mail Adresse" and the other way round
     QStringList plain;
-    for (const QString& w : words) plain << soundAlike(plainWords(w).join(' '));
+    QVector<int> parts;
+    for (const QString& w : words) {
+        const QStringList p = plainWords(w);
+        plain << soundAlike(p.join(' '));
+        parts << int(p.size());
+    }
     QVector<PhraseHit> all;
     const int m = int(q.size());
     for (int i = 0; i < plain.size(); ++i) {
         if (plain[i].isEmpty()) continue;
         PhraseHit best{i, i, -1};
-        for (int len = std::max(1, m - 1); len <= m + 1; ++len) {
-            QStringList part;
-            int j = i;
-            for (; j < plain.size() && part.size() < len; ++j)
-                if (!plain[j].isEmpty()) part << plain[j];
-            if (part.size() < len) break;
+        QStringList part;
+        int count = 0;
+        for (int j = i; j < plain.size(); ++j) {
+            if (plain[j].isEmpty()) continue;
+            part << plain[j];
+            count += parts[j];
+            if (count > m + 1 && part.size() > 1) break;
+            if (count < std::max(1, m - 1)) continue;
             const QString text = part.join(' ');
             const double score = 1.0 - double(editDistance(text, want)) / std::max(text.size(), want.size());
-            if (score > best.score) best = {i, j - 1, score};
+            if (score > best.score) best = {i, j, score};
+            if (count > m + 1) break;
         }
         if (best.score >= minScore) all << best;
     }

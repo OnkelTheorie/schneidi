@@ -235,6 +235,9 @@ void testSnapToSound()
     Captions::snapToSound(jaja, framePeaks(fps, 14, {{2.0, 2.5}, {9.7, 11.6}}, 0.4, 0), fps, 42);
     CHECK_EQ(jaja[0].from, 582);
     CHECK(jaja[1].from >= jaja[0].spokenTo);
+    // ... spread over both words in their old proportion (21 : 6 frames), not all on the first one
+    CHECK(jaja[1].from < 690);
+    CHECK(jaja[1].spokenTo - jaja[1].from > 12);
     // Never over the speaker's phrase before: two sentences in one stretch of speech, the second one's start is not
     // moved back into the first (no clear edge in between)
     QVector<TranscriptCut::Word> joined{word(120, 140, "Eins."), word(150, 170, "Zwei.")};
@@ -263,6 +266,27 @@ void testFindPhrase()
         CHECK(hits[0].score > 0.99);
     }
     for (int i = 1; i < hits.size(); ++i) CHECK(hits[i].first > hits[i - 1].last || hits[i].last < hits[i - 1].first);
+    // Hyphenated words count as one word, as in the transcript
+    const QStringList mail{"Die", "E-Mail-Adresse", "bitte", "hier."};
+    hits = Captions::findPhrase(mail, "E-Mail-Adresse");
+    if (CHECK(!hits.isEmpty())) {
+        CHECK_EQ(hits[0].first, 1);
+        CHECK_EQ(hits[0].last, 1);
+    }
+    hits = Captions::findPhrase(mail, "E-Mail-Adresse bitte");
+    if (CHECK(!hits.isEmpty())) CHECK(hits[0].first == 1 && hits[0].last == 2 && hits[0].score > 0.99);
+    // ... and across the forms: hyphenated query in spaced words, spaced query in a hyphenated word
+    hits = Captions::findPhrase({"Bitte", "die", "E", "Mail", "Adresse", "eingeben."}, "E-Mail-Adresse");
+    if (CHECK(!hits.isEmpty())) CHECK(hits[0].first == 2 && hits[0].last == 4 && hits[0].score > 0.99);
+    hits = Captions::findPhrase({"Eins", "Zwei", "Drei", "Vier"}, "Eins-Zwei-Drei-Vier");
+    if (CHECK(!hits.isEmpty())) CHECK(hits[0].first == 0 && hits[0].last == 3);
+    hits = Captions::findPhrase({"Die", "E-Mail-Adresse"}, "E Mail Adresse");
+    if (CHECK(!hits.isEmpty())) CHECK(hits[0].first == 1 && hits[0].last == 1);
+    // Several hits do not overlap
+    hits = Captions::findPhrase({"ja", "nein", "ja", "nein", "ja"}, "ja", 5);
+    CHECK_EQ(hits.size(), 3);
+    for (int i = 1; i < hits.size(); ++i)
+        for (int j = 0; j < i; ++j) CHECK(hits[i].first > hits[j].last || hits[i].last < hits[j].first);
     CHECK(Captions::findPhrase(words, "Bananenbrot mit Senf").isEmpty());
     CHECK(Captions::findPhrase(words, "").isEmpty());
     CHECK(Captions::findPhrase({}, "zum").isEmpty());

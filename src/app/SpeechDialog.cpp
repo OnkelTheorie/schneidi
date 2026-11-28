@@ -92,18 +92,24 @@ SpeechDialog::SpeechDialog(const QString& folder, QWidget* parent) : QDialog(par
     updateState();
 }
 
-void SpeechDialog::fillVoices()
+void SpeechDialog::fillVoiceCombo(QComboBox* combo, const QStringList& preferred)
 {
-    const QString current = m_voice->currentData().toString();
-    const QString saved = current.isEmpty() ? QSettings().value("speech/voice").toString() : current;
-    m_voice->clear();
+    combo->clear();
     for (const QString& id : Extensions::installedVoices()) {
         const Extensions::Item* item = Extensions::find(id);
-        m_voice->addItem(item ? T(item->name) : Extensions::voiceName(id), id);
+        combo->addItem(item ? T(item->name) : Extensions::voiceName(id), id);
     }
-    int index = m_voice->findData(saved);
-    if (index < 0) index = m_voice->findData(Tts::defaultVoice());
-    m_voice->setCurrentIndex(std::max(0, index));
+    int index = -1;
+    for (const QString& id : preferred)
+        if (index < 0 && !id.isEmpty()) index = combo->findData(id);
+    if (index < 0) index = combo->findData(Tts::defaultVoice());
+    combo->setCurrentIndex(std::max(0, index));
+    combo->setEnabled(combo->count() > 0);
+}
+
+void SpeechDialog::fillVoices()
+{
+    fillVoiceCombo(m_voice, {m_voice->currentData().toString(), QSettings().value("speech/voice").toString()});
 }
 
 void SpeechDialog::updateState()
@@ -116,7 +122,7 @@ void SpeechDialog::updateState()
     const bool ready = why.isEmpty() && !m_text->toPlainText().trimmed().isEmpty() && !running;
     m_preview->setEnabled(ready);
     m_insert->setEnabled(ready);
-    m_voice->setEnabled(!running);
+    m_voice->setEnabled(!running && m_voice->count() > 0);
     m_text->setReadOnly(running);
 }
 

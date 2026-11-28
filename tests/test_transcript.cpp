@@ -110,6 +110,22 @@ void testPieces()
         QStringList texts;
         for (const Transcript::Word& w : sung.words) texts << w.text;
         CHECK_EQ(texts.join(' '), QString("PREASE THE CRACKING, la"));
+        // A censored word keeps its stars
+        Transcript::Result censored;
+        CHECK(Transcript::parseWhisperJson(R"({"transcription":[{"text":" what the f***","offsets":{"from":0,"to":900}}]})",
+                                           &censored));
+        QStringList ctexts;
+        for (const Transcript::Word& w : censored.words) ctexts << w.text;
+        CHECK(ctexts.join(' ').contains("f***"));
+        // Umlauts and punctuation inside the stars, a lone star
+        Transcript::Result umlaut;
+        CHECK(Transcript::parseWhisperJson(
+            R"({"transcription":[{"text":" *Über","offsets":{"from":0,"to":300}},{"text":" groß*","offsets":{"from":300,"to":500}},)"
+            R"({"text":" *JA!*","offsets":{"from":500,"to":700}},{"text":" *","offsets":{"from":700,"to":800}}]})",
+            &umlaut));
+        QStringList utexts;
+        for (const Transcript::Word& w : umlaut.words) utexts << w.text;
+        CHECK_EQ(utexts.join(' '), QString("Über groß JA!"));
     }
     // Packing: short pauses stay, long ones shrink to 400 ms of silence, a piece stays within 28 s
     {

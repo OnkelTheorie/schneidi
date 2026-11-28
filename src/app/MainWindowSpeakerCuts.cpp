@@ -175,7 +175,7 @@ void MainWindow::speakerCutsDialog(int clipId)
         const QString note = speakerNoteOf(applied);
         if (note.contains(QLatin1String("no voice found"))) {
             if (m_backgroundJobs) m_backgroundJobs->finishJob(kJobId, T("Nach Sprecher: keine Stimme gefunden"));
-            statusBar()->showMessage(T("Keine Stimme gefunden – Empfindlichkeit ggf. niedriger stellen"), 6000);
+            statusBar()->showMessage(T("Keine Stimme gefunden – „Stimme über Rauschen“ ggf. niedriger stellen"), 6000);
             return;
         }
         int made = 0;
