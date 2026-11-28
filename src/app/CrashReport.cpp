@@ -12,6 +12,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
+#include <QLocale>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
@@ -42,6 +44,7 @@ namespace {
 constexpr const char* kSeenKey = "crash/lastSeen";
 constexpr int kKeep = 10;       // older reports are deleted
 constexpr int kLogLines = 300;  // tail of the crashed run's log
+constexpr const char* kTestRunLine = "Test run: yes\n"; // in the header: not offered to the user (pending)
 constexpr const char* kLogMark = "\n--- log of the crashed run (schneidi.log) ---\n";
 
 // Prepared at install(): the handler may neither allocate nor format (async-signal-safe)
@@ -303,6 +306,11 @@ void install()
                         QSysInfo::kernelVersion(), QSysInfo::currentCpuArchitecture(), qVersion(),
                         now.toString(Qt::ISODate))
                    .toUtf8();
+    // A run without a screen (offscreen: --screenshot, package smoke tests, CI) is no run of the user's: its report
+    // stays in the folder but is never offered (pending). markTestRun() adds the line for --demo/--actions later on;
+    // room for it now, so that the handler never sees the header moved
+    s_header.reserve(s_header.size() + 64);
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) markTestRun();
 
 #ifdef SCHNEIDI_HAVE_BACKTRACE
     void* warm[1];
@@ -338,6 +346,19 @@ void install()
 #endif
 }
 
+void markTestRun()
+{
+    if (!s_header.isEmpty() && !s_header.contains(kTestRunLine)) s_header.append(kTestRunLine);
+}
+
+bool isTestRun(const QString& file)
+{
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    const QByteArray head = f.read(2048); // the header comes first, before the call stack
+    return head.left(head.indexOf("\nCall stack:")).contains(kTestRunLine);
+}
+
 QStringList pending()
 {
     const QDir dir(directory());
@@ -345,7 +366,7 @@ QStringList pending()
     const QString own = QFileInfo(QFile::decodeName(s_path)).fileName(); // this run's (not crashed yet)
     QStringList out;
     for (const QString& f : dir.entryList({"crash-*.txt"}, QDir::Files, QDir::Name))
-        if (f > seen && f != own) out << dir.filePath(f);
+        if (f > seen && f != own && !isTestRun(dir.filePath(f))) out << dir.filePath(f);
     return out;
 }
 
@@ -358,8 +379,20 @@ void offer(QWidget* parent)
     QFile f(file);
     const QString text = f.open(QIODevice::ReadOnly | QIODevice::Text) ? QString::fromUtf8(f.readAll()) : QString();
 
-    QMessageBox box(QMessageBox::Warning, "schneidi", T("schneidi ist beim letzten Mal abgestürzt."), QMessageBox::NoButton,
-                    parent);
+    // When and with which version (an older one than this run: maybe fixed already)
+    QString when, version;
+    for (const QString& line : text.left(text.indexOf("\nCall stack:")).split('\n')) {
+        if (line.startsWith("Started: ")) when = QLocale().toString(QDateTime::fromString(line.mid(9), Qt::ISODate),
+                                                                   QLocale::ShortFormat);
+        if (line.startsWith("Version: ")) version = line.mid(9).trimmed();
+    }
+    QString title = T("schneidi ist beim letzten Mal abgestürzt.");
+    if (!when.isEmpty() && !version.isEmpty())
+        title = version == QCoreApplication::applicationVersion()
+                    ? T("schneidi ist am %1 abgestürzt.").arg(when)
+                    : T("schneidi %1 ist am %2 abgestürzt (jetzt läuft %3).")
+                          .arg(version, when, QCoreApplication::applicationVersion());
+    QMessageBox box(QMessageBox::Warning, "schneidi", title, QMessageBox::NoButton, parent);
     box.setInformativeText(T("Ein Bericht wurde lokal gespeichert, nichts wurde gesendet. Wenn du helfen möchtest, "
                              "hänge ihn an eine Fehlermeldung an (der Bericht enthält Version, System, Aufrufliste "
                              "und das Protokoll mit Dateipfaden)."));

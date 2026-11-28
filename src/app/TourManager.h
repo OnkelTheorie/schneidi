@@ -16,6 +16,7 @@ class Project;
 class QMainWindow;
 class QMenu;
 class QAction;
+class QUndoCommand;
 class TourOverlay;
 
 class TourManager : public QObject {
@@ -108,6 +109,10 @@ private:
     void finished(bool completed);
     bool holds(const QString& condition) const;
     void begin(const TourStep& step);
+    // A step entered: going forward, the undo index (and whether the tour had a clip) as the user finds the step;
+    // going back, the practice project rewound to that (QUndoStack::setIndex), as if the step was reached for the first
+    // time; forward again with nothing new done, the steps undone by Back redone
+    void arrive();
     // Before a step: the clips the user deleted back (or one placed where the step needs it), with a note
     void prepare(const TourStep& step);
     QString shownText() const; // the step's text and its notes, as the bubble shows it
@@ -132,5 +137,13 @@ private:
     bool m_hadClip = false;  // the practice timeline had a video clip during this tour
     bool m_lostShown = false; // the bubble says the clips are gone
     bool m_busy = false;      // the tour itself changes the project (a step's repair or action): no checks meanwhile
+    struct Arrival {
+        int undoIndex = 0;
+        const QUndoCommand* top = nullptr; // the step below undoIndex (gone = a new step replaced the redo steps)
+        bool hadClip = false;
+    };
+    QHash<int, Arrival> m_arrivals; // per step index: how the step was when last reached going forward
+    int m_lastIndex = -1;           // the step shown before (back = a lower index)
+    QMetaObject::Connection m_arrivalWatch; // until the event that entered the step is done (arrive)
     QStringList m_notes;      // German keys shown below the step's text until the next step
 };

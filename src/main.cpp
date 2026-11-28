@@ -663,6 +663,7 @@ int main(int argc, char* argv[])
     // Test runs (--demo/--actions) leave the user's automatic backup alone
     const bool testRun = demo || !actions.isEmpty() || !screenshot.isEmpty();
     if (testRun) w.disableAutosave();
+    if (testRun) CrashReport::markTestRun(); // a crash of a test run is no crash of the user's
     // In-app tours never ask in test runs or without a screen (core/Tours.h)
     if (testRun || QGuiApplication::platformName() == QLatin1String("offscreen")) TourState::setSuppressed(true);
     // Settings › AI › "Connect with Claude": the same as `schneidi-cli setup claude` (Claude Code and Desktop)

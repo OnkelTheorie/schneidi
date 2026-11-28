@@ -375,6 +375,14 @@ void MainWindow::setupTours(QMenu* help)
     host.conditions["color_has_window"] = hasWindow;
     host.offers["color_window"] = {N_("Für mich erledigen"), [hasWindow] { return !hasWindow(); },
                                    [this] { colorPanel()->addWindow("rectangle"); }};
+    // The steps about a window: one of the clip's windows selected (Back and on again undid and redid it, the panel
+    // then shows the whole picture), never a window of the user's own choice changed
+    host.actions["color_window_selected"] = [this] {
+        const Clip* c = TimelineOps::findClip(m_project->timeline(), selectedVideoClip());
+        const int layer = colorPanel()->layer();
+        if (!c || (layer > 0 && layer <= GradeWindows::kMax && GradeWindows::exists(*c, layer))) return;
+        if (const QVector<int> windows = GradeWindows::list(*c); !windows.isEmpty()) colorPanel()->setLayer(windows.first());
+    };
     host.actions["effects_recipes"] = [this] { m_effects->showRecipes(); };
     // The Comp page: a node selected (the Inspector shows its settings), the key's pipette there
     for (const QString& type : {QStringLiteral("key"), QStringLiteral("merge"), QStringLiteral("transform")})

@@ -18,6 +18,10 @@ namespace CrashReport {
 // of the previous run, then installs the handlers for this run.
 void install();
 QString directory();
+// This run is a test run (--demo, --actions, --screenshot; offscreen is marked by install itself): a crash still writes
+// its report, but it is never offered to the user (agents' smoke tests must not look like the user's crash)
+void markTestRun();
+bool isTestRun(const QString& reportFile);
 // Reports not yet shown to the user (oldest first)
 QStringList pending();
 // Asks about the newest pending report (view, copy, open folder) and marks all as seen
