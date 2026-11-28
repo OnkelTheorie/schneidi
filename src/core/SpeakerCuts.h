@@ -22,7 +22,7 @@ struct Params {
 };
 
 struct Cut {
-    int frame = 0; // index into the level lists (frame of the multicam sequence from `offset`)
+    int frame = 0; // index into the level lists (= frame of the multicam sequence)
     int angle = 0;
     bool operator==(const Cut&) const = default;
 };

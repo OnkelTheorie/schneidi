@@ -49,7 +49,9 @@ QVector<Cut> decide(const std::vector<std::vector<float>>& levels, const Params&
         }
         std::vector<double> sorted = raw[a];
         std::sort(sorted.begin(), sorted.end());
-        floorDb[a] = std::max(-100.0, sorted[size_t(sorted.size() * 0.15)]);
+        // A low percentile: the room between words and turns. 5 %, not more: one person who talks 90 % of the time
+        // would otherwise set the floor to their own voice and never count as speaking
+        floorDb[a] = std::max(-100.0, sorted[size_t(sorted.size() * 0.05)]);
     }
 
     // Who speaks per block: above the own floor; the strongest (against its floor), several close together = wide
@@ -79,6 +81,7 @@ QVector<Cut> decide(const std::vector<std::vector<float>>& levels, const Params&
         int from, angle; // block
     };
     std::vector<Run> runs;
+    if (std::all_of(who.begin(), who.end(), [](int w) { return w == kHold; })) return {}; // nobody speaks (wide or not)
     int start = p.wide;
     if (start < 0)
         for (int w : who)
@@ -86,13 +89,13 @@ QVector<Cut> decide(const std::vector<std::vector<float>>& levels, const Params&
                 start = w;
                 break;
             }
-    if (start < 0) return {}; // nobody speaks
     runs.push_back({0, start});
     for (int b = 0; b < blocks; ++b)
         if (who[b] != kHold && who[b] != runs.back().angle) runs.push_back({b, who[b]});
 
     // Shots shorter than minShot join the one before (the first: the one after); repeated until none is left
-    const int minBlocks = std::max(1, int(std::lround(p.minShotS / kBlockS)));
+    // In real blocks (at 24 fps a block is 2 frames = 0.083 s, not 0.1 s), so min_shot holds at every rate
+    const int minBlocks = std::max(1, int(std::ceil(p.minShotS * fps / block - 1e-9)));
     for (bool changed = true; changed && runs.size() > 1;) {
         changed = false;
         for (size_t i = 0; i < runs.size(); ++i) {

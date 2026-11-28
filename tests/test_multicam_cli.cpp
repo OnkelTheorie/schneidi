@@ -384,8 +384,6 @@ void testSpeakerCuts(const QString& dir)
         SpeakerCuts::Params p;
         p.fps = fps;
         QVector<SpeakerCuts::Cut> cuts = SpeakerCuts::decide(lv, p);
-        QStringList got;
-        for (const SpeakerCuts::Cut& c : cuts) got << QString("%1@%2").arg(c.angle).arg(c.frame);
         // Without a wide angle: A, B (5 s less the 0.2 s lead), A; the interjection and "both" stay with A or B
         if (CHECK(cuts.size() >= 3)) {
             CHECK(cuts[0].frame == 0 && cuts[0].angle == 0);
@@ -405,6 +403,34 @@ void testSpeakerCuts(const QString& dir)
         }
         // Nobody speaks: no cuts
         CHECK(SpeakerCuts::decide({std::vector<float>(n, 0.003f), std::vector<float>(n, 0.003f)}, {}).isEmpty());
+        // ... also with a wide angle (it once cut the whole clip to the wide shot)
+        SpeakerCuts::Params wideOnly;
+        wideOnly.wide = 2;
+        CHECK(SpeakerCuts::decide({std::vector<float>(n, 0.003f), std::vector<float>(n, 0.003f), {}}, wideOnly).isEmpty());
+        // One person talks 90 % of the time: still found (the room floor is not their own voice)
+        {
+            const int m = 60 * 25;
+            std::vector<float> guest(m, 0.003f), host(m, 0.003f);
+            for (int f = 0; f < m; ++f) (f < 54 * 25 ? guest : host)[f] = f % 3 ? 0.4f : 0.3f;
+            for (int f = 0; f < 54 * 25; ++f) host[f] = std::max(host[f], 0.02f); // the guest heard on the host's mic
+            SpeakerCuts::Params pg;
+            pg.fps = 25;
+            const QVector<SpeakerCuts::Cut> monologue = SpeakerCuts::decide({guest, host}, pg);
+            if (CHECK_EQ(monologue.size(), 2)) {
+                CHECK_EQ(monologue[0].angle, 0);
+                CHECK_EQ(monologue[1].angle, 1);
+            }
+        }
+        // min_shot holds at 24 fps too (a block is 2 frames there, not 2.4)
+        {
+            const int m = 20 * 24;
+            std::vector<float> a(m, 0.003f), b(m, 0.003f);
+            for (int f = 0; f < m; ++f) ((f / 40) % 2 ? b : a)[f] = 0.4f; // a turn every 40 frames = 1.67 s
+            SpeakerCuts::Params p24;
+            p24.fps = 24;
+            const QVector<SpeakerCuts::Cut> fast = SpeakerCuts::decide({a, b}, p24);
+            for (int i = 1; i < fast.size(); ++i) CHECK(fast[i].frame - fast[i - 1].frame >= 48 - 5);
+        }
     }
 
     // ---- the op: two recordings in sync (start), each with its person's microphone ----
@@ -446,9 +472,25 @@ void testSpeakerCuts(const QString& dir)
     for (const Clip& c : d.timeline.audio.value(0).clips)
         if (c.isMulticam()) audioAngles.insert(c.angle);
     CHECK_EQ(audioAngles.size(), 1);
-    // One microphone only is refused, the edit saves nothing
+    // An unknown wide angle is refused
     QString message;
     CHECK_EQ(editError(R"([{"op":"speaker_cuts","wide":"Talk-9"}])", &message), QString("BAD_ARGUMENT"));
+
+    // Only from 4 s to 8 s: B from ~4.8 s, and at 8 s the angle that was there (A) comes back; after 8 s nothing changes
+    QTemporaryDir rdir;
+    g_path = rdir.filePath("range.schneidi");
+    CHECK(run("new", {{"project", g_path}, {"fps", 25}}).contains("project"));
+    edit(QString(R"([{"op":"multicam","name":"Talk","sync":"start","files":["%1","%2"],"at":0}])").arg(va, vb));
+    edit(R"([{"op":"speaker_cuts","from":"4s","to":"8s"}])");
+    QVector<QPair<int, int>> ranged;
+    for (const Clip& c : saved().timeline.video.value(0).clips)
+        if (c.isMulticam()) ranged << QPair<int, int>{c.start, c.angle};
+    if (!CHECK_EQ(ranged.size(), 3)) std::printf("       ranged: %s\n", qPrintable(v1()));
+    else {
+        CHECK(ranged[0] == (QPair<int, int>{0, 0}));
+        CHECK(ranged[1].second == 1 && std::abs(ranged[1].first - 120) <= 4);
+        CHECK(ranged[2] == (QPair<int, int>{200, 0}));
+    }
 }
 
 int main(int argc, char** argv)

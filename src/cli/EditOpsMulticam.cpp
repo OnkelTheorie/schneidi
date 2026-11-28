@@ -535,11 +535,15 @@ const Clip& speakerTarget(Session& s, const QJsonObject& op)
     }
     if (op.contains("from"))
         if (const Clip* c = Multicam::clipAt(tl, timeOf(s, op, "from"))) return *c;
+    // The first multicam clip in time, on a picture track when there is one: with mode video (the default) the cuts
+    // go to the picture, and an audio part that starts earlier (J-cut) does not cover the picture's frames
     const Clip* first = nullptr;
-    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio}) {
         for (const Track& t : tl.tracks(k))
             for (const Clip& c : t.clips)
                 if (c.isMulticam() && (!first || c.start < first->start)) first = &c;
+        if (first) break;
+    }
     if (!first) fail("NOT_FOUND", "no multicam clip in this timeline (make one with {op:'multicam', …})");
     return *first;
 }
@@ -624,6 +628,20 @@ void opSpeakerCuts(Session& s, const QJsonObject& op)
     for (const Clip& c : s.project.timeline().track(t.ref).clips)
         if (c.isMulticam() && c.sequenceId == t.sequenceId) segs << Seg{c.start, c.end(), c.in};
     QVector<QPair<int, int>> cuts; // timeline frame, angle
+    // `to` inside a segment: the angle there now comes back at `to` (a cut changes everything right of it)
+    QVector<QPair<int, int>> restore;
+    for (const Clip& c : s.project.timeline().track(t.ref).clips)
+        if (c.isMulticam() && c.sequenceId == t.sequenceId && c.start < to && to < c.end()) restore << QPair<int, int>{to, c.angle};
+    // The multicam piece on the target track at a frame (after the cuts so far)
+    const auto pieceAt = [&](int f) -> const Clip* {
+        for (const Clip& c : s.project.timeline().track(t.ref).clips)
+            if (c.isMulticam() && c.sequenceId == t.sequenceId && c.start <= f && f < c.end()) return &c;
+        return nullptr;
+    };
+    // An angle the mode cannot show (mode video: a microphone without camera) keeps the shot before
+    const auto showable = [&](int angle) {
+        return mode == Mode::Both || Multicam::angleHas(*q, angle, mode == Mode::Video ? TrackKind::Video : TrackKind::Audio);
+    };
     for (const Seg& g : segs) {
         const int a = std::max(g.start, from), b = std::min(g.end, to);
         if (a >= b) continue;
@@ -633,7 +651,7 @@ void opSpeakerCuts(Session& s, const QJsonObject& op)
             // The decision's stretch [f0, f1) in timeline frames of this segment
             const qint64 t0 = qint64(g.start) + f0 - g.in, t1 = f1 == INT_MAX ? qint64(INT_MAX) : qint64(g.start) + f1 - g.in;
             const qint64 lo = std::max<qint64>(t0, a), hi = std::min<qint64>(t1, b);
-            if (lo >= hi || angle < 0 || angle >= q->angles.size()) continue;
+            if (lo >= hi || angle < 0 || angle >= q->angles.size() || !showable(angle)) continue;
             cuts << QPair<int, int>{int(lo), angle};
         }
     }
@@ -642,10 +660,15 @@ void opSpeakerCuts(Session& s, const QJsonObject& op)
     int made = 0;
     for (int i = 0; i < cuts.size(); ++i) {
         if (i > 0 && cuts[i].first == cuts[i - 1].first) continue;
-        applyCut(s, t, cuts[i].first, cuts[i].second, mode, true);
+        // The segment already shows this angle (the start, mostly): a shot all the same, but no cut and no note
+        if (const Clip* c = pieceAt(cuts[i].first); !c || c->angle != cuts[i].second)
+            applyCut(s, t, cuts[i].first, cuts[i].second, mode, true);
         ++shots[cuts[i].second];
         ++made;
     }
+    for (const auto& [at, angle] : restore)
+        if (const Clip* c = pieceAt(at); c && c->angle != angle)
+            applyCut(s, t, at, angle, mode, true);
     QStringList per;
     for (int a = 0; a < shots.size(); ++a)
         if (shots[a] > 0) per << QString("%1 %2×").arg(q->angles[a].name).arg(shots[a]);

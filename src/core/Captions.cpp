@@ -341,7 +341,11 @@ int snapToSound(QVector<TranscriptCut::Word>& words, const std::vector<float>& f
         QVector<TranscriptCut::Word> trial = words.mid(p, q - p + 1);
         trial.first().from = start;
         trial.last().spokenTo = end;
-        if (!fits(trial)) {
+        // Only the edges moved: fine for a small shift. A big one would hang it all on the first word (whisper 1.5 s
+        // late -> word 1 lit for 1.8 s, the rest flashing at the end): then spread over the phrase
+        const int firstOld = words[p].spokenTo - words[p].from;
+        const bool lopsided = q > p && trial.first().spokenTo - trial.first().from > 2 * std::max(firstOld, minLen);
+        if (lopsided || !fits(trial)) {
             // ... or spread in proportion
             trial = words.mid(p, q - p + 1);
             const double k = double(end - start) / std::max(1, oldEnd - oldStart);
@@ -385,7 +389,8 @@ QStringList plainWords(const QString& text)
         {"six", "sechs"}, {"seven", "sieben"}, {"eight", "acht"}, {"nine", "neun"}, {"ten", "zehn"}, {"eleven", "elf"},
         {"twelve", "zwölf"}, {"ein", "eins"}};
     QStringList out;
-    for (QString w : text.toLower().replace(QChar(0xdf), QLatin1String("ss")).split(QRegularExpression(QStringLiteral("[\\s\\-]+")), Qt::SkipEmptyParts)) {
+    static const QRegularExpression gaps(QStringLiteral("[\\s\\-]+"));
+    for (QString w : text.toLower().replace(QChar(0xdf), QLatin1String("ss")).split(gaps, Qt::SkipEmptyParts)) {
         w.removeIf([](QChar c) { return !c.isLetterOrNumber(); });
         if (w.isEmpty()) continue;
         out << same.value(w, w);
@@ -440,7 +445,12 @@ QVector<PhraseHit> findPhrase(const QStringList& words, const QString& query, in
     QStringList plain;
     for (const QString& w : words) plain << soundAlike(plainWords(w).join(' '));
     QVector<PhraseHit> all;
-    const int m = int(q.size());
+    // Window length in transcript words: count the query's words like the transcript's ("E-Mail-Adresse" is one word
+    // there, three plain parts)
+    int m = 0;
+    for (const QString& w : query.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts))
+        if (!plainWords(w).isEmpty()) ++m;
+    m = std::max(1, m);
     for (int i = 0; i < plain.size(); ++i) {
         if (plain[i].isEmpty()) continue;
         PhraseHit best{i, i, -1};
