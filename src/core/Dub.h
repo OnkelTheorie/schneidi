@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
-// Subtitle track dubbing with Piper ("Nachsprechen", 0.27): pure timing decisions per spoken line.
+// Subtitle track dubbing with Piper ("Nachsprechen", 0.27): timing decisions per spoken line and the voice clips.
 // Given each cue's timeline [start, end) and its natural spoken length at 1.0x, chooses the Piper speed (1.0 up to
 // maxSpeed, default 1.25) so the line fits into its room (until the next cue's start, or cue end + 1 s for the last
 // cue). Lines that still exceed their room at maxSpeed stay at maxSpeed without shifting later cues, keep their full
@@ -72,12 +72,17 @@ Plan plan(const QVector<LineInput>& inputs, double fps, double maxSpeed = kDefau
 
 // Assign every line to lane 0 (main track) or lane 1 (overflow track) without moving any line in time.
 // `spokenFrames[i]` is the probed duration in timeline frames of line `i`'s spoken audio.
-// Rule: lane 0 unless lane 0 is still busy at `start`, then lane 1; if both lanes are busy, place on lane 1 and cut
-// the earlier lane-1 line at `start` (counted in `cutCount`). Full spoken length is kept whenever a lane is free.
+// Rule: a line the plan let fit (not tooLong) that still runs into the next line's start is trimmed there (Piper's
+// fixed sentence pause, rounding: a few frames). A too-long line keeps its length; the next line then goes on the
+// other lane. Both lanes busy: the line that ends sooner is cut at `start` (counted in `cutCount`) and its lane taken.
 Lanes lanes(const Plan& plan, const QVector<int>& spokenFrames);
 
 // Turn `plan` and each line's probed spoken file into ready-to-place audio clips per lane (shared by CLI and app).
 ClipLanes buildClips(const Plan& plan, const QVector<SpokenFile>& files);
+
+// Adds each non-empty lane of `built` as an audio track to `tl` (a probe copy for the ducking analysis); returns the
+// indices of the added tracks.
+QVector<int> appendProbeTracks(Timeline& tl, const ClipLanes& built);
 
 // Milliseconds (e.g. Tts::Result::durationMs) -> timeline frames (at least 1 when ms > 0).
 int msToFrames(qint64 ms, double fps);

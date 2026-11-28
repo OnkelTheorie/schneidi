@@ -302,16 +302,7 @@ void MainWindow::dubSubtitleTrack(int trackIndex)
             out->built = Dub::buildClips(plan, files);
             if (wantDuck && !cancelFlag->load()) {
                 Timeline probeTl = renderTl;
-                QVector<int> under;
-                under.reserve(out->built.clips.size());
-                for (const QVector<Clip>& lane : out->built.clips) {
-                    if (lane.isEmpty()) continue;
-                    Track voiceTrack;
-                    voiceTrack.kind = TrackKind::Audio;
-                    voiceTrack.clips = lane;
-                    under << int(probeTl.audio.size());
-                    probeTl.audio << std::move(voiceTrack);
-                }
+                const QVector<int> under = Dub::appendProbeTracks(probeTl, out->built);
                 if (!under.isEmpty()) {
                     const auto ranges = AudioAnalysis::soundRanges(
                         format, probeTl, under, out->duckParams,

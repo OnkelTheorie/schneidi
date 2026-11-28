@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/Dub.h"
 
+#include <climits>
+
 #include "core/I18n.h"
 
 #include <QStringList>
@@ -78,36 +80,53 @@ Lanes lanes(const Plan& plan, const QVector<int>& spokenFrames)
     result.lines.reserve(n);
     int laneLast[2] = {-1, -1};
     int laneEnd[2] = {0, 0};
+    const auto startOf = [&](int i) { return std::max(0, plan.lines[i].start); };
+    // Ends the lane's last line one frame before `at`
+    const auto trimTo = [&](int lane, int at) {
+        const int prev = laneLast[lane];
+        result.lines[prev].out = std::max(0, std::min(result.lines[prev].out, at - startOf(prev) - 1));
+        laneEnd[lane] = std::min(laneEnd[lane], at);
+    };
 
     for (int i = 0; i < n; ++i) {
-        const int start = std::max(0, plan.lines[i].start);
+        const int start = startOf(i);
         const int length = (i < spokenFrames.size() && spokenFrames[i] > 0) ? spokenFrames[i] : 1;
-        const int out = length - 1;
+        // A line the plan let fit (not too long) that runs on anyway: Piper keeps the pause between sentences at
+        // every speed and lengths round, so a few frames (mostly silence) - trimmed, never a second track for them
+        for (int lane = 0; lane < 2; ++lane)
+            if (laneLast[lane] >= 0 && start < laneEnd[lane] && !plan.lines[laneLast[lane]].tooLong) trimTo(lane, start);
         const bool busy0 = laneLast[0] >= 0 && start < laneEnd[0];
         const bool busy1 = laneLast[1] >= 0 && start < laneEnd[1];
 
-        int lane = 0;
-        if (busy0) {
-            lane = 1;
-            if (busy1) {
-                const int prevIdx = laneLast[1];
-                const int prevStart = std::max(0, plan.lines[prevIdx].start);
-                if (start > prevStart) {
-                    result.lines[prevIdx].out = std::min(result.lines[prevIdx].out, start - prevStart - 1);
-                } else {
-                    result.lines[prevIdx].out = 0;
-                }
-                result.lines[prevIdx].cut = true;
-                ++result.cutCount;
-            }
+        int lane = busy0 ? 1 : 0;
+        if (busy0 && busy1) {
+            // Both still speaking: cut the one that loses less (that ends sooner) and take its lane
+            lane = laneEnd[0] <= laneEnd[1] ? 0 : 1;
+            result.lines[laneLast[lane]].cut = true;
+            ++result.cutCount;
+            trimTo(lane, start);
         }
 
         if (lane == 1) ++result.secondTrackCount;
-        result.lines << LinePlacement{lane, out, false};
+        result.lines << LinePlacement{lane, length - 1, false};
         laneLast[lane] = i;
-        laneEnd[lane] = start + length;
+        laneEnd[lane] = int(std::min<qint64>(qint64(start) + length, INT_MAX));
     }
     return result;
+}
+
+QVector<int> appendProbeTracks(Timeline& tl, const ClipLanes& built)
+{
+    QVector<int> added;
+    for (const QVector<Clip>& lane : built.clips) {
+        if (lane.isEmpty()) continue;
+        Track voice;
+        voice.kind = TrackKind::Audio;
+        voice.clips = lane;
+        added << int(tl.audio.size());
+        tl.audio << std::move(voice);
+    }
+    return added;
 }
 
 ClipLanes buildClips(const Plan& plan, const QVector<SpokenFile>& files)

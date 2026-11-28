@@ -1281,16 +1281,7 @@ void opDub(Session& s, const QJsonObject& op)
         }
     if (wantDuck && hasExistingAudio) {
         Timeline probeTl = s.project.renderTimeline();
-        QVector<int> under;
-        under.reserve(built.clips.size());
-        for (const QVector<Clip>& lane : built.clips) {
-            if (lane.isEmpty()) continue;
-            Track voiceTrack;
-            voiceTrack.kind = TrackKind::Audio;
-            voiceTrack.clips = lane;
-            under << int(probeTl.audio.size());
-            probeTl.audio << std::move(voiceTrack);
-        }
+        const QVector<int> under = Dub::appendProbeTracks(probeTl, built);
         if (!under.isEmpty())
             if (const auto ranges = AudioAnalysis::soundRanges(s.format(), probeTl, under, duckParams))
                 duckRanges = *ranges;
