@@ -185,6 +185,27 @@ void testLanesCore()
         CHECK_EQ(int(built.clips[0].size()), 3);
     }
 
+    // Piper runs a few frames over a line the plan let fit (sped up to 1.1x, the sentence pause stays): trimmed at the
+    // next line, no second track for it
+    {
+        const Dub::Plan p = Dub::plan({{1, 0, 90, 110}, {2, 100, 140, 30}}, 25.0);
+        CHECK(!p.lines[0].tooLong);
+        const Dub::Lanes l = Dub::lanes(p, {104, 30});
+        if (CHECK_EQ(int(l.lines.size()), 2)) {
+            CHECK_EQ(l.lines[0].lane, 0);
+            CHECK_EQ(l.lines[0].out, 99);
+            CHECK_EQ(l.lines[1].lane, 0);
+        }
+        CHECK_EQ(l.secondTrackCount, 0);
+        CHECK_EQ(l.cutCount, 0);
+        // ... but a whole second more (words, not the pause) is kept: the next line goes on the second track
+        const Dub::Lanes far = Dub::lanes(p, {125, 30});
+        if (CHECK_EQ(int(far.lines.size()), 2)) {
+            CHECK_EQ(far.lines[0].out, 124);
+            CHECK_EQ(far.lines[1].lane, 1);
+        }
+    }
+
     // One runs over: line 0 [0, 120) on lane 0 pushes line 1 [100, 150) onto lane 1; both keep full length.
     // Line 2 at 130 finds lane 0 free (>= 120) and returns to lane 0.
     {
@@ -221,36 +242,37 @@ void testLanesCore()
         }
     }
 
-    // Three overlapping: lane 0 [0, 150), lane 1 [50, 200), third at 100 finds both busy -> placed on lane 1,
-    // cuts the earlier lane-1 line cleanly at 100 ([50, 100)), counted as cut.
+    // Three overlapping: lane 0 [0, 150), lane 1 [50, 200), third at 100 finds both busy -> the line that ends sooner
+    // (lane 0, loses 50 frames instead of 100) is cut at 100 and the third takes its lane
     {
         const Dub::Plan p = Dub::plan({{1, 0, 40, 200}, {2, 50, 90, 200}, {3, 100, 140, 60}}, 25.0);
         const Dub::Lanes l = Dub::lanes(p, {150, 150, 60});
         if (CHECK_EQ(int(l.lines.size()), 3)) {
             CHECK_EQ(l.lines[0].lane, 0);
-            CHECK_EQ(l.lines[0].out, 149);
-            CHECK(!l.lines[0].cut);
+            CHECK_EQ(l.lines[0].out, 99); // 0 + 99 + 1 == 100
+            CHECK(l.lines[0].cut);
             CHECK_EQ(l.lines[1].lane, 1);
-            CHECK_EQ(l.lines[1].out, 49); // 50 + 49 + 1 == 100
-            CHECK(l.lines[1].cut);
-            CHECK_EQ(l.lines[2].lane, 1);
+            CHECK_EQ(l.lines[1].out, 149);
+            CHECK(!l.lines[1].cut);
+            CHECK_EQ(l.lines[2].lane, 0);
             CHECK_EQ(l.lines[2].out, 59);
             CHECK(!l.lines[2].cut);
         }
-        CHECK_EQ(l.secondTrackCount, 2);
+        CHECK_EQ(l.secondTrackCount, 1);
         CHECK_EQ(l.cutCount, 1);
-        CHECK(Dub::summaryNote(p, l).endsWith(", 2 on a second track, 1 cut"));
-        CHECK(Dub::statusSummary(p, l).endsWith(", 2 auf zweiter Spur, 1 gekürzt"));
+        CHECK(Dub::summaryNote(p, l).endsWith(", 1 on a second track, 1 cut"));
+        CHECK(Dub::statusSummary(p, l).endsWith(", 1 auf zweiter Spur, 1 gekürzt"));
 
         const Dub::ClipLanes built = Dub::buildClips(p, {{"/a.wav", 150}, {"/b.wav", 150}, {"/c.wav", 60}});
         if (CHECK_EQ(int(built.clips.size()), 2)) {
-            CHECK_EQ(int(built.clips[0].size()), 1);
-            CHECK_EQ(built.clips[0][0].end(), 150);
-            if (CHECK_EQ(int(built.clips[1].size()), 2)) {
+            if (CHECK_EQ(int(built.clips[0].size()), 2)) {
+                CHECK_EQ(built.clips[0][0].end(), 100);
+                CHECK_EQ(built.clips[0][1].start, 100);
+                CHECK_EQ(built.clips[0][1].end(), 160);
+            }
+            if (CHECK_EQ(int(built.clips[1].size()), 1)) {
                 CHECK_EQ(built.clips[1][0].start, 50);
-                CHECK_EQ(built.clips[1][0].end(), 100);
-                CHECK_EQ(built.clips[1][1].start, 100);
-                CHECK_EQ(built.clips[1][1].end(), 160);
+                CHECK_EQ(built.clips[1][0].end(), 200);
             }
         }
     }
