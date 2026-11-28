@@ -44,10 +44,12 @@ bool appendWhisperJson(const QByteArray& json, const std::function<qint64(qint64
         if (text.isEmpty() || (text.startsWith('[') && text.endsWith(']'))) continue; // pause, [_BEG_], [Music]
         // Sung words come wrapped in stars or notes ("*PREASE", "THE", "CRACKING*,", "♪ la"): the words without them.
         // Only one star at a word's edge: "f***" (censored) keeps its stars
-        static const QRegularExpression edgeStar(QStringLiteral("(?<![*\\w])\\*(?=\\w)|(?<=\\w)\\*(?![*\\w])"));
+        static const QRegularExpression edgeStar(
+            QStringLiteral("(?<![*\\w])\\*(?=\\w)|(?<=[\\w!?.,;:])\\*(?![*\\w])"),
+            QRegularExpression::UseUnicodePropertiesOption); // \\w with umlauts: "*Über", "groß*"
         text.remove(edgeStar).remove(QChar(0x266A)).remove(QChar(0x266B));
         text = text.trimmed();
-        if (text.isEmpty()) continue;
+        if (text.isEmpty() || text == QLatin1String("*")) continue;
         const QJsonObject off = seg["offsets"].toObject();
         qint64 from = qint64(off["from"].toDouble());
         const qint64 to = qint64(off["to"].toDouble());

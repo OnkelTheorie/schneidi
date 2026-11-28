@@ -275,6 +275,13 @@ void testFindPhrase()
     }
     hits = Captions::findPhrase(mail, "E-Mail-Adresse bitte");
     if (CHECK(!hits.isEmpty())) CHECK(hits[0].first == 1 && hits[0].last == 2 && hits[0].score > 0.99);
+    // ... and across the forms: hyphenated query in spaced words, spaced query in a hyphenated word
+    hits = Captions::findPhrase({"Bitte", "die", "E", "Mail", "Adresse", "eingeben."}, "E-Mail-Adresse");
+    if (CHECK(!hits.isEmpty())) CHECK(hits[0].first == 2 && hits[0].last == 4 && hits[0].score > 0.99);
+    hits = Captions::findPhrase({"Eins", "Zwei", "Drei", "Vier"}, "Eins-Zwei-Drei-Vier");
+    if (CHECK(!hits.isEmpty())) CHECK(hits[0].first == 0 && hits[0].last == 3);
+    hits = Captions::findPhrase({"Die", "E-Mail-Adresse"}, "E Mail Adresse");
+    if (CHECK(!hits.isEmpty())) CHECK(hits[0].first == 1 && hits[0].last == 1);
     // Several hits do not overlap
     hits = Captions::findPhrase({"ja", "nein", "ja", "nein", "ja"}, "ja", 5);
     CHECK_EQ(hits.size(), 3);

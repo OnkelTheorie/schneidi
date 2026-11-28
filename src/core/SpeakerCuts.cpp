@@ -47,7 +47,12 @@ QVector<Cut> decide(const std::vector<std::vector<float>>& levels, const Params&
             for (int x = std::max(0, b - half); x <= std::min(blocks - 1, b + half); ++x, ++n) sum += raw[a][x];
             smooth[a][b] = sum / std::max(1, n);
         }
-        std::vector<double> sorted = raw[a];
+        // Without digital silence: a recording that starts late or stops early is zero there (padded to the
+        // sequence), and those blocks would pull the floor far below the room
+        std::vector<double> sorted;
+        for (double v : raw[a])
+            if (v > -100) sorted.push_back(v);
+        if (sorted.empty()) continue;
         std::sort(sorted.begin(), sorted.end());
         // A low percentile: the room between words and turns. 5 %, not more: one person who talks 90 % of the time
         // would otherwise set the floor to their own voice and never count as speaking

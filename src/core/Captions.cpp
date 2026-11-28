@@ -441,28 +441,32 @@ QVector<PhraseHit> findPhrase(const QStringList& words, const QString& query, in
     const QStringList q = plainWords(query);
     if (q.isEmpty() || words.isEmpty() || max <= 0) return {};
     const QString want = soundAlike(q.join(' '));
-    // Each word plain (empty for punctuation only), so windows count spoken words
+    // Each word plain (empty for punctuation only); windows are measured in plain parts on both sides, so
+    // "E-Mail-Adresse" finds "E Mail Adresse" and the other way round
     QStringList plain;
-    for (const QString& w : words) plain << soundAlike(plainWords(w).join(' '));
+    QVector<int> parts;
+    for (const QString& w : words) {
+        const QStringList p = plainWords(w);
+        plain << soundAlike(p.join(' '));
+        parts << int(p.size());
+    }
     QVector<PhraseHit> all;
-    // Window length in transcript words: count the query's words like the transcript's ("E-Mail-Adresse" is one word
-    // there, three plain parts)
-    int m = 0;
-    for (const QString& w : query.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts))
-        if (!plainWords(w).isEmpty()) ++m;
-    m = std::max(1, m);
+    const int m = int(q.size());
     for (int i = 0; i < plain.size(); ++i) {
         if (plain[i].isEmpty()) continue;
         PhraseHit best{i, i, -1};
-        for (int len = std::max(1, m - 1); len <= m + 1; ++len) {
-            QStringList part;
-            int j = i;
-            for (; j < plain.size() && part.size() < len; ++j)
-                if (!plain[j].isEmpty()) part << plain[j];
-            if (part.size() < len) break;
+        QStringList part;
+        int count = 0;
+        for (int j = i; j < plain.size(); ++j) {
+            if (plain[j].isEmpty()) continue;
+            part << plain[j];
+            count += parts[j];
+            if (count > m + 1 && part.size() > 1) break;
+            if (count < std::max(1, m - 1)) continue;
             const QString text = part.join(' ');
             const double score = 1.0 - double(editDistance(text, want)) / std::max(text.size(), want.size());
-            if (score > best.score) best = {i, j - 1, score};
+            if (score > best.score) best = {i, j, score};
+            if (count > m + 1) break;
         }
         if (best.score >= minScore) all << best;
     }

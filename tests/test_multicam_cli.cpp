@@ -429,7 +429,28 @@ void testSpeakerCuts(const QString& dir)
             SpeakerCuts::Params p24;
             p24.fps = 24;
             const QVector<SpeakerCuts::Cut> fast = SpeakerCuts::decide({a, b}, p24);
-            for (int i = 1; i < fast.size(); ++i) CHECK(fast[i].frame - fast[i - 1].frame >= 48 - 5);
+            CHECK_EQ(fast.size(), 1); // every turn shorter than 2 s: one shot
+            // Turns of 2.5 s (60 frames) are cut, each at least min_shot apart
+            std::vector<float> c(m, 0.003f), d(m, 0.003f);
+            for (int f = 0; f < m; ++f) ((f / 60) % 2 ? d : c)[f] = 0.4f;
+            const QVector<SpeakerCuts::Cut> turns = SpeakerCuts::decide({c, d}, p24);
+            CHECK(turns.size() >= 6);
+            for (int i = 1; i < turns.size(); ++i) CHECK(turns[i].frame - turns[i - 1].frame >= 48 - 5);
+        }
+        // A recording that starts 4 s late (zero there): its floor is its room, not the digital silence
+        {
+            const int m = 60 * 25;
+            std::vector<float> a(m, 0.003f), b(m, 0.003f);
+            for (int f = 0; f < 4 * 25; ++f) a[f] = 0.0f;
+            for (int f = 0; f < m; ++f) {
+                const bool bTalks = f < 20 * 25 || f >= 40 * 25;
+                (bTalks ? b : a)[f] = 0.2f;
+                if (f >= 4 * 25) (bTalks ? a : b)[f] = std::max((bTalks ? a : b)[f], 0.006f); // bleed
+            }
+            SpeakerCuts::Params ps;
+            ps.fps = 25;
+            const QVector<SpeakerCuts::Cut> late = SpeakerCuts::decide({a, b}, ps);
+            if (CHECK_EQ(late.size(), 3)) CHECK(late[0].angle == 1 && late[1].angle == 0 && late[2].angle == 1);
         }
     }
 
@@ -490,6 +511,23 @@ void testSpeakerCuts(const QString& dir)
         CHECK(ranged[0] == (QPair<int, int>{0, 0}));
         CHECK(ranged[1].second == 1 && std::abs(ranged[1].first - 120) <= 4);
         CHECK(ranged[2] == (QPair<int, int>{200, 0}));
+    }
+
+    // mode audio: the sound follows the speaker (A, B, A), the picture stays; with `to` the sound comes back
+    QTemporaryDir adir;
+    g_path = adir.filePath("audio.schneidi");
+    CHECK(run("new", {{"project", g_path}, {"fps", 25}}).contains("project"));
+    edit(QString(R"([{"op":"multicam","name":"Talk","sync":"start","files":["%1","%2"],"at":0}])").arg(va, vb));
+    edit(R"([{"op":"speaker_cuts","mode":"audio"}])");
+    {
+        const ProjectData ad = saved();
+        QVector<int> soundAngles, pictureAngles;
+        for (const Clip& c : ad.timeline.audio.value(0).clips)
+            if (c.isMulticam()) soundAngles << c.angle;
+        for (const Clip& c : ad.timeline.video.value(0).clips)
+            if (c.isMulticam()) pictureAngles << c.angle;
+        CHECK(soundAngles == (QVector<int>{0, 1, 0}));
+        CHECK(QSet<int>(pictureAngles.begin(), pictureAngles.end()).size() == 1);
     }
 }
 
