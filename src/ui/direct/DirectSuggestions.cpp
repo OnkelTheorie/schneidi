@@ -430,6 +430,7 @@ double DirectSuggestions::checkedSeconds() const
 {
     double sum = 0;
     for (int n : checkedOrder()) {
+        if (m_byN.value(n).value("kind").toString() == "cutaway") continue; // a cutaway takes nothing out
         const auto [from, to] = range(n);
         sum += std::max(0.0, to - from);
     }

@@ -139,10 +139,11 @@ int main(int argc, char** argv)
     }
     // ---- Every reason key has an English and a UI text; unknown keys show themselves
     {
-        CHECK_EQ(Direction::reasonKeys().size(), 20); // + the end of a replay clip (3) and voices (2), 25.11.
+        CHECK_EQ(Direction::reasonKeys().size(), 22); // + the end of a replay clip (3) and voices (2), 25.11.; turn_pause, cutaway 29.11.
         for (const QString& k : Direction::reasonKeys()) {
             const QString en = Direction::reasonText(
-                {k, {{"n", 3}, {"s", 1.5}, {"word", "äh"}, {"slot", "Intro"}, {"sentence", 2}, {"stream", "Mikrofon"}}});
+                {k, {{"n", 3}, {"s", 1.5}, {"word", "äh"}, {"slot", "Intro"}, {"sentence", 2}, {"stream", "Mikrofon"},
+                     {"from", "Anna"}, {"to", "Ben"}, {"gap", 0.4}, {"name", "Ben"}, {"speaker", "Anna"}}});
             CHECK(!en.isEmpty() && en != k && !en.contains('{'));
             const QString ui = Direction::reasonText({k, {{"n", 3}, {"s", 1.5}}}, Direction::Lang::Ui);
             CHECK(!ui.isEmpty() && ui != k);

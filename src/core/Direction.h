@@ -28,10 +28,11 @@ struct Reason {
 };
 
 // The fixed reason keys: kills, loud, laughter, applause, cheering, scream, motion, scene_change, face, pause, filler,
-// slot_match, take, fallback_end
+// turn_pause, cutaway, slot_match, take, fallback_end
 const QStringList& reasonKeys();
 // Note keys (Session::notes): no_whisper, running, no_moments, fallback, music_missing, not_yet, few_moments,
-// moments_grown, fewer_variants, no_shot, not_said, no_pause, never_quiet, no_transcript_fillers, fillers_transcript, room_tone
+// moments_grown, fewer_variants, no_shot, not_said, no_pause, never_quiet, no_transcript_fillers, fillers_transcript,
+// speaker_share, follow_speaker, no_speaker_angles, room_tone
 const QStringList& noteKeys();
 
 enum class Lang { English, Ui };
@@ -48,7 +49,7 @@ Note makeNote(const QString& key, const QJsonObject& values = {});
 
 struct Suggestion {
     int n = 0;          // 1-based, stable within the session
-    QString kind = "moment"; // moment | pause | filler | slot | take
+    QString kind = "moment"; // moment | pause | filler | cutaway | slot | take
     QString file;       // absolute
     int stream = 0;     // audio stream the reason was heard in
     double from = 0, to = 0; // seconds of the source (from_s/to_s)
@@ -104,7 +105,7 @@ struct Session {
     bool operator==(const Session&) const = default;
 
     const Suggestion* find(int n) const;
-    // Sum of the switched-on suggestions (moments; pauses count what is taken out)
+    // Sum of the switched-on suggestions (moments; pauses count what is taken out; cutaways nothing)
     double length() const;
 };
 

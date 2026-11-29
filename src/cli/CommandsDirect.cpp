@@ -72,7 +72,8 @@ const QStringList& recipeOptionKeys(const QString& recipe)
         {"short", {"for", "min_s", "max_s", "aspect", "variants", "hook", "reframe", "game", "audio_stream", "target_lufs",
                    "captions", "sfx", "language", "accents", "game_terms", "captions_check"}},
         {"highlights", {"length_s", "aspect", "music", "order", "transitions", "game", "audio_stream", "target_lufs"}},
-        {"talk", {"min_pause_s", "pad_s", "fillers", "language", "tracks", "threshold", "target_lufs", "room_tone"}},
+        {"talk", {"min_pause_s", "pad_s", "fillers", "language", "tracks", "threshold", "target_lufs", "room_tone",
+                  "turn_gap_s", "follow_speaker", "cutaway_s"}},
         {"template", {"template", "auto", "game", "target_lufs"}},
         {"script", {"script", "script_file", "takes", "language", "target_lufs"}}};
     static const QStringList none;
@@ -98,9 +99,15 @@ void checkOptions(QJsonObject& o, const QString& recipe)
         if (t.endsWith('s')) t.chop(1);
         return v.isString() ? t.trimmed().toDouble(ok) : (*ok = false, 0.0);
     };
-    for (const char* k : {"min_s", "max_s", "length_s", "min_pause_s", "pad_s"}) {
+    for (const char* k : {"min_s", "max_s", "length_s", "min_pause_s", "pad_s", "turn_gap_s", "cutaway_s"}) {
         const QJsonValue v = o.value(k);
         if (!o.contains(k) || v.isNull()) continue;
+        // talk: false/'off' = no turn gap of its own (cut like any pause), no cutaways
+        if ((QLatin1String(k) == QLatin1String("turn_gap_s") || QLatin1String(k) == QLatin1String("cutaway_s")) &&
+            ((v.isBool() && !v.toBool()) || v.toString().trimmed().toLower() == QLatin1String("off"))) {
+            o[k] = false;
+            continue;
+        }
         if (QLatin1String(k) == QLatin1String("length_s") && v.toString().trimmed().toLower() == QLatin1String("all"))
             continue;
         bool ok = false;
@@ -119,7 +126,7 @@ void checkOptions(QJsonObject& o, const QString& recipe)
         if (!ok || x != std::floor(x)) fail("BAD_ARGUMENT", QString("options.%1 is a whole number (e.g. 2)").arg(k));
         o[k] = int(x);
     }
-    for (const char* k : {"fillers", "room_tone", "auto"}) {
+    for (const char* k : {"fillers", "room_tone", "auto", "follow_speaker"}) {
         const QJsonValue v = o.value(k);
         if (!o.contains(k) || v.isNull() || v.isBool()) continue;
         const QString t = v.toString().trimmed().toLower();

@@ -55,6 +55,10 @@ struct Range {
     QVector<int> tracks;  // audio track indices: a pause = every chosen track, a filler = its own track
     QString text;         // filler: the word as written
     int quiet = 0;        // pause: frames of the whole quiet run, its pads included (the cut is shorter); 0 = filler
+    // pause, with speakers known (pauses `who`): who talks right before and after it (-1 = nobody/unknown); a turn
+    // change (two different speakers) keeps turnGap instead of the pads
+    int before = -1, after = -1;
+    bool turn = false;
     bool operator==(const Range&) const = default;
 };
 
@@ -67,8 +71,13 @@ struct Range {
 // them) is missing sound, not a pause - it is always cut, with the quiet touching it. That quiet keeps `pad` on its
 // side only when there is at least `pad` of it; less (the soundless tail of a recording) goes with the hole, so the
 // sound on both sides meets instead of dropping out for a moment.
+// who (optional, the same length): the speaker per frame (core/Conversation). A pause between two different speakers
+// (the one heard most in the minPause frames before it, the one after it) is a turn change: of its quiet `turnGap`
+// frames stay (half before, half after the cut) instead of a pad at each end - an answer comes after a natural beat,
+// not glued to the question. turnGap < 0 = turn changes are cut like any pause (the speakers are still named).
 QVector<Range> pauses(const QVector<std::vector<bool>>& quiet, const QVector<int>& tracks, int minPause, int pad,
-                      const std::vector<bool>* present = nullptr);
+                      const std::vector<bool>* present = nullptr, const std::vector<int>* who = nullptr,
+                      int turnGap = -1);
 
 // Filler words (ScriptAlign::isFiller with the word's language) of `words` on one of `tracks`, but only while no other
 // chosen track speaks over it (else the other speaker's words would go). Another track speaks when its loudest frame

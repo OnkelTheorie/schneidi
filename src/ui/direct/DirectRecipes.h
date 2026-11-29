@@ -97,6 +97,9 @@ private:
     QCheckBox* m_talkRoomTone = nullptr;
     QComboBox* m_talkLoudness = nullptr;
     QComboBox* m_talkTracks = nullptr;
+    QDoubleSpinBox* m_talkTurnGap = nullptr;
+    QCheckBox* m_talkFollow = nullptr;
+    QSpinBox* m_talkCutaway = nullptr;
     QStringList m_audioTrackNames; // what m_talkTracks lists (setAudioTracks)
     // template
     QLabel* m_templateName = nullptr;

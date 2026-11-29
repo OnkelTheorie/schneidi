@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/PauseCut.h"
 
+#include "core/Conversation.h"
 #include "core/ScriptAlign.h"
 
 #include <algorithm>
@@ -57,7 +58,7 @@ std::vector<bool> quietFrames(const std::vector<float>& peaks, double thresholdD
 }
 
 QVector<Range> pauses(const QVector<std::vector<bool>>& quiet, const QVector<int>& tracks, int minPause, int pad,
-                      const std::vector<bool>* present)
+                      const std::vector<bool>* present, const std::vector<int>* who, int turnGap)
 {
     QVector<Range> out;
     if (quiet.isEmpty()) return out;
@@ -101,8 +102,17 @@ QVector<Range> pauses(const QVector<std::vector<bool>>& quiet, const QVector<int
         // leave a sliver of silence behind the last cut (videotest 21.11.: 9 frames at the end)
         const bool atEnd = j >= length;
         if (first == j) { // quiet only: a pause when long enough
-            const int from = int(i) + pad, to = atEnd ? int(j) : int(j) - pad;
-            if (int(j - i) >= minPause && to > from) out << Range{from, to, Kind::Pause, tracks, {}, int(j - i)};
+            Range r{int(i) + pad, atEnd ? int(j) : int(j) - pad, Kind::Pause, tracks, {}, int(j - i)};
+            if (who) {
+                r.before = i > 0 ? Conversation::dominant(*who, int(i) - minPause, int(i)) : -1;
+                r.after = atEnd ? -1 : Conversation::dominant(*who, int(j), int(j) + minPause);
+                r.turn = r.before >= 0 && r.after >= 0 && r.before != r.after;
+                if (r.turn && turnGap >= 0) {
+                    r.from = int(i) + turnGap / 2;
+                    r.to = int(j) - (turnGap - turnGap / 2);
+                }
+            }
+            if (int(j - i) >= minPause && r.to > r.from) out << r;
         } else { // with a hole: always cut; the quiet beside it keeps `pad` only when it has that much
             const int from = int(i) + (int(first - i) >= pad ? pad : 0);
             const int to = atEnd ? int(j) : int(j) - (int(j - last) >= pad ? pad : 0);
@@ -172,6 +182,11 @@ QVector<Range> combined(const QVector<Range>& pauses, const QVector<Range>& fill
         m.to = std::max(m.to, r.to);
         if (r.kind == Kind::Pause || m.kind == Kind::Pause) {
             m.quiet = std::max({m.quiet, r.quiet, m.to - m.from}); // a filler touching a pause makes it longer
+            if (r.kind == Kind::Pause && m.kind != Kind::Pause) { // the pause's speakers
+                m.before = r.before;
+                m.after = r.after;
+                m.turn = r.turn;
+            }
             m.kind = Kind::Pause;
             m.text.clear();
         } else if (!r.text.isEmpty()) {
