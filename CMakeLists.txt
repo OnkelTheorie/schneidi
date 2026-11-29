@@ -142,6 +142,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/Types.h
     src/core/TitleLookJson.h      src/core/TitleLookJson.cpp
     src/core/I18n.h               src/core/I18n.cpp
+    src/core/CommandIndex.h       src/core/CommandIndex.cpp
     src/core/SettingsIsolation.h  src/core/SettingsIsolation.cpp
     src/core/AppPaths.h           src/core/AppPaths.cpp
     src/core/CodeTrust.h          src/core/CodeTrust.cpp
@@ -402,6 +403,8 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/app/DirectBackend.h src/app/DirectBackend.cpp
     src/app/MainWindowProject.cpp src/app/MainWindowRelink.cpp src/app/MainWindowLive.cpp src/app/MainWindowSettings.cpp
     src/app/SettingsDialog.h src/app/SettingsDialog.cpp
+    src/app/SettingsIndex.h src/app/SettingsIndex.cpp src/app/CommandPalette.h src/app/CommandPalette.cpp
+    src/app/MainWindowCommands.cpp
     src/app/AiSettings.h src/app/AiSettings.cpp
     src/app/AiSettingsPage.h src/app/AiSettingsPage.cpp
     src/app/TimelineSettingsPage.h src/app/TimelineSettingsPage.cpp

@@ -4262,5 +4262,19 @@
  "Stimme über Rauschen": "Voice above noise",
  "Keine Stimme gefunden – „Stimme über Rauschen“ ggf. niedriger stellen": "No voice found – try a lower “voice above noise”",
  "schneidi ist am %1 abgestürzt.": "schneidi crashed on %1.",
- "schneidi %1 ist am %2 abgestürzt (jetzt läuft %3).": "schneidi %1 crashed on %2 (now running %3)."
+ "schneidi %1 ist am %2 abgestürzt (jetzt läuft %3).": "schneidi %1 crashed on %2 (now running %3).",
+ "%1 – rückgängig gemacht": "%1 – undone",
+ "Befehl oder Einstellung suchen…": "Search for a command or setting…",
+ "Befehl suchen…": "Search Command…",
+ "Diese Änderung der KI zurücknehmen (Einstellungen liegen nicht im Rückgängig-Verlauf des Projekts)": "Take back this change of the AI (settings are not in the project's undo history)",
+ "Gerade nicht verfügbar": "Not available right now",
+ "Gerade nicht verfügbar.": "Not available right now.",
+ "Hilfe": "Help",
+ "KI: %1 %2": "AI: %1 %2",
+ "KI: %1: %2": "AI: %1: %2",
+ "Nicht rückgängig gemacht: %1": "Not undone: %1",
+ "Nichts gefunden.": "Nothing found.",
+ "Rundgang": "Tour",
+ "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "Type to find commands, switches and settings – in English or German.",
+ "an": "on"
 }

@@ -32,7 +32,8 @@ public:
     // What the panel shows, in order
     struct Entry {
         // Plan: a plan the AI made (plan mode): its steps with reasons, the user runs the ticked ones or discards it
-        enum class Kind { User, Assistant, Tool, Notice, Error, Plan };
+        // Change: a setting or switch the AI changed (`app set`, not in the project's undo history): "KI: … · Undo"
+        enum class Kind { User, Assistant, Tool, Notice, Error, Plan, Change };
         // Plan: Running = waits for the user, Done = run, Stopped = discarded, Failed = could not run (text: why)
         enum class State { Running, Done, Failed, Stopped };
         Kind kind = Kind::Notice;
@@ -45,6 +46,7 @@ public:
         int percent = -1; // Tool: progress while it runs
         QJsonObject plan; // Plan: the plan as `edit` answered it {id, steps:[{n, op, why, summary, changes}], summary}
         QVector<int> ran; // Plan: the steps that were run (Done)
+        int change = 0;   // Change: the window's number for undoing it (Running = can be undone, Stopped = undone)
     };
     // How the user wants the AI's changes: right away, reviewed at the end of a request, or as a plan first
     enum class Mode { Auto, Review, Plan };
@@ -87,6 +89,10 @@ public:
     // Every plan card that can still run is void (another project was opened: plan ids start anew per project,
     // a card would run the new project's plan of the same id)
     void stopPlans(const QString& text);
+    // A setting/switch the AI changed (text "KI: Ton beim Scrubben aus"), undoable by its own button: `token` is the
+    // window's number for it (AiChatPanel::changeUndoRequested); changeUndone marks it done (button gone)
+    int addChange(const QString& text, int token);
+    void changeUndone(int token, const QString& text = {});
 
     bool busy() const { return m_busy; }
     bool wasStopped() const { return m_stopped; } // the running/last turn was stopped (stop(), until the next send)

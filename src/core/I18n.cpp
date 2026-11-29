@@ -193,6 +193,55 @@ QString translate(const QString& lang, const char* source)
     return map.value(QString::fromUtf8(source), QString::fromUtf8(source));
 }
 
+namespace {
+struct Names {
+    QHash<QString, QStringList> source; // shown (installed language) -> German sources, sorted; empty for German
+    QHash<QString, QString> english; // German source -> English
+};
+Cached<Names> s_names;
+} // namespace
+
+static const Names& names()
+{
+    return s_names.get([] {
+        Names out;
+        readDictionary("en", out.english);
+        const QString lang = installedOrSaved();
+        if (lang == "de") return out;
+        QHash<QString, QString> map = out.english; // as install(): English under the language's own words
+        if (lang != "en") readDictionary(lang, map);
+        for (auto it = map.cbegin(); it != map.cend(); ++it) out.source[it.value()] << it.key();
+        for (QStringList& l : out.source) l.sort(); // ("Aus" and "Keine" are both "None": the same order every run)
+        return out;
+    });
+}
+
+QStringList sourcesOf(const QString& shown)
+{
+    const Names& n = names();
+    if (installedOrSaved() == "de") return n.english.contains(shown) ? QStringList{shown} : QStringList();
+    return n.source.value(shown);
+}
+
+QString sourceOf(const QString& shown) { return sourcesOf(shown).value(0); }
+
+QStringList otherNames(const QString& shown)
+{
+    const QString source = sourceOf(shown);
+    if (source.isEmpty()) return {};
+    QStringList out;
+    for (const QString& t : {source, names().english.value(source)})
+        if (!t.isEmpty() && t != shown && !out.contains(t)) out << t;
+    return out;
+}
+
+QString englishOf(const QString& shown)
+{
+    if (installedOrSaved() == "en") return shown;
+    const QString source = sourceOf(shown);
+    return source.isEmpty() ? QString() : names().english.value(source);
+}
+
 int compareNames(const QString& a, const QString& b)
 {
     const int c = QString::localeAwareCompare(a.toCaseFolded(), b.toCaseFolded());

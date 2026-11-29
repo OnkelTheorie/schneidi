@@ -1193,6 +1193,11 @@ void MainWindow::buildActions()
 
     // Help: log file for error messages (Windows has no terminal)
     QMenu* help = menuBar()->addMenu(T("&Hilfe"));
+    // Command search (app/CommandPalette.h): every command, switch and setting by name, in the UI language or English.
+    // Ctrl+K (other sets: their program's usual key, InputBindings presets)
+    makeAction(help, "command_palette", T("Befehl suchen…"), QKeySequence("Ctrl+K"), [this] { commandSearch(); });
+    installPaletteKeys();
+    help->addSeparator();
     makeAction(help, "open_log_folder", T("Log-Ordner öffnen"), QKeySequence(),
                [] { QDesktopServices::openUrl(QUrl::fromLocalFile(Log::directory())); });
     makeAction(help, "check_updates", T("Nach Updates suchen…"), QKeySequence(), [this] { checkForUpdates(true); });

@@ -71,6 +71,13 @@ QString registryDir();
 // The app the current command runs in (set by the server while it runs a command), nullptr in schneidi-cli. Per thread:
 // only the thread that runs the command sees it (a background job's thread never does, see AppCopy)
 LiveHost* host();
+// Tests: commands that run in the app (cmdApp) see `host` while this lives, without a live connection
+struct ScopedHost {
+    explicit ScopedHost(LiveHost* host);
+    ~ScopedHost();
+    ScopedHost(const ScopedHost&) = delete;
+    ScopedHost& operator=(const ScopedHost&) = delete;
+};
 // State the AI sees: playhead, selection, open timeline, playing, marks
 QJsonObject appState(LiveHost* host);
 

@@ -233,6 +233,8 @@ target_link_libraries(test_tours PRIVATE schneidi_cli_lib)
 # Launches with files while an app runs: a slow or busy app still gets them, two launches at once end in one app
 schneidi_test(test_handover)
 target_link_libraries(test_handover PRIVATE schneidi_cli_lib)
+schneidi_test(test_app_settings_cli) # app action=settings/set: 5 hits, nearest ids on NOT_FOUND
+target_link_libraries(test_app_settings_cli PRIVATE schneidi_cli_lib)
 schneidi_test(test_setup)
 schneidi_test(test_mcp_tool_size) # the MCP tool list stays small, help keeps every text, errors name the help call
 target_link_libraries(test_mcp_tool_size PRIVATE schneidi_cli_lib)

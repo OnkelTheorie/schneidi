@@ -1867,6 +1867,52 @@ QJsonObject cmdApp(const QJsonObject& a, Context&)
         o["kept_bytes"] = plan.keptBytes;
         if (a["delete"].toBool()) o["freed_bytes"] = ProxyCleanup::apply(plan, busy);
         else o["dry_run"] = true;
+    } else if (action == "settings" || action == "set") {
+        // The app's command index (core/CommandIndex.h): the same search as its command palette (Ctrl+K)
+        const QVector<CommandIndex::Entry> entries = h->liveCommands();
+        const auto hitJson = [](const CommandIndex::Entry& e) {
+            QJsonObject j{{"id", e.id}, {"name", e.name}, {"kind", CommandIndex::kindId(e.kind)}, {"where", e.where},
+                          {"settable", e.settable}};
+            if (!e.value.isEmpty()) j["value"] = e.value;
+            if (e.kind == CommandIndex::Kind::Toggle) j["values"] = QJsonArray{"on", "off"};
+            if (e.kind == CommandIndex::Kind::Choice) {
+                QJsonArray values;
+                for (const CommandIndex::Choice& c : e.choices) values << c.value;
+                j["values"] = values;
+            }
+            if (e.kind == CommandIndex::Kind::Number) {
+                j["min"] = e.min;
+                j["max"] = e.max;
+            }
+            if (!e.enabled) j["enabled"] = false;
+            return j;
+        };
+        const auto hitsJson = [&](const QVector<CommandIndex::Hit>& hits) {
+            QJsonArray list;
+            for (const CommandIndex::Hit& hit : hits) list << hitJson(entries[hit.index]);
+            return list;
+        };
+        if (action == "settings") {
+            const QString find = a["find"].toString().trimmed();
+            if (find.isEmpty()) fail("BAD_ARGUMENT", "settings needs 'find': words of what to look for");
+            o["hits"] = hitsJson(CommandIndex::search(entries, find, 5));
+        } else {
+            const QString id = a["id"].toString().trimmed();
+            if (id.isEmpty()) fail("BAD_ARGUMENT", "set needs 'id' (from app action=settings find=...)");
+            if (CommandIndex::find(entries, id) < 0) {
+                QStringList near;
+                for (const CommandIndex::Hit& hit : CommandIndex::nearest(entries, id, 5))
+                    near << QString("%1 (%2)").arg(entries[hit.index].id, entries[hit.index].name);
+                fail("NOT_FOUND", "no setting or command '" + id + "'"
+                                      + (near.isEmpty() ? QString("; look with app action=settings find=...")
+                                                        : "; nearest: " + near.join(", ")));
+            }
+            QJsonObject result;
+            QString code, error;
+            if (!h->liveSetCommand(id, a["value"].toVariant().toString(), &result, &code, &error))
+                fail(code.isEmpty() ? QString("FAILED") : code, error);
+            o["set"] = result;
+        }
     } else if (action == "open") {
         // Like the user's `schneidi <file>`: a project file opens (never over unsaved changes), media come into the
         // pool and are selected, the window comes to the front
@@ -1901,7 +1947,7 @@ QJsonObject cmdApp(const QJsonObject& a, Context&)
         }
     } else {
         fail("BAD_ARGUMENT", "action must be state, seek, play, stop, select, page, undo, redo, save, open, proxies, "
-                             "render_cache or clean_proxies");
+                             "render_cache, clean_proxies, settings or set");
     }
     o["app"] = Live::appState(h);
     return o;

@@ -35,6 +35,13 @@ public:
 
     SettingsDialog(const AiSettings& ai, QWidget* parent = nullptr);
     void showTab(Tab tab);
+    // The pages by id ("general", "timeline", "templates", "ai"; the command search and the AI name them so)
+    static QString tabId(int index);
+    QTabWidget* tabs() const { return m_tabs; }
+    int tabOf(const QWidget* field) const; // the page a field is on, -1 = none
+    void showTabId(const QString& id);
+    // The page of the field with this object name, scrolled to it, focused and marked a moment (the command search)
+    void focusField(const QString& name);
     // Smaller than the dialog's own size (a phone): fills `room` (the screen's available part), pages narrow and
     // scrolling, OK/Cancel in sight
     void fitScreen(const QRect& room);

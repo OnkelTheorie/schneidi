@@ -92,6 +92,8 @@ void MainWindow::setupChat()
         if (!m_autosaveDisabled) QSettings().setValue("panels/aiChatSide", left ? "left" : "right");
     });
     connect(m_chatPanel, &AiChatPanel::hideRequested, this, [this] { showAiChat(false); });
+    // "KI: … · Rückgängig" of a setting the AI changed (MainWindowCommands.cpp)
+    connect(m_chatPanel, &AiChatPanel::changeUndoRequested, this, [this](int token) { undoCommandChange(token); });
     connect(m_chatToggle, &QToolButton::toggled, this, [this](bool on) {
         if (on) QTimer::singleShot(0, this, &MainWindow::applyChatWidth); // after the splitter saw it appear
     });

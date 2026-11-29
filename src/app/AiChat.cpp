@@ -143,6 +143,24 @@ int AiChat::addPlan(const QJsonObject& plan)
     return add(std::move(e));
 }
 
+int AiChat::addChange(const QString& text, int token)
+{
+    Entry e{Entry::Kind::Change, text};
+    e.change = token;
+    e.state = Entry::State::Running;
+    return add(std::move(e));
+}
+
+void AiChat::changeUndone(int token, const QString& text)
+{
+    for (int i = 0; i < m_entries.size(); ++i)
+        if (m_entries[i].kind == Entry::Kind::Change && m_entries[i].change == token)
+            change(i, [&text](Entry& e) {
+                e.state = Entry::State::Stopped;
+                if (!text.isEmpty()) e.text = text;
+            });
+}
+
 int AiChat::planEntry(const QString& id) const
 {
     for (int i = int(m_entries.size()) - 1; i >= 0; --i)
@@ -843,6 +861,7 @@ QString AiChat::transcript() const
             break;
         case Entry::Kind::Tool: out << "  › " + e.summary; break;
         case Entry::Kind::Notice:
+        case Entry::Kind::Change:
         case Entry::Kind::Error: out << "  (" + e.text + ")"; break;
         case Entry::Kind::Plan: {
             QStringList steps{"  " + T("Plan %1:").arg(e.plan["id"].toString())};
