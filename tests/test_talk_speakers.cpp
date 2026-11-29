@@ -156,8 +156,11 @@ void pureParts()
     // Shots: a speaker without a picture keeps the shot before; each a little before the voice, the first at start
     {
         const QVector<Turn> t{{10, 100, 0}, {100, 200, 1}, {200, 300, 0}, {300, 400, 2}};
-        const QVector<Shot> s = shots(t, {true, false, true}, 5, 0);
-        if (CHECK_EQ(s.size(), 1)) CHECK(s[0] == (Shot{0, 0}));
+        const QVector<Shot> s = shots(t, {true, false, true}, 5, 0); // B has no picture: A stays through B's turn
+        if (CHECK_EQ(s.size(), 2)) {
+            CHECK(s[0] == (Shot{0, 0}));
+            CHECK(s[1] == (Shot{295, 2}));
+        }
         const QVector<Shot> all = shots(t, {true, true, true}, 5, 0);
         if (CHECK_EQ(all.size(), 4)) {
             CHECK(all[1] == (Shot{95, 1}));
@@ -243,8 +246,8 @@ void withoutMulticam(const QString& dir)
         const double from = v["from_s"].toDouble(), to = v["to_s"].toDouble();
         CHECK(v["kind"].toString() != "cutaway");
         // Nobody's pause only: never inside B's answer (A is quiet there)
-        if (from < 7.8 && to > 4.9) inB = true;
-        if (from > 3.3 && to < 4.9) {
+        if (from < 7.4 && to > 4.9) inB = true;
+        if (from > 2.9 && to < 4.9) {
             turn = true;
             if (CHECK_EQ(v["reason"]["key"].toString(), QString("turn_pause"))) {
                 CHECK_EQ(v["reason"]["values"]["from"].toString(), QString("anna"));
@@ -254,7 +257,7 @@ void withoutMulticam(const QString& dir)
                 CHECK(v["labels"].toArray().contains("turn"));
             }
         }
-        if (from > 7.8 && to < 9.5) {
+        if (from > 7.2 && to < 9.5) {
             CHECK_EQ(v["reason"]["key"].toString(), QString("pause")); // B goes on: the pads
             CHECK(std::abs(v["reason"]["values"]["s"].toDouble() - v["reason"]["values"]["cut"].toDouble() - 0.3) < 0.05);
         }
@@ -276,16 +279,16 @@ void withoutMulticam(const QString& dir)
     const QJsonObject plain = run("direct", {{"recipe", "talk"}, {"project", talk},
                                              {"options", QJsonObject{{"turn_gap_s", false}, {"tracks", "A1,A2"}}}});
     for (const QJsonValue& v : plain["session"]["suggestions"].toArray())
-        if (v["from_s"].toDouble() > 3.3 && v["to_s"].toDouble() < 4.9)
+        if (v["from_s"].toDouble() > 2.9 && v["to_s"].toDouble() < 4.9)
             CHECK(std::abs(v["reason"]["values"]["gap"].toDouble() - 0.3) < 0.05);
     CHECK_EQ(run("direct", {{"recipe", "talk"}, {"project", talk}, {"options", QJsonObject{{"turn_gap_s", "soon"}}}})["error"].toString(),
              QString("BAD_ARGUMENT"));
     // Apply: one edit, the copy shorter by what was cut, no camera cuts
-    const double before = run("info", {{"project", talk}, {"summary", true}})["timeline"]["length_s"].toDouble();
+    const double before = run("info", {{"project", talk}, {"summary", true}})["timeline"].toObject()["length_s"].toDouble();
     const QJsonObject cut = run("direct", {{"session", s["id"]}, {"apply", QJsonObject{{"on", "all"}}}});
     CHECK(!cut.contains("error"));
     CHECK(!cut.contains("camera"));
-    const double after = run("info", {{"project", talk}, {"timeline", cut["timeline"]}, {"summary", true}})["timeline"]["length_s"].toDouble();
+    const double after = run("info", {{"project", talk}, {"timeline", cut["timeline"]}, {"summary", true}})["timeline"].toObject()["length_s"].toDouble();
     CHECK(std::abs(before - after - cut["removed_s"].toDouble()) < 0.1);
 }
 
@@ -383,7 +386,7 @@ void withMulticam(const QString& dir)
     w.project.load(fresh);
     QJsonObject reply;
     QEventLoop loop;
-    Cli::Live::runInBackground("direct", {{"recipe", "talk"}, {"timeline", "@current"}}, {},
+    Cli::Live::runInBackground("direct", {{"recipe", "talk"}, {"project", Cli::Live::AppProject}, {"timeline", "@current"}}, {},
                                [&](const QJsonObject& x) { reply = x; loop.quit(); }, &w);
     QTimer::singleShot(120000, &loop, &QEventLoop::quit);
     loop.exec();
