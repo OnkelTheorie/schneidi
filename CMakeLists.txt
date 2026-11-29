@@ -273,6 +273,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/SafeGuides.h         src/core/SafeGuides.cpp
     src/core/OverlayFit.h         src/core/OverlayFit.cpp
     src/core/PauseCut.h           src/core/PauseCut.cpp
+    src/core/Conversation.h       src/core/Conversation.cpp
     src/core/SlotPick.h           src/core/SlotPick.cpp
     src/core/MusicBed.h           src/core/MusicBed.cpp
 

@@ -6,7 +6,9 @@
 #include "cli/Commands.h"
 #include "cli/CommandsDetail.h"
 #include "cli/Live.h"
+#include "core/Conversation.h"
 #include "core/I18n.h"
+#include "core/Multicam.h"
 #include "core/PauseCut.h"
 #include "core/ProjectFile.h"
 #include "core/TimelineOps.h"
@@ -18,6 +20,7 @@
 
 #include <QCryptographicHash>
 #include <QJsonArray>
+#include <QFileInfo>
 #include <QJsonDocument>
 
 #include <algorithm>
@@ -134,6 +137,10 @@ struct Analysis {
     QString fingerprint;  // of the timeline measured (live: the app checks it is still the same)
     QStringList notes;    // hissing microphones, a pad too long for min_pause
     QStringList noisy;    // tracks quiet in less than 2 % of their frames ("A2 (floor -31.0 dBFS)")
+    // With two speakers or more (a microphone each): who they are, their turns, the multicam clip they are seen in
+    QJsonArray speakers;  // [{name, track?, angle?, picture, talk_s, share, turns, longest_s}]
+    QJsonArray turns;     // [{from, to, speaker}] (timeline frames, speaker = index into speakers)
+    QJsonObject multicam; // {sequence, segments:[[start, end, angle], ...]} (its picture on the timeline)
 };
 
 // The edited timeline as it is (format included): what the measuring saw
@@ -153,12 +160,17 @@ QJsonObject analysisJson(const Analysis& a)
         for (int t : r.tracks) tr << t;
         QJsonObject o{{"from", r.from}, {"to", r.to}, {"kind", PauseCut::kindId(r.kind)}, {"tracks", tr}};
         if (!r.text.isEmpty()) o["text"] = r.text;
+        if (r.quiet > 0) o["quiet"] = r.quiet;
+        if (r.before >= 0) o["before"] = r.before;
+        if (r.after >= 0) o["after"] = r.after;
+        if (r.turn) o["turn"] = true;
         ranges << o;
     }
     for (int i = 0; i < a.tracks.size(); ++i) tracks << QJsonObject{{"track", a.tracks[i]}, {"threshold_db", a.thresholds.value(i)}};
     return {{"ranges", ranges}, {"tracks", tracks}, {"cached", a.cached}, {"fillers", a.fillers},
             {"filler_words", a.fillerWords}, {"fingerprint", a.fingerprint},
-            {"notes", QJsonArray::fromStringList(a.notes)}, {"noisy", QJsonArray::fromStringList(a.noisy)}};
+            {"notes", QJsonArray::fromStringList(a.notes)}, {"noisy", QJsonArray::fromStringList(a.noisy)},
+            {"speakers", a.speakers}, {"turns", a.turns}, {"multicam", a.multicam}};
 }
 
 Analysis analysisFromJson(const QJsonObject& o)
@@ -172,6 +184,10 @@ Analysis analysisFromJson(const QJsonObject& o)
         x.kind = r.value("kind").toString() == "filler" ? PauseCut::Kind::Filler : PauseCut::Kind::Pause;
         for (const QJsonValue& t : r.value("tracks").toArray()) x.tracks << t.toInt();
         x.text = r.value("text").toString();
+        x.quiet = r.value("quiet").toInt();
+        x.before = r.value("before").toInt(-1);
+        x.after = r.value("after").toInt(-1);
+        x.turn = r.value("turn").toBool();
         a.ranges << x;
     }
     for (const QJsonValue& v : o.value("tracks").toArray()) {
@@ -184,6 +200,9 @@ Analysis analysisFromJson(const QJsonObject& o)
     a.fingerprint = o.value("fingerprint").toString();
     for (const QJsonValue& v : o.value("notes").toArray()) a.notes << v.toString();
     for (const QJsonValue& v : o.value("noisy").toArray()) a.noisy << v.toString();
+    a.speakers = o.value("speakers").toArray();
+    a.turns = o.value("turns").toArray();
+    a.multicam = o.value("multicam").toObject();
     return a;
 }
 
@@ -193,6 +212,117 @@ int framesOf(Session& s, const QJsonObject& op, const char* key, double fallback
     const int v = parseTime(op.value(key), s.format(), key);
     if (v < 0) fail("BAD_ARGUMENT", QString("'%1' must not be negative").arg(key));
     return v;
+}
+
+
+// ---------- the speakers of a conversation ----------
+
+constexpr double kMinTurnS = 2.0; // a turn holds the floor at least this long (shorter: "mhm", a laugh - the turn before)
+
+struct Speakers {
+    QStringList names;
+    QVector<int> tracks;  // the timeline audio track of each (-1: an angle's microphone inside the multicam clip)
+    QVector<int> angles;  // the multicam angle each is seen in (-1: none)
+    QVector<bool> picture; // that angle has a picture
+    QVector<std::vector<float>> peaks; // per frame of the conversation (frame lo = index 0)
+    QVector<double> thresholds;        // dBFS
+    bool fromAngles = false;
+};
+
+// The multicam clip the conversation is seen in: the sequence of the multicam clips on the top-most video track that
+// has any (nullptr: none)
+const Sequence* pictureMulticam(const Project& p, const Timeline& tl, int* track = nullptr)
+{
+    for (int i = tl.video.size() - 1; i >= 0; --i)
+        for (const Clip& c : tl.video[i].clips)
+            if (c.isMulticam() && p.sequence(c.sequenceId) && p.sequence(c.sequenceId)->multicam) {
+                if (track) *track = i;
+                return p.sequence(c.sequenceId);
+            }
+    return nullptr;
+}
+
+// The angles with sound of the one multicam clip on a track (at least two, else none)
+QVector<int> soundAngles(const Project& p, const Track& t, const Sequence** out)
+{
+    int seq = -1;
+    for (const Clip& c : t.clips)
+        if (c.isMulticam()) {
+            if (seq >= 0 && seq != c.sequenceId) return {}; // two multicam clips: not one conversation's microphones
+            seq = c.sequenceId;
+        }
+    const Sequence* q = seq >= 0 ? p.sequence(seq) : nullptr;
+    if (!q) return {};
+    QVector<int> angles;
+    for (int a = 0; a < q->angles.size(); ++a)
+        if (!q->angles[a].audioTracks.isEmpty()) angles << a;
+    if (angles.size() < 2) return {};
+    *out = q;
+    return angles;
+}
+
+// The conversation as one multicam clip on a track (its sound plays one angle; each person's microphone is an angle of
+// its own): every angle with sound is a speaker, its level on the timeline's frames [lo, hi); nothing added when not
+void angleSpeakers(Session& s, const Track& t, int lo, int hi, std::optional<double> fixedDb, Speakers& sp,
+                   const std::function<void(double)>& report)
+{
+    const Sequence* q = nullptr;
+    const QVector<int> angles = soundAngles(s.project, t, &q);
+    if (angles.isEmpty()) return;
+    for (int k = 0; k < angles.size(); ++k) {
+        const int a = angles[k];
+        const int n = int(angles.size());
+        const auto peaks = AudioAnalysis::tracksFramePeaks(s.format(), q->timeline, q->angles[a].audioTracks,
+                                                           goOn([&report, k, n](double x) {
+                                                               if (report) report((k + x) / n);
+                                                           }));
+        failIfCanceled();
+        if (!peaks) fail("DECODE_FAILED", QString("could not read the sound of angle %1 of the multicam clip").arg(a + 1));
+        std::vector<float> part(size_t(hi - lo), 0.f);
+        for (const Clip& c : t.clips) {
+            if (!c.isMulticam() || c.sequenceId != q->id || !c.enabled) continue;
+            for (int f = std::max(lo, c.start); f < std::min(hi, c.end()); ++f) {
+                const int sf = Multicam::sequenceFrame(c, f);
+                if (sf >= 0 && size_t(sf) < peaks->size()) part[size_t(f - lo)] = (*peaks)[size_t(sf)];
+            }
+        }
+        sp.names << (q->angles[a].name.isEmpty() ? QString("Angle %1").arg(a + 1) : q->angles[a].name);
+        sp.tracks << -1;
+        sp.angles << a;
+        sp.picture << Multicam::angleHas(*q, a, TrackKind::Video);
+        sp.thresholds << (fixedDb ? *fixedDb : PauseCut::autoThreshold(part).db);
+        sp.peaks << std::move(part);
+    }
+    sp.fromAngles = true;
+}
+
+// A voice track's angle in the multicam clip `q`: the one whose recordings (sound or picture) are the track's files
+int angleOfTrack(const Sequence& q, const Track& t)
+{
+    QStringList files;
+    for (const Clip& c : t.clips)
+        if (!c.isNested() && !c.mediaPath.isEmpty()) files << c.mediaPath;
+    for (int a = 0; a < q.angles.size(); ++a) {
+        QVector<const Track*> parts;
+        if (q.angles[a].videoTrack >= 0 && q.angles[a].videoTrack < q.timeline.video.size())
+            parts << &q.timeline.video[q.angles[a].videoTrack];
+        for (int i : q.angles[a].audioTracks)
+            if (i >= 0 && i < q.timeline.audio.size()) parts << &q.timeline.audio[i];
+        for (const Track* p : parts)
+            for (const Clip& c : p->clips)
+                if (files.contains(c.mediaPath)) return a;
+    }
+    return -1;
+}
+
+// The name of a voice track's speaker: the track's own name, else its angle's, else the recording's file name
+QString speakerName(const Timeline& tl, int track, const Sequence* q, int angle)
+{
+    if (!tl.audio[track].name.trimmed().isEmpty()) return tl.audio[track].name.trimmed();
+    if (q && angle >= 0 && !q->angles[angle].name.isEmpty()) return q->angles[angle].name;
+    for (const Clip& c : tl.audio[track].clips)
+        if (!c.mediaPath.isEmpty()) return QFileInfo(c.mediaPath).completeBaseName();
+    return QString("A%1").arg(track + 1);
 }
 
 // Measuring: the quiet of every chosen track, the pauses where all are quiet, the fillers
@@ -205,6 +335,7 @@ Analysis analyse(Session& s, const QJsonObject& op, const std::function<void(dou
     a.fingerprint = timelineFingerprint(s);
     const int minPause = std::max(1, framesOf(s, op, "min_pause", 0.6));
     const int pad = framesOf(s, op, "pad", 0.15);
+    const int turnGap = op.contains("turn_gap") ? framesOf(s, op, "turn_gap", 0) : -1;
     if (minPause < 2 * pad + 1)
         a.notes << QString("min_pause (%1 frames) is shorter than both pads (2 x %2) and a frame: only pauses of at least "
                            "%3 frames can be cut").arg(minPause).arg(pad).arg(2 * pad + 1);
@@ -265,7 +396,54 @@ Analysis analyse(Session& s, const QJsonObject& op, const std::function<void(dou
         quiet << PauseCut::quietFrames(part, db, hi - lo);
         peaks << std::move(part);
     }
-    QVector<PauseCut::Range> pauses = PauseCut::pauses(quiet, a.tracks, minPause, pad, &present);
+    // The speakers: one microphone each - the chosen voice tracks, or the angles of the multicam clip that is the one
+    // voice track (its sound plays one angle; each person's microphone is an angle's sound). A pause is where NOBODY
+    // talks: their quiet counts too
+    Speakers sp;
+    if (a.tracks.size() == 1) angleSpeakers(s, tl.audio[a.tracks.first()], lo, hi, fixedDb, sp, {});
+    const Sequence* picture = pictureMulticam(s.project, tl);
+    if (sp.fromAngles) {
+        for (int i = 0; i < sp.peaks.size(); ++i) quiet << PauseCut::quietFrames(sp.peaks[i], sp.thresholds[i], hi - lo);
+    } else if (a.tracks.size() >= 2) {
+        for (int i = 0; i < a.tracks.size(); ++i) {
+            const int angle = picture ? angleOfTrack(*picture, tl.audio[a.tracks[i]]) : -1;
+            sp.names << speakerName(tl, a.tracks[i], picture, angle);
+            sp.tracks << a.tracks[i];
+            sp.angles << angle;
+            sp.picture << (angle >= 0 && Multicam::angleHas(*picture, angle, TrackKind::Video));
+            sp.peaks << peaks[i];
+            sp.thresholds << a.thresholds[i];
+        }
+    }
+    std::vector<int> who;
+    if (sp.names.size() >= 2) who = Conversation::whoFromLevels(sp.peaks, sp.thresholds, hi - lo);
+    QVector<PauseCut::Range> pauses = PauseCut::pauses(quiet, a.tracks, minPause, pad, &present,
+                                                       who.empty() ? nullptr : &who, turnGap);
+    if (!who.empty()) {
+        const double fps = f.rate.fps();
+        const QVector<Conversation::Turn> turns = Conversation::turns(who, int(std::lround(kMinTurnS * fps)));
+        const QVector<Conversation::Share> shares = Conversation::shares(who, turns, int(sp.names.size()));
+        for (int i = 0; i < sp.names.size(); ++i) {
+            QJsonObject o{{"name", sp.names[i]}, {"picture", sp.picture[i]}, {"talk_s", r1(shares[i].frames / fps)},
+                          {"share", r2(shares[i].share)}, {"turns", shares[i].turns},
+                          {"longest_s", r1(shares[i].longest / fps)}, {"threshold_db", r1(sp.thresholds[i])}};
+            if (sp.tracks[i] >= 0) o["track"] = QString("A%1").arg(sp.tracks[i] + 1);
+            if (sp.angles[i] >= 0) o["angle"] = sp.angles[i] + 1;
+            a.speakers << o;
+        }
+        for (const Conversation::Turn& t : turns) a.turns << QJsonObject{{"from", t.from + lo}, {"to", t.to + lo}, {"speaker", t.speaker}};
+        // The multicam clip the speakers are seen in: its segments on the top-most video track that has it
+        int vt = -1;
+        if (const Sequence* q = pictureMulticam(s.project, tl, &vt); q && std::any_of(sp.angles.begin(), sp.angles.end(), [](int x) { return x >= 0; })) {
+            QJsonArray segs;
+            for (const Clip& c : tl.video[vt].clips)
+                if (c.isMulticam() && c.sequenceId == q->id && c.enabled) segs << QJsonArray{c.start, c.end(), c.angle};
+            // The angles the speakers are in belong to this clip (angle speakers: the one on the voice track)
+            const Sequence* heard = nullptr;
+            if (!sp.fromAngles || (soundAngles(s.project, tl.audio[a.tracks.first()], &heard), heard == q))
+                a.multicam = QJsonObject{{"sequence", q->id}, {"segments", segs}};
+        }
+    }
     QVector<PauseCut::Range> fillers;
     a.fillers = op.value("fillers").toBool();
     if (a.fillers) {
@@ -388,6 +566,11 @@ void opCutPauses(Session& s, const QJsonObject& op)
         note["tracks"] = tracks;
         if (a.cached > 0) note["cached"] = a.cached;
         if (!a.notes.isEmpty()) note["notes"] = QJsonArray::fromStringList(a.notes);
+        if (!a.speakers.isEmpty()) {
+            note["speakers"] = a.speakers;
+            note["turns"] = a.turns;
+            if (!a.multicam.isEmpty()) note["multicam"] = a.multicam;
+        }
     }
     QJsonArray list;
     int removed = 0;
@@ -396,6 +579,9 @@ void opCutPauses(Session& s, const QJsonObject& op)
         QJsonObject o{{"n", i + 1}, {"from", r.from}, {"to", r.to}, {"from_s", r2(seconds(r.from, f))},
                       {"to_s", r2(seconds(r.to, f))}, {"length_s", r2(seconds(r.to - r.from, f))}};
         if (r.quiet > 0) o["quiet_s"] = r2(seconds(r.quiet, f)); // the pause as heard, its pads included
+        if (r.before >= 0 && r.before < a.speakers.size()) o["before"] = a.speakers[r.before].toObject()["name"];
+        if (r.after >= 0 && r.after < a.speakers.size()) o["after"] = a.speakers[r.after].toObject()["name"];
+        if (r.turn) o["turn"] = true;
         if (analysed) {
             o["kind"] = PauseCut::kindId(r.kind);
             o["tracks"] = trackNames(r.tracks);
@@ -479,8 +665,8 @@ QJsonObject preparePauses(const QJsonObject& editArgs, Context& ctx)
 void addPauseOps(QVector<OpDef>& ops)
 {
     ops << OpDef{"cut_pauses",
-                 "{op:'cut_pauses', tracks?, min_pause?:'0.6s', pad?:'0.15s', fillers?:false, threshold?:'auto', "
-                 "ranges?:[[from, to], ...]}",
+                 "{op:'cut_pauses', tracks?, min_pause?:'0.6s', pad?:'0.15s', turn_gap?, fillers?:false, "
+                 "threshold?:'auto', ranges?:[[from, to], ...]}",
                  "a conversation without pauses: cut out where every chosen track is quiet (and filler words), with "
                  "ripple over all tracks so they stay in sync (one undo step)",
                  "tracks = the audio tracks to listen to (\"A1,A2\" or names; default: the voice tracks when there is "
@@ -491,7 +677,13 @@ void addPauseOps(QVector<OpDef>& ops)
                  "every cut; a microphone with a floor above -43 dBFS that would be quiet in under 2 % of its frames "
                  "gets floor + 4 dB, the notes say so; a number = that level in dBFS for all). Only between the first "
                  "and the last sound clip of those tracks, and only where one of them has an enabled clip (a picture "
-                 "between two parts - B-roll, a title - is never cut). fillers:true also cuts hesitation sounds (äh, ähm, uh, um, euh, eee …) of the "
+                 "between two parts - B-roll, a title - is never cut). Speakers: each chosen track is one person's microphone; one "
+                 "chosen track that is a multicam clip whose angles have their own sound = each such angle is a "
+                 "person (their microphones' quiet counts too: a pause is where NOBODY talks). With two or more, per "
+                 "frame the one clearly talking (loudest against their own threshold, so the other microphone's bleed "
+                 "does not count); a pause between two different speakers is a turn change: turn_gap (seconds, e.g. "
+                 "'0.4s'; default none = cut like any pause) of its quiet stays, half before and half after the cut, "
+                 "instead of a pad at each end. fillers:true also cuts hesitation sounds (äh, ähm, uh, um, euh, eee …) of the "
                  "transcripts while the other tracks are quiet - only as good as the transcript: whisper leaves most "
                  "of them out, transcribe with verbatim:true first (the transcript's language decides what is a filler; "
                  "answers like \"mhm\" stay). Without ranges the op measures and cuts everything "
@@ -500,8 +692,11 @@ void addPauseOps(QVector<OpDef>& ops)
                  "1-2 frame fade (no clicks); a track not listened to that is cut too is named in also_cut. A locked "
                  "track (video, audio, subtitles) with content after the first cut = error TRACK_LOCKED. Live in the "
                  "app schneidi-cli measures first; a timeline changed meanwhile = PAUSES_STALE. The answer's notes give cut_pauses {ranges:[{n, kind:'pause'|"
-                 "'filler', from, to, from_s, to_s, length_s, tracks, text?}] (timeline frames before the cut), cut, "
-                 "removed_s, tracks:[{track, threshold_db}], length_before_s, length_after_s}. To look first: "
+                 "'filler', from, to, from_s, to_s, length_s, quiet_s?, tracks, text?, before?, after?, turn?}] (timeline frames "
+                 "before the cut; before/after = the speakers around a pause, turn = they differ), cut, removed_s, "
+                 "tracks:[{track, threshold_db}], speakers?:[{name, track?, angle?, picture, talk_s, share, turns, "
+                 "longest_s}] (two or more; a turn = at least 2 s of one speaker), turns?:[{from, to, speaker}], "
+                 "multicam?:{sequence, segments}, length_before_s, length_after_s}. To look first: "
                  "dry_run:true or plan:true.",
                  opCutPauses, {"_pauses"}};
 }
