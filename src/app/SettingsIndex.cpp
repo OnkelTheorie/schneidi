@@ -106,7 +106,11 @@ Entry entry(const SettingsDialog& dlg, QWidget* w)
             CommandIndex::Choice c;
             c.name = combo->itemText(i);
             c.alt = alt(c.name);
-            c.value = CommandIndex::slug(english(c.name));
+            // On/off boxes say on/off (the dictionary's English of "Aus" is "None": it has one entry per word)
+            const QString source = I18n::sourceOf(c.name).isEmpty() ? c.name : I18n::sourceOf(c.name);
+            c.value = source == QLatin1String("An") ? QStringLiteral("on")
+                      : source == QLatin1String("Aus") ? QStringLiteral("off")
+                                                       : CommandIndex::slug(english(c.name));
             if (c.value.isEmpty()) c.value = QString::number(i + 1);
             if (used.contains(c.value)) c.value += "_" + QString::number(i + 1);
             used << c.value;
@@ -157,7 +161,11 @@ QVector<Field> fields(const SettingsDialog& dlg)
         const QString id = w->objectName();
         if (id.isEmpty() || id.startsWith("qt_") || !isField(w) || seen.contains(id)) continue;
         // (the line edit inside a spin box or box has no name of its own; hidden fields: not on this computer)
-        if (!w->isVisibleTo(const_cast<SettingsDialog*>(&dlg)) || dlg.tabOf(w) < 0) continue;
+        const int tab = dlg.tabOf(w);
+        if (tab < 0) continue;
+        bool hidden = false; // (by its page: hidden on this computer; the tab widget hides the pages not shown)
+        for (const QWidget* p = w; p && p != dlg.tabs()->widget(tab); p = p->parentWidget()) hidden |= p->isHidden();
+        if (hidden) continue;
         Entry e = entry(dlg, w);
         if (e.name.isEmpty()) continue;
         seen.insert(id, out.size());

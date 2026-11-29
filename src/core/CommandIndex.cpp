@@ -211,7 +211,7 @@ QString valueText(const Entry& e)
 
 QString toggleValue(const QString& given, const QString& current)
 {
-    const QString v = fold(given.trimmed());
+    const QString v = given.trimmed().toLower();
     static const QStringList on{"on", "true", "1", "yes", "an", "ein", "ja", "enable", "enabled", "show"};
     static const QStringList off{"off", "false", "0", "no", "aus", "nein", "disable", "disabled", "hide"};
     if (on.contains(v)) return QStringLiteral("on");
