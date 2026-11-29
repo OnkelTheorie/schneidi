@@ -2546,14 +2546,28 @@ int main()
     // A frame rate too small for the VUI's 32-bit time_scale is refused (it came out 0)
     {
         EncoderConfig c = config(64, 64, IntraMode::Auto, 30);
-        c.fps = 0.0001;
-        bool refused = false;
-        try {
-            Encoder e(c);
-        } catch (const std::invalid_argument&) {
-            refused = true;
+        for (const double fps : {0.0001, 0.00099}) {
+            c.fps = fps;
+            bool refused = false;
+            try {
+                Encoder e(c);
+            } catch (const std::invalid_argument&) {
+                refused = true;
+            }
+            CHECK(refused);
         }
-        CHECK(refused);
+        // The edges stay accepted: 0.001 fps, and 0 or negative = unknown (60)
+        for (const double fps : {0.001, 0.0, -5.0}) {
+            c.fps = fps;
+            bool ok = true;
+            try {
+                Encoder e(c);
+                CHECK(!e.headers().empty());
+            } catch (const std::invalid_argument&) {
+                ok = false;
+            }
+            CHECK(ok);
+        }
     }
     // Failures on the encoder's own threads come out of the caller's next call (not std::terminate),
     // and the encoder stays failed; a new encoder works again.
