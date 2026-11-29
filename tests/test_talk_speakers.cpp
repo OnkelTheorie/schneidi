@@ -448,6 +448,7 @@ void withMulticam(const QString& dir)
             if (CHECK(!r2.contains("error"))) {
                 const int b = Conversation::afterCut(fb, removed);
                 CHECK_EQ(angleAt(r2["timeline"].toString(), b + 10), 1);
+                CHECK_EQ(angleAt(r2["timeline"].toString(), b + 40), 1); // B's turn shows B (it was A from b + 20 on)
                 CHECK_EQ(angleAt(r2["timeline"].toString(), b - 10), 1); // the cutaway before it
             }
         }

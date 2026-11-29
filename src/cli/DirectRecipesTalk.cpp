@@ -261,9 +261,11 @@ QJsonArray talkCameraCuts(const Direction::Session& s, const QVector<const Direc
     QJsonArray out;
     int lastFrame = -1, lastAngle = -1;
     for (const Cut& c : cuts) {
-        if (c.frame == lastFrame || c.angle == lastAngle) continue;
-        out << QJsonArray{c.frame, c.angle + 1};
+        // One per frame first (the highest priority, sorted first), then the same angle twice in a row once
+        if (c.frame == lastFrame) continue;
         lastFrame = c.frame;
+        if (c.angle == lastAngle) continue;
+        out << QJsonArray{c.frame, c.angle + 1};
         lastAngle = c.angle;
     }
     return out;
