@@ -4,6 +4,7 @@
 // MainWindow implements it; the server (cli/Live.cpp) only talks to this interface, so the app code does not
 // depend on the command layer. All calls happen in the GUI thread.
 
+#include "core/CommandIndex.h"
 #include "core/Types.h"
 
 #include <QJsonObject>
@@ -138,6 +139,22 @@ public:
         Q_UNUSED(session);
         Q_UNUSED(result);
         Q_UNUSED(ownChat);
+    }
+    // The app's command index (core/CommandIndex.h): its menu commands, settings, settings pages and tours with their
+    // state; `settable` marks what an AI may change (`app action=settings` searches it, `app action=set` changes it)
+    virtual QVector<CommandIndex::Entry> liveCommands() { return {}; }
+    // Changes one entry of liveCommands(): a switch or setting to `value` ("on"/"off", a choice), a command run, a
+    // page opened. Only what is `settable`. false: `code` (NOT_ALLOWED, BAD_VALUE, TEST_RUN, NOT_FOUND) and `error`
+    // say why. `result`: {id, name, kind, value, before, changed}
+    virtual bool liveSetCommand(const QString& id, const QString& value, QJsonObject* result, QString* code,
+                                QString* error)
+    {
+        Q_UNUSED(id);
+        Q_UNUSED(value);
+        Q_UNUSED(result);
+        if (code) *code = "NOT_FOUND";
+        if (error) *error = "this app has no settings to change";
+        return false;
     }
     // Plan mode of the app's own chat (Settings › AI): its edits must be plans; the user runs them from the chat
     virtual bool livePlanOnly() const { return false; }

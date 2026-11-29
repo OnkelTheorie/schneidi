@@ -275,7 +275,23 @@ public:
                          const std::function<void(int ms)>& idleLimit);
     // Settings (File › Settings…, MainWindowSettings.cpp); test runs apply them without saving, except the Timeline
     // tab: its choices live only in the settings (TimelineOptions), so a test run leaves them as they are
-    void settingsDialog(int tab = 0);
+    // focus: a field's object name - its page opens scrolled to it, the field focused and marked (the command search)
+    void settingsDialog(int tab = 0, const QString& focus = {});
+
+    // Command index (core/CommandIndex.h, MainWindowCommands.cpp): the menu commands of InputBindings, the settings
+    // fields (read from a SettingsDialog: withSettings), the settings pages and the tours, with their state now;
+    // `settable` = on the AI's allow-list. One index for the command search (Ctrl+K) and the AI (`app set`)
+    QVector<CommandIndex::Entry> commandIndex(bool withSettings = true);
+    void commandSearch();                 // Help › Search Command… (Ctrl+K): the palette over the window
+    class CommandPalette* commandPalette() const { return m_palette; }
+    // What the palette does with a choice: runs a command (a switch flips), opens a settings page at its field, starts
+    // a tour. false = no such entry or not available now
+    bool runCommand(const QString& id);
+    // Takes back a change the AI made with `app set` (the chat's "Rückgängig"); false = unknown or done already
+    bool undoCommandChange(int token);
+    QVector<CommandIndex::Entry> liveCommands() override { return commandIndex(true); }
+    bool liveSetCommand(const QString& id, const QString& value, QJsonObject* result, QString* code,
+                        QString* error) override;
     // After Settings › Timeline changed: the timelines redraw what they show by those choices (no restart)
     void applyTimelineOptions();
     // The timeline's tracks at a height step (Settings › Timeline, Timeline View › Track Height): user input
@@ -939,6 +955,23 @@ private:
     void setShellShortcuts(bool on);
     std::unique_ptr<Ai::Keys> m_aiKeys;
     bool m_chatCommand = false; // a command of the own chat runs in the app (its undo steps)
+    // Command search and the AI's `app set` (MainWindowCommands.cpp)
+    class CommandPalette* m_palette = nullptr;
+    int m_paletteGeneration = -1; // I18n::generation() it was made in (a new language makes it again)
+    QStringList m_paletteRecent;  // chosen last, newest first (this session only)
+    struct CommandChange {
+        QString id, name, kind, before, after;
+        bool done = false;
+    };
+    QHash<int, CommandChange> m_commandChanges; // the AI's changes by token (undo)
+    int m_nextCommandChange = 1;
+    void prepareSettingsDialog(class SettingsDialog& dlg);
+    void applySettingsDialog(class SettingsDialog& dlg);
+    // One settings field to a value, through a dialog that is never shown and its usual applying (as if the user
+    // changed that one field and pressed OK). Not in test runs (their settings are never written)
+    bool applySetting(const QString& field, const QString& value, QString* error);
+    void openSettingsAt(const QString& page, const QString& field); // after this event (never inside an AI command)
+    bool setCommandValue(const CommandIndex::Entry& e, const QString& value, QString* code, QString* error);
     // Review mode: the undo index before the request, whether something else changed the history meanwhile, and
     // whether the bar waits for the user
     struct ChatReview {

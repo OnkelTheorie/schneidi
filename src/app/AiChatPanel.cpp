@@ -208,6 +208,7 @@ public:
             m_text->setStyleSheet(QString("QLabel { color: %1; }").arg(Theme::warning.name()));
             break;
         case Entry::Kind::Tool:
+        case Entry::Kind::Change: // (ChangeLine)
         case Entry::Kind::Plan: break; // (PlanCard)
         }
         lay->addWidget(m_text);
@@ -272,6 +273,54 @@ private:
 
 // A plan of the AI (plan mode): its steps with their reasons and what each changes, a tick per step, "Run" / "Discard".
 // Nothing is changed until the user runs it (one undo step); after that the card shows what became of it.
+// A setting or switch the AI changed: "KI: Ton beim Scrubben aus · Rückgängig" (settings are not in the project's
+// undo history, so the line has its own button; gone once undone)
+class ChangeLine : public EntryWidget {
+public:
+    std::function<void(int token)> undo;
+
+    ChangeLine()
+    {
+        setObjectName("ai_change");
+        auto* lay = new QHBoxLayout(this);
+        lay->setContentsMargins(2, 0, 0, 0);
+        lay->setSpacing(4);
+        m_text = new QLabel;
+        m_text->setObjectName("ai_change_text");
+        m_text->setWordWrap(true);
+        m_text->setTextFormat(Qt::PlainText);
+        m_text->setStyleSheet(QString("QLabel { color: %1; }").arg(Theme::textDim.name()));
+        lay->addWidget(m_text, 1);
+        m_undo = new QPushButton(T("Rückgängig"));
+        m_undo->setObjectName("ai_change_undo");
+        m_undo->setFlat(true);
+        m_undo->setCursor(Qt::PointingHandCursor);
+        m_undo->setFocusPolicy(Qt::NoFocus);
+        m_undo->setToolTip(T("Diese Änderung der KI zurücknehmen (Einstellungen liegen nicht im Rückgängig-Verlauf des "
+                             "Projekts)"));
+        m_undo->setStyleSheet(QString("QPushButton { color: %1; border: none; background: transparent; padding: 1px 4px; "
+                                      "text-decoration: underline; } QPushButton:hover { color: %2; }")
+                                  .arg(Theme::primary.name(), Theme::text.name()));
+        QObject::connect(m_undo, &QPushButton::clicked, this, [this] {
+            if (undo) undo(m_token);
+        });
+        lay->addWidget(m_undo, 0, Qt::AlignTop);
+    }
+
+    void set(const Entry& e) override
+    {
+        m_token = e.change;
+        const bool open = e.state == Entry::State::Running;
+        m_text->setText(open ? e.text + " ·" : e.text);
+        m_undo->setVisible(open);
+    }
+
+private:
+    QLabel* m_text = nullptr;
+    QPushButton* m_undo = nullptr;
+    int m_token = 0;
+};
+
 class PlanCard : public EntryWidget {
 public:
     std::function<void(const QString& id, const QVector<int>& steps)> run;
@@ -624,6 +673,10 @@ void AiChatPanel::addEntry(int index)
         card->discard = [this](const QString& id) { emit planDiscarded(id); };
         card->setBusy(m_chat->busy());
         view = card;
+    } else if (e.kind == Entry::Kind::Change) {
+        auto* line = new ChangeLine;
+        line->undo = [this](int token) { emit changeUndoRequested(token); };
+        view = line;
     } else {
         view = new EntryView(e.kind);
     }

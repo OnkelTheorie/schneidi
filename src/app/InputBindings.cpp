@@ -142,6 +142,8 @@ const KeyTable& premiereKeys()
         // Edit
         {"split", {"Ctrl+K"}}, // Add Edit
         {"split_on_tracks", {"Ctrl+Shift+K"}}, // Add Edit to All Tracks
+        // (Premiere has no command search; Ctrl+K is Add Edit there: the editors' Ctrl+Shift+P instead)
+        {"command_palette", {"Ctrl+Shift+P"}},
         {"ripple_delete", {"Shift+Del"}},
         {"delete", {"Del"}},
         {"delete_alt", {"Backspace"}},
@@ -282,6 +284,7 @@ const KeyTable& kdenliveKeys()
         // Edit
         {"split", {"Shift+R"}},              // Cut Clip
         {"split_on_tracks", {"Ctrl+Shift+R"}}, // Cut All Clips
+        {"command_palette", {"Ctrl+Alt+I", "Ctrl+K"}}, // Find Action (KDE's command bar), schneidi's key beside it
         {"delete", {"Del"}},
         {"delete_alt", {"Backspace"}},
         {"ripple_delete", {"Shift+Del"}},    // Extract Clip

@@ -69,6 +69,8 @@ signals:
     // Plan mode: the user runs the ticked steps of a plan card, or discards the plan
     void planRun(const QString& id, const QVector<int>& steps);
     void planDiscarded(const QString& id);
+    // The "Rückgängig" of a change line (AiChat::addChange): the window takes the change back
+    void changeUndoRequested(int token);
 
 protected:
     void resizeEvent(QResizeEvent* e) override;

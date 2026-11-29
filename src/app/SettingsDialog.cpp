@@ -40,6 +40,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QThread>
+#include <QTimer>
 #include <QVBoxLayout>
 
 namespace {
@@ -129,6 +130,41 @@ void SettingsDialog::fitScreen(const QRect& room)
     m_fitRoom = room;
 }
 
+QString SettingsDialog::tabId(int index)
+{
+    static const char* const ids[] = {"general", "timeline", "templates", "ai"}; // the order of the constructor
+    return index >= 0 && index < 4 ? QString::fromLatin1(ids[index]) : QString();
+}
+
+int SettingsDialog::tabOf(const QWidget* field) const
+{
+    for (int i = 0; i < m_tabs->count(); ++i)
+        if (m_tabs->widget(i) == field || m_tabs->widget(i)->isAncestorOf(field)) return i;
+    return -1;
+}
+
+void SettingsDialog::showTabId(const QString& id)
+{
+    for (int i = 0; i < m_tabs->count(); ++i)
+        if (tabId(i) == id) m_tabs->setCurrentIndex(i);
+}
+
+void SettingsDialog::focusField(const QString& name)
+{
+    auto* field = findChild<QWidget*>(name);
+    if (!field) return;
+    const int tab = tabOf(field);
+    if (tab < 0) return;
+    m_tabs->setCurrentIndex(tab);
+    if (auto* area = qobject_cast<QScrollArea*>(m_tabs->widget(tab))) area->ensureWidgetVisible(field, 40, 80);
+    field->setFocus(Qt::OtherFocusReason);
+    // Marked a moment, so the eye finds it among the others (the command search led here)
+    const QString before = field->styleSheet();
+    field->setStyleSheet(QString("%1 { border: 2px solid %2; border-radius: 3px; }")
+                             .arg(QString::fromLatin1(field->metaObject()->className()), Theme::primary.name()));
+    QTimer::singleShot(2500, field, [field, before] { field->setStyleSheet(before); });
+}
+
 void SettingsDialog::showEvent(QShowEvent* event)
 {
     QDialog::showEvent(event);
@@ -147,11 +183,13 @@ QWidget* SettingsDialog::buildGeneral()
     auto* form = new QFormLayout(look);
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
     m_language = new QComboBox;
+    m_language->setObjectName("settings_language");
     for (const I18n::Language& l : I18n::languages()) m_language->addItem(l.name, l.code);
     m_language->setCurrentIndex(std::max(0, m_language->findData(I18n::language())));
     form->addRow(T("Sprache"), m_language);
     // The whole interface larger (fonts, panels, icons): for a 4K screen at 100 % (app/UiScale.h)
     m_uiScale = new QComboBox;
+    m_uiScale->setObjectName("settings_ui_scale");
     m_uiScale->addItem(T("Wie das System"), 0.0);
     const auto percent = [](double f) { return QString::number(qRound(f * 100)) + " %"; };
     for (double f : UiScale::steps()) m_uiScale->addItem(percent(f), f);
@@ -212,6 +250,7 @@ QWidget* SettingsDialog::buildGeneral()
     auto* updates = new QGroupBox(T("Updates"));
     auto* uform = new QFormLayout(updates);
     m_updateHint = new QCheckBox(T("Beim Start nach neuen Versionen suchen (höchstens einmal am Tag)"));
+    m_updateHint->setObjectName("update_hint");
     m_updateHint->setChecked(UpdateCheck::enabled());
     uform->addRow(m_updateHint);
     auto* checkRow = new QHBoxLayout;

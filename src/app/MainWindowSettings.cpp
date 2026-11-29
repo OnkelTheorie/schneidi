@@ -48,13 +48,8 @@
 #include <QVBoxLayout>
 #include <algorithm>
 
-void MainWindow::settingsDialog(int tab)
+void MainWindow::prepareSettingsDialog(SettingsDialog& dlg)
 {
-    SettingsDialog dlg(m_aiSettings, this);
-    dlg.showTab(tab == 1   ? SettingsDialog::Tab::Ai
-                : tab == 2 ? SettingsDialog::Tab::Templates
-                : tab == 3 ? SettingsDialog::Tab::Timeline
-                           : SettingsDialog::Tab::General);
     dlg.aiPage()->setClaudeSetup(m_claudeSetup);
     dlg.aiPage()->addChatSection(m_aiKeys.get());
     // The design is saved by its own dialog; it is applied once the settings close (OK or not: it was chosen there)
@@ -74,12 +69,29 @@ void MainWindow::settingsDialog(int tab)
             if (!isPageHidden(p) || pageId(p) == startPage()) pages.append({pageId(p), pageTitle(p)});
         dlg.setStartPages(pages, startPage());
     }
+}
+
+void MainWindow::settingsDialog(int tab, const QString& focus)
+{
+    SettingsDialog dlg(m_aiSettings, this);
+    dlg.showTab(tab == 1   ? SettingsDialog::Tab::Ai
+                : tab == 2 ? SettingsDialog::Tab::Templates
+                : tab == 3 ? SettingsDialog::Tab::Timeline
+                           : SettingsDialog::Tab::General);
+    prepareSettingsDialog(dlg);
     // A phone: the dialog is the app window's size (its own size reached past the screen, OK out of sight)
     if (m_phone) dlg.fitScreen(QRect(mapToGlobal(QPoint(0, 0)), size()));
+    if (!focus.isEmpty()) QTimer::singleShot(0, &dlg, [&dlg, focus] { dlg.focusField(focus); });
     if (dlg.exec() != QDialog::Accepted) {
         if (Theme::changed()) applyLookChange(); // a design chosen in its dialog meanwhile
         return;
     }
+    applySettingsDialog(dlg);
+}
+
+void MainWindow::applySettingsDialog(SettingsDialog& dlg)
+{
+    StartTemplatesPage* templates = dlg.startTemplatesPage();
     if (!dlg.startPage().isEmpty()) setStartPage(dlg.startPage()); // test runs: not saved (setStartPage)
     // Start templates: the template new projects start with, whether New Project asks (test runs keep the settings)
     if (!m_autosaveDisabled) {

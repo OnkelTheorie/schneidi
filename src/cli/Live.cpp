@@ -248,6 +248,9 @@ QString stepText(const QString& command, const QJsonObject& args, const QJsonObj
     }
     if (command != "app") return command;
     QString step = args.value("action").toString().trimmed().toLower();
+    if (step == "set")
+        return QString("set %1 %2").arg(args.value("id").toString(), args.value("value").toVariant().toString()).trimmed();
+    if (step == "settings") return step;
     if (const QString undone = result.value("undone").toString(result.value("redone").toString()); !undone.isEmpty())
         step += ": " + undone;
     else if (step == "open" && !args.value("files").toArray().isEmpty())
@@ -776,7 +779,8 @@ QJsonObject Server::runCommand(const QJsonObject& msg, bool ownChat, bool byUser
     QJsonObject result;
     Context ctx;
     // Every step goes into the app's AI log (reading `app state` is not one)
-    const bool logged = !(name == "app" && args.value("action").toString().trimmed().toLower() == "state");
+    const bool logged = !(name == "app" && QStringList{"state", "settings"}.contains(
+                                               args.value("action").toString().trimmed().toLower()));
     LiveChange change;
     change.command = name;
     change.ownChat = ownChat;

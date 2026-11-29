@@ -5,6 +5,7 @@
 #include <QList>
 #include <QMutex>
 #include <QString>
+#include <QStringList>
 
 #include <atomic>
 
@@ -63,6 +64,12 @@ private:
     std::atomic<int> m_generation{-1};
 };
 QString translate(const QString& lang, const char* source); // source text in another language than the installed one
+// A text as shown in the installed language (made with T()): its German source and English, for searching in both
+// (core/CommandIndex). Without the shown text itself; empty when it is no text of the dictionaries (a file name, a
+// text with an argument filled in). Thread-safe, the dictionaries are read once per language
+QStringList otherNames(const QString& shown);
+QString sourceOf(const QString& shown);  // its German source, empty = unknown
+QString englishOf(const QString& shown); // its English, empty = unknown
 QChar decimalPoint();                  // decimal separator of the UI language ("," in German, "." in English)
 // Thousands separator of the UI language ("." in German and Spanish, "," in English, a no-break space in French,
 // Polish and Russian)
