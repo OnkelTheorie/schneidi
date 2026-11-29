@@ -137,11 +137,38 @@ void check(const QString& where)
     settle();
     CHECK(widgetsOn(pages, kTransitionPage) > 0 && pages->currentIndex() == kTransitionPage);
 
+    // A refresh with the same selection (every frame of playback over keyframes) never shows or hides a tab: one
+    // shown and hidden again within it flickered in front of the others on a real screen
+    struct TabSpy : QObject {
+        int events = 0;
+        bool eventFilter(QObject*, QEvent* e) override
+        {
+            if (e->type() == QEvent::Show || e->type() == QEvent::Hide) ++events;
+            return false;
+        }
+    } spy;
+    const QList<QToolButton*> tabs = insp.findChild<QWidget*>("InspectorTabs")->findChildren<QToolButton*>();
+    for (QToolButton* b : tabs) b->installEventFilter(&spy);
+    const auto steady = [&](const QString& what) {
+        settle();
+        spy.events = 0;
+        for (int i = 0; i < 5; ++i) insp.refreshTimes();
+        Check::report(spy.events == 0, "refresh leaves the tabs alone", __FILE__, __LINE__,
+                      QString("%1, %2: %3 show/hide events").arg(where, what).arg(spy.events));
+    };
+    sel.set({v.id});
+    steady("clip");
+    sel.set({title.id});
+    steady("title");
+    sel.setTransition({0, v.id});
+    steady("transition");
+
     const int cue = editor.addSubtitle(150);
     if (CHECK(cue > 0)) {
         insp.editSubtitle(cue);
         settle();
         CHECK(widgetsOn(pages, kSubtitlePage) > 0 && pages->currentIndex() == kSubtitlePage);
+        steady("subtitle");
     }
 }
 

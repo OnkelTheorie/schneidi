@@ -8,6 +8,7 @@
 #include <QSize>
 #include <QWidget>
 #include <functional>
+#include <initializer_list>
 #include <optional>
 
 class Editor;
@@ -177,6 +178,8 @@ private:
     // Sort effect sections into the render order of the shown clip: fixed stages first, then the clip's order
     void arrangeEffectSections();
     void refresh();
+    // The tab buttons: exactly these shown, the rest hidden, each set once (no flicker)
+    void showTabs(std::initializer_list<int> shown);
     class QTimer* m_seriesRefresh = nullptr; // a refresh due while edits come in a series (a drag)
     // Title, transition and subtitle pages are built on first use (the start does not need them): every path that shows
     // or fills one calls this first. finishPage: the size rules for boxes, number fields and check boxes of a new page
