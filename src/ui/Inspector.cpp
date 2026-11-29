@@ -785,9 +785,8 @@ void Inspector::apply(TrackKind kind, const QString& key, const QString& text, c
 
 void Inspector::showTabs(std::initializer_list<int> shown)
 {
-    for (int id : {kTitlePage, kTransitionPage, kSubtitlePage, 0, 1, kEffectsPage})
-        if (QAbstractButton* b = m_tabs->button(id))
-            b->setVisible(std::find(shown.begin(), shown.end(), id) != shown.end()); // the same value: no event
+    for (QAbstractButton* b : m_tabs->buttons()) // every tab, also one added later
+        b->setVisible(std::find(shown.begin(), shown.end(), m_tabs->id(b)) != shown.end()); // the same value: no event
 }
 
 void Inspector::refresh()
