@@ -431,7 +431,7 @@ Analysis analyse(Session& s, const QJsonObject& op, const std::function<void(dou
             if (sp.angles[i] >= 0) o["angle"] = sp.angles[i] + 1;
             a.speakers << o;
         }
-        for (const Conversation::Turn& t : turns) a.turns << QJsonObject{{"from", t.from + lo}, {"to", t.to + lo}, {"speaker", t.speaker}};
+        for (const Conversation::Turn& t : turns) a.turns << QJsonObject{{"from", t.from + lo}, {"to", t.to + lo}, {"speaker", t.speaker}, {"speech", t.speech}};
         // The multicam clip the speakers are seen in: its segments on the top-most video track that has it
         int vt = -1;
         if (const Sequence* q = pictureMulticam(s.project, tl, &vt); q && std::any_of(sp.angles.begin(), sp.angles.end(), [](int x) { return x >= 0; })) {
@@ -695,7 +695,7 @@ void addPauseOps(QVector<OpDef>& ops)
                  "'filler', from, to, from_s, to_s, length_s, quiet_s?, tracks, text?, before?, after?, turn?}] (timeline frames "
                  "before the cut; before/after = the speakers around a pause, turn = they differ), cut, removed_s, "
                  "tracks:[{track, threshold_db}], speakers?:[{name, track?, angle?, picture, talk_s, share, turns, "
-                 "longest_s}] (two or more; a turn = at least 2 s of one speaker), turns?:[{from, to, speaker}], "
+                 "longest_s}] (two or more; a turn = at least 2 s of one speaker), turns?:[{from, to, speaker, speech}] (speech = frames heard, without the silence in it), "
                  "multicam?:{sequence, segments}, length_before_s, length_after_s}. To look first: "
                  "dry_run:true or plan:true.",
                  opCutPauses, {"_pauses"}};

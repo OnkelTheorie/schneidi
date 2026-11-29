@@ -38,11 +38,13 @@ int dominant(const std::vector<int>& who, int from, int to);
 struct Turn {
     int from = 0, to = 0;
     int speaker = 0;
+    int speech = 0; // frames its speaker is heard in it (the silence folded in does not count)
     bool operator==(const Turn&) const = default;
 };
 QVector<Turn> turns(const std::vector<int>& who, int minTurn);
 
-// Per speaker: frames heard talking, their share of all talking frames (0..1), turns and the longest turn (frames)
+// Per speaker: frames heard talking, their share of all talking frames (0..1), turns and the longest turn (its speech
+// frames)
 struct Share {
     int frames = 0;
     double share = 0;
@@ -51,9 +53,10 @@ struct Share {
 };
 QVector<Share> shares(const std::vector<int>& who, const QVector<Turn>& turns, int speakers);
 
-// Cutaways (reaction shots) during long monologues: a turn longer than `every` frames gets floor(length / every)
-// cutaways of `length` frames to a listener, spread evenly over it and never within `edge` frames of the turn's start
-// or end. The listener: the speaker of the turn before, else of the turn after, else the first other one that can be
+// Cutaways (reaction shots) during long monologues, only in speech: `quiet` = the ranges that are silence (the pauses
+// that may be cut out; a turn's trailing silence among them). A turn whose speech - its length without them - is longer
+// than `every` frames gets floor(speech / every) cutaways of `length` frames to a listener, spread evenly over its
+// speech, never within `edge` frames of where its speech starts or ends and never overlapping a quiet range. The listener: the speaker of the turn before, else of the turn after, else the first other one that can be
 // shown (canShow[speaker] = has a picture). None for a speaker without a listener to show.
 struct CutawayParams {
     int every = 200;  // frames (8 s at 25 fps)
@@ -66,7 +69,8 @@ struct Cutaway {
     int listener = 0; // who is shown
     bool operator==(const Cutaway&) const = default;
 };
-QVector<Cutaway> cutaways(const QVector<Turn>& turns, const QVector<bool>& canShow, const CutawayParams& p);
+QVector<Cutaway> cutaways(const QVector<Turn>& turns, const QVector<bool>& canShow, const CutawayParams& p,
+                          const QVector<QPair<int, int>>& quiet = {});
 
 // The shots of a multicam clip that follows the speaker: one per turn of a speaker that can be shown, `lead` frames
 // before the voice (the first one at `start`); a speaker without a picture keeps the shot before. Sorted by frame.

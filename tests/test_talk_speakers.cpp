@@ -110,19 +110,20 @@ void pureParts()
         who.insert(who.end(), 100, 1);
         const QVector<Turn> t = turns(who, 50);
         if (CHECK_EQ(t.size(), 2)) {
-            CHECK(t[0] == (Turn{0, 230, 0}));
-            CHECK(t[1] == (Turn{230, 330, 1}));
+            CHECK(t[0] == (Turn{0, 230, 0, 200})); // speech: its 200 frames, not the 20 of nobody or B's 10
+            CHECK(t[1] == (Turn{230, 330, 1, 100}));
         }
         const QVector<Share> sh = shares(who, t, 2);
         CHECK_EQ(sh[0].frames, 200);
         CHECK_EQ(sh[1].frames, 110);
         CHECK_EQ(sh[0].turns, 1);
         CHECK_EQ(sh[1].longest, 100);
+        CHECK_EQ(sh[0].longest, 200); // speech, not the 230 frames of the turn
         CHECK(std::abs(sh[0].share - 200.0 / 310) < 1e-9);
         std::vector<int> late(10, 1);
         late.insert(late.end(), 100, 0);
         const QVector<Turn> l = turns(late, 50);
-        if (CHECK_EQ(l.size(), 1)) CHECK(l[0] == (Turn{0, 110, 0}));
+        if (CHECK_EQ(l.size(), 1)) CHECK(l[0] == (Turn{0, 110, 0, 100}));
         CHECK(turns(std::vector<int>(50, -1), 10).isEmpty());
     }
     // Cutaways: long turns only, floor(length / every) of them, never within `edge` of the turn's start or end, to
@@ -152,6 +153,18 @@ void pureParts()
         CHECK(cutaways({{0, 220, 0}, {220, 300, 1}}, {true, true}, p).isEmpty());
         p.every = 0;
         CHECK(cutaways(t, {true, true}, p).isEmpty());
+        // Only in speech (review 29.11.): a turn of 150 frames of speech + 250 of trailing silence is no monologue;
+        // a long one never gets a cutaway in a pause inside it or in its trailing silence
+        p.every = 200;
+        p.edge = 50;
+        CHECK(cutaways({{0, 400, 0}, {400, 500, 1}}, {true, true}, p, {{150, 400}}).isEmpty());
+        const QVector<QPair<int, int>> quiet{{280, 330}, {600, 800}};
+        const QVector<Cutaway> sp = cutaways({{0, 800, 0}, {800, 900, 1}}, {true, true}, p, quiet);
+        CHECK_EQ(sp.size(), 2); // 550 frames of speech
+        for (const Cutaway& x : sp) {
+            CHECK(x.from >= 50 && x.to <= 600 - 50);
+            for (const auto& q : quiet) CHECK(!(x.from < q.second && q.first < x.to));
+        }
     }
     // Shots: a speaker without a picture keeps the shot before; each a little before the voice, the first at start
     {
@@ -377,6 +390,78 @@ void withMulticam(const QString& dir)
     for (const Clip& c : tl->audio.value(0).clips)
         if (c.isMulticam()) soundAngles.insert(c.angle);
     CHECK_EQ(soundAngles.size(), 1);
+
+    // ---- Review 29.11. (Neon): camera cuts after the pauses are cut, on crafted sessions (the timeline is the same)
+    {
+        const double fps = 25;
+        QVector<QPair<int, int>> removed;
+        QJsonArray pausesOnly;
+        for (const QJsonValue& v : s["suggestions"].toArray())
+            if (v["kind"].toString() != "cutaway") {
+                pausesOnly << v;
+                removed << qMakePair(int(std::lround(v["from_s"].toDouble() * fps)), int(std::lround(v["to_s"].toDouble() * fps)));
+            }
+        const QJsonArray shotList = s["options"]["_shots"].toArray();
+        if (!CHECK(shotList.size() >= 2)) return;
+        const int fb = shotList[1].toArray()[0].toInt(); // B's shot, before the cut
+        CHECK_EQ(shotList[1].toArray()[1].toInt(), 1);
+        const auto crafted = [&](const QJsonArray& extra, const QJsonObject& cutawayAngles, const QJsonValue& segments) {
+            QJsonObject x = s;
+            QJsonArray list = pausesOnly;
+            for (const QJsonValue& v : extra) list << v;
+            x["suggestions"] = list;
+            x["order"] = QJsonArray{};
+            QJsonObject o = x["options"].toObject();
+            o["_cutaways"] = cutawayAngles;
+            if (!segments.isNull()) o["_segments"] = segments;
+            x["options"] = o;
+            return x;
+        };
+        const auto cutaway = [](int n, double from, double to) {
+            return QJsonObject{{"n", n}, {"kind", "cutaway"}, {"file", "@timeline"}, {"from_s", from}, {"to_s", to},
+                               {"reason", QJsonObject{{"key", "cutaway"}}}, {"on", true}};
+        };
+        // The angle the picture shows at a frame of the applied timeline
+        const auto angleAt = [&](const QString& timeline, int frame) {
+            ProjectData pd;
+            QString e;
+            ProjectFile::load(talk, &pd, &e);
+            const Timeline* t = &pd.timeline;
+            for (const Sequence& q : pd.sequences)
+                if (q.name == timeline) t = &q.timeline;
+            for (const Clip& c : t->video.value(0).clips)
+                if (c.isMulticam() && c.start <= frame && frame < c.end()) return c.angle;
+            return -1;
+        };
+        // (1) A cutaway ending at the clip's end (its trailing silence cut): its return cut would be at the end of the
+        // segment, outside it - the apply failed with NOT_FOUND. Now the segment ends the cutaway
+        {
+            const QJsonObject r1 = run("direct", {{"session", crafted({cutaway(900, 22.0, 25.0)}, {{"900", QJsonArray{1, 0}}}, {})},
+                                                  {"apply", QJsonObject{{"on", "all"}}}});
+            CHECK(!r1.contains("error"));
+            CHECK_EQ(r1["camera"]["cutaways"].toInt(), 1);
+        }
+        // (2) A cutaway whose return cut lands on B's shot: the speaker's shot wins (it showed A for B's turn)
+        {
+            const QJsonObject r2 = run("direct", {{"session", crafted({cutaway(901, (fb - 50) / fps, fb / fps)}, {{"901", QJsonArray{1, 0}}}, {})},
+                                                  {"apply", QJsonObject{{"on", "all"}}}});
+            if (CHECK(!r2.contains("error"))) {
+                const int b = Conversation::afterCut(fb, removed);
+                CHECK_EQ(angleAt(r2["timeline"].toString(), b + 10), 1);
+                CHECK_EQ(angleAt(r2["timeline"].toString(), b - 10), 1); // the cutaway before it
+            }
+        }
+        // (3) B's shot (0.2 s before the voice) in a gap right before a segment: at the segment's start, not dropped
+        {
+            const QJsonArray segs{QJsonArray{0, fb - 2, 0}, QJsonArray{fb + 3, 625, 0}};
+            const QJsonObject r3 = run("direct", {{"session", crafted({}, {}, segs)}, {"apply", QJsonObject{{"on", "all"}}}});
+            if (CHECK(!r3.contains("error"))) {
+                const int start = Conversation::afterCut(fb + 3, removed);
+                CHECK_EQ(angleAt(r3["timeline"].toString(), start + 5), 1);
+                CHECK_EQ(angleAt(r3["timeline"].toString(), start - 3), 0);
+            }
+        }
+    }
 
     // In the app as the Direct page does it: suggest in the background, apply = ONE undo step, undo takes it all back
     FakeApp w;

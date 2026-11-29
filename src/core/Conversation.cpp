@@ -79,6 +79,8 @@ QVector<Turn> turns(const std::vector<int>& who, int minTurn)
         out[1].from = out[0].from;
         out.removeFirst();
     }
+    for (Turn& t : out)
+        for (int f = t.from; f < t.to; ++f) t.speech += who[size_t(f)] == t.speaker;
     return out;
 }
 
@@ -95,20 +97,37 @@ QVector<Share> shares(const std::vector<int>& who, const QVector<Turn>& turns, i
     for (const Turn& t : turns)
         if (t.speaker >= 0 && t.speaker < out.size()) {
             ++out[t.speaker].turns;
-            out[t.speaker].longest = std::max(out[t.speaker].longest, t.to - t.from);
+            out[t.speaker].longest = std::max(out[t.speaker].longest, t.speech);
         }
     return out;
 }
 
-QVector<Cutaway> cutaways(const QVector<Turn>& turns, const QVector<bool>& canShow, const CutawayParams& p)
+QVector<Cutaway> cutaways(const QVector<Turn>& turns, const QVector<bool>& canShow, const CutawayParams& p,
+                          const QVector<QPair<int, int>>& quiet)
 {
     QVector<Cutaway> out;
     if (p.every <= 0 || p.length <= 0) return out;
     const auto shown = [&](int s) { return s >= 0 && s < canShow.size() && canShow[s]; };
+    // The quiet range [from, to) touching a frame / overlapping a span (none: {-1, -1})
+    const auto quietAt = [&](int f) {
+        for (const auto& q : quiet)
+            if (q.first <= f && f < q.second) return q;
+        return QPair<int, int>{-1, -1};
+    };
+    const auto overlapping = [&](int from, int to) {
+        for (const auto& q : quiet)
+            if (q.first < to && from < q.second) return q;
+        return QPair<int, int>{-1, -1};
+    };
     for (int i = 0; i < turns.size(); ++i) {
         const Turn& t = turns[i];
-        const int length = t.to - t.from;
-        if (length <= p.every) continue;
+        // Its speech: the turn without quiet at its ends, and without the quiet inside it
+        int a = t.from, b = t.to;
+        for (QPair<int, int> q = quietAt(a); q.first >= 0 && a < b; q = quietAt(a)) a = q.second;
+        for (QPair<int, int> q = quietAt(b - 1); q.first >= 0 && a < b; q = quietAt(b - 1)) b = q.first;
+        int speech = b - a;
+        for (const auto& q : quiet) speech -= std::max(0, std::min(b, q.second) - std::max(a, q.first));
+        if (speech <= p.every) continue;
         int listener = -1;
         if (i > 0 && turns[i - 1].speaker != t.speaker && shown(turns[i - 1].speaker)) listener = turns[i - 1].speaker;
         else if (i + 1 < turns.size() && turns[i + 1].speaker != t.speaker && shown(turns[i + 1].speaker))
@@ -117,13 +136,18 @@ QVector<Cutaway> cutaways(const QVector<Turn>& turns, const QVector<bool>& canSh
             for (int s = 0; s < canShow.size() && listener < 0; ++s)
                 if (s != t.speaker && shown(s)) listener = s;
         if (listener < 0) continue;
-        const int lo = t.from + p.edge, hi = t.to - p.edge - p.length; // where one may start
+        const int lo = a + p.edge, hi = b - p.edge - p.length; // where one may start
         if (hi < lo) continue;
-        const int n = length / p.every;
+        const int n = speech / p.every;
         int lastEnd = -1;
         for (int k = 1; k <= n; ++k) {
-            const int centre = t.from + int(std::lround(double(length) * k / (n + 1)));
-            const int from = std::clamp(centre - p.length / 2, lo, hi);
+            const int centre = a + int(std::lround(double(b - a) * k / (n + 1)));
+            int from = std::clamp(centre - p.length / 2, lo, hi);
+            // Not in a pause: right after it (once), else none here
+            if (const QPair<int, int> q = overlapping(from, from + p.length); q.first >= 0) {
+                from = q.second;
+                if (from > hi || overlapping(from, from + p.length).first >= 0) continue;
+            }
             if (lastEnd >= 0 && from < lastEnd + p.edge) continue; // never one right after the other
             out << Cutaway{from, from + p.length, t.speaker, listener};
             lastEnd = from + p.length;

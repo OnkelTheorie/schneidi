@@ -120,11 +120,12 @@ constexpr double kShotLeadS = 0.2;
 // _shots: [[frame, angle], ...], timeline frames before the cut, angles 0-based) and the cutaways to the listener as
 // suggestions (kind cutaway; options _cutaways {n: [listener angle, angle after it]}). Nothing when none fits.
 void talkPicture(Direction::Session& s, const QJsonArray& speakers, const QJsonArray& turnList, const QJsonObject& mc,
-                 double fps, int nextN)
+                 double fps, int nextN, const QVector<QPair<int, int>>& quiet)
 {
     const QJsonObject& o = s.options;
     QVector<Conversation::Turn> turns;
-    for (const QJsonValue& v : turnList) turns << Conversation::Turn{v["from"].toInt(), v["to"].toInt(), v["speaker"].toInt()};
+    for (const QJsonValue& v : turnList)
+        turns << Conversation::Turn{v["from"].toInt(), v["to"].toInt(), v["speaker"].toInt(), v["speech"].toInt()};
     QVector<bool> canShow;
     QVector<int> angleOf;
     QStringList names;
@@ -144,6 +145,7 @@ void talkPicture(Direction::Session& s, const QJsonArray& speakers, const QJsonA
     for (const QJsonValue& v : mc["segments"].toArray())
         segs << Seg{v[0].toInt(), v[1].toInt(), v[2].toInt()};
     if (segs.isEmpty()) return;
+    s.options["_segments"] = mc["segments"]; // the apply keeps its cuts inside them (after the pauses are cut)
     const auto inside = [&](int f) {
         return std::any_of(segs.begin(), segs.end(), [f](const Seg& g) { return g.start <= f && f < g.end; });
     };
@@ -151,11 +153,20 @@ void talkPicture(Direction::Session& s, const QJsonArray& speakers, const QJsonA
     QJsonArray shotList;
     QVector<QPair<int, int>> shown; // [frame, angle] as the picture will be (follow) or is
     if (follow) {
-        for (const Conversation::Shot& x : Conversation::shots(turns, canShow, int(std::lround(kShotLeadS * fps)), segs.first().start))
-            if (inside(x.frame)) {
-                shotList << QJsonArray{x.frame, angleOf[x.speaker]};
-                shown << qMakePair(x.frame, angleOf[x.speaker]);
-            }
+        const int lead = int(std::lround(kShotLeadS * fps));
+        for (Conversation::Shot x : Conversation::shots(turns, canShow, lead, segs.first().start)) {
+            // Its lead before a segment's start (a gap, B-roll before it): the shot at the segment's start
+            if (!inside(x.frame))
+                for (const Seg& g : segs)
+                    if (g.start > x.frame && g.start <= x.frame + lead) {
+                        x.frame = g.start;
+                        break;
+                    }
+            if (!inside(x.frame)) continue;
+            if (!shown.isEmpty() && shown.last().first >= x.frame) continue;
+            shotList << QJsonArray{x.frame, angleOf[x.speaker]};
+            shown << qMakePair(x.frame, angleOf[x.speaker]);
+        }
         if (!shotList.isEmpty()) {
             s.options["_shots"] = shotList;
             s.notes << Direction::makeNote("follow_speaker", {{"n", std::max(0, int(shotList.size()) - 1)}});
@@ -180,13 +191,13 @@ void talkPicture(Direction::Session& s, const QJsonArray& speakers, const QJsonA
     p.length = int(std::lround(kCutawayS * fps));
     p.edge = int(std::lround(kCutawayEdgeS * fps));
     QJsonObject angles;
-    for (const Conversation::Cutaway& c : Conversation::cutaways(turns, canShow, p)) {
+    for (const Conversation::Cutaway& c : Conversation::cutaways(turns, canShow, p, quiet)) {
         if (!inside(c.from) || !inside(c.to)) continue;
         const int listener = angleOf[c.listener], back = angleAt(c.from);
         if (back < 0 || back == listener) continue;
         double turnS = 0;
         for (const Conversation::Turn& t : turns)
-            if (t.from <= c.from && c.from < t.to) turnS = (t.to - t.from) / fps;
+            if (t.from <= c.from && c.from < t.to) turnS = t.speech / fps; // speech, not the silence in it
         Direction::Suggestion x;
         x.n = ++nextN;
         x.kind = "cutaway";
@@ -203,16 +214,34 @@ void talkPicture(Direction::Session& s, const QJsonArray& speakers, const QJsonA
 }
 
 // The camera cuts of an apply: the shots and the switched-on cutaways moved through the pauses cut out, one per frame
-// (a cutaway before a shot there), the same angle twice in a row once. [[frame after the cut, angle 1-based], ...]
+// (a speaker's shot before a cutaway there), the same angle twice in a row once, each strictly inside a segment of the
+// multicam clip as it is after the cut (angle_cuts refuses a frame outside). [[frame after the cut, angle 1-based], ...]
 QJsonArray talkCameraCuts(const Direction::Session& s, const QVector<const Direction::Suggestion*>& cutaways,
                           const QVector<QPair<int, int>>& removed, double fps, int* made)
 {
     struct Cut {
         int frame, prio, angle;
     };
+    // The segments after the cut; a frame not inside one is dropped (a shot right before one: at its start)
+    QVector<QPair<int, int>> segs;
+    for (const QJsonValue& v : s.options["_segments"].toArray())
+        if (const int a = Conversation::afterCut(v[0].toInt(), removed), b = Conversation::afterCut(v[1].toInt(), removed); b > a)
+            segs << qMakePair(a, b);
+    const auto inside = [&](int f) {
+        return segs.isEmpty() || std::any_of(segs.begin(), segs.end(), [f](const auto& g) { return g.first <= f && f < g.second; });
+    };
+    const int lead = int(std::lround(kShotLeadS * fps));
     QVector<Cut> cuts;
-    for (const QJsonValue& v : s.options["_shots"].toArray())
-        cuts << Cut{Conversation::afterCut(v[0].toInt(), removed), 0, v[1].toInt()};
+    for (const QJsonValue& v : s.options["_shots"].toArray()) {
+        int f = Conversation::afterCut(v[0].toInt(), removed);
+        if (!inside(f))
+            for (const auto& g : segs)
+                if (g.first > f && g.first <= f + lead + 1) {
+                    f = g.first;
+                    break;
+                }
+        if (inside(f)) cuts << Cut{f, 2, v[1].toInt()};
+    }
     const QJsonObject angles = s.options["_cutaways"].toObject();
     *made = 0;
     for (const Direction::Suggestion* x : cutaways) {
@@ -221,7 +250,9 @@ QJsonArray talkCameraCuts(const Direction::Session& s, const QVector<const Direc
         const int f0 = Conversation::afterCut(int(std::lround(x->from * fps)), removed);
         const int f1 = Conversation::afterCut(int(std::lround(x->to * fps)), removed);
         if (f1 - f0 < std::max(1, int(std::lround(kCutawayS * fps / 2)))) continue; // mostly cut out with the pauses
-        cuts << Cut{f0, 1, a[0].toInt()} << Cut{f1, 1, a[1].toInt()};
+        if (!inside(f0)) continue;
+        cuts << Cut{f0, 1, a[0].toInt()};
+        if (inside(f1)) cuts << Cut{f1, 0, a[1].toInt()}; // at a segment's end: the segment ends the cutaway
         ++*made;
     }
     std::stable_sort(cuts.begin(), cuts.end(), [](const Cut& a, const Cut& b) {
@@ -427,10 +458,14 @@ void suggestTalk(Direction::Session& s, const QJsonObject& a, Context& ctx)
                     if (c.isMulticam()) return true;
             return false;
         }();
-        if (!note["multicam"].toObject().isEmpty())
-            talkPicture(s, speakers, note["turns"].toArray(), note["multicam"].toObject(), fps, nextN);
-        else if (multicam)
+        if (!note["multicam"].toObject().isEmpty()) {
+            // The ranges that may be cut out (pauses, fillers; on or off): no cutaway in them
+            QVector<QPair<int, int>> quiet;
+            for (const QJsonValue& v : note["ranges"].toArray()) quiet << qMakePair(v["from"].toInt(), v["to"].toInt());
+            talkPicture(s, speakers, note["turns"].toArray(), note["multicam"].toObject(), fps, nextN, quiet);
+        } else if (multicam) {
             s.notes << Direction::makeNote("no_speaker_angles");
+        }
     }
     if (o["room_tone"].toBool()) s.notes << Direction::makeNote("room_tone");
     // The op's notes under fixed keys (the page shows them in the UI language)
