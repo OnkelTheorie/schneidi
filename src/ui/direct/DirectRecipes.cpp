@@ -170,6 +170,28 @@ DirectRecipes::DirectRecipes(QWidget* parent) : QWidget(parent)
     m_talkTracks->setToolTip(T("Eine Pause zählt nur, wenn alle diese Spuren still sind"));
     setAudioTracks({});
     addRow("talk", T("Spuren"), m_talkTracks, true);
+    // Two speakers or more, a microphone each (voice tracks or the angles of a multicam clip)
+    m_talkTurnGap = new QDoubleSpinBox;
+    m_talkTurnGap->setObjectName("direct_talk_turn_gap");
+    m_talkTurnGap->setRange(0, 2);
+    m_talkTurnGap->setSingleStep(0.1);
+    m_talkTurnGap->setDecimals(1);
+    m_talkTurnGap->setValue(0.4);
+    m_talkTurnGap->setSuffix(" s");
+    m_talkTurnGap->setToolTip(T("So viel Stille bleibt, wenn eine andere Person weiterspricht (ein Mikrofon je Person)"));
+    addRow("talk", T("Sprecherwechsel"), m_talkTurnGap, true);
+    m_talkFollow = new QCheckBox(T("Bild folgt dem Sprecher (Multicam)"));
+    m_talkFollow->setObjectName("direct_talk_follow");
+    m_talkFollow->setChecked(true);
+    addRow("talk", {}, m_talkFollow, true);
+    m_talkCutaway = new QSpinBox;
+    m_talkCutaway->setObjectName("direct_talk_cutaway");
+    m_talkCutaway->setRange(0, 60);
+    m_talkCutaway->setValue(8);
+    m_talkCutaway->setSuffix(" s");
+    m_talkCutaway->setSpecialValueText(T("Aus"));
+    m_talkCutaway->setToolTip(T("Spricht jemand länger am Stück, kurz auf die zuhörende Person schneiden (Multicam)"));
+    addRow("talk", T("Zwischenschnitt ab"), m_talkCutaway, true);
 
     // Template
     (makeCard("template", T("Vorlage füllen"), T("Eine Vorlage wählen, schneidi belegt ihre Felder mit Clips.")));
@@ -406,6 +428,9 @@ QJsonObject DirectRecipes::options(const QString& id) const
         const QVariant lufs = m_talkLoudness->currentData();
         o["target_lufs"] = lufs.isValid() ? QJsonValue(lufs.toDouble()) : QJsonValue();
         if (const QString track = m_talkTracks->currentData().toString(); !track.isEmpty()) o["tracks"] = QJsonArray{track};
+        o["turn_gap_s"] = m_talkTurnGap->value();
+        o["follow_speaker"] = m_talkFollow->isChecked();
+        o["cutaway_s"] = m_talkCutaway->value();
         return o;
     }
     if (id == "template") return {{"template", m_templateId}, {"auto", m_templateAuto->isChecked()}};

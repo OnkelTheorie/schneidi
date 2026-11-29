@@ -33,6 +33,11 @@ const Text kReasons[] = {
     {"face", "a face in the picture", nullptr, N_("Gesicht im Bild"), nullptr},
     {"pause", "pause of {s} s", nullptr, N_("Pause von {s} s"), nullptr},
     {"filler", "filler word \"{word}\"", nullptr, N_("Füllwort „{word}“"), nullptr},
+    // talk with two speakers or more (0.27): a pause between two of them keeps a natural gap; a cutaway to the listener
+    {"turn_pause", "pause of {s} s from {from} to {to} (a turn change: {gap} s stay)", nullptr,
+     N_("Pause von {s} s von {from} zu {to} (Sprecherwechsel: {gap} s bleiben)"), nullptr},
+    {"cutaway", "cutaway to {name} while {speaker} talks ({s} s turn)", nullptr,
+     N_("Zwischenschnitt auf {name}, während {speaker} spricht ({s} s am Stück)"), nullptr},
     {"slot_match", "fits the field \"{slot}\"", nullptr, N_("passt ins Feld „{slot}“"), nullptr},
     {"take", "best take of sentence {sentence}", nullptr, N_("bester Take von Satz {sentence}"), nullptr},
     {"alt_take", "another take of sentence {sentence}", nullptr, N_("anderer Take von Satz {sentence}"), nullptr},
@@ -116,6 +121,17 @@ const Text kNotes[] = {
      N_("Keine Abschrift auf diesen Spuren (Whisper fehlt oder hört keine Sprache): nur Pausen, keine Füllwörter."), nullptr},
     {"fillers_transcript", "Filler words: only those the transcript contains.", nullptr,
      N_("Füllwörter: nur, was die Abschrift enthält."), nullptr},
+    {"speaker_share", "{name}: {share} % of the talking time, 1 turn ({s} s)",
+     "{name}: {share} % of the talking time, {n} turns ({s} s)", N_("{name}: {share} % der Redezeit, 1 Beitrag ({s} s)"),
+     N_("{name}: {share} % der Redezeit, {n} Beiträge ({s} s)")},
+    {"follow_speaker", "The picture follows the speaker: 1 cut between the cameras.",
+     "The picture follows the speaker: {n} cuts between the cameras.",
+     N_("Das Bild folgt dem Sprecher: 1 Schnitt zwischen den Kameras."),
+     N_("Das Bild folgt dem Sprecher: {n} Schnitte zwischen den Kameras.")},
+    {"no_speaker_angles",
+     "A multicam clip, but no speaker's microphone belongs to an angle with a picture: the picture stays as it is.",
+     nullptr, N_("Ein Multicam-Clip, aber kein Mikrofon gehört zu einem Winkel mit Bild: Das Bild bleibt, wie es ist."),
+     nullptr},
     {"room_tone", "Room tone is not laid under the cuts yet.", nullptr,
      N_("Raumton unter den Schnitten kommt noch nicht."), nullptr},
     // Notes of an apply or a short's finish (their answers keep the English text in notes, the keys in note_keys)
@@ -231,7 +247,7 @@ double Session::length() const
 {
     double sum = 0;
     for (const Suggestion& s : suggestions)
-        if (s.on) sum += std::max(0.0, s.to - s.from);
+        if (s.on && s.kind != QLatin1String("cutaway")) sum += std::max(0.0, s.to - s.from); // a cutaway cuts nothing out
     return sum;
 }
 
