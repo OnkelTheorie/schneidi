@@ -73,6 +73,9 @@ struct EncoderConfig {
     // instructions for about 1 % BD-rate; other material gains and loses less.
     int speed = 0;
     int bitrateKbps = 0; // > 0: frame-level rate control towards this bitrate, qp is the start value
+    // The bitrate level_idc is chosen for (0 = bitrateKbps): chunks (ChunkPlan::configFor) code parts of one clip at
+    // their own rates but must all name the clip's level, one stream, one SPS
+    int levelKbps = 0;
     double fps = 60.0;   // for the rate control and the VUI timing
     // Constant quality (>= 0; < 0 = off; ignored with bitrateKbps > 0): one pass, no size target - the file is as
     // large as the content needs. The scale is x264's: a value gives about the file size and PSNR of x264 --crf
@@ -238,6 +241,8 @@ struct EncoderConfig {
 // level_idc (Table A-1) for this configuration: the lowest level whose macroblock rate, frame
 // size, decoded picture buffer and (bitrate mode, 1.5x the target as peak) bitrate fit.
 int levelIdcFor(const EncoderConfig& cfg);
+// max_dec_frame_buffering the SPS's VUI names for this configuration (E.2.1: at most 16).
+int maxDecFrameBuffering(const EncoderConfig& cfg);
 
 // Parallel encoding in chunks: independent encoders, each on its own part of the clip starting
 // with an IDR picture, run side by side; their streams are concatenated (SPS/PPS once, from any of
@@ -537,7 +542,8 @@ private:
     // ones their type, pickNext the next one in coding order (the reference picture after a run
     // of B pictures goes first and stays queued until they are coded).
     bool useB() const { return cfg_.bframes > 0 && useCabac() && cfg_.gop > 1; }
-    bool usePyramid() const { return useB() && cfg_.bPyramid && cfg_.bframes >= 3 && cfg_.refs < 16; }
+    // refs < 15: the pyramid's extra frame buffer on top of refs + 1 reference frames stays within the 16 of E.2.1
+    bool usePyramid() const { return useB() && cfg_.bPyramid && cfg_.bframes >= 3 && cfg_.refs < 15; }
     // Explicit weighted prediction is not part of the Baseline profile (no CABAC = Baseline here).
     int chromaOffset() const { return cfg_.chromaQpOffset; } // clamped by the constructor
     bool useWeightedPred() const { return cfg_.weightedPred && useCabac() && cfg_.gop > 1; }
