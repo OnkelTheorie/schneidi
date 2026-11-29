@@ -424,8 +424,7 @@ bool Inspector::refreshSubtitle()
     const SubtitleCue* c = selectedCue(&track);
     if (!c) return false;
     ensurePage(kSubtitlePage);
-    for (int id : {0, 1, kTitlePage, kTransitionPage, kEffectsPage}) m_tabs->button(id)->setVisible(false);
-    m_tabs->button(kSubtitlePage)->setVisible(true);
+    showTabs({kSubtitlePage});
     m_tabs->button(kSubtitlePage)->setEnabled(true);
     m_content->setVisible(true);
     m_empty->setVisible(false);

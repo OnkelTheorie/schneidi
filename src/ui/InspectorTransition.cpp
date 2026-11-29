@@ -217,10 +217,8 @@ bool Inspector::refreshTransition()
     TrackKind kind;
     TimelineOps::TransitionSpan span;
     const bool on = selectedTransition(&kind, &span);
-    // Transition selected: only this tab (like DaVinci), otherwise it is hidden
-    for (int id : {0, 1, kTitlePage, kEffectsPage}) m_tabs->button(id)->setVisible(!on);
-    m_tabs->button(kTransitionPage)->setVisible(on);
-    if (!on) return false;
+    if (!on) return false; // the regular tabs: refresh sets them (each once, Inspector::showTabs)
+    showTabs({kTransitionPage}); // a transition selected: only this tab (like DaVinci)
     ensurePage(kTransitionPage);
     m_transKey = m_editor->selection()->transition();
     m_content->setVisible(true);

@@ -783,6 +783,12 @@ void Inspector::apply(TrackKind kind, const QString& key, const QString& text, c
     m_editor->modifyClips(selectedIds(kind, title, effect), text, fn, key.isEmpty() ? QString() : "inspector:" + key);
 }
 
+void Inspector::showTabs(std::initializer_list<int> shown)
+{
+    for (QAbstractButton* b : m_tabs->buttons()) // every tab, also one added later
+        b->setVisible(std::find(shown.begin(), shown.end(), m_tabs->id(b)) != shown.end()); // the same value: no event
+}
+
 void Inspector::refresh()
 {
     if (m_seriesRefresh) m_seriesRefresh->stop(); // this one shows the newest state
@@ -801,11 +807,15 @@ void Inspector::refresh()
             self->updateGeometry();
         }
     } told{this};
-    m_tabs->button(kSubtitlePage)->setVisible(false);
     if (refreshTransition()) return;
     if (refreshSubtitle()) return;
     const Clip* v = primary(TrackKind::Video);
     const Clip* a = primary(TrackKind::Audio);
+    const Clip* t = primary(TrackKind::Video, true);
+    const int fx = v ? effectCount(*v) : 0;
+    // Each tab set once, to what it ends as: shown and hidden again within one refresh (every frame of playback with
+    // keyframes) flickered in front of the others on a real screen
+    showTabs({0, 1, t ? kTitlePage : -1, fx ? kEffectsPage : -1});
     const bool any = v || a;
     m_content->setVisible(any);
     m_empty->setVisible(!any);
@@ -825,19 +835,15 @@ void Inspector::refresh()
     m_clipName->setToolTip(shown->mediaPath);
 
     // Gray out tabs without a matching clip like in DaVinci; title tab only for title clips
-    const Clip* t = primary(TrackKind::Video, true);
     m_tabs->button(0)->setEnabled(v);
     m_tabs->button(1)->setEnabled(a);
     if (t) ensurePage(kTitlePage); // its fields and m_params before the values are shown below
     m_tabs->button(kTitlePage)->setEnabled(t);
-    m_tabs->button(kTitlePage)->setVisible(t);
     if (t) // the same page edits a shape or a drawing: named after what is selected
         m_tabs->button(kTitlePage)->setText(QString("T\n%1").arg(t->title.isShape()     ? T("Form")
                                                                  : t->title.isDrawing() ? T("Zeichnung")
                                                                                         : T("Titel")));
-    const int fx = v ? effectCount(*v) : 0;
     m_tabs->button(kEffectsPage)->setText(QString("fx\n%1").arg(fx ? T("Effekte (%1)").arg(fx) : T("Effekte")));
-    m_tabs->button(kEffectsPage)->setVisible(fx > 0);
     int page = m_pages->currentIndex();
     if (t && shown->id != m_lastShownId) page = kTitlePage; // newly selected title -> tab T("Titel")
     if (v && v->id == m_lastShownId && fx > m_fxCount) page = kEffectsPage; // effect just added: show it
