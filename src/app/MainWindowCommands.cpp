@@ -13,6 +13,8 @@
 #include "core/Tours.h"
 
 #include <QAction>
+#include <QApplication>
+#include <QKeyEvent>
 #include <QJsonObject>
 #include <QMenu>
 #include <QSet>
@@ -84,7 +86,35 @@ QString changeText(const Entry& e, const QString& value)
     return T("KI: %1").arg(e.name);
 }
 
+// The command search's key also from a text field of the window: a line edit takes Ctrl+K itself (delete to the
+// end of the line) before any window shortcut. Its ShortcutOverride is kept from the field, so the shortcut fires
+class PaletteKeys : public QObject {
+public:
+    explicit PaletteKeys(QWidget* window) : QObject(window), m_window(window) { setObjectName("palette_keys"); }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() != QEvent::ShortcutOverride) return false;
+        auto* w = qobject_cast<QWidget*>(watched);
+        if (!w || w->window() != m_window) return false;
+        QAction* a = InputBindings::instance().action("command_palette");
+        if (!a || !InputBindings::matches(a, static_cast<QKeyEvent*>(event))) return false;
+        event->ignore();
+        return true;
+    }
+
+private:
+    QWidget* m_window;
+};
+
 } // namespace
+
+void MainWindow::installPaletteKeys()
+{
+    if (findChild<QObject*>("palette_keys", Qt::FindDirectChildrenOnly)) return; // once (buildActions runs per rebuild)
+    qApp->installEventFilter(new PaletteKeys(this));
+}
 
 QVector<Entry> MainWindow::commandIndex(bool withSettings)
 {
@@ -130,7 +160,7 @@ QVector<Entry> MainWindow::commandIndex(bool withSettings)
         Entry& e = f.entry;
         if (ids.contains(e.id)) e.id = "settings_" + e.id; // (an action of the same id)
         e.settable = e.kind == Kind::Page
-                     || ((e.kind == Kind::Toggle || e.kind == Kind::Choice) && (e.page == "general" || e.page == "timeline")
+                     || ((e.kind == Kind::Toggle || e.kind == Kind::Choice || e.kind == Kind::Number) && (e.page == "general" || e.page == "timeline")
                          && !aiDeniedSettings().contains(e.id) && e.enabled);
         out << e;
     }
@@ -139,6 +169,10 @@ QVector<Entry> MainWindow::commandIndex(bool withSettings)
 
 void MainWindow::commandSearch()
 {
+    if (m_palette && m_palette->isVisible()) { // the key again: closed
+        m_palette->dismiss();
+        return;
+    }
     if (!m_palette || m_paletteGeneration != I18n::generation()) {
         delete m_palette;
         m_palette = new CommandPalette(this);
@@ -188,14 +222,13 @@ bool MainWindow::runCommand(const QString& id)
     const int i = CommandIndex::find(entries, id);
     if (i < 0 || entries[i].page.isEmpty()) return false;
     remember();
-    QString field = id;
-    if (InputBindings::instance().action(id.mid(9)) && id.startsWith("settings_")) field = id.mid(9);
-    openSettingsAt(entries[i].page, field);
+    openSettingsAt(entries[i].page, entries[i].field);
     return true;
 }
 
 void MainWindow::openSettingsAt(const QString& page, const QString& field)
 {
+    // (settingsDialog's own numbering, not the dialog's tab order)
     static const QHash<QString, int> tabs{{"general", 0}, {"ai", 1}, {"templates", 2}, {"timeline", 3}};
     const int tab = tabs.value(page, 0);
     // Never inside the caller's event (an AI command waits for its answer; the palette's choice is still running)
@@ -232,7 +265,7 @@ bool MainWindow::setCommandValue(const Entry& e, const QString& value, QString* 
         if (a->isCheckable()) {
             if ((value == "on") != a->isChecked()) a->trigger();
         } else if (e.id.startsWith("page_") && !value.isEmpty()) {
-            liveShowPage(value); // undo: the page before
+            if (!liveShowPage(value)) return fail("NOT_ALLOWED", "the page " + value + " cannot be shown now");
         } else {
             a->trigger();
         }
@@ -245,10 +278,8 @@ bool MainWindow::setCommandValue(const Entry& e, const QString& value, QString* 
     // A settings field (its dialog's object name: the id, unless an action has the same one)
     if (m_autosaveDisabled)
         return fail("TEST_RUN", "this schneidi is a test run: its settings are never changed (nothing was changed)");
-    QString field = e.id;
-    if (field.startsWith("settings_") && InputBindings::instance().action(field.mid(9))) field = field.mid(9);
     QString why;
-    if (!applySetting(field, value, &why)) return fail("BAD_VALUE", why);
+    if (!applySetting(e.field, value, &why)) return fail("BAD_VALUE", why);
     return true;
 }
 
@@ -284,6 +315,15 @@ bool MainWindow::liveSetCommand(const QString& id, const QString& value, QJsonOb
         after = e.choices[c].value;
         break;
     }
+    case Kind::Number: {
+        bool ok = false;
+        const double n = QString(value).replace(',', '.').toDouble(&ok);
+        if (!ok || n < e.min || n > e.max)
+            return fail("BAD_VALUE", QString("%1: a number from %2 to %3 (not '%4')")
+                                         .arg(id, QString::number(e.min), QString::number(e.max), value));
+        after = QString::number(n);
+        break;
+    }
     case Kind::Action:
         if (e.id.startsWith("page_")) {
             before = livePage();
@@ -291,9 +331,9 @@ bool MainWindow::liveSetCommand(const QString& id, const QString& value, QJsonOb
         }
         break;
     case Kind::Page: break;
-    default: return fail("NOT_ALLOWED", id + " is not a switch, a choice or a page");
+    default: return fail("NOT_ALLOWED", id + " is not a switch, a choice, a number or a page");
     }
-    const bool changes = e.kind == Kind::Action || e.kind == Kind::Page || after != before;
+    const bool changes = (e.kind == Kind::Action && !e.id.startsWith("page_")) || e.kind == Kind::Page || after != before;
     if (changes && !setCommandValue(e, after, code, error)) return false;
     QJsonObject o{{"id", e.id}, {"name", e.name}, {"kind", CommandIndex::kindId(e.kind)}, {"changed", changes}};
     if (!after.isEmpty()) o["value"] = after;
@@ -321,7 +361,7 @@ bool MainWindow::undoCommandChange(int token)
     Entry e = entries[i];
     QString code, error;
     bool ok = true;
-    if (e.kind == Kind::Toggle || e.kind == Kind::Choice) ok = e.value == c.before || setCommandValue(e, c.before, &code, &error);
+    if (e.kind == Kind::Toggle || e.kind == Kind::Choice || e.kind == Kind::Number) ok = e.value == c.before || setCommandValue(e, c.before, &code, &error);
     else if (c.id.startsWith("page_")) ok = liveShowPage(c.before);
     else if (flipsAgain(c.id)) ok = setCommandValue(e, {}, &code, &error);
     if (!ok) {

@@ -68,7 +68,8 @@ QString translate(const QString& lang, const char* source); // source text in an
 // (core/CommandIndex). Without the shown text itself; empty when it is no text of the dictionaries (a file name, a
 // text with an argument filled in). Thread-safe, the dictionaries are read once per language
 QStringList otherNames(const QString& shown);
-QString sourceOf(const QString& shown);  // its German source, empty = unknown
+QString sourceOf(const QString& shown);  // its German source, empty = unknown (several: the first by sort order)
+QStringList sourcesOf(const QString& shown); // every German source it can be ("None": "Aus" and "Keine")
 QString englishOf(const QString& shown); // its English, empty = unknown
 QChar decimalPoint();                  // decimal separator of the UI language ("," in German, "." in English)
 // Thousands separator of the UI language ("." in German and Spanish, "," in English, a no-break space in French,

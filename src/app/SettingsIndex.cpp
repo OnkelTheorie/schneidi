@@ -83,6 +83,7 @@ Entry entry(const SettingsDialog& dlg, QWidget* w)
 {
     Entry e;
     e.id = w->objectName();
+    e.field = e.id;
     const int tab = dlg.tabOf(w);
     e.page = SettingsDialog::tabId(tab);
     const QString label = rowLabel(dlg, w);
@@ -102,15 +103,18 @@ Entry entry(const SettingsDialog& dlg, QWidget* w)
         e.name = label;
         e.alt = alt(label);
         QStringList used;
+        // On/off boxes say on/off: "An" among the items' sources makes "Aus" off (the dictionary's English of "Aus"
+        // is "None", like "Keine"'s: the source of a shown "None" is ambiguous, all of them count)
+        bool hasOn = false;
+        for (int i = 0; i < combo->count(); ++i) hasOn |= I18n::sourcesOf(combo->itemText(i)).contains("An");
         for (int i = 0; i < combo->count(); ++i) {
             CommandIndex::Choice c;
             c.name = combo->itemText(i);
             c.alt = alt(c.name);
-            // On/off boxes say on/off (the dictionary's English of "Aus" is "None": it has one entry per word)
-            const QString source = I18n::sourceOf(c.name).isEmpty() ? c.name : I18n::sourceOf(c.name);
-            c.value = source == QLatin1String("An") ? QStringLiteral("on")
-                      : source == QLatin1String("Aus") ? QStringLiteral("off")
-                                                       : CommandIndex::slug(english(c.name));
+            const QStringList sources = I18n::sourcesOf(c.name);
+            c.value = sources.contains("An")                  ? QStringLiteral("on")
+                      : hasOn && sources.contains("Aus")      ? QStringLiteral("off")
+                                                              : CommandIndex::slug(english(c.name));
             if (c.value.isEmpty()) c.value = QString::number(i + 1);
             if (used.contains(c.value)) c.value += "_" + QString::number(i + 1);
             used << c.value;
@@ -178,6 +182,14 @@ bool setValue(QWidget* w, const Entry& e, const QString& value)
 {
     if (auto* box = qobject_cast<QCheckBox*>(w)) {
         box->setChecked(value == QLatin1String("on"));
+        return true;
+    }
+    if (auto* spin = qobject_cast<QSpinBox*>(w)) {
+        spin->setValue(qRound(value.toDouble()));
+        return true;
+    }
+    if (auto* dspin = qobject_cast<QDoubleSpinBox*>(w)) {
+        dspin->setValue(value.toDouble());
         return true;
     }
     if (auto* combo = qobject_cast<QComboBox*>(w)) {

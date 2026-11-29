@@ -282,6 +282,7 @@ public:
     // fields (read from a SettingsDialog: withSettings), the settings pages and the tours, with their state now;
     // `settable` = on the AI's allow-list. One index for the command search (Ctrl+K) and the AI (`app set`)
     QVector<CommandIndex::Entry> commandIndex(bool withSettings = true);
+    void installPaletteKeys();            // its key also inside text fields (once)
     void commandSearch();                 // Help › Search Command… (Ctrl+K): the palette over the window
     class CommandPalette* commandPalette() const { return m_palette; }
     // What the palette does with a choice: runs a command (a switch flips), opens a settings page at its field, starts

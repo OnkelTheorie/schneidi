@@ -47,6 +47,7 @@ struct Entry {
     double min = 0, max = 0; // Number
     bool enabled = true;     // a command that cannot run now
     bool settable = false;   // the AI may change or run it (the allow-list: app/MainWindowCommands.cpp)
+    QString field;           // settings fields: the dialog field's object name (the id may differ)
     QString page;            // settings fields: the page it is on (tab id: "general", "timeline", "ai", …)
 };
 

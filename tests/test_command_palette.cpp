@@ -159,6 +159,77 @@ void testChatLine(MainWindow& w)
     CHECK(chat->entries().last().state == AiChat::Entry::State::Stopped);
 }
 
+// Review fixes: a settings field whose own name starts with settings_ beside an action of the rest of it
+// (settings_magnetic_main / magnetic_main); pages already shown change nothing; numbers within their range; the
+// on/off and none ids stay the same in an English UI ("Aus" and "Keine" are both "None" there)
+void testReviewFixes(MainWindow& w)
+{
+    QJsonObject r;
+    QString code, error;
+    const QVector<Entry> v = w.commandIndex(true);
+    const Entry* magnetic = entry(v, "settings_magnetic_main");
+    if (CHECK(magnetic)) CHECK_EQ(magnetic->field, QString("settings_magnetic_main"));
+    const bool was = QSettings().value("timeline/magneticMain", true).toBool();
+    CHECK(w.liveSetCommand("settings_magnetic_main", was ? "off" : "on", &r, &code, &error));
+    CHECK_EQ(QSettings().value("timeline/magneticMain", true).toBool(), !was);
+    CHECK(w.undoCommandChange(r["undo"].toInt()));
+    CHECK_EQ(QSettings().value("timeline/magneticMain", true).toBool(), was);
+
+    // Pages: the same page = no change, no undo; another one and back by undo
+    CHECK(w.liveShowPage("edit"));
+    CHECK(w.liveSetCommand("page_edit", {}, &r, &code, &error));
+    CHECK(!r["changed"].toBool());
+    CHECK(!r.contains("undo"));
+    CHECK(w.liveSetCommand("page_media", {}, &r, &code, &error));
+    CHECK_EQ(w.livePage(), QString("media"));
+    CHECK(w.undoCommandChange(r["undo"].toInt()));
+    CHECK_EQ(w.livePage(), QString("edit"));
+
+    // Numbers: in range, out of range names the range
+    const Entry* still = entry(v, "timeline_still_seconds");
+    if (CHECK(still)) CHECK(still->settable && still->kind == Kind::Number);
+    const double before = TimelineOptions::stillSeconds();
+    CHECK(w.liveSetCommand("timeline_still_seconds", "7,5", &r, &code, &error));
+    CHECK_EQ(TimelineOptions::stillSeconds(), 7.5);
+    CHECK(!w.liveSetCommand("timeline_still_seconds", "9999", &r, &code, &error));
+    CHECK_EQ(code, QString("BAD_VALUE"));
+    CHECK(error.contains("600"));
+    TimelineOptions::setStillSeconds(before);
+
+    // English UI: the same ids
+    I18n::switchTo("en");
+    const QVector<Entry> en = w.commandIndex(true);
+    const auto values = [&en](const char* id) {
+        QStringList out;
+        if (const Entry* e = entry(en, id))
+            for (const CommandIndex::Choice& c : e->choices) out << c.value;
+        return out;
+    };
+    CHECK_EQ(values("timeline_scrub_audio"), (QStringList{"on", "off"}));
+    CHECK(values("timeline_thumbnails").contains("none"));
+    CHECK(!values("timeline_thumbnails").contains("off"));
+    I18n::switchTo("de");
+    CHECK_EQ(values("timeline_scrub_audio"), (QStringList{"on", "off"}));
+}
+
+// Ctrl+K also from a text field (a line edit keeps it for "delete to the end of the line" otherwise)
+void testKeyInField(MainWindow& w)
+{
+    auto* field = new QLineEdit(w.centralWidget());
+    field->show();
+    field->setFocus();
+    QApplication::processEvents();
+    if (!CHECK(field->hasFocus())) return;
+    QTest::keyClick(field, Qt::Key_K, Qt::ControlModifier);
+    QApplication::processEvents();
+    CHECK(w.commandPalette() && w.commandPalette()->isVisible());
+    // The key again (now in the palette's field): closed
+    QTest::keyClick(w.commandPalette()->field(), Qt::Key_K, Qt::ControlModifier);
+    QApplication::processEvents();
+    CHECK(!w.commandPalette()->isVisible());
+    delete field;
+}
+
 void testTestRun(MainWindow& w)
 {
     // A test run: settings are never changed (actions still flip in memory)
@@ -196,6 +267,8 @@ int main(int argc, char** argv)
         testPalette(w);
         testSet(w);
         testChatLine(w);
+        testReviewFixes(w);
+        testKeyInField(w);
         testTestRun(w);
     }
     return Check::result();

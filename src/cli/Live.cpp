@@ -275,6 +275,8 @@ QString registryDir()
 }
 
 LiveHost* host() { return g_host; }
+ScopedHost::ScopedHost(LiveHost* h) { g_host = h; }
+ScopedHost::~ScopedHost() { g_host = nullptr; }
 
 const AppCopy* appCopy() { return t_appCopy; }
 

@@ -1249,12 +1249,12 @@ const QVector<Command>& commands()
                                 "delete is true), settings {find} (the app's switches, settings and menu commands: at "
                                 "most 5 hits for the words in find, any language, typos ok - id, name, kind, value, "
                                 "values, where, settable), set {id, value} (change one hit that is settable: a switch "
-                                "on/off/toggle, a choice by its value, a command or page run without value; the user "
+                                "on/off/toggle, a choice by its value, a number within min..max, a command or page run without value; the user "
                                 "can undo it in the app; a wrong id answers with the nearest ones)", true, true},
           {"project", T::Path, "project file open in the app (default \"@app\" = the project of the running app)"},
           {"find", T::String, "settings: what to look for (\"scrub sound\", \"Ton beim Scrubben\")"},
           {"id", T::String, "set: the id from settings"},
-          {"value", T::String, "set: on, off, toggle or a choice's value (none for a command or page)"},
+          {"value", T::String, "set: on, off, toggle, a choice's value or a number (none for a command or page)"},
           {"at", T::Time, "seek/play: position in the open timeline"},
           {"clips", T::Times, "select: clip ids (empty = nothing selected)"},
           {"page", T::String, "page: media, direct, edit, comp, color, studio or deliver"},

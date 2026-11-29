@@ -240,8 +240,16 @@ int choiceIndex(const Entry& e, const QString& given)
 
 QString slug(const QString& text)
 {
-    QStringList w = words(text);
-    return w.join('_');
+    // (not fold(): its ae/oe/ue rule is for matching only - "Continue" stays "continue")
+    const QString d = text.toLower().normalized(QString::NormalizationForm_KD);
+    QString out;
+    for (const QChar c : d) {
+        if (c.category() == QChar::Mark_NonSpacing) continue;
+        if (c.isLetterOrNumber()) out += c;
+        else if (!out.isEmpty() && !out.endsWith('_')) out += '_';
+    }
+    while (out.endsWith('_')) out.chop(1);
+    return out;
 }
 
 } // namespace CommandIndex
