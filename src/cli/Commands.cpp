@@ -2402,8 +2402,14 @@ QString firstSentence(const QString& text)
 // Ops one `help` call with an op list answers (op:'all' gives every op)
 constexpr int kHelpOps = 10;
 
-QJsonObject cmdHelp(const QJsonObject& a, Context&)
+QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
 {
+    // An op without a command is an edit op (a local model asked help {op:'effect'} and got the list of commands)
+    if (!a.contains("command") && a.contains("op")) {
+        QJsonObject withEdit = a;
+        withEdit["command"] = "edit";
+        return cmdHelp(withEdit, ctx);
+    }
     // The servers are not commands of the table: their options
     const QJsonObject servers = Serve::help();
     if (servers.contains(a["command"].toString()))

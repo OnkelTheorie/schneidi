@@ -93,9 +93,12 @@ QVector<int> clipIds(Session& s, const QJsonObject& op, bool cues)
     if (!v.isUndefined() && !v.isArray() && !v.isDouble())
         fail("BAD_ARGUMENT", QString("'clips' must be a list of clip ids (numbers, as `info` lists them), not %1")
                                  .arg(jsonSnippet(v)));
-    const QJsonArray arr = v.isArray() ? v.toArray() : QJsonArray{v.isDouble() ? v : op.value("clip")};
+    // (QJsonArray{undefined} would hold a null: no 'clip' at all is an empty list)
+    const QJsonArray arr = v.isArray()      ? v.toArray()
+                           : v.isDouble()    ? QJsonArray{v}
+                           : op.contains("clip") ? QJsonArray{op.value("clip")}
+                                                 : QJsonArray{};
     for (const QJsonValue& x : arr) {
-        if (x.isUndefined()) continue;
         bool number = x.isDouble();
         const int id = number ? x.toInt() : x.toString().trimmed().toInt(&number); // "7" is 7
         if (!number)
@@ -108,7 +111,8 @@ QVector<int> clipIds(Session& s, const QJsonObject& op, bool cues)
                                   .arg(clipIdsHint(s.project.timeline())));
         ids << id;
     }
-    if (ids.isEmpty()) fail("BAD_ARGUMENT", "missing 'clips' (list of clip ids)");
+    if (ids.isEmpty())
+        fail("BAD_ARGUMENT", "missing 'clips' (list of clip ids; " + clipIdsHint(s.project.timeline()) + ")");
     // Linked partners (video + its audio) go along, like clicking a clip in the timeline; subtitles have none
     if (!op.value("linked").toBool(true)) return ids;
     QVector<int> clips, subtitles;
@@ -1112,6 +1116,33 @@ void opMoveEffect(Session& s, const QJsonObject& op, const QString& effectId, co
                    + (having.size() > 8 ? QString("; … %1 more clips").arg(having.size() - 8) : QString());
 }
 
+// The answer to an effect id that does not exist: the closest ids and names, and for a blur the background fill (a
+// local model asked for "Gaussian Blur" and "Vignette" to blur the bars of a vertical video and gave up)
+QString unknownEffect(const QString& effectId)
+{
+    QStringList ids;
+    QHash<QString, QString> byName;
+    for (const EffectDescriptor& d : EffectRegistry::all()) {
+        ids << d.id;
+        byName.insert(d.name.toLower(), d.id);
+        byName.insert(QString(d.name).replace(' ', '_').toLower(), d.id);
+    }
+    QStringList close = ToolText::nearest(effectId, ids);
+    for (const QString& n : ToolText::nearest(effectId.toLower(), byName.keys()))
+        if (!close.contains(byName.value(n))) close << byName.value(n);
+    // "Gaussian Blur" is near no id by spelling: its words are
+    for (const QString& word : effectId.toLower().split(QRegularExpression("[^a-z0-9]+"), Qt::SkipEmptyParts))
+        if (word.size() >= 4 && ids.contains(word) && !close.contains(word)) close.prepend(word);
+    QString msg = QString("no effect '%1'").arg(effectId);
+    if (!close.isEmpty()) msg += " - did you mean " + close.mid(0, 3).join(", ") + "?";
+    msg += " (see the `effects` command)";
+    if (effectId.contains("blur", Qt::CaseInsensitive) || effectId.contains("vignet", Qt::CaseInsensitive)
+        || effectId.contains("background", Qt::CaseInsensitive))
+        msg += ". A blurred background around the whole picture (the bars above and below a 16:9 clip in a 9:16 "
+               "timeline) is no effect: op transform with fit:'blur' and zoom 1 on the clip";
+    return msg;
+}
+
 void opEffect(Session& s, const QJsonObject& op)
 {
     const QString effectId = op.value("effect").toString();
@@ -1139,15 +1170,14 @@ void opEffect(Session& s, const QJsonObject& op)
         for (int id : clipIds(s, op))
             if (const Clip* c = TimelineOps::findClip(tl, id); c && EffectRegistry::has(*c, effectId)) having << id;
         if (having.isEmpty())
-            fail("NOT_FOUND", QString("no effect '%1' (see the `effects` command), and none of the clips has it")
-                                  .arg(effectId));
+            fail("NOT_FOUND", unknownEffect(effectId) + ", and none of the clips has it");
         const bool enabled = op.value("enabled").toBool();
         s.editor.modifyClips(having, effectId, [&](Clip& c) {
             if (EffectInstance* e = EffectRegistry::instance(c, effectId)) e->enabled = enabled;
         });
         return;
     }
-    if (!d) fail("NOT_FOUND", QString("no effect '%1' (see the `effects` command)").arg(effectId));
+    if (!d) fail("NOT_FOUND", unknownEffect(effectId));
     // video effects on video clips, audio effects (kind "audio" in `effects`) on audio clips
     const QVector<int> targets = clipsOn(s, op, d->video ? TrackKind::Video : TrackKind::Audio,
                                           d->video ? "video effects" : "audio effects");
@@ -1609,9 +1639,17 @@ void applyOp(Session& s, const QJsonObject& given)
                  : QString("unknown op '%1' - did you mean %2? (keys of an op: help {command:'edit', op:'%3'})")
                        .arg(name, "'" + close.join("', '") + "'", close.first()));
     }
-    // A key the op does not read was dropped without a word ("star" for "start"): the op ran and did something else
     const QStringList keys = editOpKeys(name);
-    for (auto it = given.begin(); it != given.end(); ++it)
+    // The keys inside 'keys' ({op:'transform', keys:{fit:'blur'}}): a local model read the tool text's "{op:'name',
+    // keys}" as one key (30.11.); the op's own keys win
+    if (!keys.contains("keys") && op.value("keys").isObject()) {
+        const QJsonObject inner = op.take("keys").toObject();
+        for (auto it = inner.begin(); it != inner.end(); ++it)
+            if (!op.contains(it.key())) op.insert(it.key(), it.value());
+        s.notes << QString("%1: the keys inside 'keys' read as the op's own keys").arg(name);
+    }
+    // A key the op does not read was dropped without a word ("star" for "start"): the op ran and did something else
+    for (auto it = op.begin(); it != op.end(); ++it)
         if (!keys.contains(it.key())) {
             QStringList shown = keys;
             for (const char* k : {"op", "file", "path", "why"}) shown.removeAll(k); // why: every op (editHelp)

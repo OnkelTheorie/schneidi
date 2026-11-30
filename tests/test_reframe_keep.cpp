@@ -32,6 +32,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QUndoStack>
 #include <array>
@@ -893,6 +894,45 @@ void testCli(const QString& dir, const QString& game, const QString& plain)
     if (CHECK(!img.isNull())) CHECK_EQ(redIn(img, img.rect()), 0);
     run("edit", {{"project", path}, {"ops", R"([{"op":"timeline","timeline":"Short"},{"op":"reframe","mode":"center"}])"}});
     CHECK_EQ(copies(), 1); // auto again
+    // fit:'blur' on every video clip leaves the kept copy alone (it would cover the frame), on the copy alone it fails
+    {
+        QJsonArray all, kept;
+        for (const QJsonValue& t : run("info", {{"project", path}, {"timeline", "Short"}})["timeline"]["tracks"].toArray())
+            if (t["track"].toString().startsWith('V'))
+                for (const QJsonValue& c : t["clips"].toArray()) {
+                    all << c["id"];
+                    if (!c["keep_region"].toString().isEmpty()) kept << c["id"];
+                }
+        const auto blur = [&](const QJsonArray& ids) {
+            return QJsonObject{{"project", path}, {"dry_run", true},
+                               {"ops", QJsonArray{QJsonObject{{"op", "timeline"}, {"timeline", "Short"}},
+                                                  QJsonObject{{"op", "transform"}, {"clips", ids}, {"fit", "blur"}}}}};
+        };
+        if (CHECK(kept.size() == 1 && all.size() > 1)) {
+            CHECK(QJsonDocument(run("edit", blur(all))).toJson().contains("left as it is - the copy of a part kept"));
+            CHECK_EQ(errorOf("edit", blur(kept)), QString("BAD_ARGUMENT"));
+            // For real, with zoom 1 as the local model sent it: the picture's clip gets the fill, the copy keeps its
+            // zoom and no fill
+            QJsonObject real = blur(all);
+            real.remove("dry_run");
+            QJsonArray ops = real["ops"].toArray();
+            QJsonObject tr = ops[1].toObject();
+            tr["zoom"] = 1;
+            ops[1] = tr;
+            real["ops"] = ops;
+            run("edit", real);
+            int filled = 0, copiesUntouched = 0;
+            for (const QJsonValue& t : run("info", {{"project", path}, {"timeline", "Short"}})["timeline"]["tracks"].toArray())
+                for (const QJsonValue& c : t["clips"].toArray()) {
+                    const QJsonObject tf = c["transform"].toObject();
+                    if (!c["keep_region"].toString().isEmpty())
+                        copiesUntouched += !tf.contains("fit") && tf["zoom_x"].toDouble(1) != 1.0;
+                    else filled += tf["fit"].toString() == "blur";
+                }
+            CHECK(filled >= 1);
+            CHECK_EQ(copiesUntouched, 1);
+        }
+    }
     run("edit", {{"project", path}, {"ops", R"([{"op":"timeline","timeline":"Short"},
         {"op":"reframe","mode":"center","keep":"0.5,0,0.5,0.3"}])"}});
     int customs = 0;

@@ -402,7 +402,10 @@ QString compactGuide(const QString& topics)
         // A 9B model (26.11.) built a "TikTok" by hand with place/trim/speed: 3:14 min in 2160x3600
         "6. A short, TikTok, Reel or YouTube Short (9:16, usually 15-60 s) from longer material: the `short` tool in one "
         "call (it picks the best moments, makes the vertical timeline, captions and loudness; `help` command 'short' "
-        "first), not place/trim/speed by hand. Vertical sizes are 9:16: 1080x1920, 2160x3840 for 4K.";
+        "first), not place/trim/speed by hand. Vertical sizes are 9:16: 1080x1920, 2160x3840 for 4K. The whole picture "
+        // The same model (30.11.) looked for a blur effect for the bars of a short and apologised round after round
+        "in the frame with a blurred copy above and below: op transform with fit:'blur' and zoom 1 on the timeline's "
+        "video clips (call `info` for their ids, do not ask the user; no effect).";
     if (!topics.trimmed().isEmpty())
         s += "\n\nTask guides (call `guide` with the topic before such a task):\n" + topics.trimmed();
     return s;

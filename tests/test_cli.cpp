@@ -1224,6 +1224,47 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         // ... and that cropping leaves the rest in place, with the formula to center it (test_crop renders it)
         CHECK(text.contains("Cropping never moves what is left"));
         CHECK(text.contains("x = -zoom * (crop_left - crop_right) / 2"));
+        // An op asked without a command is an edit op (a local model asked help {op:'effect'}, 30.11.)
+        CHECK_EQ(run("help", {{"op", "transform"}})["commands"][0]["ops"][0]["op"].toString(), QString("transform"));
+        // An unknown effect names the close ones, and a blur the background fill
+        const QString blur = messageOf("edit", {{"project", g_path}, {"dry_run", true},
+                                                {"ops", R"([{"op":"effect","clips":[1],"effect":"Gaussian Blur"}])"}});
+        CHECK(blur.contains("did you mean blur"));
+        CHECK(blur.contains("fit:'blur'"));
+        CHECK(!messageOf("edit", {{"project", g_path}, {"dry_run", true},
+                                  {"ops", R"([{"op":"effect","clips":[1],"effect":"sharpenn"}])"}})
+                   .contains("fit:'blur'"));
+        // The op's keys wrapped in 'keys' are read as its own (a local model took "{op:'name', keys}" literally)
+        const int first = run("info", {{"project", g_path}})["timeline"]["tracks"][0]["clips"][0]["id"].toInt();
+        const QJsonObject wrapped = run("edit", {{"project", g_path}, {"dry_run", true},
+                                                 {"ops", QString(R"([{"op":"transform","keys":{"clips":[%1],"opacity":50}}])")
+                                                             .arg(first)}});
+        CHECK(QJsonDocument(wrapped).toJson().contains("the keys inside 'keys' read as the op's own keys"));
+        // ... for real: the inner keys apply, the op's own win, an unknown key inside still fails
+        run("edit", {{"project", g_path},
+                     {"ops", QString(R"([{"op":"transform","opacity":40,"keys":{"clips":[%1],"opacity":50,"rotation":10}}])")
+                                 .arg(first)}});
+        const QJsonObject tf = [&] {
+            for (const QJsonValue& t : run("info", {{"project", g_path}})["timeline"]["tracks"].toArray())
+                for (const QJsonValue& c : t["clips"].toArray())
+                    if (c["id"].toInt() == first) return c["transform"].toObject();
+            return QJsonObject{};
+        }();
+        CHECK_EQ(tf["opacity"].toDouble(), 40.0);
+        CHECK_EQ(tf["rotation"].toDouble(), 10.0);
+        run("edit", {{"project", g_path}, {"ops", QString(R"([{"op":"transform","clips":[%1],"reset":true}])").arg(first)}});
+        CHECK_EQ(errorOf("edit", {{"project", g_path}, {"dry_run", true},
+                                  {"ops", QString(R"([{"op":"transform","keys":{"clips":[%1],"opacty":5}}])").arg(first)}}),
+                 QString("BAD_ARGUMENT"));
+        // An explicit null is no clip id (only a missing clip/clips is "missing")
+        CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true},
+                                 {"ops", QString(R"([{"op":"transform","clips":[%1,null],"opacity":5}])").arg(first)}})
+                  .contains("null is no clip id"));
+        CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true}, {"ops", R"([{"op":"transform","clip":null,"opacity":5}])"}})
+                  .contains("null is no clip id"));
+        // No clips at all: the error names the clips there are (it asked the user for ids instead)
+        CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true}, {"ops", R"([{"op":"transform","fit":"blur"}])"}})
+                  .contains("missing 'clips' (list of clip ids; clips here: V1 "));
     }
 
     // CS2 report 28.10.: speed at place/keep, src_in in file frames, sound fades alone, kills onto the beat

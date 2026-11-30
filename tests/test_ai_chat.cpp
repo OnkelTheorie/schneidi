@@ -1571,8 +1571,8 @@ void test(const QString& dir)
     // also with a window shortcut on Escape (ShortcutOverride taken by the panel)
     auto* send = panel->findChild<QToolButton*>("ai_send");
     if (CHECK(send)) {
-        CHECK_EQ(send->text(), T("■ Stopp"));
-        CHECK(send->styleSheet().contains("background"));
+        CHECK_EQ(send->text(), T("Stopp"));
+        CHECK_EQ(send->toolTip(), T("Die KI anhalten (Esc)"));
     }
     auto* escShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), panel->window());
     bool windowEscape = false;
@@ -1587,7 +1587,7 @@ void test(const QString& dir)
     delete escShortcut;
     if (send) {
         CHECK_EQ(send->text(), T("Senden"));
-        CHECK(send->styleSheet().isEmpty());
+        CHECK_EQ(send->toolButtonStyle(), Qt::ToolButtonIconOnly);
     }
     if (working) CHECK(!working->isVisible());
     if (const AiChat::Entry* n = lastOf(chat, AiChat::Entry::Kind::Notice); CHECK(n)) CHECK_EQ(n->text, T("Gestoppt."));

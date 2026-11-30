@@ -885,6 +885,8 @@ void testContext()
     // Without the ops `edit` stays whole (the model could not edit otherwise)
     CHECK_EQ(Ai::compactTools(tools, {})[1].toObject(), tools[1].toObject());
     CHECK(Ai::compactGuide("- social: Short").contains("call `guide` with the topic before such a task):\n- social: Short"));
+    // The bars of a short filled with the blurred picture: a local model looked for a blur effect (30.11.)
+    CHECK(Ai::compactGuide({}).contains("op transform with fit:'blur'"));
 
     // Who is asked for the context, and how
     const auto kinds = [](const Ai::Endpoint& e) {
