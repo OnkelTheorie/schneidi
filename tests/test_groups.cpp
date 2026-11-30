@@ -388,10 +388,15 @@ void testFollowGroups()
         o.eachSeconds = 2;
         o.transitionSeconds = 0;
         const QVector<int> made = f.editor.addSlideshow(pictures, 0, 0, o);
-        if (CHECK(!made.isEmpty()) && CHECK(f.c(1) && f.c(3))) {
-            CHECK(f.c(1)->start > 0);
-            CHECK_EQ(f.c(3)->start, f.c(1)->start); // the title went with its V1 clip
-            CHECK_EQ(f.c(4)->start, f.c(2)->start);
+        if (CHECK(!made.isEmpty()) && CHECK(f.c(1) && f.c(2) && f.c(3) && f.c(4))) {
+            const int total = f.c(1)->start; // the slideshow's length: 2 pictures of 2 s
+            CHECK(total > 0);
+            CHECK_EQ(f.c(2)->start, total + 100);
+            CHECK_EQ(f.c(3)->start, total); // the titles went with their V1 clips
+            CHECK_EQ(f.c(4)->start, total + 100);
+            CHECK(f.group(1) == f.one && f.group(3) == f.one && f.group(2) == f.two && f.group(4) == f.two);
+            f.project.undoStack()->undo(); // one step back: everything where it was
+            CHECK(f.c(1)->start == 0 && f.c(3)->start == 0 && f.c(2)->start == 100 && f.c(4)->start == 100);
         }
     }
     // The magnet: group One deleted, Two moves up as one (its title too), one undo step

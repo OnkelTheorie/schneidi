@@ -33,7 +33,9 @@ class SettingsDialog : public QDialog {
 public:
     enum class Tab { General, Ai, Templates, Timeline };
 
-    SettingsDialog(const AiSettings& ai, QWidget* parent = nullptr);
+    // forIndex: built only to read or set its fields (command search, the AI), never shown - the sound outputs are not
+    // asked from the system (that took up to seconds on every Ctrl+K, release review 30.11.); only the chosen one is listed
+    SettingsDialog(const AiSettings& ai, QWidget* parent = nullptr, bool forIndex = false);
     void showTab(Tab tab);
     // The pages by id ("general", "timeline", "templates", "ai"; the command search and the AI name them so)
     static QString tabId(int index);
@@ -140,6 +142,7 @@ private:
     QComboBox* m_proxyImport = nullptr;
     QComboBox* m_proxyQuality = nullptr;
     QComboBox* m_audioOutput = nullptr;
+    bool m_forIndex = false; // built for the command search or the AI: no sound outputs asked (constructor)
     QComboBox* m_viewerResolution = nullptr;
     QComboBox* m_monitorResolution = nullptr;
     QLineEdit* m_folder = nullptr;
