@@ -11,6 +11,7 @@
 #include "core/TimelineOps.h"
 
 #include <QSet>
+#include <optional>
 
 #include <algorithm>
 #include <cmath>
@@ -41,6 +42,9 @@ QVector<int> Editor::addSlideshow(const QStringList& paths, int frame, int track
     TransitionStyle style; // Cross Dissolve, centred
     QVector<int> ids;
     QVector<Slideshow::Move> moves;
+    // V1 makes room: a group whose V1 clips move aside follows them (as every other insert; release review 30.11.)
+    std::optional<Project::GroupFollow> follow;
+    if (room) follow.emplace(p, QVector<int>{});
     p->edit(T("Diashow einfügen (%1 Bilder)").arg(pictures.size()), [&](Timeline& tl) {
         const auto newId = [p] { return p->newClipId(); };
         if (room) MainTrack::openGap(tl, MainTrack::kMain, frame, total);

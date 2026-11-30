@@ -82,7 +82,7 @@ QLabel* hint(const QString& text)
 
 } // namespace
 
-SettingsDialog::SettingsDialog(const AiSettings& ai, QWidget* parent) : QDialog(parent)
+SettingsDialog::SettingsDialog(const AiSettings& ai, QWidget* parent, bool forIndex) : QDialog(parent), m_forIndex(forIndex)
 {
     setWindowTitle(T("Einstellungen"));
     m_tabs = new QTabWidget;
@@ -480,11 +480,13 @@ QWidget* SettingsDialog::buildGeneral()
     m_audioOutput->addItem(T("Systemstandard"), QString());
     const QString currentOutput = Engine::audioOutput();
     bool found = currentOutput.isEmpty();
-    for (const Audio::Device::Output& o : Audio::Device::outputs(Engine::audioDriver())) {
+    for (const Audio::Device::Output& o : m_forIndex ? std::vector<Audio::Device::Output>{}
+                                                   : Audio::Device::outputs(Engine::audioDriver())) {
         m_audioOutput->addItem(o.name, o.id);
         found = found || o.id == currentOutput;
     }
-    if (!found) m_audioOutput->addItem(T("%1 (nicht angeschlossen)").arg(currentOutput), currentOutput);
+    if (!found) // (for the index the list was not asked: the chosen one is just there)
+        m_audioOutput->addItem(m_forIndex ? currentOutput : T("%1 (nicht angeschlossen)").arg(currentOutput), currentOutput);
     m_audioOutput->setCurrentIndex(std::max(0, m_audioOutput->findData(currentOutput)));
     sform->addRow(T("Ausgabegerät"), m_audioOutput);
     sform->addRow(hint(T("Wohin schneidi den Ton spielt. Systemstandard folgt dem Gerät, das im System gewählt ist.")));

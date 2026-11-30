@@ -7,6 +7,8 @@
 // is written as before) and the CLI ops group/ungroup with `info`, move/delete/copy/enable acting on the named clips
 // and with group:true on their groups.
 #include "check.h"
+#include "core/Slideshow.h"
+#include <QImage>
 #include "timeline_guard.h"
 
 #include "cli/Commands.h"
@@ -364,6 +366,39 @@ Clip title(int id, int start, int length)
 
 void testFollowGroups()
 {
+    // A slideshow inserted on V1 before the groups (release review 30.11.): they move aside as a whole
+    {
+        SideBySide f;
+        f.editor.setMagneticMain(true);
+        QTemporaryDir dir;
+        QStringList pictures;
+        for (int i = 0; i < 2; ++i) {
+            QImage img(64, 36, QImage::Format_RGB32);
+            img.fill(i ? Qt::blue : Qt::red);
+            pictures << dir.filePath(QString("p%1.png").arg(i));
+            CHECK(img.save(pictures.last()));
+            MediaInfo m;
+            m.path = pictures.last();
+            m.isImage = true;
+            m.hasVideo = true;
+            m.length = 100;
+            f.project.addMedia(m);
+        }
+        Slideshow::Options o;
+        o.eachSeconds = 2;
+        o.transitionSeconds = 0;
+        const QVector<int> made = f.editor.addSlideshow(pictures, 0, 0, o);
+        if (CHECK(!made.isEmpty()) && CHECK(f.c(1) && f.c(2) && f.c(3) && f.c(4))) {
+            const int total = f.c(1)->start; // the slideshow's length: 2 pictures of 2 s
+            CHECK(total > 0);
+            CHECK_EQ(f.c(2)->start, total + 100);
+            CHECK_EQ(f.c(3)->start, total); // the titles went with their V1 clips
+            CHECK_EQ(f.c(4)->start, total + 100);
+            CHECK(f.group(1) == f.one && f.group(3) == f.one && f.group(2) == f.two && f.group(4) == f.two);
+            f.project.undoStack()->undo(); // one step back: everything where it was
+            CHECK(f.c(1)->start == 0 && f.c(3)->start == 0 && f.c(2)->start == 100 && f.c(4)->start == 100);
+        }
+    }
     // The magnet: group One deleted, Two moves up as one (its title too), one undo step
     {
         SideBySide f;

@@ -154,7 +154,7 @@ QVector<Entry> MainWindow::commandIndex(bool withSettings)
     }
     if (!withSettings) return out;
     // Settings: what the dialog shows now (never shown itself)
-    SettingsDialog dlg(m_aiSettings, this);
+    SettingsDialog dlg(m_aiSettings, this, true);
     prepareSettingsDialog(dlg);
     for (SettingsIndex::Field& f : SettingsIndex::fields(dlg)) {
         Entry& e = f.entry;
@@ -228,6 +228,7 @@ bool MainWindow::runCommand(const QString& id)
 
 void MainWindow::openSettingsAt(const QString& page, const QString& field)
 {
+    if (m_settingsOpen) return; // already open (a command search entry from its event loop): not a second one
     // (settingsDialog's own numbering, not the dialog's tab order)
     static const QHash<QString, int> tabs{{"general", 0}, {"ai", 1}, {"templates", 2}, {"timeline", 3}};
     const int tab = tabs.value(page, 0);
@@ -237,7 +238,13 @@ void MainWindow::openSettingsAt(const QString& page, const QString& field)
 
 bool MainWindow::applySetting(const QString& field, const QString& value, QString* error)
 {
-    SettingsDialog dlg(m_aiSettings, this);
+    // The user's Settings dialog is open: its OK would put its older values back over this change (release review
+    // 30.11.) - refused, said why
+    if (m_settingsOpen) {
+        if (error) *error = "the Settings dialog is open in the app: change it there, or ask again after it is closed";
+        return false;
+    }
+    SettingsDialog dlg(m_aiSettings, this, true);
     prepareSettingsDialog(dlg);
     QWidget* w = dlg.findChild<QWidget*>(field);
     if (!w) {
@@ -279,6 +286,8 @@ bool MainWindow::setCommandValue(const Entry& e, const QString& value, QString* 
     if (m_autosaveDisabled)
         return fail("TEST_RUN", "this schneidi is a test run: its settings are never changed (nothing was changed)");
     QString why;
+    if (m_settingsOpen) // (not a wrong value: the user's dialog is open, applySetting says why)
+        return fail("BUSY", "the Settings dialog is open in the app: change it there, or ask again after it is closed");
     if (!applySetting(e.field, value, &why)) return fail("BAD_VALUE", why);
     return true;
 }

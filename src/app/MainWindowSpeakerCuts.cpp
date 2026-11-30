@@ -72,6 +72,17 @@ bool parseShotsNote(const QString& note, int* count, QString* detail)
 
 } // namespace
 
+void MainWindow::cancelSpeakerCuts()
+{
+    ++m_speakerCutsRun; // a late reply of the running one changes nothing
+    if (m_speakerCutsCancel) {
+        auto cancel = std::move(m_speakerCutsCancel);
+        m_speakerCutsCancel = {};
+        cancel();
+    }
+    if (m_backgroundJobs) m_backgroundJobs->removeJob(kJobId);
+}
+
 void MainWindow::speakerCutsDialog(int clipId)
 {
     const Timeline& tl = m_project->timeline();

@@ -51,6 +51,17 @@ QVector<double> cutsOf(const QJsonObject& reply)
 
 } // namespace
 
+void MainWindow::cancelScenes()
+{
+    ++m_scenesRun; // a late reply of the running one changes nothing
+    if (m_scenesCancel) {
+        auto cancel = std::move(m_scenesCancel);
+        m_scenesCancel = {};
+        cancel();
+    }
+    if (m_backgroundJobs) m_backgroundJobs->removeJob(kJobId);
+}
+
 void MainWindow::detectScenesOfSelection()
 {
     const int id = selectedVideoClip();
@@ -122,7 +133,9 @@ void MainWindow::detectScenes(const QString& path, int clipId)
         const QVector<double> cuts = cutsOf(reply);
         if (m_backgroundJobs) m_backgroundJobs->finishJob(kJobId, T("Szenen: %1 Schnitte in %2").arg(cuts.size()).arg(name));
         // Out of the job's callback first: the dialog has its own event loop, the queue goes on meanwhile
-        QTimer::singleShot(0, this, [this, path, clipId, cuts] { showScenesDialog(path, clipId, cuts); });
+        QTimer::singleShot(0, this, [this, run, path, clipId, cuts] {
+            if (run == m_scenesRun) showScenesDialog(path, clipId, cuts); // (another project opened meanwhile: none)
+        });
     };
     auto finished = std::make_shared<bool>(false);
     const auto finish = [done, finished](const QJsonObject& reply) {
