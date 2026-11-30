@@ -501,6 +501,36 @@ QJsonObject cmdShort(const QJsonObject& a, Context& ctx)
     if (!project.isEmpty() && project != QLatin1String(Live::AppProject)) project = absolute(project);
     if (files.isEmpty() && project.isEmpty())
         fail("BAD_ARGUMENT", "give the recordings (files) or a project with the timeline to make the short of");
+    // A timeline of whole recordings is no cut yet: their best moments are picked as for files (a local model made a
+    // short of the project whose timeline held one 30 s clip as recorded: the short was all of it, 30.11.)
+    QString uncutNote;
+    if (files.isEmpty()) {
+        const QJsonObject info = run("info", {{"project", project}, {"timeline", a["timeline"]}}, step(0, 0));
+        QHash<QString, int> frames;
+        for (const QJsonValue& m : info["media"].toArray()) frames.insert(m["path"].toString(), m["frames"].toInt());
+        QStringList whole;
+        bool cut = false;
+        for (const QJsonValue& t : info["timeline"]["tracks"].toArray()) {
+            if (!t["track"].toString().startsWith('V')) continue;
+            for (const QJsonValue& c : t["clips"].toArray()) {
+                const QString media = c["media"].toString();
+                const int length = frames.value(media);
+                if (c["kind"].toString() != QLatin1String("media") || length <= 0 || c["src_in"].toInt() > 1
+                    || c["src_out"].toInt() < length - 1) {
+                    cut = true;
+                    break;
+                }
+                if (!whole.contains(media) && QFileInfo(media).isFile()) whole << media;
+            }
+            if (cut) break;
+        }
+        if (!cut && !whole.isEmpty()) {
+            files = whole;
+            uncutNote = QString("the timeline '%1' holds whole recordings, not cut yet: the short is made of their best "
+                            "moments as for files (trim a clip first to use the timeline as it is)")
+                            .arg(info["timeline"]["name"].toString());
+        }
+    }
 
     ShortPick::Options pick;
     if (a.contains("min_s")) pick.minS = std::clamp(a["min_s"].toDouble(), 1.0, 600.0);
@@ -560,6 +590,7 @@ QJsonObject cmdShort(const QJsonObject& a, Context& ctx)
     }
 
     QJsonArray done, notes, noteKeys; // noteKeys: the fixed keys of the recipe's notes (Direction::noteText)
+    if (!uncutNote.isEmpty()) notes << uncutNote;
     if (gameSeen) done << QString("game: %1 (recognised in the picture)").arg(game->id);
     QJsonArray moments;
     QJsonArray unused; // recordings without a moment in the short, and why

@@ -404,6 +404,19 @@ int main(int argc, char** argv)
         CHECK_EQ(fromTimeline["height"].toInt(), 1080);
         CHECK_EQ(fromTimeline["platform"].toString(), QString("TikTok"));
         CHECK_EQ(fromTimeline["timeline"].toString(), QString("Short 2"));
+        // A timeline of the whole recording as it was added is no cut: its best moments are picked as for files (the
+        // short was the whole recording, 30.11.)
+        {
+            const QString whole = dir.filePath("out/whole.schneidi");
+            run("new", {{"project", whole}, {"media", QJsonArray{clip}}});
+            run("edit", {{"project", whole}, {"ops", QJsonArray{QJsonObject{{"op", "append"}, {"media", clip}}}}});
+            const QJsonObject r = run("short", {{"project", whole}, {"captions", "off"}, {"game", "none"},
+                                                {"out", dir.filePath("out/whole.mp4")}});
+            CHECK(!r.contains("error"));
+            CHECK(QJsonDocument(r["notes"].toArray()).toJson().contains("holds whole recordings, not cut yet"));
+            CHECK(!r["moments"].toArray().isEmpty());
+            CHECK(r["length_s"].toDouble() < run("probe", {{"file", clip}})["seconds"].toDouble() - 1);
+        }
         CHECK_EQ(run("short", {{"files", QJsonArray{clip}}, {"aspect", "16:9"}})["error"].toString(), QString("BAD_ARGUMENT"));
         // Recordings without a moment in the short, each with why: a quiet one (no moment found) and a copy of the
         // first whose moments did not fit after the first's best one (max_s 7)
