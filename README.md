@@ -17,7 +17,7 @@ schneidi has seven pages – Media, Edit, Compositing, Color, Studio, Direct and
 <p align="center">
   <a href="https://github.com/ZenITDigital"><img src="https://github.com/ZenITDigital.png?size=160" width="80" height="80" alt="ZenITDigital"></a><br>
   <b>💛 A huge thank you to <a href="https://github.com/ZenITDigital">@ZenITDigital</a></b><br>
-  for sponsoring the Claude Max plan that schneidi is developed with.
+  for having sponsored the Claude Max plan that schneidi was developed with up to version 0.26.
 </p>
 
 ## Why schneidi?
@@ -393,7 +393,7 @@ cmake -S . -B build-tests -G Ninja -DSCHNEIDI_TESTS=ON && cmake --build build-te
 
 Developed by [OnkelTheorie](https://github.com/OnkelTheorie) with the help of [Claude](https://claude.ai) (Anthropic) as an AI coding assistant.
 
-Sponsored by [@ZenITDigital](https://github.com/ZenITDigital), who pays for the Claude Max plan behind schneidi's development – thank you so much!
+Sponsored by [@ZenITDigital](https://github.com/ZenITDigital), who paid for the Claude Max plan behind schneidi's development up to version 0.26 – thank you so much!
 
 ## Disclaimer
 
