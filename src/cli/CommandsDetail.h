@@ -354,6 +354,8 @@ QJsonObject cmdEffects(const QJsonObject& a, Context& ctx);
 QJsonObject cmdApp(const QJsonObject& a, Context& ctx);
 QJsonObject cmdWatch(const QJsonObject& a, Context& ctx); // CommandsWatch.cpp
 QJsonObject cmdShort(const QJsonObject& a, Context& ctx); // CommandsShort.cpp
+// The recordings of a timeline of whole recordings as they were added (no cut yet; `info` answer), else none
+QStringList wholeRecordings(const QJsonObject& info); // CommandsShort.cpp
 QJsonObject cmdBrand(const QJsonObject& a, Context& ctx); // CommandsBrand.cpp
 // `direct` (CommandsDirect.cpp, 0.25): suggestions of a recipe (short, highlights …) and applying them as one edit
 QJsonObject cmdDirect(const QJsonObject& a, Context& ctx);

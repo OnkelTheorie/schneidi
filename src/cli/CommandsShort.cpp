@@ -22,6 +22,7 @@
 #include "engine/AudioAnalysis.h"
 #include "engine/Extensions.h"
 
+#include <QSet>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -475,6 +476,47 @@ bool shortFinish(const QString& project, const QString& timeline, const ShortFin
     return shortFinishEdit(project, timeline, shortFinishOps(project, timeline, f, ctx, done, notes), ctx, done);
 }
 
+// A timeline of whole recordings, exactly as they were added, is no cut yet (a local model made a short of the project
+// whose timeline held one 30 s clip as recorded: the short was all of it, 30.11.). Anything edited keeps the timeline
+// as the cut: a trim, speed, effect, transform, keyframe, a disabled clip or hidden track, a picture or title, sound of
+// its own or changed, subtitles, an offline file. The recordings in timeline order, or none
+QStringList wholeRecordings(const QJsonObject& info)
+{
+    QHash<QString, int> frames; // video files only (a picture is no recording)
+    for (const QJsonValue& m : info["media"].toArray())
+        if (!m["image"].toBool() && m["video"].toBool()) frames.insert(m["path"].toString(), m["frames"].toInt());
+    const QJsonObject tl = info["timeline"].toObject();
+    if (!tl["subtitles"].toArray().isEmpty()) return {};
+    const auto untouched = [&](const QJsonObject& c) {
+        const QString media = c["media"].toString();
+        const int length = frames.value(media);
+        if (c["kind"].toString() != QLatin1String("media") || length <= 0 || !QFileInfo(media).isFile()) return false;
+        if (c["src_in"].toInt() > 1 || c["src_out"].toInt() < length - 1) return false;
+        for (const char* k : {"enabled", "speed", "reverse", "freeze", "effects", "transform", "keyframes", "volume_db",
+                              "pan", "slot"})
+            if (c.contains(QLatin1String(k))) return false;
+        return true;
+    };
+    QStringList whole;
+    QSet<int> links;
+    const QJsonArray tracks = tl["tracks"].toArray();
+    for (const QJsonValue& t : tracks) { // the pictures first: their links say which sound belongs to them
+        if (!t["track"].toString().startsWith('V')) continue;
+        const QJsonArray clips = t["clips"].toArray();
+        if (!clips.isEmpty() && t["hidden"].toBool()) return {};
+        for (const QJsonValue& c : clips) {
+            if (!untouched(c.toObject())) return {};
+            if (!whole.contains(c["media"].toString())) whole << c["media"].toString();
+            if (c["link"].toInt()) links << c["link"].toInt();
+        }
+    }
+    for (const QJsonValue& t : tracks) // the sound: only the recordings' own, as added
+        if (t["track"].toString().startsWith('A'))
+            for (const QJsonValue& c : t["clips"].toArray())
+                if (!links.contains(c["link"].toInt()) || !untouched(c.toObject())) return {};
+    return whole;
+}
+
 QJsonObject cmdShort(const QJsonObject& a, Context& ctx)
 {
     // Progress of one step as a part [from, to) of the whole
@@ -501,36 +543,6 @@ QJsonObject cmdShort(const QJsonObject& a, Context& ctx)
     if (!project.isEmpty() && project != QLatin1String(Live::AppProject)) project = absolute(project);
     if (files.isEmpty() && project.isEmpty())
         fail("BAD_ARGUMENT", "give the recordings (files) or a project with the timeline to make the short of");
-    // A timeline of whole recordings is no cut yet: their best moments are picked as for files (a local model made a
-    // short of the project whose timeline held one 30 s clip as recorded: the short was all of it, 30.11.)
-    QString uncutNote;
-    if (files.isEmpty()) {
-        const QJsonObject info = run("info", {{"project", project}, {"timeline", a["timeline"]}}, step(0, 0));
-        QHash<QString, int> frames;
-        for (const QJsonValue& m : info["media"].toArray()) frames.insert(m["path"].toString(), m["frames"].toInt());
-        QStringList whole;
-        bool cut = false;
-        for (const QJsonValue& t : info["timeline"]["tracks"].toArray()) {
-            if (!t["track"].toString().startsWith('V')) continue;
-            for (const QJsonValue& c : t["clips"].toArray()) {
-                const QString media = c["media"].toString();
-                const int length = frames.value(media);
-                if (c["kind"].toString() != QLatin1String("media") || length <= 0 || c["src_in"].toInt() > 1
-                    || c["src_out"].toInt() < length - 1) {
-                    cut = true;
-                    break;
-                }
-                if (!whole.contains(media) && QFileInfo(media).isFile()) whole << media;
-            }
-            if (cut) break;
-        }
-        if (!cut && !whole.isEmpty()) {
-            files = whole;
-            uncutNote = QString("the timeline '%1' holds whole recordings, not cut yet: the short is made of their best "
-                            "moments as for files (trim a clip first to use the timeline as it is)")
-                            .arg(info["timeline"]["name"].toString());
-        }
-    }
 
     ShortPick::Options pick;
     if (a.contains("min_s")) pick.minS = std::clamp(a["min_s"].toDouble(), 1.0, 600.0);
@@ -554,6 +566,17 @@ QJsonObject cmdShort(const QJsonObject& a, Context& ctx)
     if (!platform) fail("BAD_ARGUMENT", "for must be shorts, reels or tiktok (the platform)");
     if (platform->maxSeconds < pick.maxS) pick.maxS = platform->maxSeconds;
     pick.minS = std::min(pick.minS, pick.maxS);
+    // A timeline of whole recordings as they were added is no cut yet: picked from as files (wholeRecordings)
+    QString uncutNote;
+    if (files.isEmpty()) {
+        const QJsonObject info = run("info", {{"project", project}, {"timeline", a["timeline"]}}, step(0, 0));
+        files = wholeRecordings(info);
+        if (!files.isEmpty())
+            uncutNote = QString("the timeline '%1' holds whole recordings as they were added, not cut yet: the short is "
+                                "made of their best moments as for files (trim a clip first to use the timeline as it "
+                                "is)")
+                            .arg(info["timeline"]["name"].toString());
+    }
     const GameHud::Game* game = nullptr;
     const bool noGame = a.contains("game") && a["game"].toString().trimmed().compare("none", Qt::CaseInsensitive) == 0;
     if (a.contains("game") && !noGame) {
@@ -584,7 +607,8 @@ QJsonObject cmdShort(const QJsonObject& a, Context& ctx)
         if (QFileInfo::exists(out) && !a["overwrite"].toBool())
             fail("EXISTS", "output exists (pass overwrite to replace it): " + out);
     } else {
-        const QFileInfo base(!files.isEmpty() ? files.first() : project);
+        // (a timeline taken as recordings: its project decides; the app's one wants out like any short of it)
+        const QFileInfo base(!files.isEmpty() && uncutNote.isEmpty() ? files.first() : project);
         if (base.fileName() == QLatin1String(Live::AppProject)) fail("BAD_ARGUMENT", "give 'out' for a short of the app's project");
         out = freeName(base.absolutePath(), base.completeBaseName() + "-short", ".mp4");
     }
