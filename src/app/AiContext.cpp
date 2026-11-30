@@ -467,7 +467,10 @@ QString compactGuide(const QString& topics)
         "first), not place/trim/speed by hand. Vertical sizes are 9:16: 1080x1920, 2160x3840 for 4K. The whole picture "
         // The same model (30.11.) looked for a blur effect for the bars of a short and apologised round after round
         "in the frame with a blurred copy above and below: op transform with fit:'blur' and zoom 1 on the timeline's "
-        "video clips (call `info` for their ids, do not ask the user; no effect).";
+        "video clips (call `info` for their ids, do not ask the user; no effect).\n"
+        // The same model (30.11.) transcribed and then asked how the captions should look instead of adding them
+        "7. Subtitles or captions on a video: `transcribe` with source \"@app\", the timeline and apply:true (and "
+        "captions:'karaoke' for a short) - it puts them on the timeline in one step; do not ask how they should look.";
     if (!topics.trimmed().isEmpty())
         s += "\n\nTask guides (call `guide` with the topic before such a task):\n" + topics.trimmed();
     return s;

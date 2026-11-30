@@ -1659,11 +1659,14 @@ void applyOp(Session& s, const QJsonObject& given)
     const QStringList keys = editOpKeys(name);
     // The keys inside 'keys' ({op:'transform', keys:{fit:'blur'}}): a local model read the tool text's "{op:'name',
     // keys}" as one key (30.11.); the op's own keys win
-    if (!keys.contains("keys") && op.value("keys").isObject()) {
-        const QJsonObject inner = op.take("keys").toObject();
+    // ... and in 'params', 'args' or 'options' the same (it put transform's fit into params, as effect has them)
+    for (const char* wrapper : {"keys", "params", "args", "arguments", "options"}) {
+        const QString w = QString::fromLatin1(wrapper);
+        if (keys.contains(w) || !op.value(w).isObject()) continue;
+        const QJsonObject inner = op.take(w).toObject();
         for (auto it = inner.begin(); it != inner.end(); ++it)
             if (!op.contains(it.key())) op.insert(it.key(), it.value());
-        s.notes << QString("%1: the keys inside 'keys' read as the op's own keys").arg(name);
+        s.notes << QString("%1: the keys inside '%2' read as the op's own keys").arg(name, w);
     }
     // A key the op does not read was dropped without a word ("star" for "start"): the op ran and did something else
     for (auto it = op.begin(); it != op.end(); ++it)

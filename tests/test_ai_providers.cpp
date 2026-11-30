@@ -887,6 +887,7 @@ void testContext()
     CHECK(Ai::compactGuide("- social: Short").contains("call `guide` with the topic before such a task):\n- social: Short"));
     // The bars of a short filled with the blurred picture: a local model looked for a blur effect (30.11.)
     CHECK(Ai::compactGuide({}).contains("op transform with fit:'blur'"));
+    CHECK(Ai::compactGuide({}).contains("apply:true")); // captions in one step, without asking how (30.11.)
     // The open project for a small model: paths, clip ids by track, other timelines, subtitles (gemma4 asked the user
     // for the video and the clip ids instead of calling info, 30.11.)
     {

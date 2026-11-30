@@ -1240,6 +1240,10 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
                                                  {"ops", QString(R"([{"op":"transform","keys":{"clips":[%1],"opacity":50}}])")
                                                              .arg(first)}});
         CHECK(QJsonDocument(wrapped).toJson().contains("the keys inside 'keys' read as the op's own keys"));
+        CHECK(QJsonDocument(run("edit", {{"project", g_path}, {"dry_run", true},
+                                         {"ops", QString(R"([{"op":"transform","clips":[%1],"params":{"opacity":50}}])")
+                                                     .arg(first)}}))
+                  .toJson().contains("the keys inside 'params' read as the op's own keys"));
         // ... for real: the inner keys apply, the op's own win, an unknown key inside still fails
         run("edit", {{"project", g_path},
                      {"ops", QString(R"([{"op":"transform","opacity":40,"keys":{"clips":[%1],"opacity":50,"rotation":10}}])")
