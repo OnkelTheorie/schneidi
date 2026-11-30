@@ -429,11 +429,11 @@ QString projectBrief(const QJsonObject& info)
                                ? QFileInfo(c["media"].toString()).fileName()
                                : c["kind"].toString();
             if (!c["keep_region"].toString().isEmpty()) what += ", kept " + c["keep_region"].toString() + " copy";
+            const double fps = std::max(1.0, format["fps"].toDouble());
             clips << QString("%1 (%2, %3-%4 s)")
-                         .arg(c["id"].toInt())
-                         .arg(what)
-                         .arg(c["start"].toDouble() / std::max(1.0, format["fps"].toDouble()), 0, 'f', 1)
-                         .arg(c["end"].toDouble() / std::max(1.0, format["fps"].toDouble()), 0, 'f', 1);
+                         .arg(QString::number(c["id"].toInt()), what,
+                              QString::number(c["start"].toDouble() / fps, 'f', 1),
+                              QString::number(c["end"].toDouble() / fps, 'f', 1)); // (one arg: a "%3" in a name stays)
         }
         if (!clips.isEmpty()) lines << QString("- track %1: clip %2").arg(t["track"].toString(), clips.join("; "));
     }

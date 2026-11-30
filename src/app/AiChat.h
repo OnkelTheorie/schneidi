@@ -192,6 +192,8 @@ private:
     QJsonArray m_editOps;      // `help` with command 'edit': the ops with their signatures, read once (short request)
     bool m_opsAsked = false;   // in this turn
     bool m_briefAsked = false; // the open project for a small model (projectBrief), in this turn
+    int m_turnSerial = 0;      // counts the requests (an answer of an earlier one changes nothing)
+    QString m_brief;           // the open project's note now in the history (one: the newest replaces it)
     Ai::Compact m_compactMode = Ai::Compact::Auto;
     bool m_compact = false;    // the chat's request is the short one
     QJsonArray m_chatTools;    // the tools of the chat (fixed with m_system)

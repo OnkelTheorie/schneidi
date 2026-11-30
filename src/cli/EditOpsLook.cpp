@@ -583,14 +583,18 @@ void opTransform(Session& s, const QJsonObject& op)
     // video track - not titles, shapes or the kept copy above a reframed clip
     QVector<int> ids;
     if (!op.contains("clips") && !op.contains("clip") && op.contains("fit")) {
+        // The lowest unlocked video track with such clips: the picture, not a logo or a picture in picture above it
         QStringList named;
         const Timeline& tl = s.project.timeline();
-        for (const Track& t : tl.video)
+        for (const Track& t : tl.video) {
+            if (t.locked) continue;
             for (const Clip& c : t.clips)
                 if (!c.isTitle() && c.keepRegion.isEmpty() && !c.mediaPath.isEmpty()) {
                     ids << c.id;
                     named << QString::number(c.id);
                 }
+            if (!ids.isEmpty()) break;
+        }
         if (ids.isEmpty()) fail("BAD_ARGUMENT", "missing 'clips': the timeline has no clip with a picture for fit");
         s.notes << QString("transform: no clips named - fit for the timeline's picture clips %1").arg(named.join(", "));
     } else {

@@ -500,7 +500,7 @@ QStringList wholeRecordings(const QJsonObject& info)
         return true;
     };
     QStringList whole;
-    QSet<int> links;
+    QSet<int> links, sounding; // the recordings' links, and those with a sound clip still on
     const QJsonArray tracks = tl["tracks"].toArray();
     for (const QJsonValue& t : tracks) { // the pictures first: their links say which sound belongs to them
         if (!t["track"].toString().startsWith('V')) continue;
@@ -516,6 +516,12 @@ QStringList wholeRecordings(const QJsonObject& info)
         if (t["track"].toString().startsWith('A'))
             for (const QJsonValue& c : t["clips"].toArray())
                 if (!links.contains(c["link"].toInt()) || !untouched(c.toObject(), true)) return {};
+                else if (c["enabled"].toBool(true)) sounding << c["link"].toInt();
+    // A recording whose sound is all off was muted on purpose (the game template turns off only its Mix stream)
+    for (const QJsonValue& t : tracks)
+        if (t["track"].toString().startsWith('A'))
+            for (const QJsonValue& c : t["clips"].toArray())
+                if (!sounding.contains(c["link"].toInt())) return {};
     return whole;
 }
 
@@ -606,7 +612,8 @@ QJsonObject cmdShort(const QJsonObject& a, Context& ctx)
     if (!out.isEmpty()) {
         // A bare name ("tiktok.mp4") goes next to the first recording or the project, not into the folder the tools
         // happened to start in (a local model gave one in the app, 30.11.: the video was nowhere to be found)
-        if (const QString given = a["_relative_out"].toString(); !given.isEmpty()) {
+        // (the AI's tool server only: on the command line a bare name means the current folder, as everywhere)
+        if (const QString given = a["_relative_out"].toString(); ctx.mcp && !given.isEmpty()) {
             out = given;
             const QString beside = !project.isEmpty() && project != QLatin1String(Live::AppProject) ? project
                                    : !files.isEmpty()                                                ? files.first()

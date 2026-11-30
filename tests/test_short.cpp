@@ -26,10 +26,11 @@
 
 namespace {
 
-QJsonObject run(const QString& name, const QJsonObject& raw)
+QJsonObject run(const QString& name, const QJsonObject& raw, bool mcp = false)
 {
     const Cli::Command* cmd = Cli::find(name);
     Cli::Context ctx;
+    ctx.mcp = mcp; // as the AI's tool server calls it
     try {
         return Cli::execute(*cmd, Cli::normalize(*cmd, raw), ctx);
     } catch (const Cli::Error& e) {
@@ -419,8 +420,11 @@ int main(int argc, char** argv)
             CHECK(!r["moments"].toArray().isEmpty());
             // A bare out name goes next to the project, not into the current folder (a local model gave one, 30.11.)
             const QJsonObject bare = run("short", {{"project", whole}, {"captions", "off"}, {"game", "none"},
-                                                   {"out", "bare-name.mp4"}});
+                                                   {"out", "bare-name.mp4"}}, true);
             CHECK_EQ(bare["out"].toString(), dir.filePath("out/bare-name.mp4"));
+            // ... only a bare name and only for the AI: "./x" and "sub/x" keep the current folder (Neon review)
+            CHECK(!Cli::normalize(*Cli::find("short"), {{"project", whole}, {"out", "./x.mp4"}}).contains("_relative_out"));
+            CHECK(!Cli::normalize(*Cli::find("short"), {{"project", whole}, {"out", "sub/x.mp4"}}).contains("_relative_out"));
             CHECK(r["length_s"].toDouble() < run("probe", {{"file", clip}})["seconds"].toDouble() - 1);
             // Anything edited keeps the timeline as the cut (Neon review): the recordings only when untouched
             const QString png = dir.filePath("out/logo.png");
@@ -449,7 +453,38 @@ int main(int argc, char** argv)
             CHECK(recordings(R"([{"op":"speed","clips":[ID],"speed":2}])").isEmpty());
             CHECK(recordings(R"([{"op":"disable","clips":[ID]}])").isEmpty());
             // ... but a disabled sound clip is as added (the game template brings the Mix stream in disabled, 30.11.)
-            CHECK_EQ(recordings(R"([{"op":"disable","clips":[AID],"linked":false}])"), QStringList{clip});
+            // ... a recording whose sound is all off was muted on purpose
+            CHECK(recordings(R"([{"op":"disable","clips":[AID],"linked":false}])").isEmpty());
+            // ... but the game template's disabled Mix stream beside the others is as added (30.11.)
+            {
+                const QString two = Check::makeMedia(
+                    dir.filePath("clips/two-streams.mkv"),
+                    {"-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=4", "-f", "lavfi", "-i", "sine=f=440:d=4", "-f",
+                     "lavfi", "-i", "sine=f=660:d=4", "-map", "0", "-map", "1", "-map", "2", "-metadata:s:a:0",
+                     "title=Mix", "-metadata:s:a:1", "title=Mikrofon", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                     "-c:a", "aac"});
+                const QString game = dir.filePath("out/game.schneidi");
+                run("new", {{"project", game}, {"template", "game"}, {"media", QJsonArray{two}}});
+                run("edit", {{"project", game}, {"ops", QJsonArray{QJsonObject{{"op", "append"}, {"media", two}}}}});
+                const QJsonObject gi = run("info", {{"project", game}});
+                bool mixOff = false;
+                for (const QJsonValue& t : gi.value("timeline").toObject().value("tracks").toArray())
+                    for (const QJsonValue& c : t["clips"].toArray()) mixOff |= c.toObject().contains("enabled");
+                if (CHECK(mixOff)) CHECK_EQ(Cli::detail::wholeRecordings(gi), QStringList{two});
+            }
+            // A fill without clips: the lowest picture track only, not a logo above it (Neon review)
+            {
+                const QString copy = dir.filePath("out/overlay.schneidi");
+                run("new", {{"project", copy}, {"media", QJsonArray{clip, png}}});
+                run("edit", {{"project", copy}, {"ops", QString(R"([{"op":"append","media":"%1"},{"op":"place","media":"%2","at":0,"duration":60,"track":"V2"}])").arg(clip, png)}});
+                run("edit", {{"project", copy}, {"ops", R"([{"op":"transform","fit":"blur"}])"}});
+                QStringList filled;
+                for (const QJsonValue& t : run("info", {{"project", copy}}).value("timeline").toObject().value("tracks").toArray())
+                    for (const QJsonValue& c : t["clips"].toArray())
+                        if (c.toObject().value("transform").toObject().value("fit").toString() == "blur")
+                            filled << t["track"].toString();
+                CHECK_EQ(filled, QStringList{"V1"});
+            }
             CHECK(recordings(R"([{"op":"transform","clips":[ID],"zoom":1.2}])").isEmpty());
             CHECK(recordings(QString(R"([{"op":"place","media":"%1","at":0,"duration":60,"track":"V2"}])").arg(png)).isEmpty());
             // ... subtitles are no cut: the short makes its own captions (subtitles first, then a TikTok, 30.11.)

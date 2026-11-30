@@ -252,6 +252,7 @@ bool AiChat::send(const QString& text, const Ai::Endpoint& endpoint, Mode mode)
     m_guideAsked = false;
     m_opsAsked = false;
     m_briefAsked = false;
+    ++m_turnSerial;
     m_recalls = 0;
     m_request = text.trimmed();
     // Pictures of earlier requests are not sent again: the model has seen them, and a long chat would outgrow what
@@ -345,15 +346,31 @@ void AiChat::prepare()
     // A small local model gets the open project before the request (paths, clip ids): gemma4 asked the user for the
     // video or the clip ids in every request instead of calling `info` (30.11.). Once per request; nothing when the app's
     // project cannot be read (no live connection)
-    if (!m_briefAsked && Ai::useCompact(m_compactMode, m_endpoint, context(m_endpoint))) {
+    const bool compact = m_system.isEmpty() ? Ai::useCompact(m_compactMode, m_endpoint, context(m_endpoint)) : m_compact;
+    if (!m_briefAsked && compact) {
         m_briefAsked = true;
         m_asking = true;
-        m_mcp->call("info", {{"project", "@app"}}, {}, [this](const McpClient::Result& r) {
+        const int serial = m_turnSerial;
+        m_mcp->call("info", {{"project", "@app"}}, {}, [this, serial](const McpClient::Result& r) {
             m_asking = false;
+            // Stopped, or a new request came meanwhile: this answer belongs to none (the new one asks again)
+            if (serial != m_turnSerial || !m_busy || m_stopped) {
+                prepare();
+                return;
+            }
             const QString brief =
                 r.error ? QString() : Ai::projectBrief(QJsonDocument::fromJson(r.text.toUtf8()).object());
-            if (!brief.isEmpty() && m_turnStart >= 0 && m_turnStart < m_history.size())
-                m_history[m_turnStart].text = "[Note from the schneidi app: " + brief + "]\n\n" + m_history[m_turnStart].text;
+            if (!brief.isEmpty() && m_turnStart >= 0 && m_turnStart < m_history.size()) {
+                // One note in the history, the newest: older ones only took context and named old clip ids
+                if (!m_brief.isEmpty())
+                    for (Ai::Message& m : m_history)
+                        if (const qsizetype at = m.text.indexOf(m_brief); m.role == Ai::Message::Role::User && at >= 0) {
+                            m.text.remove(at, m_brief.size());
+                            break;
+                        }
+                m_brief = "[Note from the schneidi app: " + brief + "]\n\n";
+                m_history[m_turnStart].text.prepend(m_brief);
+            }
             prepare();
         }, m_mcp->setupTimeoutMs());
         return;
@@ -859,6 +876,7 @@ void AiChat::clear()
     m_system.clear();
     m_chatTools = {};
     m_compact = false;
+    m_brief.clear();
     m_contexts.clear(); // asked again: the user may have changed the server's setting for a new chat
     m_usage = {};
     m_lastInput = 0;
