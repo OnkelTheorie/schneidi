@@ -4,6 +4,7 @@
 // timelines keeping the master limiter, `extensions` ready_for, and the `short` command end to end on a synthetic
 // recording (no network: without whisper it renders without captions and says how to get them)
 #include "cli/Commands.h"
+#include "cli/CommandsDetail.h"
 #include "core/ExportCheck.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
@@ -15,6 +16,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -404,6 +406,45 @@ int main(int argc, char** argv)
         CHECK_EQ(fromTimeline["height"].toInt(), 1080);
         CHECK_EQ(fromTimeline["platform"].toString(), QString("TikTok"));
         CHECK_EQ(fromTimeline["timeline"].toString(), QString("Short 2"));
+        // A timeline of the whole recording as it was added is no cut: its best moments are picked as for files (the
+        // short was the whole recording, 30.11.)
+        {
+            const QString whole = dir.filePath("out/whole.schneidi");
+            run("new", {{"project", whole}, {"media", QJsonArray{clip}}});
+            run("edit", {{"project", whole}, {"ops", QJsonArray{QJsonObject{{"op", "append"}, {"media", clip}}}}});
+            const QJsonObject r = run("short", {{"project", whole}, {"captions", "off"}, {"game", "none"},
+                                                {"out", dir.filePath("out/whole.mp4")}});
+            CHECK(!r.contains("error"));
+            CHECK(QJsonDocument(r["notes"].toArray()).toJson().contains("holds whole recordings as they were added, not cut yet"));
+            CHECK(!r["moments"].toArray().isEmpty());
+            CHECK(r["length_s"].toDouble() < run("probe", {{"file", clip}})["seconds"].toDouble() - 1);
+            // Anything edited keeps the timeline as the cut (Neon review): the recordings only when untouched
+            const QString png = dir.filePath("out/logo.png");
+            QImage logo(64, 64, QImage::Format_RGB32);
+            logo.fill(Qt::red);
+            CHECK(logo.save(png));
+            int n = 0;
+            const auto recordings = [&](const QString& ops) {
+                const QString copy = dir.filePath(QString("out/variant-%1.schneidi").arg(++n));
+                run("new", {{"project", copy}, {"media", QJsonArray{clip, png}}});
+                run("edit", {{"project", copy}, {"ops", QJsonArray{QJsonObject{{"op", "append"}, {"media", clip}}}}});
+                int id = 0;
+                for (const QJsonValue& t : run("info", {{"project", copy}}).value("timeline").toObject().value("tracks").toArray())
+                    if (t["track"].toString() == "V1" && !t["clips"].toArray().isEmpty()) id = t["clips"].toArray().first().toObject().value("id").toInt();
+                if (!ops.isEmpty()) {
+                    const QJsonObject e = run("edit", {{"project", copy}, {"ops", QString(ops).replace("ID", QString::number(id))}});
+                    if (!CHECK(!e.contains("error"))) std::printf("       %s\n", QJsonDocument(e).toJson().constData());
+                }
+                return Cli::detail::wholeRecordings(run("info", {{"project", copy}}));
+            };
+            CHECK_EQ(recordings({}), QStringList{clip});
+            CHECK(recordings(R"([{"op":"trim","clip":ID,"edge":"end","by":-30}])").isEmpty());
+            CHECK(recordings(R"([{"op":"speed","clips":[ID],"speed":2}])").isEmpty());
+            CHECK(recordings(R"([{"op":"disable","clips":[ID]}])").isEmpty());
+            CHECK(recordings(R"([{"op":"transform","clips":[ID],"zoom":1.2}])").isEmpty());
+            CHECK(recordings(QString(R"([{"op":"place","media":"%1","at":0,"duration":60,"track":"V2"}])").arg(png)).isEmpty());
+            CHECK(recordings(R"([{"op":"subtitle","text":"hi","at":0,"to":30}])").isEmpty());
+        }
         CHECK_EQ(run("short", {{"files", QJsonArray{clip}}, {"aspect", "16:9"}})["error"].toString(), QString("BAD_ARGUMENT"));
         // Recordings without a moment in the short, each with why: a quiet one (no moment found) and a copy of the
         // first whose moments did not fit after the first's best one (max_s 7)
