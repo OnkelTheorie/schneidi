@@ -3005,7 +3005,7 @@
  "Zwischenschnitt auf {name}, während {speaker} spricht ({s} s am Stück)": "cutaway to {name} while {speaker} talks ({s} s turn)",
  "{name}: {share} % der Redezeit, 1 Beitrag ({s} s)": "{name}: {share} % of the talking time, 1 turn ({s} s)",
  "{name}: {share} % der Redezeit, {n} Beiträge ({s} s)": "{name}: {share} % of the talking time, {n} turns ({s} s)",
- "■ Stopp": "■ Stop",
+ "Stopp": "Stop",
  "Stopp (K)": "Stop (K)",
  "Stopp und zurück zur Startposition": "Stop and Return to Start Position",
  "Stream-Titel": "Stream Title",

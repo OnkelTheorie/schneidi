@@ -20,6 +20,8 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScreen>
@@ -30,6 +32,10 @@
 #include <QToolButton>
 #include <QSslSocket>
 #include <QVBoxLayout>
+
+namespace {
+QIcon sendIcon(bool stop, qreal dpr); // the round send/stop button (below)
+}
 
 namespace {
 
@@ -596,6 +602,13 @@ AiChatPanel::AiChatPanel(AiChat* chat, QWidget* parent) : QWidget(parent), m_cha
     m_sendButton = new QToolButton;
     m_sendButton->setObjectName("ai_send");
     m_sendButton->setFocusPolicy(Qt::NoFocus);
+    m_sendButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    m_sendButton->setIconSize(QSize(28, 28));
+    m_sendButton->setAutoRaise(true);
+    m_sendButton->setStyleSheet("QToolButton#ai_send { border: none; padding: 2px; background: transparent; }");
+    m_sendButton->setIcon(sendIcon(false, devicePixelRatioF()));
+    m_sendButton->setText(T("Senden"));
+    m_sendButton->setToolTip(T("Senden (Enter)"));
     connect(m_sendButton, &QToolButton::clicked, this, [this] {
         if (m_chat->busy()) m_chat->stop();
         else submit();
@@ -743,6 +756,40 @@ void AiChatPanel::scrollDown(bool force)
     if (m_follow) bar->setValue(bar->maximum());
 }
 
+namespace {
+
+// The round send/stop button's picture, drawn (no icon files): an arrow up on the primary colour, while the AI works a
+// filled square on red (the colleague missed the old stop button, 26.11.; the round icon button: the user, 30.11.)
+QIcon sendIcon(bool stop, qreal dpr)
+{
+    constexpr int kSize = 28;
+    QPixmap pm(QSize(kSize, kSize) * dpr);
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(stop ? Theme::warning : Theme::primary);
+    p.drawEllipse(QRectF(0.5, 0.5, kSize - 1, kSize - 1));
+    if (stop) {
+        p.setBrush(Qt::white);
+        p.drawRoundedRect(QRectF(9, 9, 10, 10), 2, 2);
+    } else {
+        QPen pen(Theme::onPrimary, 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        p.setPen(pen);
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(14, 20), QPointF(14, 8.5));
+        QPainterPath head;
+        head.moveTo(8.5, 13.5);
+        head.lineTo(14, 8);
+        head.lineTo(19.5, 13.5);
+        p.drawPath(head);
+    }
+    return QIcon(pm);
+}
+
+} // namespace
+
 void AiChatPanel::updateBusy(bool busy)
 {
     if (busy) m_tick->start();
@@ -750,16 +797,11 @@ void AiChatPanel::updateBusy(bool busy)
     for (QWidget* w : std::as_const(m_widgets)) // a plan runs only while the AI is not working
         if (auto* card = dynamic_cast<PlanCard*>(w)) card->setBusy(busy);
     updateWorking();
-    // Working: a red stop button that cannot be missed (the colleague's test 26.11.: the AI "just works on", the
-    // send button turned "Stopp" was not seen)
-    m_sendButton->setText(busy ? T("■ Stopp") : T("Senden"));
+    // Working: a red round stop button that cannot be missed (the colleague's test 26.11.: the AI "just works on",
+    // the send button turned "Stopp" was not seen); the text stays for screen readers and the tooltip
+    m_sendButton->setText(busy ? T("Stopp") : T("Senden"));
     m_sendButton->setToolTip(busy ? T("Die KI anhalten (Esc)") : T("Senden (Enter)"));
-    m_sendButton->setStyleSheet(busy ? QString("QToolButton#ai_send { background: %1; color: white; font-weight: bold; "
-                                               "border: 1px solid %2; border-radius: 3px; padding: 3px 10px; }"
-                                               "QToolButton#ai_send:hover { background: %3; }")
-                                           .arg(Theme::warning.name(), Theme::warning.darker(140).name(),
-                                                Theme::warning.lighter(115).name())
-                                     : QString());
+    m_sendButton->setIcon(sendIcon(busy, devicePixelRatioF()));
 }
 
 bool AiChatPanel::event(QEvent* e)

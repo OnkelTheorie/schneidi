@@ -578,7 +578,7 @@ void opHdr(Session& s, const QJsonObject& op)
 
 void opTransform(Session& s, const QJsonObject& op)
 {
-    const QVector<int> ids = clipsOn(s, op, TrackKind::Video, "transforms");
+    QVector<int> ids = clipsOn(s, op, TrackKind::Video, "transforms");
     using P = AnimParam;
     QVector<QPair<AnimParam, double>> values;
     if (op.contains("zoom")) {
@@ -618,6 +618,27 @@ void opTransform(Session& s, const QJsonObject& op)
     const std::optional<double> fillDim = op.contains("fit_dim") ? std::optional(numberOf(op, "fit_dim", 0, 100))
                                                                  : std::nullopt;
     const bool anyFill = fill || fillBlur || fillDim;
+    // A blurred fill on the kept copy above a reframed clip (the kill feed, keep) would cover the whole frame: a local
+    // model gave it to every video clip of a short (30.11.). The copy stays as it is when other clips are named too
+    if (fill == FitFill::Blur) {
+        const Timeline& tl = s.project.timeline();
+        QStringList kept;
+        QVector<int> rest;
+        for (int id : ids) {
+            const Clip* c = TimelineOps::findClip(tl, id);
+            if (!c->keepRegion.isEmpty()) kept << QString::number(id);
+            else rest << id;
+        }
+        if (!kept.isEmpty() && rest.isEmpty())
+            fail("BAD_ARGUMENT", QString("clip %1 is the copy of a part kept readable above the picture (keep): a "
+                                         "blurred fill would cover the whole frame; give fit:'blur' to the picture's "
+                                         "clip below").arg(kept.join(", ")));
+        if (!kept.isEmpty()) {
+            ids = rest;
+            s.notes << QString("transform: clip %1 left as it is - the copy of a part kept readable above the picture "
+                               "(keep), a blurred fill would cover the whole frame").arg(kept.join(", "));
+        }
+    }
     if (anyFill) {
         const Timeline& tl = s.project.timeline();
         if (std::all_of(ids.begin(), ids.end(), [&](int id) { return TimelineOps::findClip(tl, id)->isTitle(); }))
@@ -1194,8 +1215,8 @@ void addLookOps(QVector<OpDef>& ops)
                  "{op:'window', clips, window, remove:true}. Measuring takes about as long as playing the clip "
                  "(cached per file).",
                  opBlurNames, kClipKeys}
-        << OpDef{"transform", "{op:'transform', clips, zoom?, zoom_x?, zoom_y?, x?, y?, rotation?, tilt_x?, tilt_y?, fov?, crop_left?, "
-                              "crop_right?, crop_top?, crop_bottom?, opacity?, fit?, fit_blur?, fit_dim?, transform_on?, "
+        << OpDef{"transform", "{op:'transform', clips, fit?:'none'|'blur', zoom?, zoom_x?, zoom_y?, x?, y?, rotation?, tilt_x?, tilt_y?, fov?, "
+                              "crop_left?, crop_right?, crop_top?, crop_bottom?, opacity?, fit_blur?, fit_dim?, transform_on?, "
                               "crop_on?, opacity_on?, reset?, at?}",
                  "Inspector transform/crop/opacity of video clips; fit:'blur' = blurred background (9:16 from 16:9)",
                  "zoom 1 = the clip's picture fitted into the frame keeping its shape (a 1920x1080 clip in a "
@@ -1230,7 +1251,7 @@ void addLookOps(QVector<OpDef>& ops)
                  "Inspector section off (its values and keyframes stay but do not apply, e.g. to compare), true on "
                  "again; `info` shows them when off.",
                  opTransform, kClipKeys}
-        << OpDef{"reframe", "{op:'reframe', clips?, track?, mode?:'auto', smoothness?:0.5, bars?:true, keep?:'auto', game?}",
+        << OpDef{"reframe", "{op:'reframe', clips?, track?, mode?:'auto'|'center'|'fit', smoothness?:0.5, bars?:true, keep?:'auto', game?}",
                  "Auto-Reframe: clips fill this timeline's shape (16:9 footage in a 9:16 short) and follow their subject",
                  "Without clips/track: every video clip of the timeline (titles, compound and multicam clips are left "
                  "out, and overlays: a smaller picture on a track above V1 such as a webcam in a corner keeps its "

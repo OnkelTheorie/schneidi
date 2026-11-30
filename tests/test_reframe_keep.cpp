@@ -32,6 +32,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QUndoStack>
 #include <array>
@@ -893,6 +894,25 @@ void testCli(const QString& dir, const QString& game, const QString& plain)
     if (CHECK(!img.isNull())) CHECK_EQ(redIn(img, img.rect()), 0);
     run("edit", {{"project", path}, {"ops", R"([{"op":"timeline","timeline":"Short"},{"op":"reframe","mode":"center"}])"}});
     CHECK_EQ(copies(), 1); // auto again
+    // fit:'blur' on every video clip leaves the kept copy alone (it would cover the frame), on the copy alone it fails
+    {
+        QJsonArray all, kept;
+        for (const QJsonValue& t : run("info", {{"project", path}, {"timeline", "Short"}})["timeline"]["tracks"].toArray())
+            if (t["track"].toString().startsWith('V'))
+                for (const QJsonValue& c : t["clips"].toArray()) {
+                    all << c["id"];
+                    if (!c["keep_region"].toString().isEmpty()) kept << c["id"];
+                }
+        const auto blur = [&](const QJsonArray& ids) {
+            return QJsonObject{{"project", path}, {"dry_run", true},
+                               {"ops", QJsonArray{QJsonObject{{"op", "timeline"}, {"timeline", "Short"}},
+                                                  QJsonObject{{"op", "transform"}, {"clips", ids}, {"fit", "blur"}}}}};
+        };
+        if (CHECK(kept.size() == 1 && all.size() > 1)) {
+            CHECK(QJsonDocument(run("edit", blur(all))).toJson().contains("left as it is - the copy of a part kept"));
+            CHECK_EQ(errorOf("edit", blur(kept)), QString("BAD_ARGUMENT"));
+        }
+    }
     run("edit", {{"project", path}, {"ops", R"([{"op":"timeline","timeline":"Short"},
         {"op":"reframe","mode":"center","keep":"0.5,0,0.5,0.3"}])"}});
     int customs = 0;
