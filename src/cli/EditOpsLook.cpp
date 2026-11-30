@@ -578,7 +578,24 @@ void opHdr(Session& s, const QJsonObject& op)
 
 void opTransform(Session& s, const QJsonObject& op)
 {
-    QVector<int> ids = clipsOn(s, op, TrackKind::Video, "transforms");
+    // A fill without clips is for the timeline's pictures, as reframe is (a local model asked for the blurred
+    // background without naming clips and gave up at the error, 30.11.): every clip with a picture of its own on a
+    // video track - not titles, shapes or the kept copy above a reframed clip
+    QVector<int> ids;
+    if (!op.contains("clips") && !op.contains("clip") && op.contains("fit")) {
+        QStringList named;
+        const Timeline& tl = s.project.timeline();
+        for (const Track& t : tl.video)
+            for (const Clip& c : t.clips)
+                if (!c.isTitle() && c.keepRegion.isEmpty() && !c.mediaPath.isEmpty()) {
+                    ids << c.id;
+                    named << QString::number(c.id);
+                }
+        if (ids.isEmpty()) fail("BAD_ARGUMENT", "missing 'clips': the timeline has no clip with a picture for fit");
+        s.notes << QString("transform: no clips named - fit for the timeline's picture clips %1").arg(named.join(", "));
+    } else {
+        ids = clipsOn(s, op, TrackKind::Video, "transforms");
+    }
     using P = AnimParam;
     QVector<QPair<AnimParam, double>> values;
     if (op.contains("zoom")) {

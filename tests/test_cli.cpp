@@ -1270,15 +1270,21 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
                   .contains("is no clip id"));
         // A timeline's name as an analysis source says how to give a timeline
         CHECK(messageOf("silence", {{"source", "Short"}}).contains("timeline:'Short'"));
+        // A language that is no code fails before whisper runs ("detect" counts as auto: it printed its usage)
+        const QString lang = messageOf("transcribe", {{"source", g_path}, {"language", "english please"}});
+        if (!CHECK(lang.contains("language is a language code like en or de"))) std::printf("       %s\n", qPrintable(lang));
         // An explicit null is no clip id (only a missing clip/clips is "missing")
         CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true},
                                  {"ops", QString(R"([{"op":"transform","clips":[%1,null],"opacity":5}])").arg(first)}})
                   .contains("null is no clip id"));
         CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true}, {"ops", R"([{"op":"transform","clip":null,"opacity":5}])"}})
                   .contains("null is no clip id"));
-        // No clips at all: the error names the clips there are (it asked the user for ids instead)
-        CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true}, {"ops", R"([{"op":"transform","fit":"blur"}])"}})
+        // No clips at all: the error names the clips there are (it asked the user for ids instead); a fill without
+        // clips is for the timeline's picture clips
+        CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true}, {"ops", R"([{"op":"transform","opacity":5}])"}})
                   .contains("missing 'clips' (list of clip ids; clips here: V1 "));
+        CHECK(QJsonDocument(run("edit", {{"project", g_path}, {"dry_run", true}, {"ops", R"([{"op":"transform","fit":"blur"}])"}}))
+                  .toJson().contains("fit for the timeline's picture clips"));
     }
 
     // CS2 report 28.10.: speed at place/keep, src_in in file frames, sound fades alone, kills onto the beat
