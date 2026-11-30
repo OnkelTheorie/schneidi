@@ -93,9 +93,12 @@ QVector<int> clipIds(Session& s, const QJsonObject& op, bool cues)
     if (!v.isUndefined() && !v.isArray() && !v.isDouble())
         fail("BAD_ARGUMENT", QString("'clips' must be a list of clip ids (numbers, as `info` lists them), not %1")
                                  .arg(jsonSnippet(v)));
-    const QJsonArray arr = v.isArray() ? v.toArray() : QJsonArray{v.isDouble() ? v : op.value("clip")};
+    // (QJsonArray{undefined} would hold a null: no 'clip' at all is an empty list)
+    const QJsonArray arr = v.isArray()      ? v.toArray()
+                           : v.isDouble()    ? QJsonArray{v}
+                           : op.contains("clip") ? QJsonArray{op.value("clip")}
+                                                 : QJsonArray{};
     for (const QJsonValue& x : arr) {
-        if (x.isUndefined() || x.isNull()) continue; // (no 'clip' either: QJsonArray{undefined} holds a null)
         bool number = x.isDouble();
         const int id = number ? x.toInt() : x.toString().trimmed().toInt(&number); // "7" is 7
         if (!number)

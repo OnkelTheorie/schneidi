@@ -34,7 +34,7 @@
 #include <QVBoxLayout>
 
 namespace {
-QIcon sendIcon(bool stop, qreal dpr); // the round send/stop button (below)
+QIcon sendIcon(bool stop); // the round send/stop button (below)
 }
 
 namespace {
@@ -605,8 +605,11 @@ AiChatPanel::AiChatPanel(AiChat* chat, QWidget* parent) : QWidget(parent), m_cha
     m_sendButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
     m_sendButton->setIconSize(QSize(28, 28));
     m_sendButton->setAutoRaise(true);
-    m_sendButton->setStyleSheet("QToolButton#ai_send { border: none; padding: 2px; background: transparent; }");
-    m_sendButton->setIcon(sendIcon(false, devicePixelRatioF()));
+    m_sendButton->setStyleSheet(QString("QToolButton#ai_send { border: none; padding: 2px; background: transparent; "
+                                        "border-radius: 16px; } QToolButton#ai_send:hover { background: %1; } "
+                                        "QToolButton#ai_send:pressed { background: %2; }")
+                                    .arg(Theme::control.name(), Theme::controlLight.name()));
+    m_sendButton->setIcon(sendIcon(false));
     m_sendButton->setText(T("Senden"));
     m_sendButton->setToolTip(T("Senden (Enter)"));
     connect(m_sendButton, &QToolButton::clicked, this, [this] {
@@ -760,7 +763,7 @@ namespace {
 
 // The round send/stop button's picture, drawn (no icon files): an arrow up on the primary colour, while the AI works a
 // filled square on red (the colleague missed the old stop button, 26.11.; the round icon button: the user, 30.11.)
-QIcon sendIcon(bool stop, qreal dpr)
+QPixmap sendPixmap(bool stop, qreal dpr)
 {
     constexpr int kSize = 28;
     QPixmap pm(QSize(kSize, kSize) * dpr);
@@ -785,7 +788,15 @@ QIcon sendIcon(bool stop, qreal dpr)
         head.lineTo(19.5, 13.5);
         p.drawPath(head);
     }
-    return QIcon(pm);
+    p.end();
+    return pm;
+}
+
+QIcon sendIcon(bool stop)
+{
+    QIcon icon; // sharp at every screen scale (the panel may move to another screen)
+    for (qreal dpr : {1.0, 1.5, 2.0, 3.0}) icon.addPixmap(sendPixmap(stop, dpr));
+    return icon;
 }
 
 } // namespace
@@ -801,7 +812,7 @@ void AiChatPanel::updateBusy(bool busy)
     // the send button turned "Stopp" was not seen); the text stays for screen readers and the tooltip
     m_sendButton->setText(busy ? T("Stopp") : T("Senden"));
     m_sendButton->setToolTip(busy ? T("Die KI anhalten (Esc)") : T("Senden (Enter)"));
-    m_sendButton->setIcon(sendIcon(busy, devicePixelRatioF()));
+    m_sendButton->setIcon(sendIcon(busy));
 }
 
 bool AiChatPanel::event(QEvent* e)
