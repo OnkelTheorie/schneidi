@@ -515,6 +515,13 @@ int fakeMcp(const std::string& mode)
 // is left running
 void testBrokenTools()
 {
+    // The tool process is this test started again: under a sanitizer it starts several times slower, and "die-on-call"
+    // must die before the setup gives up (ASan run 30.11.: "do not answer" instead of "failed")
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    constexpr int kSetupMs = 5000;
+#else
+    constexpr int kSetupMs = 700;
+#endif
     FakeProvider fake;
     Ai::Endpoint e;
     e.protocol = Ai::Protocol::Anthropic;
@@ -524,11 +531,11 @@ void testBrokenTools()
     e.key = kKey;
     const auto run = [&](const char* mode, const QString& expected) {
         AiChat chat;
-        chat.tools()->setSetupTimeoutMs(700);
+        chat.tools()->setSetupTimeoutMs(kSetupMs);
         chat.setTools({QCoreApplication::applicationFilePath(), "--fake-mcp", mode}, {});
         fake.script = {anthropicText("nie erreicht")};
         CHECK(chat.send("Hallo", e));
-        const bool ended = waitFor([&] { return !chat.busy(); }, 10000);
+        const bool ended = waitFor([&] { return !chat.busy(); }, 10000 + 3 * kSetupMs);
         if (!CHECK(ended)) std::printf("       mode %s: still working\n", mode);
         if (const AiChat::Entry* err = lastOf(&chat, AiChat::Entry::Kind::Error); CHECK(err)) {
             if (!CHECK(err->text.contains(expected))) std::printf("       mode %s: %s\n", mode, qPrintable(err->text));
@@ -539,8 +546,8 @@ void testBrokenTools()
         fake.requests.clear();
     };
     run("die-on-call", T("Die Werkzeuge der KI sind ausgefallen."));
-    run("hang", T("Die Werkzeuge der KI (schneidi-cli) antworten nicht (nach %1 s abgebrochen).").arg(0));
-    run("hang-call", T("Die Werkzeuge der KI (schneidi-cli) antworten nicht (nach %1 s abgebrochen).").arg(0));
+    run("hang", T("Die Werkzeuge der KI (schneidi-cli) antworten nicht (nach %1 s abgebrochen).").arg(kSetupMs / 1000));
+    run("hang-call", T("Die Werkzeuge der KI (schneidi-cli) antworten nicht (nach %1 s abgebrochen).").arg(kSetupMs / 1000));
     run("init-error", "init broke");
     run("list-error", "list broke");
 }
