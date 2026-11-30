@@ -447,7 +447,8 @@ int main(int argc, char** argv)
             CHECK(recordings(R"([{"op":"disable","clips":[ID]}])").isEmpty());
             CHECK(recordings(R"([{"op":"transform","clips":[ID],"zoom":1.2}])").isEmpty());
             CHECK(recordings(QString(R"([{"op":"place","media":"%1","at":0,"duration":60,"track":"V2"}])").arg(png)).isEmpty());
-            CHECK(recordings(R"([{"op":"subtitle","text":"hi","at":0,"to":30}])").isEmpty());
+            // ... subtitles are no cut: the short makes its own captions (subtitles first, then a TikTok, 30.11.)
+            CHECK_EQ(recordings(R"([{"op":"subtitle","text":"hi","at":0,"to":30}])"), QStringList{clip});
         }
         CHECK_EQ(run("short", {{"files", QJsonArray{clip}}, {"aspect", "16:9"}})["error"].toString(), QString("BAD_ARGUMENT"));
         // Recordings without a moment in the short, each with why: a quiet one (no moment found) and a copy of the

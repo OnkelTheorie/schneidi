@@ -479,14 +479,15 @@ bool shortFinish(const QString& project, const QString& timeline, const ShortFin
 // A timeline of whole recordings, exactly as they were added, is no cut yet (a local model made a short of the project
 // whose timeline held one 30 s clip as recorded: the short was all of it, 30.11.). Anything edited keeps the timeline
 // as the cut: a trim, speed, effect, transform, keyframe, a disabled clip or hidden track, a picture or title, sound of
-// its own or changed, subtitles, an offline file. The recordings in timeline order, or none
+// its own or changed, an offline file. Subtitles do not: they are no cut, and the short makes its own captions of the
+// speech (a local model added subtitles first, then asked for a TikTok: it got all 30 s, 30.11.). The recordings in
+// timeline order, or none
 QStringList wholeRecordings(const QJsonObject& info)
 {
     QHash<QString, int> frames; // video files only (a picture is no recording)
     for (const QJsonValue& m : info["media"].toArray())
         if (!m["image"].toBool() && m["video"].toBool()) frames.insert(m["path"].toString(), m["frames"].toInt());
     const QJsonObject tl = info["timeline"].toObject();
-    if (!tl["subtitles"].toArray().isEmpty()) return {};
     const auto untouched = [&](const QJsonObject& c) {
         const QString media = c["media"].toString();
         const int length = frames.value(media);
