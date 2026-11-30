@@ -251,6 +251,7 @@ bool AiChat::send(const QString& text, const Ai::Endpoint& endpoint, Mode mode)
     m_repeats = 0;
     m_guideAsked = false;
     m_opsAsked = false;
+    m_briefAsked = false;
     m_recalls = 0;
     m_request = text.trimmed();
     // Pictures of earlier requests are not sent again: the model has seen them, and a long chat would outgrow what
@@ -337,6 +338,22 @@ void AiChat::prepare()
         m_mcp->call("help", {{"command", "edit"}, {"op", "all"}}, {}, [this](const McpClient::Result& r) {
             m_asking = false;
             if (!r.error) m_editOps = QJsonDocument::fromJson(r.text.toUtf8()).object()["commands"][0]["ops"].toArray();
+            prepare();
+        }, m_mcp->setupTimeoutMs());
+        return;
+    }
+    // A small local model gets the open project before the request (paths, clip ids): gemma4 asked the user for the
+    // video or the clip ids in every request instead of calling `info` (30.11.). Once per request; nothing when the app's
+    // project cannot be read (no live connection)
+    if (!m_briefAsked && Ai::useCompact(m_compactMode, m_endpoint, context(m_endpoint))) {
+        m_briefAsked = true;
+        m_asking = true;
+        m_mcp->call("info", {{"project", "@app"}}, {}, [this](const McpClient::Result& r) {
+            m_asking = false;
+            const QString brief =
+                r.error ? QString() : Ai::projectBrief(QJsonDocument::fromJson(r.text.toUtf8()).object());
+            if (!brief.isEmpty() && m_turnStart >= 0 && m_turnStart < m_history.size())
+                m_history[m_turnStart].text = "[Note from the schneidi app: " + brief + "]\n\n" + m_history[m_turnStart].text;
             prepare();
         }, m_mcp->setupTimeoutMs());
         return;

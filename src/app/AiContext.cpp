@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "app/AiContext.h"
 
+#include <QFileInfo>
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QJsonDocument>
 #include <QRegularExpression>
 
@@ -381,6 +384,65 @@ QJsonArray compactTools(const QJsonArray& tools, const QJsonArray& editOps)
         out << t;
     }
     return out;
+}
+
+QString projectBrief(const QJsonObject& info)
+{
+    const QJsonObject tl = info["timeline"].toObject();
+    if (tl.isEmpty()) return {};
+    constexpr int kMaxClips = 40, kMaxMedia = 12;
+    const QJsonObject format = info["format"].toObject();
+    const int width = tl.contains("width") ? tl["width"].toInt() : format["width"].toInt();
+    const int height = tl.contains("height") ? tl["height"].toInt() : format["height"].toInt();
+    QStringList lines;
+    lines << QString("The project open in the app now (from `info` \"@app\"; use \"@app\" as the project, these paths and "
+                     "ids - do not ask the user for them):");
+    lines << QString("- open timeline '%1': %2x%3, %4 fps, %5 s")
+                 .arg(tl["name"].toString())
+                 .arg(width)
+                 .arg(height)
+                 .arg(format["fps"].toDouble())
+                 .arg(tl["length_s"].toDouble());
+    QStringList others;
+    for (const QJsonValue& t : info["timelines"].toArray())
+        if (t["name"].toString() != tl["name"].toString()) others << "'" + t["name"].toString() + "'";
+    if (!others.isEmpty()) lines << "- other timelines: " + others.join(", ");
+    const QJsonArray media = info["media"].toArray();
+    if (media.isEmpty()) lines << "- media files: none yet";
+    for (int i = 0; i < media.size() && i < kMaxMedia; ++i) {
+        const QJsonObject m = media[i].toObject();
+        QString kind = m["image"].toBool() ? "picture" : m["video"].toBool() ? "video" : "audio";
+        QString line = QString("- media file: %1 (%2").arg(m["path"].toString(), kind);
+        if (!m["image"].toBool()) line += QString(", %1 s").arg(m["seconds"].toDouble());
+        if (m["audio_streams"].toInt() > 1) line += QString(", %1 sound streams").arg(m["audio_streams"].toInt());
+        lines << line + ")";
+    }
+    if (media.size() > kMaxMedia) lines << QString("- … %1 more media files (`info` lists all)").arg(media.size() - kMaxMedia);
+    int shown = 0, total = 0;
+    for (const QJsonValue& t : tl["tracks"].toArray()) {
+        QStringList clips;
+        for (const QJsonValue& c : t["clips"].toArray()) {
+            ++total;
+            if (shown >= kMaxClips) continue;
+            ++shown;
+            QString what = c["kind"].toString() == QLatin1String("media")
+                               ? QFileInfo(c["media"].toString()).fileName()
+                               : c["kind"].toString();
+            if (!c["keep_region"].toString().isEmpty()) what += ", kept " + c["keep_region"].toString() + " copy";
+            clips << QString("%1 (%2, %3-%4 s)")
+                         .arg(c["id"].toInt())
+                         .arg(what)
+                         .arg(c["start"].toDouble() / std::max(1.0, format["fps"].toDouble()), 0, 'f', 1)
+                         .arg(c["end"].toDouble() / std::max(1.0, format["fps"].toDouble()), 0, 'f', 1);
+        }
+        if (!clips.isEmpty()) lines << QString("- track %1: clip %2").arg(t["track"].toString(), clips.join("; "));
+    }
+    if (total == 0) lines << "- the timeline has no clips yet";
+    if (total > shown) lines << QString("- … %1 more clips (`info` lists all)").arg(total - shown);
+    int cues = 0;
+    for (const QJsonValue& st : tl["subtitles"].toArray()) cues += st["cues"].toArray().size();
+    if (cues > 0) lines << QString("- subtitles: %1 lines").arg(cues);
+    return lines.join('\n');
 }
 
 QString compactGuide(const QString& topics)

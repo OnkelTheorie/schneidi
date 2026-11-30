@@ -191,6 +191,7 @@ private:
     bool m_guideAsked = false; // in this turn (failed: asked again with the next one)
     QJsonArray m_editOps;      // `help` with command 'edit': the ops with their signatures, read once (short request)
     bool m_opsAsked = false;   // in this turn
+    bool m_briefAsked = false; // the open project for a small model (projectBrief), in this turn
     Ai::Compact m_compactMode = Ai::Compact::Auto;
     bool m_compact = false;    // the chat's request is the short one
     QJsonArray m_chatTools;    // the tools of the chat (fixed with m_system)

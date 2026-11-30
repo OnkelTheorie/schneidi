@@ -417,6 +417,10 @@ int main(int argc, char** argv)
             CHECK(!r.contains("error"));
             CHECK(QJsonDocument(r["notes"].toArray()).toJson().contains("holds whole recordings as they were added, not cut yet"));
             CHECK(!r["moments"].toArray().isEmpty());
+            // A bare out name goes next to the project, not into the current folder (a local model gave one, 30.11.)
+            const QJsonObject bare = run("short", {{"project", whole}, {"captions", "off"}, {"game", "none"},
+                                                   {"out", "bare-name.mp4"}});
+            CHECK_EQ(bare["out"].toString(), dir.filePath("out/bare-name.mp4"));
             CHECK(r["length_s"].toDouble() < run("probe", {{"file", clip}})["seconds"].toDouble() - 1);
             // Anything edited keeps the timeline as the cut (Neon review): the recordings only when untouched
             const QString png = dir.filePath("out/logo.png");

@@ -72,6 +72,12 @@ QString shortUsage(const QString& usage);
 QString cappedUsage(const QString& usage, int max);
 // The editing guide's main points (instead of its whole main text), the task guides after it ("- ad: Ad, …" lines)
 QString compactGuide(const QString& topics);
+
+// The open project in a few lines for a small local model, from `info` "@app" (its whole answer): the open timeline
+// (size, frame rate, length), the media files with their absolute paths, the clips by track with their ids, the other
+// timelines and the subtitles. Small models asked the user for the video's path or clip ids instead of calling `info`
+// (gemma4 8B, 30.11.); with this before the request they have them. Empty when `info` has no timeline
+QString projectBrief(const QJsonObject& info);
 // The first sentence of a tool description, at most `max` characters (cut at a clause outside brackets)
 QString firstSentence(const QString& text, int max = 180);
 

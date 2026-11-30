@@ -602,6 +602,17 @@ QJsonObject cmdShort(const QJsonObject& a, Context& ctx)
     // Where the video goes: given (not replaced unless overwrite), else next to the first recording / the project
     QString out = a["out"].toString();
     if (!out.isEmpty()) {
+        // A bare name ("tiktok.mp4") goes next to the first recording or the project, not into the folder the tools
+        // happened to start in (a local model gave one in the app, 30.11.: the video was nowhere to be found)
+        if (const QString given = a["_relative_out"].toString(); !given.isEmpty()) {
+            out = given;
+            const QString beside = !project.isEmpty() && project != QLatin1String(Live::AppProject) ? project
+                                   : !files.isEmpty()                                                ? files.first()
+                                                                                                     : QString();
+            if (beside.isEmpty())
+                fail("BAD_ARGUMENT", "give 'out' as an absolute path for a short of the app's project (" + out + ")");
+            out = QFileInfo(beside).absoluteDir().filePath(out);
+        }
         out = absolute(out);
         if (QFileInfo(out).suffix().isEmpty()) out += ".mp4";
         if (QFileInfo::exists(out) && !a["overwrite"].toBool())

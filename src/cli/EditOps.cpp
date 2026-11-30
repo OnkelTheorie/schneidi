@@ -52,6 +52,23 @@ QString clipIdsHint(const Timeline& tl)
     return text;
 }
 
+// A clip id written as text: "7", and the ways a small model copies them from a hint or a listing ("V1 13" from
+// "clips here: V1 13", "13 (V1)", "clip 13", 30.11.) - the number, with a note; else not a number
+static int clipIdText(Session& s, const QString& text, bool* ok)
+{
+    const QString t = text.trimmed();
+    int id = t.toInt(ok);
+    if (*ok) return id;
+    static const QRegularExpression forms(
+        R"(^(?:clip\s*)?(?:[VvAaSs]\d+\s*[:,]?\s+)?(?:clip\s*)?(\d+)(?:\s*\([^)]*\))?$)",
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = forms.match(t);
+    if (!m.hasMatch()) return 0;
+    id = m.captured(1).toInt(ok);
+    if (*ok) s.notes << QString("clip id \"%1\" read as %2").arg(t).arg(id);
+    return id;
+}
+
 const Clip& clipOf(Session& s, const QJsonObject& op, const char* key)
 {
     QJsonValue v = op.value(key);
@@ -68,7 +85,7 @@ const Clip& clipOf(Session& s, const QJsonObject& op, const char* key)
     }
     if (v.isUndefined()) fail("BAD_ARGUMENT", QString("missing '%1' (clip id)").arg(key));
     bool number = v.isDouble();
-    const int id = number ? v.toInt() : v.toString().trimmed().toInt(&number); // "7" is 7
+    const int id = number ? v.toInt() : clipIdText(s, v.toString(), &number); // "7" is 7
     if (!number)
         fail("BAD_ARGUMENT",
              QString("'%1': %2 is no clip id (a number, as `info` lists them)").arg(key, v.toVariant().toString()));
@@ -100,7 +117,7 @@ QVector<int> clipIds(Session& s, const QJsonObject& op, bool cues)
                                                  : QJsonArray{};
     for (const QJsonValue& x : arr) {
         bool number = x.isDouble();
-        const int id = number ? x.toInt() : x.toString().trimmed().toInt(&number); // "7" is 7
+        const int id = number ? x.toInt() : clipIdText(s, x.toString(), &number); // "7" is 7
         if (!number)
             fail("BAD_ARGUMENT", QString("%1 is no clip id (a number, as `info` lists them)")
                                      .arg(jsonSnippet(x)));

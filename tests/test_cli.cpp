@@ -1256,6 +1256,20 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK_EQ(errorOf("edit", {{"project", g_path}, {"dry_run", true},
                                   {"ops", QString(R"([{"op":"transform","keys":{"clips":[%1],"opacty":5}}])").arg(first)}}),
                  QString("BAD_ARGUMENT"));
+        // Clip ids copied as text from a hint or a listing ("V1 13", "13 (V1)", "clip 13"): the number, with a note
+        for (const QString& form : {QString("V1 %1"), QString("%1 (V1)"), QString("clip %1")}) {
+            const QJsonObject r = run("edit", {{"project", g_path}, {"dry_run", true},
+                                               {"ops", QJsonArray{QJsonObject{{"op", "transform"},
+                                                                              {"clips", QJsonArray{form.arg(first)}},
+                                                                              {"opacity", 5}}}}});
+            if (!CHECK(QJsonDocument(r).toJson().contains("read as " + QByteArray::number(first))))
+                std::printf("       %s: %s\n", qPrintable(form), QJsonDocument(r).toJson().constData());
+        }
+        CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true},
+                                 {"ops", R"([{"op":"transform","clips":["V1 and 2"],"opacity":5}])"}})
+                  .contains("is no clip id"));
+        // A timeline's name as an analysis source says how to give a timeline
+        CHECK(messageOf("silence", {{"source", "Short"}}).contains("timeline:'Short'"));
         // An explicit null is no clip id (only a missing clip/clips is "missing")
         CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true},
                                  {"ops", QString(R"([{"op":"transform","clips":[%1,null],"opacity":5}])").arg(first)}})
