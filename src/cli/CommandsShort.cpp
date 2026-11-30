@@ -488,14 +488,15 @@ QStringList wholeRecordings(const QJsonObject& info)
     for (const QJsonValue& m : info["media"].toArray())
         if (!m["image"].toBool() && m["video"].toBool()) frames.insert(m["path"].toString(), m["frames"].toInt());
     const QJsonObject tl = info["timeline"].toObject();
-    const auto untouched = [&](const QJsonObject& c) {
+    // (sound: a disabled clip is as added - the game template brings the Mix stream in disabled, so nothing plays twice)
+    const auto untouched = [&](const QJsonObject& c, bool sound = false) {
         const QString media = c["media"].toString();
         const int length = frames.value(media);
         if (c["kind"].toString() != QLatin1String("media") || length <= 0 || !QFileInfo(media).isFile()) return false;
         if (c["src_in"].toInt() > 1 || c["src_out"].toInt() < length - 1) return false;
         for (const char* k : {"enabled", "speed", "reverse", "freeze", "effects", "transform", "keyframes", "volume_db",
                               "pan", "slot"})
-            if (c.contains(QLatin1String(k))) return false;
+            if (c.contains(QLatin1String(k)) && !(sound && QLatin1String(k) == QLatin1String("enabled"))) return false;
         return true;
     };
     QStringList whole;
@@ -514,7 +515,7 @@ QStringList wholeRecordings(const QJsonObject& info)
     for (const QJsonValue& t : tracks) // the sound: only the recordings' own, as added
         if (t["track"].toString().startsWith('A'))
             for (const QJsonValue& c : t["clips"].toArray())
-                if (!links.contains(c["link"].toInt()) || !untouched(c.toObject())) return {};
+                if (!links.contains(c["link"].toInt()) || !untouched(c.toObject(), true)) return {};
     return whole;
 }
 

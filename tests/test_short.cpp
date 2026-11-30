@@ -435,8 +435,11 @@ int main(int argc, char** argv)
                 int id = 0;
                 for (const QJsonValue& t : run("info", {{"project", copy}}).value("timeline").toObject().value("tracks").toArray())
                     if (t["track"].toString() == "V1" && !t["clips"].toArray().isEmpty()) id = t["clips"].toArray().first().toObject().value("id").toInt();
+                int audio = 0;
+                for (const QJsonValue& t : run("info", {{"project", copy}}).value("timeline").toObject().value("tracks").toArray())
+                    if (t["track"].toString() == "A1" && !t["clips"].toArray().isEmpty()) audio = t["clips"].toArray().first().toObject().value("id").toInt();
                 if (!ops.isEmpty()) {
-                    const QJsonObject e = run("edit", {{"project", copy}, {"ops", QString(ops).replace("ID", QString::number(id))}});
+                    const QJsonObject e = run("edit", {{"project", copy}, {"ops", QString(ops).replace("AID", QString::number(audio)).replace("ID", QString::number(id))}});
                     if (!CHECK(!e.contains("error"))) std::printf("       %s\n", QJsonDocument(e).toJson().constData());
                 }
                 return Cli::detail::wholeRecordings(run("info", {{"project", copy}}));
@@ -445,6 +448,8 @@ int main(int argc, char** argv)
             CHECK(recordings(R"([{"op":"trim","clip":ID,"edge":"end","by":-30}])").isEmpty());
             CHECK(recordings(R"([{"op":"speed","clips":[ID],"speed":2}])").isEmpty());
             CHECK(recordings(R"([{"op":"disable","clips":[ID]}])").isEmpty());
+            // ... but a disabled sound clip is as added (the game template brings the Mix stream in disabled, 30.11.)
+            CHECK_EQ(recordings(R"([{"op":"disable","clips":[AID],"linked":false}])"), QStringList{clip});
             CHECK(recordings(R"([{"op":"transform","clips":[ID],"zoom":1.2}])").isEmpty());
             CHECK(recordings(QString(R"([{"op":"place","media":"%1","at":0,"duration":60,"track":"V2"}])").arg(png)).isEmpty());
             // ... subtitles are no cut: the short makes its own captions (subtitles first, then a TikTok, 30.11.)
