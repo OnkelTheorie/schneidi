@@ -2245,7 +2245,8 @@ QJsonObject normalize(const Command& cmd, const QJsonObject& given)
             out[p.name] = absolute(str);
             // A bare output name as given (absolute() took the tools' current folder): `short` puts it next to the
             // recording or the project instead (a local model gave "tiktok_short.mp4" in the app, 30.11.)
-            if (p.name == QLatin1String("out") && v.isString() && !str.isEmpty() && !str.contains('/') && !str.contains('\\'))
+            if (cmd.name == QLatin1String("short") && p.name == QLatin1String("out") && v.isString() && !str.isEmpty()
+                && !str.contains('/') && !str.contains('\\'))
                 out["_relative_out"] = str; // a bare name only: "./x.mp4" or "sub/x.mp4" mean the current folder
             ok = v.isString() && !str.isEmpty();
             break;
