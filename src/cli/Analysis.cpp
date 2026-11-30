@@ -42,7 +42,15 @@ thread_local const ProjectFormat* t_projectFormat = nullptr;
 MediaSource openMedia(const QJsonObject& a)
 {
     const QString path = a["file"].toString();
-    if (!QFileInfo::exists(path)) fail("NOT_FOUND", "file not found: " + path);
+    if (!QFileInfo::exists(path)) {
+        // A timeline's name as the source (a local model asked transcribe for source:'Short', 30.11.): say the way
+        const QString name = QFileInfo(path).fileName();
+        if (QFileInfo(path).suffix().isEmpty())
+            fail("NOT_FOUND", QString("file not found: %1 - for the sound of a timeline give the project as source "
+                                      "(\"@app\" for the one open in the app, or the .schneidi file) and timeline:'%2'")
+                                  .arg(path, name));
+        fail("NOT_FOUND", "file not found: " + path);
+    }
     MediaSource m;
     if (a.contains("project") && t_projectFormat) {
         m.format = *t_projectFormat;

@@ -20,6 +20,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QJsonDocument>
 #include <QTimer>
 
@@ -363,6 +364,15 @@ QJsonObject cmdTranscribe(const QJsonObject& a, Context& ctx)
 {
     const QString src = a["source"].toString();
     TranscribeRequest req;
+    req.language = a.contains("language") ? a["language"].toString().trimmed().toLower() : "auto";
+    // "detect", "automatic", "" mean auto (a local model sent "detect": whisper printed its usage and wrote nothing,
+    // 30.11.); anything else must look like a language code (en, de, pt-BR's pt …) - whisper takes no other word
+    if (QStringList{"", "detect", "automatic", "auto-detect", "autodetect"}.contains(req.language)) req.language = "auto";
+    if (req.language != QLatin1String("auto")
+        && !QRegularExpression("^[a-z]{2,3}$").match(req.language.section('-', 0, 0).section('_', 0, 0)).hasMatch())
+        fail("BAD_ARGUMENT", QString("language is a language code like en or de, or \"auto\" (not '%1')")
+                                 .arg(a["language"].toString()));
+    req.language = req.language.section('-', 0, 0).section('_', 0, 0);
     QString model = a["model"].toString();
     // A model file (not the name of an installed model like "small") is a path like any other (a server's work folder:
     // checked before looking whether it exists, so an answer never tells about files outside it)
@@ -404,7 +414,6 @@ QJsonObject cmdTranscribe(const QJsonObject& a, Context& ctx)
         if (Extensions::whisperProgram().isEmpty())
             fail("NOT_INSTALLED", "whisper is not installed (see `extensions`, e.g. --install whisper,small)");
     }
-    req.language = a.contains("language") ? a["language"].toString() : "auto";
     req.threads = a["threads"].toInt();
     req.music = a["music"].toBool();
     req.verbatim = a["verbatim"].toBool();

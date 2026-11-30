@@ -479,26 +479,28 @@ bool shortFinish(const QString& project, const QString& timeline, const ShortFin
 // A timeline of whole recordings, exactly as they were added, is no cut yet (a local model made a short of the project
 // whose timeline held one 30 s clip as recorded: the short was all of it, 30.11.). Anything edited keeps the timeline
 // as the cut: a trim, speed, effect, transform, keyframe, a disabled clip or hidden track, a picture or title, sound of
-// its own or changed, subtitles, an offline file. The recordings in timeline order, or none
+// its own or changed, an offline file. Subtitles do not: they are no cut, and the short makes its own captions of the
+// speech (a local model added subtitles first, then asked for a TikTok: it got all 30 s, 30.11.). The recordings in
+// timeline order, or none
 QStringList wholeRecordings(const QJsonObject& info)
 {
     QHash<QString, int> frames; // video files only (a picture is no recording)
     for (const QJsonValue& m : info["media"].toArray())
         if (!m["image"].toBool() && m["video"].toBool()) frames.insert(m["path"].toString(), m["frames"].toInt());
     const QJsonObject tl = info["timeline"].toObject();
-    if (!tl["subtitles"].toArray().isEmpty()) return {};
-    const auto untouched = [&](const QJsonObject& c) {
+    // (sound: a disabled clip is as added - the game template brings the Mix stream in disabled, so nothing plays twice)
+    const auto untouched = [&](const QJsonObject& c, bool sound = false) {
         const QString media = c["media"].toString();
         const int length = frames.value(media);
         if (c["kind"].toString() != QLatin1String("media") || length <= 0 || !QFileInfo(media).isFile()) return false;
         if (c["src_in"].toInt() > 1 || c["src_out"].toInt() < length - 1) return false;
         for (const char* k : {"enabled", "speed", "reverse", "freeze", "effects", "transform", "keyframes", "volume_db",
                               "pan", "slot"})
-            if (c.contains(QLatin1String(k))) return false;
+            if (c.contains(QLatin1String(k)) && !(sound && QLatin1String(k) == QLatin1String("enabled"))) return false;
         return true;
     };
     QStringList whole;
-    QSet<int> links;
+    QSet<int> links, sounding; // the recordings' links, and those with a sound clip still on
     const QJsonArray tracks = tl["tracks"].toArray();
     for (const QJsonValue& t : tracks) { // the pictures first: their links say which sound belongs to them
         if (!t["track"].toString().startsWith('V')) continue;
@@ -513,7 +515,13 @@ QStringList wholeRecordings(const QJsonObject& info)
     for (const QJsonValue& t : tracks) // the sound: only the recordings' own, as added
         if (t["track"].toString().startsWith('A'))
             for (const QJsonValue& c : t["clips"].toArray())
-                if (!links.contains(c["link"].toInt()) || !untouched(c.toObject())) return {};
+                if (!links.contains(c["link"].toInt()) || !untouched(c.toObject(), true)) return {};
+                else if (c["enabled"].toBool(true)) sounding << c["link"].toInt();
+    // A recording whose sound is all off was muted on purpose (the game template turns off only its Mix stream)
+    for (const QJsonValue& t : tracks)
+        if (t["track"].toString().startsWith('A'))
+            for (const QJsonValue& c : t["clips"].toArray())
+                if (!sounding.contains(c["link"].toInt())) return {};
     return whole;
 }
 
@@ -602,6 +610,18 @@ QJsonObject cmdShort(const QJsonObject& a, Context& ctx)
     // Where the video goes: given (not replaced unless overwrite), else next to the first recording / the project
     QString out = a["out"].toString();
     if (!out.isEmpty()) {
+        // A bare name ("tiktok.mp4") goes next to the first recording or the project, not into the folder the tools
+        // happened to start in (a local model gave one in the app, 30.11.: the video was nowhere to be found)
+        // (the AI's tool server only: on the command line a bare name means the current folder, as everywhere)
+        if (const QString given = a["_relative_out"].toString(); ctx.mcp && !given.isEmpty()) {
+            out = given;
+            const QString beside = !project.isEmpty() && project != QLatin1String(Live::AppProject) ? project
+                                   : !files.isEmpty()                                                ? files.first()
+                                                                                                     : QString();
+            if (beside.isEmpty())
+                fail("BAD_ARGUMENT", "give 'out' as an absolute path for a short of the app's project (" + out + ")");
+            out = QFileInfo(beside).absoluteDir().filePath(out);
+        }
         out = absolute(out);
         if (QFileInfo(out).suffix().isEmpty()) out += ".mp4";
         if (QFileInfo::exists(out) && !a["overwrite"].toBool())

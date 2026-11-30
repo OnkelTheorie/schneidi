@@ -887,6 +887,26 @@ void testContext()
     CHECK(Ai::compactGuide("- social: Short").contains("call `guide` with the topic before such a task):\n- social: Short"));
     // The bars of a short filled with the blurred picture: a local model looked for a blur effect (30.11.)
     CHECK(Ai::compactGuide({}).contains("op transform with fit:'blur'"));
+    CHECK(Ai::compactGuide({}).contains("apply:true")); // captions in one step, without asking how (30.11.)
+    // The open project for a small model: paths, clip ids by track, other timelines, subtitles (gemma4 asked the user
+    // for the video and the clip ids instead of calling info, 30.11.)
+    {
+        const QJsonObject info = QJsonDocument::fromJson(R"({"format":{"fps":60,"width":1920,"height":1080},
+            "media":[{"path":"/v/cs2.mkv","video":true,"seconds":30,"audio_streams":5},{"path":"/v/logo.png","image":true}],
+            "timelines":[{"name":"Timeline 1"},{"name":"Short"}],
+            "timeline":{"name":"Timeline 1","length_s":30,"tracks":[{"track":"V1","clips":[{"id":7,"kind":"media",
+            "media":"/v/cs2.mkv","start":0,"end":1800}]},{"track":"A1","clips":[{"id":8,"kind":"media","media":"/v/cs2.mkv",
+            "start":0,"end":1800}]}],"subtitles":[{"cues":[{"id":1},{"id":2}]}]}})").object();
+        const QString brief = Ai::projectBrief(info);
+        CHECK(brief.contains("open timeline 'Timeline 1': 1920x1080, 60 fps, 30 s"));
+        CHECK(brief.contains("media file: /v/cs2.mkv (video, 30 s, 5 sound streams)"));
+        CHECK(brief.contains("media file: /v/logo.png (picture)"));
+        CHECK(brief.contains("track V1: clip 7 (cs2.mkv, 0.0-30.0 s)"));
+        CHECK(brief.contains("track A1: clip 8"));
+        CHECK(brief.contains("other timelines: 'Short'"));
+        CHECK(brief.contains("subtitles: 2 lines"));
+        CHECK(Ai::projectBrief({}).isEmpty());
+    }
 
     // Who is asked for the context, and how
     const auto kinds = [](const Ai::Endpoint& e) {

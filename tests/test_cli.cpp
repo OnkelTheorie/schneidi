@@ -1240,6 +1240,10 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
                                                  {"ops", QString(R"([{"op":"transform","keys":{"clips":[%1],"opacity":50}}])")
                                                              .arg(first)}});
         CHECK(QJsonDocument(wrapped).toJson().contains("the keys inside 'keys' read as the op's own keys"));
+        CHECK(QJsonDocument(run("edit", {{"project", g_path}, {"dry_run", true},
+                                         {"ops", QString(R"([{"op":"transform","clips":[%1],"params":{"opacity":50}}])")
+                                                     .arg(first)}}))
+                  .toJson().contains("the keys inside 'params' read as the op's own keys"));
         // ... for real: the inner keys apply, the op's own win, an unknown key inside still fails
         run("edit", {{"project", g_path},
                      {"ops", QString(R"([{"op":"transform","opacity":40,"keys":{"clips":[%1],"opacity":50,"rotation":10}}])")
@@ -1256,15 +1260,35 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK_EQ(errorOf("edit", {{"project", g_path}, {"dry_run", true},
                                   {"ops", QString(R"([{"op":"transform","keys":{"clips":[%1],"opacty":5}}])").arg(first)}}),
                  QString("BAD_ARGUMENT"));
+        // Clip ids copied as text from a hint or a listing ("V1 13", "13 (V1)", "clip 13"): the number, with a note
+        for (const QString& form : {QString("V1 %1"), QString("%1 (V1)"), QString("clip %1")}) {
+            const QJsonObject r = run("edit", {{"project", g_path}, {"dry_run", true},
+                                               {"ops", QJsonArray{QJsonObject{{"op", "transform"},
+                                                                              {"clips", QJsonArray{form.arg(first)}},
+                                                                              {"opacity", 5}}}}});
+            if (!CHECK(QJsonDocument(r).toJson().contains("read as " + QByteArray::number(first))))
+                std::printf("       %s: %s\n", qPrintable(form), QJsonDocument(r).toJson().constData());
+        }
+        CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true},
+                                 {"ops", R"([{"op":"transform","clips":["V1 and 2"],"opacity":5}])"}})
+                  .contains("is no clip id"));
+        // A timeline's name as an analysis source says how to give a timeline
+        CHECK(messageOf("silence", {{"source", "Short"}}).contains("timeline:'Short'"));
+        // A language that is no code fails before whisper runs ("detect" counts as auto: it printed its usage)
+        const QString lang = messageOf("transcribe", {{"source", g_path}, {"language", "english please"}});
+        if (!CHECK(lang.contains("language is a language code like en or de"))) std::printf("       %s\n", qPrintable(lang));
         // An explicit null is no clip id (only a missing clip/clips is "missing")
         CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true},
                                  {"ops", QString(R"([{"op":"transform","clips":[%1,null],"opacity":5}])").arg(first)}})
                   .contains("null is no clip id"));
         CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true}, {"ops", R"([{"op":"transform","clip":null,"opacity":5}])"}})
                   .contains("null is no clip id"));
-        // No clips at all: the error names the clips there are (it asked the user for ids instead)
-        CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true}, {"ops", R"([{"op":"transform","fit":"blur"}])"}})
+        // No clips at all: the error names the clips there are (it asked the user for ids instead); a fill without
+        // clips is for the timeline's picture clips
+        CHECK(messageOf("edit", {{"project", g_path}, {"dry_run", true}, {"ops", R"([{"op":"transform","opacity":5}])"}})
                   .contains("missing 'clips' (list of clip ids; clips here: V1 "));
+        CHECK(QJsonDocument(run("edit", {{"project", g_path}, {"dry_run", true}, {"ops", R"([{"op":"transform","fit":"blur"}])"}}))
+                  .toJson().contains("fit for the timeline's picture clips"));
     }
 
     // CS2 report 28.10.: speed at place/keep, src_in in file frames, sound fades alone, kills onto the beat
