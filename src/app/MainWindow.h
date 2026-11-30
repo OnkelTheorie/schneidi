@@ -470,6 +470,8 @@ private:
     // Right-click on a subtitle track header › "Übersetzen…" (MainWindowSubtitleTranslate.cpp)
     void translateSubtitleTrack(int trackIndex);
     void cancelSubtitleTranslate();
+    void cancelScenes();      // a running scene detection (another project opened: its result belongs to none)
+    void cancelSpeakerCuts(); // the same for "cut by speaker"
     // Right-click on a subtitle track header › "Nachsprechen…" (MainWindowSubtitleDub.cpp)
     void dubSubtitleTrack(int trackIndex);
     void cancelSubtitleDub(bool wait = false);
@@ -645,6 +647,7 @@ private:
     // that blur or pixelate the text found in them
     void blurNames();
     void showScenesDialog(const QString& path, int clipId, const QVector<double>& cuts); // (detectScenes)
+    bool m_settingsOpen = false; // the Settings dialog is open (the AI changes no setting meanwhile)
     int m_scenesRun = 0;
     std::function<void()> m_scenesCancel; // the running detection (empty = none)
     int m_speakerCutsRun = 0;

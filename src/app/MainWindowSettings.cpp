@@ -43,6 +43,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStatusBar>
+#include <QScopedValueRollback>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -82,6 +83,8 @@ void MainWindow::settingsDialog(int tab, const QString& focus)
     // A phone: the dialog is the app window's size (its own size reached past the screen, OK out of sight)
     if (m_phone) dlg.fitScreen(QRect(mapToGlobal(QPoint(0, 0)), size()));
     if (!focus.isEmpty()) QTimer::singleShot(0, &dlg, [&dlg, focus] { dlg.focusField(focus); });
+    // While it is open the AI changes no setting: OK would put the dialog's older values back over it (applySetting)
+    const QScopedValueRollback<bool> open(m_settingsOpen, true);
     if (dlg.exec() != QDialog::Accepted) {
         if (Theme::changed()) applyLookChange(); // a design chosen in its dialog meanwhile
         return;

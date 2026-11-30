@@ -62,6 +62,10 @@ void MainWindow::buildChat()
     // Plans belong to the project they were made on: another one opened, their cards cannot run any more
     // (Not when a tour trades the user's project for its practice project and back: the plans are still the user's)
     connect(m_project, &Project::loaded, m_ui, [this] {
+        // An analysis of a clip of the old project would cut a clip with the same id in the new one (release review
+        // 30.11.): ended, also when a tour swaps projects (its result would land in the practice project)
+        cancelScenes();
+        cancelSpeakerCuts();
         if (m_tourSwap) return;
         cancelSubtitleTranslate();
         cancelSubtitleDub(false);

@@ -20,6 +20,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QElapsedTimer>
 #include <QStandardItemModel>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
@@ -80,6 +81,25 @@ QLabel* hint(const QString& text)
     return l;
 }
 
+} // namespace
+
+namespace {
+// The sound outputs, asked again after a few seconds at most: the command search builds this dialog for its index on
+// every Ctrl+K and every setting the AI changes, and asking the system (a sleeping Bluetooth device, a hung sound
+// server) took up to seconds on the UI thread each time (release review 30.11.)
+std::vector<Audio::Device::Output> recentOutputs()
+{
+    static std::vector<Audio::Device::Output> outputs;
+    static QString driver;
+    static QElapsedTimer age;
+    const QString now = Engine::audioDriver();
+    if (!age.isValid() || age.elapsed() > 5000 || driver != now) {
+        outputs = Audio::Device::outputs(now);
+        driver = now;
+        age.start();
+    }
+    return outputs;
+}
 } // namespace
 
 SettingsDialog::SettingsDialog(const AiSettings& ai, QWidget* parent) : QDialog(parent)
@@ -480,7 +500,7 @@ QWidget* SettingsDialog::buildGeneral()
     m_audioOutput->addItem(T("Systemstandard"), QString());
     const QString currentOutput = Engine::audioOutput();
     bool found = currentOutput.isEmpty();
-    for (const Audio::Device::Output& o : Audio::Device::outputs(Engine::audioDriver())) {
+    for (const Audio::Device::Output& o : recentOutputs()) {
         m_audioOutput->addItem(o.name, o.id);
         found = found || o.id == currentOutput;
     }

@@ -237,6 +237,12 @@ void MainWindow::openSettingsAt(const QString& page, const QString& field)
 
 bool MainWindow::applySetting(const QString& field, const QString& value, QString* error)
 {
+    // The user's Settings dialog is open: its OK would put its older values back over this change (release review
+    // 30.11.) - refused, said why
+    if (m_settingsOpen) {
+        if (error) *error = "the Settings dialog is open in the app: change it there, or ask again after it is closed";
+        return false;
+    }
     SettingsDialog dlg(m_aiSettings, this);
     prepareSettingsDialog(dlg);
     QWidget* w = dlg.findChild<QWidget*>(field);
