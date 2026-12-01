@@ -37,7 +37,7 @@ Audio::Capture::Config inputConfig()
     Audio::Capture::Config config;
     config.rate = 48000;
     config.channels = 1;
-    config.backend = Engine::audioDriver();
+    config.backend = Engine::audioInputDriver();
     config.input = Voiceover::Settings::load().input;
     config.buffer = Engine::audioBuffer();
     return config;
@@ -339,7 +339,7 @@ QVector<VoiceoverRecorder::InputChoice> VoiceoverRecorder::inputChoices()
     const QString current = Voiceover::Settings::load().input;
     QVector<InputChoice> out{{QString(), T("Systemstandard")}};
     bool found = current.isEmpty();
-    for (const Audio::Device::Output& o : Audio::Capture::inputs(Engine::audioDriver())) {
+    for (const Audio::Device::Output& o : Audio::Capture::inputs(Engine::audioInputDriver())) {
         out << InputChoice{o.id, o.name};
         found = found || o.id == current;
     }

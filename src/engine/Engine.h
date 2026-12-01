@@ -227,6 +227,10 @@ public:
     // (from the next play)
     static QString audioDriver();
     static void setAudioDriver(const QString& driver);
+    // Driver of sound inputs (voice-over). Windows: always WASAPI - its shared mode converts any microphone format,
+    // while miniaudio's DirectSound capture only offers the old 16-bit mono/stereo formats and a modern microphone
+    // (array, 24-bit) is refused with "format not supported". Elsewhere the audio driver.
+    static QString audioInputDriver();
     // Output device of the own sound engine (Audio::Device::Output::id, empty = system default); at once
     static QString audioOutput();
     void setAudioOutput(const QString& id);

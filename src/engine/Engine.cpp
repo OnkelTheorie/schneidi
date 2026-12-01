@@ -962,6 +962,15 @@ QString Engine::audioDriver()
     return QSettings().value("audio/driver", fallback).toString();
 }
 
+QString Engine::audioInputDriver()
+{
+#ifdef Q_OS_WIN
+    return QStringLiteral("wasapi");
+#else
+    return audioDriver();
+#endif
+}
+
 void Engine::setAudioDriver(const QString& driver)
 {
     QSettings().setValue("audio/driver", driver);

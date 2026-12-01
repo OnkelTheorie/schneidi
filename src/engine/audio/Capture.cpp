@@ -18,6 +18,7 @@
 #include <cmath>
 #include <numbers>
 #include <thread>
+#include <utility>
 
 namespace Audio {
 
@@ -270,6 +271,21 @@ struct Capture::Impl {
         return true;
     }
 
+    // The named driver or the chosen input refused (a driver missing on this system, an input gone or taken, a
+    // format the driver cannot give): once more with miniaudio's own order of drivers and the system default input.
+    // The first error stays the one reported when this fails too
+    bool openFallback()
+    {
+        if (config.backend.isEmpty() && config.input.isEmpty()) return false;
+        stopInputs();
+        stopInput.store(false);
+        const QString backend = std::exchange(config.backend, QString()), input = std::exchange(config.input, QString());
+        if (!openCard(nullptr)) return false;
+        qWarning("Audio: Eingang mit Treiber \"%s\"/%s ging nicht – geöffnet: %s", qPrintable(backend),
+                 input.isEmpty() ? "Standard" : qPrintable(input), qPrintable(name));
+        return true;
+    }
+
     void endWriter()
     {
         {
@@ -343,7 +359,7 @@ std::unique_ptr<Capture> Capture::start(const Config& config, const QString& pat
         impl->latency = std::max(64, impl->config.buffer / 2);
         impl->name = hz > 0 ? QString("Testton %1 Hz").arg(hz) : QString("Stille");
         impl->timer = std::thread([raw, hz, burstFrames] { raw->timerLoop(hz, burstFrames); });
-    } else if (!impl->openCard(error)) {
+    } else if (!impl->openCard(error) && !impl->openFallback()) {
         if (!path.isEmpty()) {
             impl->file.close();
             QFile::remove(path);
