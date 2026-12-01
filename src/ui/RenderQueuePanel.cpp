@@ -52,6 +52,11 @@ protected:
         QLabel::resizeEvent(e);
         rewrap();
     }
+    void changeEvent(QEvent* e) override
+    {
+        QLabel::changeEvent(e);
+        if (e->type() == QEvent::FontChange || e->type() == QEvent::StyleChange) rewrap();
+    }
 
 private:
     void rewrap()
