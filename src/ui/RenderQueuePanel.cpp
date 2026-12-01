@@ -27,10 +27,66 @@
 #include <QPainter>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QResizeEvent>
+#include <QFontMetrics>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <functional>
+
+namespace {
+// The note of an empty queue, wrapped by hand into the width it gets: a long translation (ru, pt) ran off both sides
+// of the narrow panel. Not QLabel's word wrap - its height-for-width made the phone layout wider than the screen
+class WrappedNote : public QLabel {
+public:
+    using QLabel::QLabel;
+    void setNote(const QString& text)
+    {
+        m_note = text;
+        rewrap();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* e) override
+    {
+        QLabel::resizeEvent(e);
+        rewrap();
+    }
+    void changeEvent(QEvent* e) override
+    {
+        QLabel::changeEvent(e);
+        if (e->type() == QEvent::FontChange || e->type() == QEvent::StyleChange) rewrap();
+    }
+
+private:
+    void rewrap()
+    {
+        const int room = width() - 16;
+        if (room < 40) {
+            setText(m_note);
+            return;
+        }
+        const QFontMetrics fm(font());
+        QStringList out;
+        for (const QString& para : m_note.split('\n')) {
+            QString line;
+            for (const QString& word : para.split(' ', Qt::SkipEmptyParts)) {
+                const QString next = line.isEmpty() ? word : line + ' ' + word;
+                if (!line.isEmpty() && fm.horizontalAdvance(next) > room) {
+                    out << line;
+                    line = word;
+                } else {
+                    line = next;
+                }
+            }
+            out << line;
+        }
+        const QString wrapped = out.join('\n');
+        if (wrapped != text()) setText(wrapped);
+    }
+    QString m_note;
+};
+} // namespace
 
 namespace {
 
@@ -186,7 +242,9 @@ RenderQueuePanel::RenderQueuePanel(Project* project, RenderQueue* queue, QWidget
                                   "QListWidget::item:selected { background: %5; border: 1px solid %4; }")
                               .arg(Theme::panel.name(), Theme::panelHeader.name(), Theme::border.name(),
                                    Theme::primary.name(), Theme::control.name()));
-    m_empty = new QLabel(T("Keine Aufträge.\nLinks „Zur Render-Warteschlange hinzufügen“."));
+    auto* note = new WrappedNote;
+    note->setNote(T("Keine Aufträge.\nLinks „Zur Render-Warteschlange hinzufügen“."));
+    m_empty = note;
     m_empty->setObjectName("renderQueueEmpty");
     m_empty->setAlignment(Qt::AlignCenter);
     // Its width does not count for the panel's: on one line its Russian text made the Export page wider than a 1920
@@ -465,7 +523,7 @@ void RenderQueuePanel::contextMenu(const QPoint& pos)
 void RenderQueuePanel::setBelowSettings(bool on)
 {
     // (a phone: the queue stands below the settings, not beside them; and its empty state small)
-    m_empty->setText(on ? T("Keine Aufträge.\nOben „Zur Render-Warteschlange hinzufügen“.")
+    static_cast<WrappedNote*>(m_empty)->setNote(on ? T("Keine Aufträge.\nOben „Zur Render-Warteschlange hinzufügen“.")
                         : T("Keine Aufträge.\nLinks „Zur Render-Warteschlange hinzufügen“."));
     // Below the settings the empty hint takes only its lines: the room goes to the settings above
     if (auto* box = qobject_cast<QBoxLayout*>(layout())) box->setStretchFactor(m_empty, on ? 0 : 1);
