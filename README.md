@@ -165,7 +165,7 @@ edges; never a default.
 | Playback, proxies, render cache, export (own picture engine) | 0.15 | stable | 8K60 without proxies is not smooth |
 | Sound engine, mixer, loudness, Clean Voice | 0.10 | stable | |
 | Command line and MCP, live editing in the app | 0.6 / 0.7 | stable | |
-| AI chat in the app | 0.12 | stable | A local model needs a 32k context; small local models make more mistakes than Claude |
+| AI chat in the app | 0.12 | stable | A local model needs a 32k context (a whole chat works with one since 0.27); small local models make more mistakes than Claude and may describe a result inaccurately |
 | Multicam, sync by sound | 0.8 | stable | Tested with game recordings and synthetic material, not with a real multi-camera shoot |
 | Shorts, auto reframe, captions, `short` | 0.16 | stable | Highlights know kills only in CS2 and Valorant; other footage gets "loud moments". Voices as moments and captions per speaker (0.26) are young: laughter is not recognised on its own yet, two people in one voice-chat stream are one speaker |
 | Direct page, `direct`, `cut_pauses` | 0.25 | young | Moments come from the sound, picture changes and kill feeds – it does not see what is in the picture; filler words only as far as the transcript has them |
@@ -184,10 +184,14 @@ edges; never a default.
 | Touch input, phone and tablet layouts | 0.26 | experimental | Tried on one Android phone and in automated tests, not yet on a touch laptop or a Windows tablet; the Android app is a prototype without a download and without audio focus |
 | Sound while scrubbing, magnetic main track, Timeline settings | 0.26 | young | The magnetic main track is off on the desktop; with it on, linked copies on locked tracks block a move |
 | Render to a file size | 0.26 | young | Measured with the software encoders; NVENC may need a second try, VAAPI, Quick Sync and OpenH264 are untested with it |
+| Groups, scene detection, chapter marks, collect project, slideshow, smart bins, credits roll | 0.27 | young | New in 0.27; checked by reviews and tests, not yet by many users |
+| Command search (Ctrl+K), AI changes app settings | 0.27 | young | The AI may change only switches, choices and numbers from an allowed list |
+| Cut by speaker, recipe "Conversation" | 0.27 | young | Needs one microphone per person; several speakers on one track are not recognised yet; not yet tried on a real podcast |
+| Translate and dub subtitles | 0.27 | experimental | Tried with test data only, not yet with every AI provider and Piper voice |
 | Windows build | 0.5 | young | No download yet, build it yourself; tested less than Linux and not in CI |
 | Translations | 0.6 – 0.21 | young | Most languages beyond English and German are translated by AI |
 
-**Tests:** about 250 test programs (editing, file formats, sound, picture on CPU and GPU, CLI, widgets) on synthetic
+**Tests:** about 340 test programs (editing, file formats, sound, picture on CPU and GPU, CLI, widgets) on synthetic
 footage, run by [CI](.github/workflows/ci.yml) on every push to main on Debian 13 – once with and once without the
 GPU picture path. Fuzzers for project files, subtitles, timeline exchange and the MCP/HTTP server run by hand
 (`tests/fuzz`). Before each release the whole suite runs and an AI review reads the changes; speed is tracked in
