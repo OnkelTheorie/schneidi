@@ -39,6 +39,8 @@ sed -i "s/^pkgver=.*/pkgver=$ver/; s/^pkgrel=.*/pkgrel=1/" "$work/PKGBUILD"
 git -C "$repo" archive --format=tar.gz --prefix="schneidi-$ver/" -o "$work/schneidi-$ver.tar.gz" "$ref"
 chmod -R a+rwX "$work"
 
+# The image's package database is as old as the cached image: updated first, else makepkg asks the mirrors for
+# versions they no longer have (1.12.: ffmpeg 9.1-1 404 on all three).
 # Rootless podman maps container uid 1000 to a sub-uid; keep-id makes it the caller so the files stay ours.
 userns=()
 [[ $engine == podman ]] && userns=(--userns=keep-id:uid=1000,gid=1000)
@@ -49,7 +51,7 @@ echo "Building schneidi $ver for Arch with $engine, -j$jobs -> $out"
 start=$(date +%s)
 "${pin[@]}" "$engine" run --rm "${userns[@]}" -u 1000 -v "$work:/work" -w /work \
     -e CMAKE_BUILD_PARALLEL_LEVEL="$jobs" -e MAKEFLAGS="-j$jobs" "$image" \
-    bash -c 'namcap PKGBUILD; nice -n 19 makepkg -s --noconfirm --skipchecksums "$@" && namcap *.pkg.tar.zst' \
+    bash -c 'sudo pacman -Syu --noconfirm >/dev/null && namcap PKGBUILD; nice -n 19 makepkg -s --noconfirm --skipchecksums "$@" && namcap *.pkg.tar.zst' \
     makepkg "$@" 2>&1 | tee "$out/build.log"
 echo "build: $(( $(date +%s) - start )) s" | tee -a "$out/build.log"
 
