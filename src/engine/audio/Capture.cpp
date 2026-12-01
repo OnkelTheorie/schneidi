@@ -6,6 +6,7 @@
 #include "engine/audio/Wait.h"
 
 #include <QFile>
+#include <QStringList>
 #include <QtEndian>
 
 #include <algorithm>
@@ -271,19 +272,39 @@ struct Capture::Impl {
         return true;
     }
 
-    // The named driver or the chosen input refused (a driver missing on this system, an input gone or taken, a
-    // format the driver cannot give): once more with miniaudio's own order of drivers and the system default input.
-    // The first error stays the one reported when this fails too
+    // The driver or the chosen input refused (an input gone or taken, a format the driver cannot give, a driver
+    // missing on this system): the system default input of the same driver, then of each other driver in miniaudio's
+    // order (WASAPI -> DirectSound -> WinMM, PulseAudio -> ALSA -> JACK). Never the null driver: silence is no take.
+    // The first error stays the one reported when all fail
     bool openFallback()
     {
-        if (config.backend.isEmpty() && config.input.isEmpty()) return false;
+        const QString backend = config.backend, input = config.input;
+        QStringList tries;
+        if (!input.isEmpty()) tries << backend;
+        ma_backend enabled[MA_BACKEND_COUNT];
+        size_t count = 0;
+        if (ma_get_enabled_backends(enabled, MA_BACKEND_COUNT, &count) == MA_SUCCESS)
+            for (size_t i = 0; i < count; ++i) {
+                const QString name = QString::fromUtf8(ma_get_backend_name(enabled[i]));
+                if (enabled[i] != ma_backend_null && enabled[i] != ma_backend_custom
+                    && (backend.isEmpty() || plainName(name) != plainName(backend)))
+                    tries << name;
+            }
+        config.input.clear();
+        for (const QString& b : std::as_const(tries)) {
+            stopInputs();
+            stopInput.store(false);
+            config.backend = b;
+            if (openCard(nullptr)) {
+                qWarning("Audio: Eingang mit Treiber \"%s\"/%s ging nicht – geöffnet: %s", qPrintable(backend),
+                         input.isEmpty() ? "Standard" : qPrintable(input), qPrintable(name));
+                return true;
+            }
+        }
         stopInputs();
-        stopInput.store(false);
-        const QString backend = std::exchange(config.backend, QString()), input = std::exchange(config.input, QString());
-        if (!openCard(nullptr)) return false;
-        qWarning("Audio: Eingang mit Treiber \"%s\"/%s ging nicht – geöffnet: %s", qPrintable(backend),
-                 input.isEmpty() ? "Standard" : qPrintable(input), qPrintable(name));
-        return true;
+        config.backend = backend;
+        config.input = input;
+        return false;
     }
 
     void endWriter()

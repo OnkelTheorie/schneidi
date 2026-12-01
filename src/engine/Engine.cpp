@@ -964,11 +964,11 @@ QString Engine::audioDriver()
 
 QString Engine::audioInputDriver()
 {
+    const QString driver = audioDriver();
 #ifdef Q_OS_WIN
-    return QStringLiteral("wasapi");
-#else
-    return audioDriver();
+    if (driver.compare("directsound", Qt::CaseInsensitive) == 0) return QStringLiteral("wasapi");
 #endif
+    return driver;
 }
 
 void Engine::setAudioDriver(const QString& driver)

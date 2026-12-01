@@ -15,6 +15,7 @@
 #include <QFileInfo>
 #include <QSettings>
 #include <QGuiApplication>
+#include <QRegularExpression>
 #include <QTimer>
 
 #ifdef _WIN32
@@ -32,13 +33,35 @@
 namespace {
 constexpr char kRunningKey[] = "voiceover/running"; // the file of the take running now (QSettings)
 
+// The chosen input. 0.27 and older recorded through DirectSound on Windows and saved its id (32 hex digits); WASAPI
+// lists the same microphone under the same name, so the choice moves over by name (else: the system default)
+QString chosenInput()
+{
+    Voiceover::Settings s = Voiceover::Settings::load();
+#ifdef Q_OS_WIN
+    static const QRegularExpression dsound("^[0-9a-f]{32}$");
+    if (Engine::audioInputDriver() != "directsound" && dsound.match(s.input).hasMatch()) {
+        QString name, moved;
+        for (const Audio::Device::Output& o : Audio::Capture::inputs("directsound"))
+            if (o.id == s.input) name = o.name;
+        if (!name.isEmpty())
+            for (const Audio::Device::Output& o : Audio::Capture::inputs(Engine::audioInputDriver()))
+                if (o.name == name) moved = o.id;
+        qInfo("Voice-over: DirectSound-Eingang %s -> %s", qPrintable(name), moved.isEmpty() ? "Standard" : qPrintable(moved));
+        s.input = moved;
+        s.save();
+    }
+#endif
+    return s.input;
+}
+
 Audio::Capture::Config inputConfig()
 {
     Audio::Capture::Config config;
     config.rate = 48000;
     config.channels = 1;
     config.backend = Engine::audioInputDriver();
-    config.input = Voiceover::Settings::load().input;
+    config.input = chosenInput();
     config.buffer = Engine::audioBuffer();
     return config;
 }
@@ -336,7 +359,7 @@ void VoiceoverRecorder::inputChanged()
 
 QVector<VoiceoverRecorder::InputChoice> VoiceoverRecorder::inputChoices()
 {
-    const QString current = Voiceover::Settings::load().input;
+    const QString current = chosenInput();
     QVector<InputChoice> out{{QString(), T("Systemstandard")}};
     bool found = current.isEmpty();
     for (const Audio::Device::Output& o : Audio::Capture::inputs(Engine::audioInputDriver())) {
