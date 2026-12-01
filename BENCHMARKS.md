@@ -67,6 +67,7 @@ large project, all threads: s / peak RAM (MB) | memory peak / after giving back 
 | 0.21.0 (c83ad1cc) [g] | 2026-11-12 | 0.8 | 399 / 394 | 0.31 | 32.1 / 33.2 | 127 / 218 | 57.1 / 19.0 | 2.16 | 38.45 / 1549 | 1165 / 652 | 19.51 / 31.03 |
 | 0.25.0 (2c88f113) [h] | 2026-11-21 | 0.4 | 224 / 223 | 0.32 | 31.7 / 33.1 | 133 / 241 | 56.9 / 23.7 | 1.96 | 39.07 / 1927 | 1166 / 635 | 19.26 / 30.93 |
 | 0.26.0 (d61bf445) [i] | 2026-11-25 | 0.5 | 249 / 241 | 0.44 | 31.9 / 33.2 | 115 / 241 | 58 / 20.2 | 2.18 | 38.9 / 1568 | 1177 / 636 | 19.11 / 30.98 |
+| 0.27.0 [j] | 2026-12-01 | 3.5 | 237 / 257 | 0.34 | 31.4 / 33.2 | 136 / 229 | 60.5 / 19.6 | 2.08 | 37.94 / 1907 | 1166 / 655 | 19.12 / 31.04 |
 
 Notes on rows:
 
@@ -94,6 +95,9 @@ Notes on rows:
   1550 MB. With 2 threads the large project took about 57 to 59 s
   in every run measured with them.
 - Export is 1.03 to 1.07 times the time of plain FFmpeg on the same file in the quiet runs.
+- **[j]** The large project's render peak (1907 MB) is the median of 1540, 1907 and 1918 MB; 0.26.0 gave 2318, 1563 and
+  1568 MB, then 1566, 1561 and 1933 MB on a repeat – with all threads this peak swings by about 350 MB from run to run,
+  so it is no regression. Load 3.5 before the run (the bench build had just ended); the times show no sign of it.
 - **[d]** The 0.18.0 row combines two runs of the same suite on the same machine. Start and export numbers (including first
   frame) come from the rerun on the final code (13e0e58d); probe, playback, render, memory and compose come from the main
   run on 152bf44e (load 0.3). The main run had a first frame of 200 / 275 ms, caused by the automatic thread memory model
