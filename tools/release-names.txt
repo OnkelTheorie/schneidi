@@ -18,3 +18,4 @@
 0.24.0 Color Update 2
 0.25.0 Direct Update
 0.26.0 Touch Update
+0.27.0 Essentials Update
