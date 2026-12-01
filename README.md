@@ -27,7 +27,7 @@ schneidi has seven pages – Media, Edit, Compositing, Color, Studio, Direct and
 - **Clips in, a cut out – without a chat AI.** On the Direct page you drop your clips and pick a recipe: a short, a highlight video, a talk without pauses, a filled template or a rough cut from a script. schneidi lists suggestions with a reason for each ("3 loud moments", "laughter", "pause 1.4 s"), you switch them on or off, move or reorder them, and Accept builds the timeline as one undo step – with background music of its own when you want it.
 - **One template, many videos.** Mark the clips, texts, song and logo of an edit as placeholders and it becomes a template: drop new clips onto it in the app, or let a script or an AI fill it from a table – one finished video per product, episode or match, all with your brand kit's logo, colors and fonts.
 - **Layers, masks, keying and tracking – with nodes or as layers.** The Compositing page shows a clip's compositing as a simple layer stack or as a node graph: key a green screen, put text behind a person, blur a face that moves, stick a logo onto a surface. Ready recipes do the common jobs in one click, and an AI builds the same graphs through the command line.
-- **A professional workflow on any computer.** Pages for each step, ripple, roll, slip and slide trims, compound clips, multicam, color wheels and scopes, a sound page with automation and 5.1/7.1 surround – with the shortcuts you know from the big editors (a standard and a beginner preset, every key changeable), but light enough for an older laptop.
+- **A professional workflow on any computer.** Pages for each step, ripple, roll, slip and slide trims, compound clips, groups, multicam, smart bins, chapter marks, color wheels and scopes, a sound page with automation and 5.1/7.1 surround – with the shortcuts you know from the big editors (a standard and a beginner preset, every key changeable) and Ctrl+K to find any command or setting by name, but light enough for an older laptop.
 - **Everything stays on your computer.** Speech recognition (whisper.cpp), text-based editing, sync by sound and rendering work offline – no account, no cloud, no telemetry, open source (AGPL-3.0-only). The only request schneidi makes by itself is a check for a new release on GitHub, at most once a day (off in File › Settings). The AI chat talks only to the provider you pick; with Ollama it stays on your computer too.
 - **Long recordings of one event.** Sync hours of recordings from several PCs or cameras by their sound and cut them in a multicam view that shows up to 16 angles at once.
 
@@ -64,6 +64,9 @@ With the AppImage the command is the AppImage itself and the arguments are `["cl
 ## Screenshots
 
 ![Edit page while an AI assistant is connected: transcript, title inspector and timeline](screenshots/edit.png)
+
+![Command search (Ctrl+K) over the Edit page: "scrub" finds the menu command Audio while scrubbing with its key Shift+S and the same switch in Settings › Timeline](screenshots/palette.png)
+**Command search** – Ctrl+K finds every command, switch and setting by name, in your language or in English, typos forgiven
 
 ![The same edit as a 9:16 short in its own timeline: reframed picture, karaoke captions, picture shape in the Inspector](screenshots/short.png)
 **Short** – the 16:9 edit copied into a 9:16 timeline of the same project: reframed, with karaoke captions from the transcript
@@ -341,14 +344,15 @@ claude mcp add --transport http schneidi http://127.0.0.1:8642/mcp
 What comes next. Plans can still change, and there are no dates. What earlier versions brought is in the
 [release notes](https://github.com/OnkelTheorie/schneidi/releases).
 
-### Next: 0.27 – Essentials
-The small things you miss when they are not there: group clips, scene detection as a button, chapter marks in the
-export, collect a project with its media, a slideshow from photos, smart bins and a credits roll.
+### Next: 0.28 – Export
+Render to a file size with every encoder (NVENC, VAAPI, Quick Sync, OpenH264), each audio track as its own stream in
+one file for a remix later, HDR export with its metadata – and small things users asked for: the mouse side buttons
+as back/forward, the microphone chosen in Settings, a visible gap at the start of the timeline.
 
 ### Ideas for later (no order, not promised)
 - More effects and transitions
-- Speakers recognised on your computer, a podcast multicam that cuts to whoever speaks, subtitles translated
-- Color management (a working color space per project) and HDR export
+- Several speakers recognised on one track
+- Color management (a working color space per project)
 - Camera RAW, starting with DNG
 - s264 faster and ready to be more than an experiment
 - A Windows download and installer for 1.0
