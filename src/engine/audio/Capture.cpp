@@ -6,6 +6,7 @@
 #include "engine/audio/Wait.h"
 
 #include <QFile>
+#include <QStringList>
 #include <QtEndian>
 
 #include <algorithm>
@@ -18,6 +19,7 @@
 #include <cmath>
 #include <numbers>
 #include <thread>
+#include <utility>
 
 namespace Audio {
 
@@ -270,6 +272,41 @@ struct Capture::Impl {
         return true;
     }
 
+    // The driver or the chosen input refused (an input gone or taken, a format the driver cannot give, a driver
+    // missing on this system): the system default input of the same driver, then of each other driver in miniaudio's
+    // order (WASAPI -> DirectSound -> WinMM, PulseAudio -> ALSA -> JACK). Never the null driver: silence is no take.
+    // The first error stays the one reported when all fail
+    bool openFallback()
+    {
+        const QString backend = config.backend, input = config.input;
+        QStringList tries;
+        if (!input.isEmpty()) tries << backend;
+        ma_backend enabled[MA_BACKEND_COUNT];
+        size_t count = 0;
+        if (ma_get_enabled_backends(enabled, MA_BACKEND_COUNT, &count) == MA_SUCCESS)
+            for (size_t i = 0; i < count; ++i) {
+                const QString name = QString::fromUtf8(ma_get_backend_name(enabled[i]));
+                if (enabled[i] != ma_backend_null && enabled[i] != ma_backend_custom
+                    && (backend.isEmpty() || plainName(name) != plainName(backend)))
+                    tries << name;
+            }
+        config.input.clear();
+        for (const QString& b : std::as_const(tries)) {
+            stopInputs();
+            stopInput.store(false);
+            config.backend = b;
+            if (openCard(nullptr)) {
+                qWarning("Audio: Eingang mit Treiber \"%s\"/%s ging nicht – geöffnet: %s", qPrintable(backend),
+                         input.isEmpty() ? "Standard" : qPrintable(input), qPrintable(name));
+                return true;
+            }
+        }
+        stopInputs();
+        config.backend = backend;
+        config.input = input;
+        return false;
+    }
+
     void endWriter()
     {
         {
@@ -343,7 +380,7 @@ std::unique_ptr<Capture> Capture::start(const Config& config, const QString& pat
         impl->latency = std::max(64, impl->config.buffer / 2);
         impl->name = hz > 0 ? QString("Testton %1 Hz").arg(hz) : QString("Stille");
         impl->timer = std::thread([raw, hz, burstFrames] { raw->timerLoop(hz, burstFrames); });
-    } else if (!impl->openCard(error)) {
+    } else if (!impl->openCard(error) && !impl->openFallback()) {
         if (!path.isEmpty()) {
             impl->file.close();
             QFile::remove(path);
