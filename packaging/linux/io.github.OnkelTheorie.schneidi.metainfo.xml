@@ -110,6 +110,16 @@
   </requires>
 
   <releases>
+    <release version="0.27.0" date="2026-12-01">
+      <description>
+        <p>Essentials: group clips, detect scenes with one click, chapter marks in the export, collect a project with
+        its media, a slideshow from photos, smart bins and a credits roll; Ctrl+K searches every command and setting;
+        a multicam conversation cut to whoever speaks; subtitles translated and dubbed; a whole AI chat with a local
+        model; green screen spill only near the edge, outline and light wrap nodes; voice-over on Windows takes every
+        microphone.</p>
+      </description>
+      <url type="details">https://github.com/OnkelTheorie/schneidi/releases/tag/v0.27.0</url>
+    </release>
     <release version="0.26.1" date="2026-11-26">
       <description>
         <p>The hardware encoder check at start no longer keeps a processor core busy on computers without an Intel
