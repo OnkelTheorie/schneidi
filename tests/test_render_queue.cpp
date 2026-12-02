@@ -355,6 +355,31 @@ int main(int argc, char** argv)
         }
         auto* list = panel.findChild<QListWidget*>();
         if (CHECK(list && list->count() == 1)) CHECK(list->item(0)->toolTip().contains(limit));
+        // With a limit the card says what the file gets: the planned size and sound (not the 320 kbit/s asked for)
+        sized.settings.audioBitrateK = 320;
+        p.edit("clip", [](Timeline& tl) { // something to render (the plan needs a length)
+            tl.video.resize(1);
+            Clip c;
+            c.id = 77;
+            c.mediaPath = "/x/v.mp4";
+            c.out = 1499;
+            tl.video[0].clips << c;
+        });
+        TargetSize::Plan plan;
+        for (double mb = 0.1; mb < 50 && !plan.ok; mb *= 1.25) { // the smallest limit that still works: scaled down
+            sized.settings.maxMb = mb;
+            plan = RenderQueue::sizePlan(sized, p);
+        }
+        p.setRenderQueue({sized});
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        summary = dynamic_cast<ElidedLabel*>(panel.findChild<QWidget*>("jobSummary"));
+        if (CHECK(summary && plan.ok)) {
+            std::printf("       Karte: %s\n", qPrintable(summary->fullText()));
+            CHECK(!summary->fullText().contains(T("%1 kbit/s").arg(320)));
+            CHECK(summary->fullText().contains(T("%1 kbit/s").arg(plan.audioK)));
+            CHECK(plan.scaled);
+            CHECK(summary->fullText().contains(resolutionLabel(plan.size.width(), plan.size.height())));
+        }
     }
 
     // --- Dropping dragged jobs (JobList::dropEvent): in front of the card under the mouse (its upper half), behind it

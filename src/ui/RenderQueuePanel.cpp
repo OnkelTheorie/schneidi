@@ -347,7 +347,16 @@ void RenderQueuePanel::rebuild()
         if (const QString limit = j.settings.sizeLimitLabel(); !limit.isEmpty()) line << limit;
         if (j.review) line << T("Prüf-Render");
         if (!timeline.isEmpty()) line << timeline;
-        line << j.settings.summary(j.size, j.sourceBitrateK, false);
+        // A size limit decides size and sound itself (scaled down to fit, the sound at 128 kbit/s or less): the card
+        // shows what the file gets, not what the settings asked for
+        RenderSettings shown = j.settings;
+        QSize size = j.size;
+        if (j.settings.hasMaxMb() && !j.review)
+            if (const TargetSize::Plan p = RenderQueue::sizePlan(j, *m_project); p.ok) {
+                if (p.scaled) size = p.size;
+                if (p.audioK > 0) shown.audioBitrateK = p.audioK;
+            }
+        line << shown.summary(size, j.sourceBitrateK, false);
         card->summary->setFullText(line.join(QStringLiteral(" · ")));
         card->range->setFullText(j.inOut ? T("In/Out: %1 – %2")
                                            .arg(TimelineOptions::formatTime(j.from, m_project->frameRate()),
