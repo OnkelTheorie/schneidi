@@ -697,7 +697,7 @@ void InputBindings::applyJson(const QJsonObject& root, bool withWheel)
     }
     // Before version 6 the rear side button split (the default then, written into every file): a file keeps what it
     // gives the side buttons, back/forward only get them where nothing in it uses either (a half pair confuses)
-    if (root.value("version").toInt() < 6 && !keys.isEmpty()) {
+    if (root.value("version").toInt() < 6 && !m_inputs.isEmpty()) { // (a v2 file may only have "mouse")
         bool sideUsed = false;
         for (auto it = m_inputs.begin(); it != m_inputs.end(); ++it)
             if (it.key() != "nav_back" && it.key() != "nav_forward")

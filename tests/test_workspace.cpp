@@ -139,6 +139,15 @@ int main(int argc, char** argv)
     CHECK(b.importSet(tmp.filePath("v5free.json"), &error));
     CHECK_EQ(b.mouseAction(Qt::BackButton), QString("nav_back"));
     CHECK_EQ(b.mouseAction(Qt::ForwardButton), QString("nav_forward"));
+    { // a v2 file with only its mouse section: no half pair either
+        QFile f(tmp.filePath("v2mouse.json"));
+        CHECK(f.open(QIODevice::WriteOnly));
+        f.write(R"({"version": 2, "mouse": {"forward": "extra"}, "shortcuts": {}})");
+    }
+    CHECK(b.importSet(tmp.filePath("v2mouse.json"), &error));
+    CHECK_EQ(b.mouseAction(Qt::ForwardButton), QString("extra"));
+    CHECK_EQ(b.inputs("nav_back"), QStringList({"", ""}));
+    b.setInput("play", 0, "K"); // as the checks below expect
 
     // Not a key set: nothing changes
     {

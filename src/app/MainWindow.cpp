@@ -1358,20 +1358,22 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
 
 void MainWindow::navigate(bool forward)
 {
-    QWidget* w = QApplication::widgetAt(QCursor::pos());
-    if (!w || w->window() != this) w = QApplication::focusWidget();
-    for (; w && w != this; w = w->parentWidget()) {
-        if (w == m_mediaPool) {
-            forward ? m_mediaPool->goForward() : m_mediaPool->goBack();
-            return;
-        }
-        if (w == m_storage) {
-            forward ? m_storage->goForward() : m_storage->goBack();
-            return;
-        }
-        if (w == m_timeline) { // out of a compound clip (opening one again is the way forward)
-            if (!forward && m_timeline->canGoBack()) m_timeline->back();
-            return;
+    // The panel under the mouse, else the one with the focus (the menu entry, a key while the mouse rests elsewhere)
+    for (QWidget* start : {QApplication::widgetAt(QCursor::pos()), QApplication::focusWidget()}) {
+        if (!start || start->window() != this) continue;
+        for (QWidget* w = start; w && w != this; w = w->parentWidget()) {
+            if (w == m_mediaPool) {
+                forward ? m_mediaPool->goForward() : m_mediaPool->goBack();
+                return;
+            }
+            if (w == m_storage) {
+                forward ? m_storage->goForward() : m_storage->goBack();
+                return;
+            }
+            if (w == m_timeline) { // out of a compound clip (opening one again is the way forward)
+                if (!forward && m_timeline->canGoBack()) m_timeline->back();
+                return;
+            }
         }
     }
 }
