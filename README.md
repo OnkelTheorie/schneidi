@@ -5,6 +5,7 @@
 schneidi has seven pages – Media, Edit, Compositing, Color, Studio, Direct and Deliver – and fewer features than the big editors, but it starts in under a second, plays a demanding 1080p60 project smoothly on four CPU cores and runs even on a Raspberry Pi. It opens H.264/H.265 video with AAC sound on Linux out of the box – no codec packs, no paid version. The UI is available in 16 languages, from English and German to Japanese, Hindi and Indonesian.
 
 [![Download](https://img.shields.io/github/v/release/OnkelTheorie/schneidi?label=Download&color=2ea44f)](https://github.com/OnkelTheorie/schneidi/releases/latest)
+[![Website](https://img.shields.io/badge/Website-schneidi.zen--it.digital-blue)](https://schneidi.zen-it.digital/)
 
 **[Download the latest release](https://github.com/OnkelTheorie/schneidi/releases/latest)** (Linux AppImage, Debian package or Arch Linux package). Windows: no download yet – [build it yourself](#building) (tested less thoroughly than Linux); an installer is planned for 1.0. The bundled packages include x264/x265 (GPL) for the best H.264/H.265 quality without a graphics card encoder ([licenses](THIRD_PARTY.md)).
 
