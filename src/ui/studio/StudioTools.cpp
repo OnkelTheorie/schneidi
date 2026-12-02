@@ -962,10 +962,10 @@ void StudioTools::watchSounds()
 
 void StudioTools::fillInputs()
 {
-    const QString current = Voiceover::Settings::load().input;
     const QSignalBlocker b(m_recordInput);
     m_recordInput->clear();
     for (const VoiceoverRecorder::InputChoice& c : VoiceoverRecorder::inputChoices()) m_recordInput->addItem(c.name, c.id);
+    const QString current = Voiceover::Settings::load().input; // after the choices: they may move an old Windows id
     m_recordInput->setCurrentIndex(std::max(0, m_recordInput->findData(current)));
 }
 

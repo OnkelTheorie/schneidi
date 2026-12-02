@@ -495,13 +495,13 @@ QWidget* SettingsDialog::buildGeneral()
     // The microphone for voice-over (also in Playback › Audio and on the Studio page's recording card)
     m_audioInput = new QComboBox;
     m_audioInput->setObjectName("audio_input");
-    const QString currentInput = Voiceover::Settings::load().input;
-    if (m_forIndex) {
+    if (m_forIndex) // (for the index the devices are not asked)
         m_audioInput->addItem(T("Systemstandard"), QString());
-        if (!currentInput.isEmpty()) m_audioInput->addItem(currentInput, currentInput);
-    } else {
+    else
         for (const VoiceoverRecorder::InputChoice& c : VoiceoverRecorder::inputChoices()) m_audioInput->addItem(c.name, c.id);
-    }
+    // Read after the choices: they may move an old Windows (DirectSound) id to its new one, OK must not undo that
+    const QString currentInput = Voiceover::Settings::load().input;
+    if (m_audioInput->findData(currentInput) < 0) m_audioInput->addItem(currentInput, currentInput);
     m_audioInput->setCurrentIndex(std::max(0, m_audioInput->findData(currentInput)));
     sform->addRow(T("Eingabegerät"), m_audioInput);
     sform->addRow(hint(T("Das Mikrofon für Voice-over-Aufnahmen.")));
