@@ -147,6 +147,7 @@ private:
     // the limit at 0
     bool m_smartWanted = true;
     QCheckBox* m_embed = nullptr; // embed the subtitle tracks as text streams
+    QCheckBox* m_separateAudio = nullptr; // RenderSettings::separateAudio
     // Chapters from named markers (RenderSettings::chapters/chaptersFile) and the copy button for YouTube's list
     QCheckBox* m_chapters = nullptr;
     // The user's choice of chapters: the box shows it unchecked where nothing would be written (a format without

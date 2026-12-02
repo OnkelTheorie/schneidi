@@ -4284,5 +4284,9 @@
  "Am Anfang der Timeline ist nichts – das Video wäre dort schwarz. Klick: alles rückt an den Anfang": "Nothing at the start of the timeline – the video would be black there. Click: everything moves up to the start",
  "Alle Spuren sind gesperrt – eine entsperren, dann lässt sich die Lücke schließen": "All tracks are locked – unlock one, then the gap can be closed",
  "Die Spur %1 ist gesperrt – sie würde nicht mitrücken; entsperren, dann lässt sich die Lücke schließen": "Track %1 is locked – it would not move up with the rest; unlock it, then the gap can be closed",
- "Eine Untertitelspur ist gesperrt – sie würde nicht mitrücken; entsperren, dann geht es": "A subtitle track is locked – it would not move up with the rest; unlock it, then it works"
+ "Eine Untertitelspur ist gesperrt – sie würde nicht mitrücken; entsperren, dann geht es": "A subtitle track is locked – it would not move up with the rest; unlock it, then it works",
+ "Tonspuren getrennt": "Separate audio tracks",
+ "Legt hinter die fertige Mischung jede Tonspur als eigenen Tonstrom in die Datei (benannt wie die Spur, ohne Master-Limiter) – zum späteren Neu-Abmischen ohne neuen Export. Player spielen die Mischung. Nur MP4, MOV, MKV und WebM, ab zwei Tonspuren mit Clips.": "Puts every audio track into the file as a sound stream of its own after the finished mix (named like the track, without the master limiter) – to mix again later without exporting again. Players play the mix. MP4, MOV, MKV and WebM only, from two audio tracks with clips.",
+ "Mischung": "Mix",
+ "Tonspuren getrennt: geht nur in MP4, MOV, MKV und WebM – nur die Mischung geschrieben.": "Separate audio tracks: only in MP4, MOV, MKV and WebM – only the mix was written."
 }

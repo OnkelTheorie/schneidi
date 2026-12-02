@@ -83,6 +83,12 @@ struct RenderSettings {
     // An MP4/MOV/MKV/WebM video (or M4A/MKA sound): the containers with chapters; path = the output file (its
     // extension decides the container), empty = the format's own extension
     bool canChapters(const QString& path = {}) const;
+    // Separate audio tracks (ExportSettings::separateAudioTracks): after the mix every audio track with clips as a
+    // stream of its own, to mix again later. Off by default; saved as "separateAudio": true. Only containers with
+    // several sound streams (takesSeparateAudio: MP4/MOV/MKV/MKA/WebM/MXF/NUT; path as in canChapters)
+    bool separateAudio = false;
+    bool canSeparateAudio(const QString& path = {}) const;
+    static bool takesSeparateAudio(const QString& extension);
     // New settings default to Auto; saved settings without "encoder" (older versions) stay Software (fromJson)
     VideoEncoder encoder = VideoEncoder::Auto;
     // Smart render (H.264/H.265): copy unchanged stretches of the source instead of encoding them (engine/SmartRender)

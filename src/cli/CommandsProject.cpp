@@ -1231,6 +1231,13 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         if (job.settings.embedSubtitles && !job.settings.canEmbedSubtitles())
             fail("BAD_ARGUMENT", "embed_subtitles needs a video file (not audio only, GIF or images)");
     }
+    if (a.contains("audio_tracks")) { // separate audio tracks: the mix, then each track as a stream of its own
+        const QString v = a["audio_tracks"].toString().trimmed().toLower();
+        if (v != "separate" && v != "mix") fail("BAD_ARGUMENT", "audio_tracks must be mix (one stream) or separate");
+        job.settings.separateAudio = v == "separate";
+        if (job.settings.separateAudio && !job.settings.canSeparateAudio(job.path))
+            fail("BAD_ARGUMENT", "audio_tracks separate needs an MP4, MOV, MKV or WebM file (several sound streams)");
+    }
     if (a.contains("chapters")) { // chapters from named markers: in the file (default), off, or also as a text list
         const QJsonValue v = a["chapters"];
         const QString c = v.isBool() ? (v.toBool() ? QStringLiteral("true") : QStringLiteral("false"))

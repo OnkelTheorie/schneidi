@@ -90,7 +90,8 @@ bool sameOutput(const RenderSettings& a, const RenderSettings& b, QSize timeline
     if (!a.audioOnly() && a.outputRate(none) != b.outputRate(none)) return false;
     // Following the timeline: a preset's cap (Shorts: up to 60 fps) is part of the output
     if (!a.audioOnly() && a.rateNum <= 0 && a.maxFps != b.maxFps) return false;
-    return a.subtitles == b.subtitles && (a.embedSubtitles && a.canEmbedSubtitles()) == (b.embedSubtitles && b.canEmbedSubtitles());
+    return a.subtitles == b.subtitles && (a.embedSubtitles && a.canEmbedSubtitles()) == (b.embedSubtitles && b.canEmbedSubtitles())
+           && (a.separateAudio && a.canSeparateAudio()) == (b.separateAudio && b.canSeparateAudio());
 }
 
 QString smartTip()
@@ -313,6 +314,14 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     m_audioFormat->setToolTip(T("AC-3 spielt 5.1 auf Fernsehern, AV-Receivern und in Blu-ray-/DVD-Programmen "
                                 "(640 kbit/s, 7.1 wird zu 5.1). AAC: kleiner, für Upload-Seiten und Handys."));
 
+    // Separate audio tracks: the mix plus every audio track as a stream of its own (to mix again later)
+    m_separateAudio = new QCheckBox(T("Tonspuren getrennt"));
+    m_separateAudio->setObjectName("renderSeparateAudio");
+    m_separateAudio->setToolTip(T("Legt hinter die fertige Mischung jede Tonspur als eigenen Tonstrom in die Datei "
+                                  "(benannt wie die Spur, ohne Master-Limiter) – zum späteren Neu-Abmischen ohne "
+                                  "neuen Export. Player spielen die Mischung. Nur MP4, MOV, MKV und WebM, ab zwei "
+                                  "Tonspuren mit Clips."));
+
     // Like DaVinci: "Render: Entire Timeline / In/Out Range"
     // Subtitles like DaVinci "Subtitle Settings": burn in the visible subtitle track or as a separate file
     m_subtitles = new QComboBox;
@@ -442,6 +451,7 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     form->addRow(T("Audio-Bitrate"), m_audioBitrate);
     m_form = form;
     form->addRow(T("Audio-Bittiefe"), m_audioBits);
+    form->addRow(QString(), m_separateAudio);
     form->addRow(T("Untertitel"), m_subtitles);
     form->addRow(QString(), m_embed);
     form->addRow(QString(), chaptersRow);
@@ -522,6 +532,7 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
         syncPresetToSettings();
     });
     connect(m_embed, &QCheckBox::toggled, this, [this] { syncPresetToSettings(); });
+    connect(m_separateAudio, &QCheckBox::toggled, this, [this] { syncPresetToSettings(); });
     connect(m_chapters, &QCheckBox::toggled, this, [this](bool on) { // only the user's clicks (updateChapters blocks)
         m_chaptersWanted = on;
         updateChapters();
@@ -740,6 +751,7 @@ RenderSettings DeliverPanel::settings() const
     s.smartRender = m_smartWanted; // (the box shows it unchecked under a size limit)
     s.maxMb = m_maxMb->value();
     s.embedSubtitles = m_embed->isChecked() && s.canEmbedSubtitles();
+    s.separateAudio = m_separateAudio->isChecked() && s.canSeparateAudio();
     s.chapters = m_chaptersWanted; // (the box shows it unchecked where nothing would be written)
     s.chaptersFile = s.chapters && m_chaptersFile->isChecked();
     if (s.audioOnly() && s.subtitles == RenderSettings::BurnSubtitles) s.subtitles = RenderSettings::NoSubtitles;
@@ -773,6 +785,7 @@ void DeliverPanel::setSettings(const RenderSettings& s)
     m_smartWanted = s.smartRender;
     m_maxMb->setValue(s.maxMb);
     m_embed->setChecked(s.embedSubtitles);
+    m_separateAudio->setChecked(s.separateAudio);
     m_chaptersWanted = s.chapters;
     updateChapters();
     m_chaptersFile->setChecked(s.chaptersFile);
@@ -856,6 +869,11 @@ void DeliverPanel::updateControls()
         if (QStandardItem* item = model->item(1)) item->setEnabled(video);
     if (!video && m_subtitles->currentIndex() == 1) m_subtitles->setCurrentIndex(0);
     m_embed->setEnabled(f.kind == RenderKind::Video);
+    {
+        RenderSettings now;
+        now.format = f.id;
+        m_separateAudio->setEnabled(now.canSeparateAudio());
+    }
     updateChapters();
     m_review->setEnabled(f.kind == RenderKind::Video); // the marks need a video file
 #ifdef Q_OS_ANDROID

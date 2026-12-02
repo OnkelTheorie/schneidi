@@ -71,6 +71,11 @@ struct ExportSettings {
     // the file, like the SRT). chapters() tells what was written.
     bool chapters = false;
     QString chaptersPath;
+    // Separate audio tracks: after the mix (the default stream, what players play) every audio track with clips as a
+    // stream of its own, named like the track, with its fader, pan, EQ, compressor and clip effects but without the
+    // master fader and limiter - to mix again later without rendering again. Its mute and solo do not count there.
+    // Only in containers that hold several sound streams (takesSeparateAudio) and with at least two such tracks.
+    bool separateAudioTracks = false;
     int from = 0, to = -1; // range (frames, inclusive); to < 0 = until the end of the timeline
     int threads = 0;       // threads (logical processors) for rendering (images in parallel, decoder, encoder); 0 = all
     // Length of each media file in frames of the project rate (Project::media()), for the audio mixer: reversed
@@ -104,6 +109,11 @@ public:
     }
     // Is any export running right now? (render cache pauses meanwhile)
     static bool anyRunning();
+    // Separate audio tracks (ExportSettings::separateAudioTracks): does the file's container hold several sound
+    // streams (MP4, MOV, MKV/MKA, WebM, MXF, NUT)? And the audio tracks that get a stream (those with clips; fewer
+    // than two = none, the mix is that track)
+    static bool takesSeparateAudio(const QString& path);
+    static QVector<int> separateAudioTracks(const Timeline& tl);
     // Threads for rendering (Deliver page, applies per machine, QSettings "render/cores" – key stays for old settings): 0 = all
     static int savedThreads();
     static void setSavedThreads(int threads);
@@ -262,6 +272,7 @@ private:
     struct Graph {
         std::shared_ptr<Picture::Renderer> renderer;
         std::shared_ptr<Audio::Mixer> mixer;
+        std::vector<std::shared_ptr<Audio::Mixer>> stems; // ExportSettings::separateAudioTracks
         int colorspace = 709;
         int length = 0;
         QString error;
@@ -295,6 +306,8 @@ private:
     bool m_convertRate = false;
     std::shared_ptr<Picture::Renderer> m_renderer;
     std::shared_ptr<Audio::Mixer> m_mixer;
+    std::vector<std::shared_ptr<Audio::Mixer>> m_stems; // separate audio tracks, named m_stemNames
+    QStringList m_stemNames;
     QSize m_outSize;
     FrameRate m_outRate;
     int m_colorspace = 709;

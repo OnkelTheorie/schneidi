@@ -28,8 +28,10 @@
 #include <QPair>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 #include <memory>
+#include <vector>
 
 namespace Picture {
 class Renderer;
@@ -50,6 +52,9 @@ public:
         QString sampleFormat;  // sample format of the audio encoder (FFmpeg name)
         int audioBitrateK = 0; // 0 = codec default
         int audioRate = 48000, audioChannels = 2;
+        // Separate audio tracks (Own::stems): the stream titles - the mix's, then one per stem
+        QString mixName;
+        QStringList stemNames;
         bool fastStart = false; // MP4/MOV: index at the front ("movflags=+faststart")
         int threads = 0;        // encoder threads; 0 = FFmpeg decides
         int length = 0; // frames to write
@@ -99,6 +104,8 @@ public:
     struct Own {
         std::shared_ptr<Picture::Renderer> renderer; // nullptr = audio only
         std::shared_ptr<Audio::Mixer> mixer;         // nullptr = no sound
+        // Separate audio tracks: one more sound stream each after the mix (same encoder settings), in this order
+        std::vector<std::shared_ptr<Audio::Mixer>> stems;
         QSize size;              // output size (even)
         FrameRate rate;          // output frame rate
         FrameRate timelineRate;  // frame rate of the timeline (differs: frame rate conversion)

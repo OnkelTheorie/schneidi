@@ -125,7 +125,7 @@ const QHash<QString, Tool>& tools()
               {"to"},
               {"timeline"}},
              {"overwrite", "trust_custom_code", "size", "encoder", "speed", "audio_bitrate", "channels", "audio_codec",
-              "embed_subtitles", "chapters", "mute_tracks", "threads", "allow_missing", "review", "review_hits", "beats_track"}},
+              "embed_subtitles", "chapters", "audio_tracks", "mute_tracks", "threads", "allow_missing", "review", "review_hits", "beats_track"}},
             {"short",
              "A finished vertical short of recordings in one call: moments, reframe, captions, check, render, contact "
              "sheet.",

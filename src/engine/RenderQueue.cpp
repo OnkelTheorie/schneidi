@@ -109,6 +109,7 @@ ExportSettings RenderQueue::exportSettings(const RenderJob& job, const ProjectFo
     }
     s.embedSubtitles = job.settings.embedSubtitles && job.settings.canEmbedSubtitles();
     s.chapters = job.settings.chapters && job.settings.canChapters(job.path); // (only named markers make any)
+    s.separateAudioTracks = job.settings.separateAudio && job.settings.canSeparateAudio(job.path);
     s.maxBitrateK = job.settings.maxBitrateK(s.size, s.rate.num > 0 ? s.rate : format.rate);
     if (job.inOut) {
         s.from = std::max(0, job.from);
