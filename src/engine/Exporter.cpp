@@ -690,8 +690,8 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
             for (int i : tracks) {
                 Timeline one = tl;
                 one.video.clear(); // (video tracks carry no sound)
-                for (int j = 0; j < one.audio.size(); ++j) one.audio[j].solo = j == i;
-                one.audio[i].muted = false;
+                one.audio = {tl.audio[i]}; // only this track: the mixer plans nothing else
+                one.audio[0].muted = one.audio[0].solo = false;
                 one.masterVolumeDb = 0.0;
                 one.masterLimiter = false;
                 stems.push_back(std::move(one));

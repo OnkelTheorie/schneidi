@@ -245,6 +245,18 @@ void checkSeparate(const QString& dir)
         same(i == 0 ? "Getrennt: Audio 1" : "Getrennt: Musik", decode(s.path, 2, kRate, i + 1),
              mix(one, fps, kRate, 0, total), 24);
     }
+    // H.264 + AAC in MP4 (encoder delay, fixed frames): three streams, each as long as the picture
+    ExportSettings mp4 = settings(dir + "/stems.mp4", "h264");
+    mp4.separateAudioTracks = true;
+    if (run(tl, mp4)) {
+        const double video = probeDuration(mp4.path, "v:0");
+        for (const char* st : {"a:0", "a:1", "a:2"}) {
+            const double d = probeDuration(mp4.path, st);
+            std::printf("  MP4 %s: %.3f s (Bild %.3f s)\n", st, d, video);
+            CHECK(std::abs(d - video) < 0.05);
+        }
+        CHECK(decode(mp4.path, 2, kRate, 2).size() > size_t(kRate)); // the muted track has its sound there
+    }
     // A container with one sound stream: only the mix, a note says why; a single track: no extra stream
     ExportSettings wav = settings(dir + "/stems.wav", "wav", 24);
     wav.separateAudioTracks = true;

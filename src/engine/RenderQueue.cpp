@@ -171,6 +171,8 @@ TargetSize::Plan RenderQueue::sizePlan(const RenderJob& job, const Project& proj
     in.sound = job.settings.hasAudio();
     in.audioK = job.settings.audioBitrateK;
     in.audioFixed = audioFixed;
+    if (job.settings.separateAudio && job.settings.canSeparateAudio(job.path)) // the mix + one stream per track
+        in.audioStreams = 1 + int(Exporter::separateAudioTracks(tl).size());
     if (job.settings.audioCodec() == QLatin1String("ac3")) { // fixed by the codec
         const int channels = job.settings.audioChannels > 0 ? job.settings.audioChannels : ChannelLayout::valid(tl.audioChannels);
         in.audioK = RenderSettings::ac3BitrateK(channels);

@@ -89,6 +89,16 @@ void testPlan()
     p = TargetSize::plan(hevc);
     std::printf("       h265: %.3f bpp at %dx%d\n", p.bitsPerPixel, p.size.width(), p.size.height());
     CHECK(p.ok && p.size == QSize(1920, 1080));
+    // Separate audio tracks: the mix + 3 tracks share the budget - each stream counts, the file still fits
+    TargetSize::Input stems = input(9, 30);
+    stems.audioStreams = 4;
+    const TargetSize::Plan ps = TargetSize::plan(stems);
+    CHECK(ps.ok && ps.audioStreams == 4);
+    const double stemTotal = (ps.videoK + 4.0 * ps.audioK) * 1000.0 / 8 * 30 + ps.overheadBytes;
+    std::printf("       4 Tonströme: video %d kbit/s, sound 4 x %d kbit/s, planned %.0f bytes\n", ps.videoK, ps.audioK,
+                stemTotal);
+    CHECK(stemTotal <= 9000000 * TargetSize::kAim + 1000);
+    CHECK(ps.videoK < p.videoK || ps.audioK < 128);
     // Plenty of room: nothing scaled
     p = TargetSize::plan(input(25, 10));
     CHECK(p.ok && !p.scaled && p.size == QSize(1920, 1080) && p.audioK == 128);
