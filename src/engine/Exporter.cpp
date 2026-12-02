@@ -75,7 +75,8 @@ void readHdrMetadata(const QString& path, QByteArray* mastering, QByteArray* lig
             copy(AV_PKT_DATA_MASTERING_DISPLAY_METADATA, mastering, sizeof(AVMasteringDisplayMetadata));
             copy(AV_PKT_DATA_CONTENT_LIGHT_LEVEL, light, sizeof(AVContentLightMetadata));
             const AVCodec* codec = avcodec_find_decoder(par->codec_id);
-            AVCodecContext* dec = codec && mastering->isEmpty() && light->isEmpty() ? avcodec_alloc_context3(codec) : nullptr;
+            AVCodecContext* dec = codec && (mastering->isEmpty() || light->isEmpty()) ? avcodec_alloc_context3(codec) : nullptr;
+            if (dec) dec->thread_count = 1; // one picture: no decoder threads
             AVPacket* pkt = dec ? av_packet_alloc() : nullptr;
             AVFrame* frame = dec ? av_frame_alloc() : nullptr;
             if (dec && pkt && frame && avcodec_parameters_to_context(dec, par) >= 0 && avcodec_open2(dec, codec, nullptr) >= 0) {
@@ -89,7 +90,8 @@ void readHdrMetadata(const QString& path, QByteArray* mastering, QByteArray* lig
                 if (got) {
                     const auto take = [&](AVFrameSideDataType type, QByteArray* out, size_t size) {
                         const AVFrameSideData* sd = av_frame_get_side_data(frame, type);
-                        if (sd && sd->size == size) *out = QByteArray(reinterpret_cast<const char*>(sd->data), qsizetype(size));
+                        if (sd && sd->size == size && out->isEmpty()) // (the container's stays)
+                            *out = QByteArray(reinterpret_cast<const char*>(sd->data), qsizetype(size));
                     };
                     take(AV_FRAME_DATA_MASTERING_DISPLAY_METADATA, mastering, sizeof(AVMasteringDisplayMetadata));
                     take(AV_FRAME_DATA_CONTENT_LIGHT_LEVEL, light, sizeof(AVContentLightMetadata));
@@ -324,22 +326,37 @@ HdrTone::Transfer Exporter::hdrPassThrough(const Timeline& tl, int from, int to,
                                            const std::function<QString(const QString& path)>& hdrOf, QString* source)
 {
     HdrTone::Transfer found = HdrTone::Transfer::None;
-    for (const Track& t : tl.video) {
-        if (t.hidden) continue;
-        for (const Clip& c : t.clips) {
-            if (!c.enabled || c.kind != ClipKind::Media || c.mediaPath.isEmpty() || c.start >= to || c.end() <= from)
-                continue;
-            const QString hdr = hdrOf(c.mediaPath);
-            const HdrTone::Transfer tr = hdr == QLatin1String("PQ")    ? HdrTone::Transfer::Pq
-                                         : hdr == QLatin1String("HLG") ? HdrTone::Transfer::Hlg
-                                                                       : HdrTone::Transfer::None;
-            if (tr == HdrTone::Transfer::None || c.hdrToSdr || (found != HdrTone::Transfer::None && tr != found))
-                return HdrTone::Transfer::None;
-            if (found == HdrTone::Transfer::None && source) *source = c.mediaPath;
-            found = tr;
+    bool mixed = false;
+    QSet<int> visited;
+    // Compound and multicam clips: the pictures of the sequence they show (each once, the whole of it)
+    const std::function<void(const Timeline&, bool)> scan = [&](const Timeline& t, bool top) {
+        for (const Track& track : t.video) {
+            if (track.hidden || mixed) continue;
+            for (const Clip& c : track.clips) {
+                if (!c.enabled || (top && (c.start >= to || c.end() <= from))) continue;
+                if (c.kind == ClipKind::Compound || c.kind == ClipKind::Multicam) {
+                    if (tl.nested && !visited.contains(c.sequenceId)) {
+                        visited.insert(c.sequenceId);
+                        if (const auto it = tl.nested->constFind(c.sequenceId); it != tl.nested->constEnd()) scan(*it, false);
+                    }
+                    continue;
+                }
+                if (c.kind != ClipKind::Media || c.mediaPath.isEmpty()) continue; // (titles: drawn as they are)
+                const QString hdr = hdrOf(c.mediaPath);
+                const HdrTone::Transfer tr = hdr == QLatin1String("PQ")    ? HdrTone::Transfer::Pq
+                                             : hdr == QLatin1String("HLG") ? HdrTone::Transfer::Hlg
+                                                                           : HdrTone::Transfer::None;
+                if (tr == HdrTone::Transfer::None || c.hdrToSdr || (found != HdrTone::Transfer::None && tr != found)) {
+                    mixed = true;
+                    return;
+                }
+                if (found == HdrTone::Transfer::None && source) *source = c.mediaPath;
+                found = tr;
+            }
         }
-    }
-    return found;
+    };
+    scan(tl, true);
+    return mixed ? HdrTone::Transfer::None : found;
 }
 
 QVector<int> Exporter::separateAudioTracks(const Timeline& tl)

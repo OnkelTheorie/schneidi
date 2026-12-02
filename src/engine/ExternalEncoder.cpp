@@ -55,6 +55,7 @@ QStringList ExternalEncoder::arguments(const Params& p)
         if (x265 && name == "x265-params") {
             x265Params = true;
             v = v.isEmpty() ? QString("log-level=error") : v + ":log-level=error";
+            if (!p.x265Hdr.isEmpty()) v += ':' + p.x265Hdr;
         }
         a << QString("-%1:v").arg(name) << v;
     }
@@ -62,7 +63,8 @@ QStringList ExternalEncoder::arguments(const Params& p)
     for (qsizetype i = 0; i + 1 < tags.size(); i += 2) a << tags[i] + ":v" << tags[i + 1];
     if (p.aspect.num > 0 && p.aspect.den > 0 && p.aspect.num != p.aspect.den)
         a << "-aspect:v" << QString::number(double(p.width) * p.aspect.num / (double(p.height) * p.aspect.den), 'f', 6);
-    if (x265 && !x265Params) a << "-x265-params:v" << "log-level=error";
+    if (x265 && !x265Params)
+        a << "-x265-params:v" << (p.x265Hdr.isEmpty() ? QString("log-level=error") : "log-level=error:" + p.x265Hdr);
     a << "-f" << "nut" << p.output;
     return a;
 }

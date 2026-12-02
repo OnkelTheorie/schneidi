@@ -1566,6 +1566,7 @@ struct ExportWriter::Impl {
         p.matrix = matrixOf(colorspace, height);
         p.transfer = transfer();
         p.primaries = primariesOf(colorspace, height);
+        p.x265Hdr = x265HdrParams(); // (x265 writes the HDR10 SEI from these, not from the stream tags)
         p.range = target.fullRange ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
         p.options = s.videoOptions;
         p.threads = s.threads;
@@ -1821,6 +1822,32 @@ struct ExportWriter::Impl {
     AVColorTransferCharacteristic transfer() const
     {
         return s.colorTransfer > 0 ? AVColorTransferCharacteristic(s.colorTransfer) : transferOf(colorspace);
+    }
+
+    // The same for x265 of the extension: its "master-display" / "max-cll" parameters (empty = none)
+    QString x265HdrParams() const
+    {
+        QStringList parts;
+        for (const auto& [type, data] : hdrFrameData()) {
+            if (type == AV_FRAME_DATA_MASTERING_DISPLAY_METADATA) {
+                AVMasteringDisplayMetadata m;
+                std::memcpy(&m, data.constData(), sizeof(m));
+                if (!m.has_primaries || !m.has_luminance) continue;
+                // Chromaticity in 0.00002, luminance in 0.0001 cd/m² (x265's units); G, B, R as HEVC orders them
+                const auto c = [](AVRational v) { return QString::number(std::llround(av_q2d(v) * 50000)); };
+                const auto l = [](AVRational v) { return QString::number(std::llround(av_q2d(v) * 10000)); };
+                parts << QString("master-display=G(%1,%2)B(%3,%4)R(%5,%6)WP(%7,%8)L(%9,%10)")
+                             .arg(c(m.display_primaries[1][0]), c(m.display_primaries[1][1]), c(m.display_primaries[2][0]),
+                                  c(m.display_primaries[2][1]), c(m.display_primaries[0][0]), c(m.display_primaries[0][1]),
+                                  c(m.white_point[0]), c(m.white_point[1]), l(m.max_luminance))
+                             .arg(l(m.min_luminance));
+            } else {
+                AVContentLightMetadata m;
+                std::memcpy(&m, data.constData(), sizeof(m));
+                parts << QString("max-cll=%1,%2").arg(m.MaxCLL).arg(m.MaxFALL);
+            }
+        }
+        return parts.join(':');
     }
 
     // HDR metadata of the settings as frame side data types (mastering display, content light)
@@ -2261,6 +2288,11 @@ struct ExportWriter::Impl {
                 fail(QStringLiteral("cannot upload the picture to the card"), true);
                 break;
             }
+            // HDR metadata on each picture too: hardware encoders (NVENC, VAAPI) read it there, not from the context
+            for (const auto& [type, data] : hdrFrameData())
+                if (!av_frame_get_side_data(item.picture, type))
+                    if (AVFrameSideData* sd = av_frame_new_side_data(item.picture, type, size_t(data.size())))
+                        std::memcpy(sd->data, data.constData(), size_t(data.size()));
             const int r = avcodec_send_frame(venc, item.picture);
             av_frame_free(&item.picture);
             if (r < 0) {

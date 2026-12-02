@@ -8,6 +8,7 @@
 #include "core/Project.h"
 #include "core/RenderJob.h"
 #include "engine/Exporter.h"
+#include "engine/ExternalEncoder.h"
 #include "engine/RenderQueue.h"
 
 #include <QApplication>
@@ -132,6 +133,43 @@ int main(int argc, char** argv)
     both.video[0].clips << clip(3, hlg, 50, 50);
     both.video[0].clips[1].hdrToSdr = false;
     CHECK(Exporter::hdrPassThrough(both, 0, 100, hdrOf) == HdrTone::Transfer::None); // PQ and HLG
+
+    // Compound clips: their sequence's pictures count (an SDR file inside: not passed through)
+    {
+        Timeline inner;
+        inner.video.resize(1);
+        inner.video[0].clips << clip(5, pq, 0, 50);
+        inner.video[0].clips[0].hdrToSdr = false;
+        Timeline outer;
+        outer.video.resize(1);
+        Clip comp = clip(6, QString(), 0, 50);
+        comp.kind = ClipKind::Compound;
+        comp.sequenceId = 9;
+        outer.video[0].clips << comp;
+        auto nested = std::make_shared<NestedTimelines>();
+        nested->insert(9, inner);
+        outer.nested = nested;
+        CHECK(Exporter::hdrPassThrough(outer, 0, 50, hdrOf) == HdrTone::Transfer::Pq);
+        inner.video[0].clips << clip(7, sdr, 50, 20);
+        nested = std::make_shared<NestedTimelines>();
+        nested->insert(9, inner);
+        outer.nested = nested;
+        CHECK(Exporter::hdrPassThrough(outer, 0, 50, hdrOf) == HdrTone::Transfer::None);
+    }
+    // x265 of the extension: the HDR10 parameters join its x265-params
+    {
+        ExternalEncoder::Params ep;
+        ep.program = "ffmpeg";
+        ep.codec = "libx265";
+        ep.width = 640;
+        ep.height = 360;
+        ep.output = "/x/o.nut";
+        ep.x265Hdr = "master-display=G(1,2)B(3,4)R(5,6)WP(7,8)L(9,10):max-cll=1000,400";
+        const QString args = ExternalEncoder::arguments(ep).join(' ');
+        CHECK(args.contains("log-level=error:master-display=G(1,2)") && args.contains("max-cll=1000,400"));
+        ep.options = {{"x265-params", "rc-lookahead=10"}};
+        CHECK(ExternalEncoder::arguments(ep).join(' ').contains("rc-lookahead=10:log-level=error:master-display="));
+    }
 
     // PQ in H.265 10 bit: tagged PQ/BT.2020 with the source's mastering display and content light
     Project p;
