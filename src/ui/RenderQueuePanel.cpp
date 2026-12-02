@@ -319,9 +319,19 @@ void RenderQueuePanel::rebuild()
         auto* card = new JobCard;
         const QFileInfo fi(j.path);
         card->title->setFullText(T("Auftrag %1").arg(j.id) + QStringLiteral(" · ") + fi.fileName());
+        // A size limit decides size and sound itself (scaled down to fit, the sound at 128 kbit/s or less): card and
+        // tooltip show what the file gets, not what the settings asked for (planned on the timeline as it is now; a
+        // finished job keeps its settings line)
+        RenderSettings shown = j.settings;
+        QSize size = j.size;
+        if (j.settings.hasMaxMb() && !j.review && j.status != RenderStatus::Done)
+            if (const TargetSize::Plan p = RenderQueue::sizePlan(j, *m_project); p.ok) {
+                if (p.scaled) size = p.size;
+                if (p.audioK > 0) shown.audioBitrateK = p.audioK;
+            }
         QString itemTip = j.preset.isEmpty() ? T("Eigene Einstellungen") : j.preset;
         // The whole settings line (the card's may be cut off at its end)
-        itemTip += '\n' + j.settings.summary(j.size, j.sourceBitrateK);
+        itemTip += '\n' + shown.summary(size, j.sourceBitrateK);
         if (j.status == RenderStatus::Done) itemTip += '\n' + T("Doppelklick: im Dateimanager zeigen");
         item->setToolTip(itemTip); // the list shows it (the card lets the mouse through)
         const bool current = j.status == RenderStatus::Rendering && m_queue->currentJob() == j.id;
@@ -347,15 +357,6 @@ void RenderQueuePanel::rebuild()
         if (const QString limit = j.settings.sizeLimitLabel(); !limit.isEmpty()) line << limit;
         if (j.review) line << T("Prüf-Render");
         if (!timeline.isEmpty()) line << timeline;
-        // A size limit decides size and sound itself (scaled down to fit, the sound at 128 kbit/s or less): the card
-        // shows what the file gets, not what the settings asked for
-        RenderSettings shown = j.settings;
-        QSize size = j.size;
-        if (j.settings.hasMaxMb() && !j.review)
-            if (const TargetSize::Plan p = RenderQueue::sizePlan(j, *m_project); p.ok) {
-                if (p.scaled) size = p.size;
-                if (p.audioK > 0) shown.audioBitrateK = p.audioK;
-            }
         line << shown.summary(size, j.sourceBitrateK, false);
         card->summary->setFullText(line.join(QStringLiteral(" · ")));
         card->range->setFullText(j.inOut ? T("In/Out: %1 – %2")

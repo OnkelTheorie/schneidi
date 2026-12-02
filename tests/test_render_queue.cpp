@@ -380,6 +380,10 @@ int main(int argc, char** argv)
             CHECK(plan.scaled);
             CHECK(summary->fullText().contains(resolutionLabel(plan.size.width(), plan.size.height())));
         }
+        if (auto* l = panel.findChild<QListWidget*>(); CHECK(l && l->count() == 1)) { // the tooltip says the same
+            CHECK(l->item(0)->toolTip().contains(T("%1 kbit/s").arg(plan.audioK)));
+            CHECK(!l->item(0)->toolTip().contains(T("%1 kbit/s").arg(320)));
+        }
     }
 
     // --- Dropping dragged jobs (JobList::dropEvent): in front of the card under the mouse (its upper half), behind it
