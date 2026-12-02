@@ -4276,5 +4276,7 @@
  "Nichts gefunden.": "Nothing found.",
  "Rundgang": "Tour",
  "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "Type to find commands, switches and settings – in English or German.",
- "an": "on"
+ "an": "on",
+ "Vor (Bin, Ordner)": "Forward (bin, folder)",
+ "Zurück (Bin, Ordner, Verschachtelung)": "Back (bin, folder, compound clip)"
 }

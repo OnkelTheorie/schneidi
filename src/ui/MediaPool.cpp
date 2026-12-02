@@ -542,6 +542,7 @@ MediaPool::MediaPool(Project* project, Engine* engine, QWidget* parent)
         if (!it || m_bins->signalsBlocked()) return;
         if (const int smart = it->data(0, kSmartRole).toInt()) {
             if (smart == m_smartBin) return;
+            m_nav.visit({m_currentBin, m_smartBin}, {0, smart});
             m_smartBin = smart;
             m_currentBin = 0; // an import while it is shown lands in the Master
             rebuildClips();
@@ -549,6 +550,7 @@ MediaPool::MediaPool(Project* project, Engine* engine, QWidget* parent)
         }
         const int id = it->data(0, Qt::UserRole).toInt();
         if (id < 0 || (id == m_currentBin && !m_smartBin)) return; // the "Smart Bins" header
+        m_nav.visit({m_currentBin, m_smartBin}, {id, 0});
         m_smartBin = 0;
         m_currentBin = id;
         rebuildClips();
@@ -758,6 +760,7 @@ MediaPool::MediaPool(Project* project, Engine* engine, QWidget* parent)
         if (!m_search->text().trimmed().isEmpty()) updateIndexHits();
     };
     connect(m_project, &Project::loaded, this, hitsAnew);
+    connect(m_project, &Project::loaded, this, [this] { m_nav.clear(); }); // its ids are another project's
     connect(m_project, &Project::mediaChanged, this, hitsAnew);
     connect(m_project, &Project::timelineChanged, this, &MediaPool::updateSequenceItems);
     // A smart bin on use in timelines follows the edit (only when the files used change: dragging a clip does not
@@ -1033,6 +1036,7 @@ void MediaPool::newBin()
 void MediaPool::setCurrentBin(int id)
 {
     if (id != 0 && !m_project->bin(id)) id = 0;
+    m_nav.visit({m_currentBin, m_smartBin}, {id, 0});
     m_currentBin = id;
     m_smartBin = 0;
     rebuildBins();
@@ -1131,10 +1135,36 @@ void MediaPool::queueClips()
 void MediaPool::setCurrentSmartBin(int id)
 {
     if (!m_project->smartBin(id)) id = 0;
+    m_nav.visit({m_currentBin, m_smartBin}, {id ? 0 : m_currentBin, id});
     m_smartBin = id;
     if (id) m_currentBin = 0;
     rebuildBins();
     rebuildClips();
+}
+
+bool MediaPool::goBack()
+{
+    return goStep(false);
+}
+
+bool MediaPool::goForward()
+{
+    return goStep(true);
+}
+
+bool MediaPool::goStep(bool forward)
+{
+    QPair<int, int> place;
+    const QPair<int, int> here{m_currentBin, m_smartBin};
+    const auto exists = [this](QPair<int, int> p) { // removed meanwhile: skipped
+        return p.second ? m_project->smartBin(p.second) != nullptr : p.first == 0 || m_project->bin(p.first);
+    };
+    if (!(forward ? m_nav.forward(here, &place, exists) : m_nav.back(here, &place, exists))) return false;
+    m_nav.navigating = true;
+    if (place.second) setCurrentSmartBin(place.second);
+    else setCurrentBin(place.first);
+    m_nav.navigating = false;
+    return true;
 }
 
 bool MediaPool::askSmartBin(QString* name, SmartRules* rules, const QString& note, int self)

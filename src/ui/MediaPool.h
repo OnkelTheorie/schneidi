@@ -5,6 +5,7 @@
 #include "core/SmartBins.h"
 #include "engine/MediaProbe.h"
 #include "core/Types.h"
+#include "ui/NavHistory.h"
 #include "engine/MediaProbe.h"
 
 #include <QHash>
@@ -94,6 +95,9 @@ public:
     QRect itemArea(const QString& path) const;
     int currentBin() const { return m_currentBin; }
     void setCurrentBin(int id);
+    // Mouse side buttons (nav_back / nav_forward): the bins and smart bins shown before, like a browser. false = none
+    bool goBack();
+    bool goForward();
     void setViewMode(ViewMode mode);
     // Smaller tiles (the phone layout: two columns beside the bin list on a phone in portrait)
     void setCompactTiles(bool on);
@@ -282,6 +286,8 @@ private:
     TimelinePosters* m_posters = nullptr; // pictures of the timeline entries (first frame with its grade)
     int m_currentBin = 0;
     int m_smartBin = 0;          // shown smart bin (0 = the bin m_currentBin)
+    NavHistory<QPair<int, int>> m_nav; // (bin, smart bin) shown before
+    bool goStep(bool forward);
     QSet<QString> m_shownUsed;   // the used files the smart bin's list was made with (live update on a change)
     QString m_shownSequences;    // the timelines' names and lengths it was made with (sequenceFacts)
     static bool smartLooksAtTimelines(const SmartRules& r); // rules a timeline's name or length decides

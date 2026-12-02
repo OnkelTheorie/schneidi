@@ -30,16 +30,20 @@ int main(int argc, char** argv)
 
     InputBindings& b = InputBindings::instance();
     b.load();
-    QAction split, play, extra;
+    QAction split, play, extra, back, forward;
     b.registerAction(&split, "split", "Schneiden", QKeySequence("Ctrl+B"));
+    b.registerAction(&back, "nav_back", "Arbeitsbereich", QKeySequence());
+    b.registerAction(&forward, "nav_forward", "Arbeitsbereich", QKeySequence());
     b.registerAction(&play, "play", "Playback", QKeySequence("Space"));
     b.registerAction(&extra, "extra", "Schneiden", QKeySequence());
     b.saveIfIncomplete();
 
-    // Defaults: the key in slot 1, split also has the rear side button
-    CHECK_EQ(b.inputs("split"), QStringList({"Ctrl+B", "mouse:back"}));
+    // Defaults: the key in slot 1, the side buttons go back and forward (bins, folders)
+    CHECK_EQ(b.inputs("split"), QStringList({"Ctrl+B", ""}));
     CHECK_EQ(b.inputs("extra"), QStringList({"", ""}));
-    CHECK_EQ(b.mouseAction(Qt::BackButton), QString("split"));
+    CHECK_EQ(b.inputs("nav_back"), QStringList({"mouse:back", ""}));
+    CHECK_EQ(b.mouseAction(Qt::BackButton), QString("nav_back"));
+    CHECK_EQ(b.mouseAction(Qt::ForwardButton), QString("nav_forward"));
 
     // Both slots take keys or mouse buttons, in any order
     b.setInput("play", 1, "K");
@@ -56,10 +60,10 @@ int main(int argc, char** argv)
     // One action per mouse button: assigning it elsewhere takes it away
     b.setInput("play", 1, "mouse:back");
     CHECK_EQ(b.mouseAction(Qt::BackButton), QString("play"));
-    CHECK_EQ(b.inputs("split"), QStringList({"Ctrl+B", ""}));
+    CHECK_EQ(b.inputs("nav_back"), QStringList({"", ""}));
     CHECK_EQ(play.shortcuts(), QList<QKeySequence>({QKeySequence("Space")}));
     b.resetAll();
-    CHECK_EQ(b.mouseAction(Qt::BackButton), QString("split"));
+    CHECK_EQ(b.mouseAction(Qt::BackButton), QString("nav_back"));
     CHECK_EQ(b.inputs("play"), QStringList({"Space", ""}));
 
     b.setInput("split", 0, "S");
@@ -71,21 +75,23 @@ int main(int argc, char** argv)
     // Back to the defaults, then load the set: everything as saved, the actions follow immediately
     b.resetAll();
     CHECK_EQ(split.shortcut(), QKeySequence("Ctrl+B"));
-    CHECK_EQ(b.mouseAction(Qt::ForwardButton), QString());
+    CHECK_EQ(b.mouseAction(Qt::ForwardButton), QString("nav_forward"));
     QString error;
     CHECK(b.importSet(set, &error));
     CHECK_EQ(split.shortcut(), QKeySequence("S"));
     CHECK_EQ(extra.shortcut(), QKeySequence("Ctrl+E"));
     CHECK_EQ(play.shortcut(), QKeySequence("Space"));
     CHECK_EQ(b.mouseAction(Qt::ForwardButton), QString("play"));
-    CHECK_EQ(b.mouseAction(Qt::BackButton), QString("split")); // the default side button was saved with the set
+    CHECK_EQ(b.mouseAction(Qt::BackButton), QString("nav_back")); // the default side button was saved with the set
+    CHECK_EQ(b.inputs("nav_forward"), QStringList({"", ""}));      // play took it
     // The loaded set is the new keybindings.json: one slot as a plain string, two as a list
     {
         QFile f(b.filePath());
         CHECK(f.open(QIODevice::ReadOnly));
         const QJsonObject keys = QJsonDocument::fromJson(f.readAll()).object()["shortcuts"].toObject();
         CHECK_EQ(keys["extra"].toString(), QString("Ctrl+E"));
-        CHECK_EQ(keys["split"].toArray().toVariantList(), QVariantList({"S", "mouse:back"}));
+        CHECK_EQ(keys["split"].toString(), QString("S"));
+        CHECK_EQ(keys["nav_back"].toString(), QString("mouse:back"));
     }
 
     // Old file (version 2): mouse buttons in their own section, they end up in a free slot
@@ -111,7 +117,28 @@ int main(int argc, char** argv)
     CHECK_EQ(play.shortcut(), QKeySequence("K"));
     CHECK_EQ(split.shortcut(), QKeySequence("Ctrl+B"));
     CHECK_EQ(extra.shortcut(), QKeySequence());
-    CHECK_EQ(b.mouseAction(Qt::BackButton), QString("split")); // old file without mouse section: the default
+    CHECK_EQ(b.mouseAction(Qt::BackButton), QString("split")); // old file without mouse section: the default back then
+    CHECK_EQ(b.mouseAction(Qt::ForwardButton), QString());     // back/forward only as a pair
+
+    // Version 5 file (every user's: the rear button split by default and the file lists every action): it keeps its
+    // side button; one without side buttons gets back/forward
+    {
+        QFile f(tmp.filePath("v5.json"));
+        CHECK(f.open(QIODevice::WriteOnly));
+        f.write(R"({"version": 5, "shortcuts": {"split": ["Ctrl+B", "mouse:back"], "play": "K", "extra": ""}})");
+    }
+    CHECK(b.importSet(tmp.filePath("v5.json"), &error));
+    CHECK_EQ(b.mouseAction(Qt::BackButton), QString("split"));
+    CHECK_EQ(b.mouseAction(Qt::ForwardButton), QString());
+    CHECK_EQ(b.inputs("nav_back"), QStringList({"", ""}));
+    {
+        QFile f(tmp.filePath("v5free.json"));
+        CHECK(f.open(QIODevice::WriteOnly));
+        f.write(R"({"version": 5, "shortcuts": {"split": "Ctrl+B", "play": "K", "extra": ""}})");
+    }
+    CHECK(b.importSet(tmp.filePath("v5free.json"), &error));
+    CHECK_EQ(b.mouseAction(Qt::BackButton), QString("nav_back"));
+    CHECK_EQ(b.mouseAction(Qt::ForwardButton), QString("nav_forward"));
 
     // Not a key set: nothing changes
     {
@@ -133,8 +160,8 @@ int main(int argc, char** argv)
     CHECK_EQ(split.shortcut(), QKeySequence("S"));
     CHECK_EQ(trim.shortcut(), QKeySequence());
     CHECK_EQ(play.shortcut(), QKeySequence("Space"));
-    CHECK_EQ(b.mouseAction(Qt::ForwardButton), QString());
-    CHECK_EQ(b.inputs("split"), QStringList({"S", "mouse:back"}));
+    CHECK_EQ(b.mouseAction(Qt::ForwardButton), QString("nav_forward"));
+    CHECK_EQ(b.inputs("split"), QStringList({"S", ""}));
     CHECK(b.wheelAction(Qt::ControlModifier) == WheelAction::Zoom);
     CHECK(b.wheelAction(Qt::ShiftModifier) == WheelAction::ScrollHorizontal);
     {

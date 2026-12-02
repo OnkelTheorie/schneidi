@@ -533,7 +533,8 @@ void testPresets()
 
     b.applyPreset("premiere");
     CHECK_EQ(in("split").value(0), QString("Ctrl+K"));
-    CHECK_EQ(in("split").value(1), QString("mouse:back")); // the default side button stays
+    CHECK_EQ(in("split").value(1), QString());
+    CHECK_EQ(in("nav_back").value(0), QString("mouse:back")); // the default side buttons stay
     CHECK_EQ(in("tool_blade").value(0), QString("C"));
     CHECK_EQ(in("tool_select").value(0), QString("V"));
     CHECK_EQ(in("mark_in").value(0), QString("I"));

@@ -1356,6 +1356,26 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
     return true; // also swallow release/double-click of the bound key
 }
 
+void MainWindow::navigate(bool forward)
+{
+    QWidget* w = QApplication::widgetAt(QCursor::pos());
+    if (!w || w->window() != this) w = QApplication::focusWidget();
+    for (; w && w != this; w = w->parentWidget()) {
+        if (w == m_mediaPool) {
+            forward ? m_mediaPool->goForward() : m_mediaPool->goBack();
+            return;
+        }
+        if (w == m_storage) {
+            forward ? m_storage->goForward() : m_storage->goBack();
+            return;
+        }
+        if (w == m_timeline) { // out of a compound clip (opening one again is the way forward)
+            if (!forward && m_timeline->canGoBack()) m_timeline->back();
+            return;
+        }
+    }
+}
+
 void MainWindow::stepFrames(int frames)
 {
     m_engine->pause();

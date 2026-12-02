@@ -507,6 +507,19 @@ void testStorageMarks(const QString& dir, const QString& dump)
     CHECK_EQ(list->count(), 400);
     CHECK(open < 2000 && marked < 1000);
     storage.setFolder(dir);
+    // Side buttons (nav_back / nav_forward): the folders shown before, a removed one is skipped
+    CHECK(storage.goBack());
+    CHECK_EQ(storage.currentFolder(), QDir::cleanPath(many.path()));
+    CHECK(storage.goForward());
+    CHECK_EQ(storage.currentFolder(), QDir::cleanPath(dir));
+    {
+        QTemporaryDir gone;
+        storage.setFolder(gone.path());
+    }
+    storage.setFolder(dir);
+    CHECK(storage.goBack()); // past the removed folder
+    CHECK_EQ(storage.currentFolder(), QDir::cleanPath(many.path()));
+    storage.setFolder(dir);
 }
 
 // Picture thumbnails are read in the background one by one: opening a folder of big pictures does not decode them

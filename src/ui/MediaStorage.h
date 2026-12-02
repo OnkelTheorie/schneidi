@@ -6,6 +6,7 @@
 #include <QSet>
 #include <QStringList>
 #include <QWidget>
+#include "ui/NavHistory.h"
 
 #include <atomic>
 #include <memory>
@@ -44,6 +45,9 @@ public:
     static bool isMediaFile(const QString& path);
     QString currentFolder() const { return m_folder; }
     void setFolder(const QString& dir);
+    // Mouse side buttons (nav_back / nav_forward): the folders shown before, like a browser. false = none
+    bool goBack();
+    bool goForward();
     void setPersistent(bool on) { m_persistent = on; } // test runs: do not touch the settings
     // The Media Pool's files: they get a check mark (and say so in the tooltip). Call again when the pool changes.
     void setPoolFiles(const QStringList& paths);
@@ -114,6 +118,8 @@ private:
     QStringList m_locations;
     QString m_folder;
     QString m_savedFolder;
+    NavHistory<QString> m_nav;
+    bool goStep(bool forward);
     bool m_persistent = true;
     // The start's folder listing waits until the panel shows or the window is up (the constructor's setFolder; ~15 ms
     // for a folder of 200 clips, most users have the panel off)
