@@ -812,6 +812,47 @@ bool Editor::closeGap(TrackRef on, int from, int to, QString* why)
     return true;
 }
 
+int Editor::leadGap() const
+{
+    const Timeline& tl = m_project->timeline();
+    int first = -1;
+    const auto take = [&first](int at) { first = first < 0 ? at : std::min(first, at); };
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (const Track& t : tl.tracks(k))
+            if (!t.clips.isEmpty()) take(t.clips.front().start); // (sorted by start)
+    for (const SubtitleTrack& st : tl.subtitles)
+        if (!st.cues.isEmpty()) take(st.cues.front().start);
+    return std::max(0, first);
+}
+
+bool Editor::closeLeadGap(QString* why)
+{
+    const int lead = leadGap();
+    if (lead <= 0) return false;
+    const Timeline& tl = m_project->timeline();
+    TrackRef on{TrackKind::Video, -1}; // any unlocked track: closeGap moves every unlocked one
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (int i = 0; i < tl.tracks(k).size(); ++i) {
+            const Track& t = tl.tracks(k)[i];
+            if (t.locked && !t.clips.isEmpty()) {
+                if (why) *why = T("Die Spur %1 ist gesperrt – sie würde nicht mitrücken; entsperren, dann lässt sich die "
+                                  "Lücke schließen").arg(trackShortName({k, i}));
+                return false;
+            }
+            if (!t.locked && on.index < 0) on = {k, i};
+        }
+    for (const SubtitleTrack& st : tl.subtitles)
+        if (st.locked && !st.cues.isEmpty()) {
+            if (why) *why = T("Eine Untertitelspur ist gesperrt – sie würde nicht mitrücken; entsperren, dann geht es");
+            return false;
+        }
+    if (on.index < 0) { // only subtitles, every video and audio track locked (and empty)
+        if (why) *why = T("Alle Spuren sind gesperrt – eine entsperren, dann lässt sich die Lücke schließen");
+        return false;
+    }
+    return closeGap(on, 0, lead, why);
+}
+
 void Editor::deleteRanges(const QVector<QPair<int, int>>& input, bool ripple, const QString& text,
                           TimelineOps::MarkerCut markerCut)
 {

@@ -398,29 +398,13 @@ QRect TimelineView::clipArea(int clipId) const
 
 int TimelineView::leadGap() const
 {
-    const Timeline& tl = m_editor->project()->timeline();
-    int first = -1;
-    const auto take = [&first](int at) { first = first < 0 ? at : std::min(first, at); };
-    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
-        for (const Track& t : tl.tracks(k))
-            if (!t.clips.isEmpty()) take(t.clips.front().start); // (sorted by start)
-    for (const SubtitleTrack& st : tl.subtitles)
-        for (const SubtitleCue& cue : st.cues) take(cue.start);
-    return std::max(0, first);
+    return m_editor->leadGap();
 }
 
 bool TimelineView::closeLeadGap()
 {
-    const int lead = leadGap();
-    if (lead <= 0) return false;
-    const Timeline& tl = m_editor->project()->timeline();
-    TrackRef on{TrackKind::Video, -1}; // any unlocked track: everything after the gap moves
-    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
-        for (int i = 0; i < tl.tracks(k).size() && on.index < 0; ++i)
-            if (!tl.tracks(k)[i].locked) on = {k, i};
     QString why;
-    if (on.index < 0) why = T("Alle Spuren sind gesperrt – eine entsperren, dann lässt sich die Lücke schließen");
-    else if (m_editor->closeGap(on, 0, lead, &why)) return true;
+    if (m_editor->closeLeadGap(&why)) return true;
     if (!why.isEmpty()) emit message(why);
     return false;
 }
@@ -430,18 +414,22 @@ void TimelineView::updateLeadGap()
     const int lead = leadGap();
     const int x0 = std::max(kHeaderW, int(std::lround(frameToX(0))));
     const int x1 = int(std::lround(frameToX(lead)));
-    if (lead <= 0 || x1 <= kHeaderW || height() < kRulerH + 30) {
+    // In the accent colour: a warning to act on, not a label (set again only when a design changed it)
+    const QColor accent = Theme::primary;
+    if (m_leadGapBtn->property("accent").value<QColor>() != accent) {
+        m_leadGapBtn->setProperty("accent", accent);
+        m_leadGapBtn->setStyleSheet(QString("QToolButton { color: %1; background: %2; border: none; border-radius: 4px;"
+                                            " padding: 3px 10px; font-weight: 600; } QToolButton:hover { background: %3; }")
+                                        .arg(accent.lightness() > 150 ? "#111" : "#fff", accent.name(), accent.lighter(115).name()));
+        m_leadGapBtn->adjustSize();
+    }
+    const int w = m_leadGapBtn->width();
+    if (lead <= 0 || x1 <= kHeaderW || height() < kRulerH + 30 || width() - kHeaderW < w + 12) {
         m_leadGapBtn->hide();
         return;
     }
-    // In the accent colour (a design change may have changed it since): a warning to act on, not a label
-    const QColor accent = Theme::primary;
-    m_leadGapBtn->setStyleSheet(QString("QToolButton { color: %1; background: %2; border: none; border-radius: 4px;"
-                                        " padding: 3px 10px; font-weight: 600; } QToolButton:hover { background: %3; }")
-                                    .arg(accent.lightness() > 150 ? "#111" : "#fff", accent.name(), accent.lighter(115).name()));
-    m_leadGapBtn->adjustSize();
     // At the gap's left edge under the ruler; wider than a short gap: it reaches over the first clip a little
-    m_leadGapBtn->move(std::min(x0 + 6, width() - m_leadGapBtn->width() - 4), kRulerH + 6);
+    m_leadGapBtn->move(std::clamp(x0 + 6, kHeaderW + 4, width() - w - 4), kRulerH + 6);
     if (m_leadGapBtn->isHidden()) {
         m_leadGapBtn->show();
         m_leadGapBtn->raise();
