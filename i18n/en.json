@@ -4278,5 +4278,7 @@
  "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "Type to find commands, switches and settings – in English or German.",
  "an": "on",
  "Vor (Bin, Ordner)": "Forward (bin, folder)",
- "Zurück (Bin, Ordner, Verschachtelung)": "Back (bin, folder, compound clip)"
+ "Zurück (Bin, Ordner, Verschachtelung)": "Back (bin, folder, compound clip)",
+ "Eingabegerät": "Input device",
+ "Das Mikrofon für Voice-over-Aufnahmen.": "The microphone for voice-over recordings."
 }

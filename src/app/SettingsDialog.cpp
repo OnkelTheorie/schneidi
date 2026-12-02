@@ -8,10 +8,12 @@
 #include "app/TimelineSettingsPage.h"
 #include "app/Theme.h"
 #include "app/UpdateCheck.h"
+#include "app/VoiceoverRecorder.h"
 #include "core/AppPaths.h"
 #include "core/SettingsIsolation.h"
 #include "core/I18n.h"
 #include "core/Vocabulary.h"
+#include "core/Voiceover.h"
 #include "engine/Engine.h"
 #include "engine/audio/Device.h"
 #include "engine/Background.h"
@@ -490,6 +492,19 @@ QWidget* SettingsDialog::buildGeneral()
     m_audioOutput->setCurrentIndex(std::max(0, m_audioOutput->findData(currentOutput)));
     sform->addRow(T("Ausgabegerät"), m_audioOutput);
     sform->addRow(hint(T("Wohin schneidi den Ton spielt. Systemstandard folgt dem Gerät, das im System gewählt ist.")));
+    // The microphone for voice-over (also in Playback › Audio and on the Studio page's recording card)
+    m_audioInput = new QComboBox;
+    m_audioInput->setObjectName("audio_input");
+    const QString currentInput = Voiceover::Settings::load().input;
+    if (m_forIndex) {
+        m_audioInput->addItem(T("Systemstandard"), QString());
+        if (!currentInput.isEmpty()) m_audioInput->addItem(currentInput, currentInput);
+    } else {
+        for (const VoiceoverRecorder::InputChoice& c : VoiceoverRecorder::inputChoices()) m_audioInput->addItem(c.name, c.id);
+    }
+    m_audioInput->setCurrentIndex(std::max(0, m_audioInput->findData(currentInput)));
+    sform->addRow(T("Eingabegerät"), m_audioInput);
+    sform->addRow(hint(T("Das Mikrofon für Voice-over-Aufnahmen.")));
     lay->addWidget(soundBox);
 
     // Preview on a second monitor (Workspace menu): what the main window does with the viewer's area meanwhile
@@ -548,6 +563,11 @@ PreviewResolution::Choice SettingsDialog::previewResolution(PreviewResolution::T
 QString SettingsDialog::audioOutput() const
 {
     return m_audioOutput->currentData().toString();
+}
+
+QString SettingsDialog::audioInput() const
+{
+    return m_audioInput->currentData().toString();
 }
 
 ProxyManager::Quality SettingsDialog::proxyQuality() const
