@@ -4280,5 +4280,7 @@
  "Vor (Bin, Ordner)": "Forward (bin, folder)",
  "Zurück (Bin, Ordner, Verschachtelung)": "Back (bin, folder, compound clip)",
  "Eingabegerät": "Input device",
- "Das Mikrofon für Voice-over-Aufnahmen.": "The microphone for voice-over recordings."
+ "Das Mikrofon für Voice-over-Aufnahmen.": "The microphone for voice-over recordings.",
+ "Am Anfang der Timeline ist nichts – das Video wäre dort schwarz. Klick: alles rückt an den Anfang": "Nothing at the start of the timeline – the video would be black there. Click: everything moves up to the start",
+ "Alle Spuren sind gesperrt – eine entsperren, dann lässt sich die Lücke schließen": "All tracks are locked – unlock one, then the gap can be closed"
 }

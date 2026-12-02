@@ -40,6 +40,7 @@
 #include <QDateTime>
 #include <QApplication>
 #include <QTimer>
+#include <QToolButton>
 #include <QWheelEvent>
 #include <array>
 #include <tuple>
@@ -178,6 +179,15 @@ TimelineView::TimelineView(Editor* editor, QWidget* parent) : QWidget(parent), m
     });
     for (auto signal : {&Project::currentSequenceChanged, &Project::loaded})
         connect(editor->project(), signal, this, [this] { m_gap = {}; });
+    // An empty start (the first clip not at 0, e.g. after an import or a cut at the front): a button on it closes it
+    m_leadGapBtn = new QToolButton(this);
+    m_leadGapBtn->setObjectName("timeline_close_lead_gap");
+    m_leadGapBtn->setText(T("Lücke schließen"));
+    m_leadGapBtn->setToolTip(T("Am Anfang der Timeline ist nichts – das Video wäre dort schwarz. Klick: alles rückt an den Anfang"));
+    m_leadGapBtn->setCursor(Qt::PointingHandCursor);
+    m_leadGapBtn->hide();
+    connect(m_leadGapBtn, &QToolButton::clicked, this, [this] { closeLeadGap(); });
+    connect(this, &TimelineView::viewChanged, this, &TimelineView::updateLeadGap);
     connect(editor, &Editor::targetTracksChanged, this, qOverload<>(&QWidget::update));
     // Clip color/flags changed in the Media Pool -> redraw clips
     connect(editor->project(), &Project::poolChanged, this, qOverload<>(&QWidget::update));
@@ -384,6 +394,58 @@ QRect TimelineView::clipArea(int clipId) const
             if (c.id == clipId) return clipRect(row, c).intersected(QRect(kHeaderW, kRulerH, width() - kHeaderW, height() - kRulerH));
     }
     return {};
+}
+
+int TimelineView::leadGap() const
+{
+    const Timeline& tl = m_editor->project()->timeline();
+    int first = -1;
+    const auto take = [&first](int at) { first = first < 0 ? at : std::min(first, at); };
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (const Track& t : tl.tracks(k))
+            if (!t.clips.isEmpty()) take(t.clips.front().start); // (sorted by start)
+    for (const SubtitleTrack& st : tl.subtitles)
+        for (const SubtitleCue& cue : st.cues) take(cue.start);
+    return std::max(0, first);
+}
+
+bool TimelineView::closeLeadGap()
+{
+    const int lead = leadGap();
+    if (lead <= 0) return false;
+    const Timeline& tl = m_editor->project()->timeline();
+    TrackRef on{TrackKind::Video, -1}; // any unlocked track: everything after the gap moves
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (int i = 0; i < tl.tracks(k).size() && on.index < 0; ++i)
+            if (!tl.tracks(k)[i].locked) on = {k, i};
+    QString why;
+    if (on.index < 0) why = T("Alle Spuren sind gesperrt – eine entsperren, dann lässt sich die Lücke schließen");
+    else if (m_editor->closeGap(on, 0, lead, &why)) return true;
+    if (!why.isEmpty()) emit message(why);
+    return false;
+}
+
+void TimelineView::updateLeadGap()
+{
+    const int lead = leadGap();
+    const int x0 = std::max(kHeaderW, int(std::lround(frameToX(0))));
+    const int x1 = int(std::lround(frameToX(lead)));
+    if (lead <= 0 || x1 <= kHeaderW || height() < kRulerH + 30) {
+        m_leadGapBtn->hide();
+        return;
+    }
+    // In the accent colour (a design change may have changed it since): a warning to act on, not a label
+    const QColor accent = Theme::primary;
+    m_leadGapBtn->setStyleSheet(QString("QToolButton { color: %1; background: %2; border: none; border-radius: 4px;"
+                                        " padding: 3px 10px; font-weight: 600; } QToolButton:hover { background: %3; }")
+                                    .arg(accent.lightness() > 150 ? "#111" : "#fff", accent.name(), accent.lighter(115).name()));
+    m_leadGapBtn->adjustSize();
+    // At the gap's left edge under the ruler; wider than a short gap: it reaches over the first clip a little
+    m_leadGapBtn->move(std::min(x0 + 6, width() - m_leadGapBtn->width() - 4), kRulerH + 6);
+    if (m_leadGapBtn->isHidden()) {
+        m_leadGapBtn->show();
+        m_leadGapBtn->raise();
+    }
 }
 
 QRect TimelineView::trackArea(TrackRef track) const

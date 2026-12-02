@@ -218,6 +218,11 @@ public slots:
     bool hasGap() const { return m_gap.on; }
     // Delete on a clicked gap: closes it (Editor::closeGap); false = no gap clicked. A refusal says why (message)
     bool closeSelectedGap();
+    // Empty frames before the first clip or subtitle (0 = it starts at 0 or the timeline is empty): black at the
+    // start of the video. Shown hatched with a "Lücke schließen" button on it while in sight
+    int leadGap() const;
+    bool closeLeadGap(); // closes it (one undo step); false = none or refused (a message says why)
+    class QToolButton* leadGapButton() const { return m_leadGapBtn; } // tests
 
 signals:
     // A short note for the status bar (why a gap cannot be closed)
@@ -574,6 +579,8 @@ private:
     int dropTrackAt(int y) const;
 
     Editor* m_editor;
+    class QToolButton* m_leadGapBtn = nullptr;
+    void updateLeadGap(); // the button follows the gap (shown while it is in sight)
     MediaCache* m_cache = nullptr;
     QVector<CacheSpan> m_cacheSpans;
     bool m_cachePaused = false;
