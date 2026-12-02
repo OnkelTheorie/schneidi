@@ -43,8 +43,10 @@ read the names, so check with `frames` (a sheet over the clip) and remove false 
 number) with `{"op":"window","window":n,"remove":true}`; small or low-contrast tags can be missed.
 
 ## Limits
-Phone footage in HDR (iPhone HLG/Dolby Vision, many Android phones) can look pale in schneidi. Raise contrast and
-saturation by hand and tell the user why it looked flat.
+Phone footage in HDR (iPhone HLG/Dolby Vision, many Android phones) is shown as SDR by default (`hdr` to_sdr true).
+For an HDR video out (only when asked): `hdr` to_sdr false on every clip (all HLG or all PQ) and `render` format
+`h265-10` (or `av1-10`, `prores`) - the file keeps PQ/HLG, BT.2020 and the source's HDR metadata. Titles over it stay
+SDR-bright (white = the HDR peak), so keep them grey-ish or leave them out.
 
 ## Check
 `frames` sheet before/after (render a few frames or compare the source with the timeline) and `scopes` once more:

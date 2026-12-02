@@ -34,6 +34,7 @@ extern "C" {
 #include <libavutil/channel_layout.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
@@ -1432,7 +1433,7 @@ struct ExportWriter::Impl {
         // The colour tags exactly as an FFmpeg encoder gets them (newVideoEncoder): the VUI of the SPS and the stream's
         // parameters below say the same (AVColor* values are the H.273 codes the VUI carries)
         const AVColorSpace matrix = matrixOf(colorspace, height);
-        const AVColorTransferCharacteristic trc = transferOf(colorspace);
+        const AVColorTransferCharacteristic trc = transfer();
         const AVColorPrimaries primaries = primariesOf(colorspace, height);
         c.colourPrimaries = int(primaries);
         c.transferCharacteristics = int(trc);
@@ -1563,7 +1564,7 @@ struct ExportWriter::Impl {
         p.aspect = aspect;
         p.pixFmt = pixFmt;
         p.matrix = matrixOf(colorspace, height);
-        p.transfer = transferOf(colorspace);
+        p.transfer = transfer();
         p.primaries = primariesOf(colorspace, height);
         p.range = target.fullRange ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
         p.options = s.videoOptions;
@@ -1816,8 +1817,45 @@ struct ExportWriter::Impl {
         return true;
     }
 
+    // The transfer tag: the colour standard's, or the HDR one the settings name (PQ/HLG passed through)
+    AVColorTransferCharacteristic transfer() const
+    {
+        return s.colorTransfer > 0 ? AVColorTransferCharacteristic(s.colorTransfer) : transferOf(colorspace);
+    }
+
+    // HDR metadata of the settings as frame side data types (mastering display, content light)
+    std::vector<std::pair<AVFrameSideDataType, QByteArray>> hdrFrameData() const
+    {
+        std::vector<std::pair<AVFrameSideDataType, QByteArray>> out;
+        if (s.colorTransfer <= 0) return out;
+        if (s.masteringDisplay.size() == int(sizeof(AVMasteringDisplayMetadata)))
+            out.push_back({AV_FRAME_DATA_MASTERING_DISPLAY_METADATA, s.masteringDisplay});
+        if (s.contentLight.size() == int(sizeof(AVContentLightMetadata)))
+            out.push_back({AV_FRAME_DATA_CONTENT_LIGHT_LEVEL, s.contentLight});
+        return out;
+    }
+
+    // The same as the video stream's coded side data (MP4/MOV mdcv/clli boxes, Matroska colour metadata)
+    void addHdrStreamData()
+    {
+        if (!vst) return;
+        AVCodecParameters* par = vst->codecpar;
+        for (const auto& [type, data] : hdrFrameData()) {
+            const AVPacketSideDataType ptype = type == AV_FRAME_DATA_MASTERING_DISPLAY_METADATA
+                                                   ? AV_PKT_DATA_MASTERING_DISPLAY_METADATA
+                                                   : AV_PKT_DATA_CONTENT_LIGHT_LEVEL;
+            if (av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, ptype)) continue;
+            void* copy = av_memdup(data.constData(), size_t(data.size()));
+            if (copy && !av_packet_side_data_add(&par->coded_side_data, &par->nb_coded_side_data, ptype, copy,
+                                                 size_t(data.size()), 0))
+                av_free(copy);
+        }
+        if (s.colorTransfer > 0) par->color_trc = AVColorTransferCharacteristic(s.colorTransfer);
+    }
+
     bool writeHeader()
     {
+        addHdrStreamData();
         const QByteArray path = s.path.toUtf8();
         int r = 0;
         if (!(oc->oformat->flags & AVFMT_NOFILE) && (r = avio_open(&oc->pb, path.constData(), AVIO_FLAG_WRITE)) < 0) {
@@ -1875,7 +1913,13 @@ struct ExportWriter::Impl {
         const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(hwFrames ? inputFmt : pixFmt);
         if (!desc || !(desc->flags & AV_PIX_FMT_FLAG_RGB)) {
             venc->colorspace = matrixOf(colorspace, height);
-            venc->color_trc = transferOf(colorspace);
+            venc->color_trc = transfer();
+            // HDR (passed through): the mastering display and content light of the source, for the encoder's SEI
+            // (libx265 reads them here); the container gets them in writeHeader
+            for (const auto& [type, data] : hdrFrameData())
+                if (AVFrameSideData* sd = av_frame_side_data_new(&venc->decoded_side_data, &venc->nb_decoded_side_data,
+                                                                 type, size_t(data.size()), 0))
+                    std::memcpy(sd->data, data.constData(), size_t(data.size()));
             venc->color_primaries = primariesOf(colorspace, height);
             // Limited range (JPEG formats: full)
             venc->color_range = target.fullRange ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;

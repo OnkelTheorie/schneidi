@@ -52,6 +52,12 @@ public:
         QString sampleFormat;  // sample format of the audio encoder (FFmpeg name)
         int audioBitrateK = 0; // 0 = codec default
         int audioRate = 48000, audioChannels = 2;
+        // HDR passed through (Exporter: HDR sources shown as they are, a 10-bit format): the transfer tag
+        // (AVColorTransferCharacteristic: 16 PQ, 18 HLG; 0 = the colour standard's) and the source's mastering display
+        // and content light (raw AVMasteringDisplayMetadata / AVContentLightMetadata; empty = none), into the encoder's
+        // SEI and the container
+        int colorTransfer = 0;
+        QByteArray masteringDisplay, contentLight;
         // Separate audio tracks (Own::stems): the stream titles - the mix's, then one per stem
         QString mixName;
         QStringList stemNames;

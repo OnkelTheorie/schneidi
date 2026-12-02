@@ -52,9 +52,56 @@ extern "C" {
 #include <libavutil/pixdesc.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/mastering_display_metadata.h>
 }
 
 namespace {
+
+// The mastering display and content light metadata of a file's video stream: the container's (MP4 mdcv/clli,
+// Matroska colour elements), else the first decoded picture's (HEVC/AV1 SEI/OBU metadata, how phones store them)
+void readHdrMetadata(const QString& path, QByteArray* mastering, QByteArray* light)
+{
+    if (path.isEmpty()) return;
+    AVFormatContext* fmt = nullptr;
+    if (avformat_open_input(&fmt, path.toUtf8().constData(), nullptr, nullptr) < 0) return;
+    if (avformat_find_stream_info(fmt, nullptr) >= 0) {
+        const int index = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+        if (index >= 0) {
+            const AVCodecParameters* par = fmt->streams[index]->codecpar;
+            const auto copy = [&](AVPacketSideDataType type, QByteArray* out, size_t size) {
+                const AVPacketSideData* sd = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, type);
+                if (sd && sd->size == size) *out = QByteArray(reinterpret_cast<const char*>(sd->data), qsizetype(size));
+            };
+            copy(AV_PKT_DATA_MASTERING_DISPLAY_METADATA, mastering, sizeof(AVMasteringDisplayMetadata));
+            copy(AV_PKT_DATA_CONTENT_LIGHT_LEVEL, light, sizeof(AVContentLightMetadata));
+            const AVCodec* codec = avcodec_find_decoder(par->codec_id);
+            AVCodecContext* dec = codec && mastering->isEmpty() && light->isEmpty() ? avcodec_alloc_context3(codec) : nullptr;
+            AVPacket* pkt = dec ? av_packet_alloc() : nullptr;
+            AVFrame* frame = dec ? av_frame_alloc() : nullptr;
+            if (dec && pkt && frame && avcodec_parameters_to_context(dec, par) >= 0 && avcodec_open2(dec, codec, nullptr) >= 0) {
+                bool got = false;
+                for (int packets = 0; !got && packets < 200 && av_read_frame(fmt, pkt) >= 0; ++packets) {
+                    if (pkt->stream_index == index && avcodec_send_packet(dec, pkt) >= 0)
+                        got = avcodec_receive_frame(dec, frame) >= 0;
+                    av_packet_unref(pkt);
+                }
+                if (!got && avcodec_send_packet(dec, nullptr) >= 0) got = avcodec_receive_frame(dec, frame) >= 0;
+                if (got) {
+                    const auto take = [&](AVFrameSideDataType type, QByteArray* out, size_t size) {
+                        const AVFrameSideData* sd = av_frame_get_side_data(frame, type);
+                        if (sd && sd->size == size) *out = QByteArray(reinterpret_cast<const char*>(sd->data), qsizetype(size));
+                    };
+                    take(AV_FRAME_DATA_MASTERING_DISPLAY_METADATA, mastering, sizeof(AVMasteringDisplayMetadata));
+                    take(AV_FRAME_DATA_CONTENT_LIGHT_LEVEL, light, sizeof(AVContentLightMetadata));
+                }
+            }
+            av_frame_free(&frame);
+            av_packet_free(&pkt);
+            avcodec_free_context(&dec);
+        }
+    }
+    avformat_close_input(&fmt);
+}
 
 // More than 8 bits per component (yuv420p10le: H.265/AV1 10 bit, ProRes, DNxHR HQX)
 bool tenBitFormat(const QString& pixFmt)
@@ -271,6 +318,28 @@ QStringList Exporter::missingSources(const Timeline& tl, int from, int to)
 bool Exporter::takesSeparateAudio(const QString& path)
 {
     return RenderSettings::takesSeparateAudio(QFileInfo(path).suffix());
+}
+
+HdrTone::Transfer Exporter::hdrPassThrough(const Timeline& tl, int from, int to,
+                                           const std::function<QString(const QString& path)>& hdrOf, QString* source)
+{
+    HdrTone::Transfer found = HdrTone::Transfer::None;
+    for (const Track& t : tl.video) {
+        if (t.hidden) continue;
+        for (const Clip& c : t.clips) {
+            if (!c.enabled || c.kind != ClipKind::Media || c.mediaPath.isEmpty() || c.start >= to || c.end() <= from)
+                continue;
+            const QString hdr = hdrOf(c.mediaPath);
+            const HdrTone::Transfer tr = hdr == QLatin1String("PQ")    ? HdrTone::Transfer::Pq
+                                         : hdr == QLatin1String("HLG") ? HdrTone::Transfer::Hlg
+                                                                       : HdrTone::Transfer::None;
+            if (tr == HdrTone::Transfer::None || c.hdrToSdr || (found != HdrTone::Transfer::None && tr != found))
+                return HdrTone::Transfer::None;
+            if (found == HdrTone::Transfer::None && source) *source = c.mediaPath;
+            found = tr;
+        }
+    }
+    return found;
 }
 
 QVector<int> Exporter::separateAudioTracks(const Timeline& tl)
@@ -609,6 +678,22 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
         }
     }
     m_settings.audioChannels = audioChannels;
+    // HDR passed through: 10-bit formats are tagged PQ/HLG with the source's metadata, 8-bit ones stay SDR (a note)
+    m_hdrTransfer = 0;
+    m_masteringDisplay.clear();
+    m_contentLight.clear();
+    if (s.hdr != HdrTone::Transfer::None && !s.videoCodec.isEmpty() && s.output == ExportSettings::Output::File) {
+        if (tenBitFormat(s.pixFmt)) {
+            m_hdrTransfer = s.hdr == HdrTone::Transfer::Pq ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
+            readHdrMetadata(s.hdrSource, &m_masteringDisplay, &m_contentLight);
+            qInfo("Export: HDR %s passed through%s", HdrTone::name(s.hdr),
+                  m_masteringDisplay.isEmpty() ? "" : " with mastering display metadata");
+        } else {
+            const QString why = T("HDR-Clips: für ein HDR-Video ein 10-Bit-Format wählen (H.265 10 Bit, AV1 10 Bit, "
+                                  "ProRes) – so ist es als SDR gekennzeichnet.");
+            m_note = m_note.isEmpty() ? why : m_note + ' ' + why;
+        }
+    }
     // Quality "like source": the bit rate of the media shown, at the output's size and frame rate
     m_targetBitrateK = 0;
     if (s.sourceQuality && !s.videoCodec.isEmpty() && s.output == ExportSettings::Output::File) {
@@ -752,7 +837,7 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
         m_renderer = std::move(graph->renderer);
         m_mixer = std::move(graph->mixer);
         m_stems = std::move(graph->stems);
-        m_colorspace = graph->colorspace;
+        m_colorspace = m_hdrTransfer ? 2020 : graph->colorspace; // (HDR sources: BT.2020 primaries and matrix)
         m_length = graph->length;
         QString error;
         if (!launch(&error)) {
@@ -1085,6 +1170,9 @@ bool Exporter::startWriter(const QString& codec, QString* error)
         o.rate = m_outRate;
         o.timelineRate = s.format.rate;
         o.colorspace = m_colorspace;
+        w.colorTransfer = m_hdrTransfer;
+        w.masteringDisplay = m_masteringDisplay;
+        w.contentLight = m_contentLight;
         o.from = m_from;
         o.audioBits = fileBits(s.audioCodec, w.sampleFormat);
         o.parallel = m_frames;

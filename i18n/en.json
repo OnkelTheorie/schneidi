@@ -4288,5 +4288,6 @@
  "Tonspuren getrennt": "Separate audio tracks",
  "Legt hinter die fertige Mischung jede Tonspur als eigenen Tonstrom in die Datei (benannt wie die Spur, ohne Master-Limiter) – zum späteren Neu-Abmischen ohne neuen Export. Player spielen die Mischung. Nur MP4, MOV, MKV und WebM, ab zwei Tonspuren mit Clips.": "Puts every audio track into the file as a sound stream of its own after the finished mix (named like the track, without the master limiter) – to mix again later without exporting again. Players play the mix. MP4, MOV, MKV and WebM only, from two audio tracks with clips.",
  "Mischung": "Mix",
- "Tonspuren getrennt: geht nur in MP4, MOV, MKV und WebM – nur die Mischung geschrieben.": "Separate audio tracks: only in MP4, MOV, MKV and WebM – only the mix was written."
+ "Tonspuren getrennt: geht nur in MP4, MOV, MKV und WebM – nur die Mischung geschrieben.": "Separate audio tracks: only in MP4, MOV, MKV and WebM – only the mix was written.",
+ "HDR-Clips: für ein HDR-Video ein 10-Bit-Format wählen (H.265 10 Bit, AV1 10 Bit, ProRes) – so ist es als SDR gekennzeichnet.": "HDR clips: for an HDR video choose a 10-bit format (H.265 10 bit, AV1 10 bit, ProRes) – as it is, the file is tagged SDR."
 }

@@ -148,6 +148,21 @@ ExportSettings RenderQueue::exportSettings(const RenderJob& job, const Project& 
             s.chaptersPath = chaptersFilePath(job.path);
     }
     for (const MediaInfo& m : project.media()) s.mediaLengths.insert(m.path, m.length);
+    // HDR files shown as they are: passed through (a 10-bit format), see Exporter::hdrPassThrough
+    if (!s.videoCodec.isEmpty() && !job.review) {
+        const Timeline tl = project.renderTimeline(job.sequence);
+        const int end = TimelineOps::endFrame(tl);
+        s.hdr = Exporter::hdrPassThrough(tl, s.from, s.to >= 0 ? std::min(s.to + 1, end) : end,
+                                         [&project](const QString& path) {
+                                             // The Media Pool's mark (HdrScan), else the file itself (the CLI's
+                                             // projects never had the scan; cached per file)
+                                             const MediaInfo* m = project.mediaInfo(path);
+                                             if (m && !m->hdr.isEmpty()) return m->hdr;
+                                             if (m && m->isImage) return QString();
+                                             return QString::fromLatin1(HdrTone::name(MediaProbe::hdrTransfer(path)));
+                                         },
+                                         &s.hdrSource);
+    }
     if (job.settings.hasMaxMb() && !job.review)
         if (const TargetSize::Plan p = sizePlan(job, project); p.ok) applySizePlan(s, p);
     return s;
