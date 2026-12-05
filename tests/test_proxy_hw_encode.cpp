@@ -60,7 +60,7 @@ void testArgumentAssembly()
         CHECK_EQ(outputOpt(small, "-c:v"), QString("h264_nvenc"));
         CHECK_EQ(outputOpt(small, "-preset"), QString("p4"));
         CHECK_EQ(outputOpt(small, "-rc"), QString("vbr"));
-        CHECK_EQ(outputOpt(small, "-cq"), QString("24"));
+        CHECK_EQ(outputOpt(small, "-cq"), QString("27"));
         CHECK_EQ(outputOpt(small, "-b:v"), QString("0"));
         CHECK_EQ(outputOpt(small, "-pix_fmt"), QString("yuv420p"));
         CHECK_EQ(outputOpt(small, "-g"), QString("10"));
@@ -77,13 +77,13 @@ void testArgumentAssembly()
         s.maxSize = ProxyManager::maxSizeOf(Q::Large);
         const QStringList large = ProxyManager::buildArguments(s);
         CHECK_EQ(outputOpt(large, "-c:v"), QString("h264_nvenc"));
-        CHECK_EQ(outputOpt(large, "-cq"), QString("24"));
+        CHECK_EQ(outputOpt(large, "-cq"), QString("27"));
         CHECK(outputOpt(large, "-vf").contains("1920"));
 
         s.maxSize = ProxyManager::maxSizeOf(Q::Full);
         const QStringList full = ProxyManager::buildArguments(s);
         CHECK_EQ(outputOpt(full, "-c:v"), QString("h264_nvenc"));
-        CHECK_EQ(outputOpt(full, "-cq"), QString("22"));
+        CHECK_EQ(outputOpt(full, "-cq"), QString("25"));
     }
 
     // --- Quick Sync: nv12, preset fast, global_quality 25 / 23 ---

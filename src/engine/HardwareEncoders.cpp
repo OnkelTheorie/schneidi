@@ -421,7 +421,7 @@ QStringList proxyVideoArguments(QSize size, bool full, const QString& hardwareCo
     const int crf = full ? 21 : 23;
     const auto q = [](int v) { return QString::number(std::clamp(v, 1, 51)); };
     if (hardwareCodec == "h264_nvenc")
-        return {"-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", q(crf + 1), "-b:v", "0"};
+        return {"-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", q(crf + 4), "-b:v", "0"}; // +4: same size and SSIM as x264 at that crf (CS2 1080p60 -> 960, 05.12.)
     if (hardwareCodec == "h264_qsv")
         return {"-c:v", "h264_qsv", "-preset", "fast", "-global_quality", q(crf + 2), "-b:v", "0"};
     if (hardwareCodec == "h264_vaapi")
