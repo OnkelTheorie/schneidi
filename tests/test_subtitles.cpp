@@ -25,6 +25,9 @@
 #include <QFont>
 #include <QFontMetricsF>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMouseEvent>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -787,6 +790,53 @@ int testRender(const QString& dir)
     CHECK_EQ(bright(hi, QRectF(0, 0.75, 1, 0.25)), 0);
     CHECK(bright(hi, QRectF(0, 0.3, 1, 0.4)) > 100);
 
+    // Per-cue style override in render (Lines + Karaoke + Word modes): color, vertical placement, box
+    {
+        auto redPixels = [](const QImage& img, QRectF rel) {
+            int n = 0;
+            for (int y = int(rel.top() * img.height()); y < int(rel.bottom() * img.height()); ++y)
+                for (int x = int(rel.left() * img.width()); x < int(rel.right() * img.width()); ++x) {
+                    const QRgb p = img.pixel(x, y);
+                    if (qRed(p) > 180 && qGreen(p) < 60 && qBlue(p) < 60) ++n;
+                }
+            return n;
+        };
+        Timeline ov = tl;
+        ov.subtitles[0].style.size = 36;
+        ov.subtitles[0].style.color = Qt::white;
+        ov.subtitles[0].style.boxOn = false;
+        ov.subtitles[0].cues = {{2, 10, 30, "HHHH"}, {3, 30, 50, "HHHH"}};
+        SubtitleStyleOverride s;
+        s.color = QColor(255, 0, 0);
+        s.posY = 180.0;
+        ov.subtitles[0].cues[1].style = s;
+        // Cue 0 (no override): white at bottom, no red
+        const QImage img0 = render(ov, fmt, 15);
+        CHECK(bright(img0, bottom) > 50);
+        CHECK_EQ(redPixels(img0, QRectF(0, 0, 1, 1)), 0);
+        // Cue 1 (override): red higher up, nothing at bottom
+        const QImage img1 = render(ov, fmt, 35);
+        CHECK(redPixels(img1, QRectF(0, 0.2, 1, 0.45)) > 50);
+        CHECK_EQ(bright(img1, QRectF(0, 0.75, 1, 0.25)), 0);
+
+        // Word caption mode uses cue override color and placement too
+        Timeline cap = ov;
+        cap.subtitles[0].captions.mode = CaptionMode::Word;
+        cap.subtitles[0].captions.popMs = 0;
+        const QImage w0 = render(cap, fmt, 15);
+        const QImage w1 = render(cap, fmt, 35);
+        CHECK_EQ(redPixels(w0, QRectF(0, 0, 1, 1)), 0);
+        CHECK(redPixels(w1, QRectF(0, 0.2, 1, 0.45)) > 50);
+
+        // Karaoke mode: non-active word uses cue override color instead of track color
+        cap.subtitles[0].captions.mode = CaptionMode::Karaoke;
+        cap.subtitles[0].captions.highlight = QColor(0, 255, 0);
+        cap.subtitles[0].cues[1].text = "AAAA BBBB";
+        cap.subtitles[0].cues[1].words = {{0, 10}, {10, 20}};
+        const QImage k1 = render(cap, fmt, 32); // word 0 active (green), word 1 inactive (override red)
+        CHECK(redPixels(k1, QRectF(0, 0.2, 1, 0.45)) > 20);
+    }
+
     // Export: SRT alongside (range 20..29 -> times from 0, end at the range end), error without subtitles
     RenderJob job;
     job.path = dir + "/out.mp4";
@@ -975,6 +1025,141 @@ void testStackedImport()
     CHECK(st[1].style.posY > st[0].style.posY + st[0].style.size);
 }
 
+// Per-cue style override: merge with track style (unset fields follow track changes), multi-cue edit & reset with undo,
+// locked track protection, scaleTimeline, project file round trip (old/no-override unchanged, override preserved)
+void testCueStyleOverride()
+{
+    Project p;
+    TimelineGuard guard_p{p};
+    Selection sel;
+    Editor ed(&p, &sel);
+    const int id1 = ed.addSubtitle(0, -1, "Erster");
+    const int id2 = ed.addSubtitle(100, 0, "Zweiter");
+    CHECK(id1 > 0 && id2 > 0);
+
+    // Override only color and bold on cue 1; unset fields follow track style
+    const int steps0 = p.undoStack()->index();
+    ed.setSubtitleCueStyle({id1}, "Cue style", [](SubtitleStyleOverride& ov) {
+        ov.color = QColor(255, 0, 0);
+        ov.bold = true;
+    });
+    CHECK_EQ(p.undoStack()->index(), steps0 + 1);
+    const SubtitleTrack& st0 = p.timeline().subtitles[0];
+    CHECK(st0.cues[0].hasStyle());
+    CHECK(!st0.cues[1].hasStyle());
+    TitleStyle eff1 = st0.cues[0].effectiveStyle(st0.style);
+    CHECK_EQ(eff1.color, QColor(255, 0, 0));
+    CHECK(eff1.bold);
+    CHECK_EQ(eff1.size, st0.style.size);
+    CHECK_EQ(eff1.posY, st0.style.posY);
+
+    // Changing track style updates cue 2 completely and updates cue 1's unset fields, leaving cue 1's overrides intact
+    ed.setSubtitleStyle(0, "Track style", [](TitleStyle& t) {
+        t.size = 72;
+        t.color = QColor(0, 255, 0);
+        t.posY = 120;
+        t.italic = true;
+    });
+    const SubtitleTrack& st1 = p.timeline().subtitles[0];
+    eff1 = st1.cues[0].effectiveStyle(st1.style);
+    const TitleStyle eff2 = st1.cues[1].effectiveStyle(st1.style);
+    CHECK_EQ(eff1.color, QColor(255, 0, 0)); // overridden
+    CHECK(eff1.bold);                        // overridden
+    CHECK_EQ(eff1.size, 72.0);               // inherited from track
+    CHECK_EQ(eff1.posY, 120.0);              // inherited from track
+    CHECK(eff1.italic);                      // inherited from track
+    CHECK_EQ(eff2.color, QColor(0, 255, 0));
+    CHECK_EQ(eff2.size, 72.0);
+
+    // Multi-cue override + reset (one undo step each)
+    const int beforeMulti = p.undoStack()->index();
+    ed.setSubtitleCueStyle({id1, id2}, "Box off", [](SubtitleStyleOverride& ov) {
+        ov.boxOn = false;
+        ov.boxColor = QColor(10, 20, 30, 200);
+    });
+    CHECK_EQ(p.undoStack()->index(), beforeMulti + 1);
+    CHECK(p.timeline().subtitles[0].cues[0].style->boxOn == false);
+    CHECK(p.timeline().subtitles[0].cues[1].style->boxOn == false);
+    CHECK_EQ(p.timeline().subtitles[0].cues[0].style->color, std::optional<QColor>(QColor(255, 0, 0))); // preserved
+
+    ed.resetSubtitleCueStyle({id1, id2});
+    CHECK_EQ(p.undoStack()->index(), beforeMulti + 2);
+    CHECK(!p.timeline().subtitles[0].cues[0].hasStyle());
+    CHECK(!p.timeline().subtitles[0].cues[1].hasStyle());
+    p.undoStack()->undo();
+    CHECK(p.timeline().subtitles[0].cues[0].hasStyle());
+    CHECK(p.timeline().subtitles[0].cues[1].hasStyle());
+
+    // Locked track cannot have cue style changed or reset
+    ed.toggleSubtitleTrackLock(0);
+    const int lockedSteps = p.undoStack()->index();
+    ed.resetSubtitleCueStyle({id1});
+    CHECK_EQ(p.undoStack()->index(), lockedSteps);
+    CHECK(p.timeline().subtitles[0].cues[0].hasStyle());
+    ed.toggleSubtitleTrackLock(0);
+
+    // scaleTimeline scales pixel override fields
+    Timeline scaled = p.timeline();
+    scaled.subtitles[0].cues[0].style->size = 40;
+    scaled.subtitles[0].cues[0].style->posX = 100;
+    scaled.subtitles[0].cues[0].style->posY = 50;
+    scaled.subtitles[0].cues[0].style->outlineWidth = 4;
+    scaled.subtitles[0].cues[0].style->boxPad = 10;
+    scaleTimeline(scaled, QSize(1920, 1080), QSize(960, 540));
+    CHECK_EQ(*scaled.subtitles[0].cues[0].style->size, 20.0);
+    CHECK_EQ(*scaled.subtitles[0].cues[0].style->posX, 50.0);
+    CHECK_EQ(*scaled.subtitles[0].cues[0].style->posY, 25.0);
+    CHECK_EQ(*scaled.subtitles[0].cues[0].style->outlineWidth, 2.0);
+    CHECK_EQ(*scaled.subtitles[0].cues[0].style->boxPad, 5.0);
+
+    // Project file round trip:
+    // 1) Old-style cue without override has no "style" key in JSON and stays byte-identical on round trip
+    Project pOld;
+    Selection selOld;
+    Editor edOld(&pOld, &selOld);
+    edOld.addSubtitle(0, -1, "Normal");
+    const QByteArray plainJson = ProjectFile::toJson(pOld.data(), "/tmp/sub-plain.schneidi");
+    const QJsonObject plainRoot = QJsonDocument::fromJson(plainJson).object();
+    const QJsonObject plainCue = plainRoot["timeline"].toObject()["subtitles"].toArray()[0].toObject()["cues"].toArray()[0].toObject();
+    CHECK(!plainCue.contains("style"));
+    ProjectData plainLoaded;
+    QString err;
+    CHECK(ProjectFile::fromJson(plainJson, "/tmp/sub-plain.schneidi", &plainLoaded, &err));
+    CHECK_EQ(ProjectFile::toJson(plainLoaded, "/tmp/sub-plain.schneidi"), plainJson);
+
+    // 2) Cue with override saves only the set fields and round-trips identically
+    Project pOv;
+    Selection selOv;
+    Editor edOv(&pOv, &selOv);
+    const int oid1 = edOv.addSubtitle(0, -1, "Mit Stil");
+    edOv.addSubtitle(100, 0, "Ohne Stil");
+    edOv.setSubtitleCueStyle({oid1}, "All fields", [](SubtitleStyleOverride& ov) {
+        ov.font = "Serif";
+        ov.size = 64;
+        ov.color = QColor(255, 200, 0, 220);
+        ov.bold = true;
+        ov.italic = true;
+        ov.align = 0;
+        ov.posX = -40;
+        ov.posY = 180;
+        ov.outlineOn = true;
+        ov.outlineColor = QColor(10, 20, 30);
+        ov.outlineWidth = 5;
+        ov.boxOn = false;
+        ov.boxColor = QColor(0, 0, 255, 128);
+        ov.boxPad = 14;
+    });
+    const QByteArray ovJson = ProjectFile::toJson(pOv.data(), "/tmp/sub-ov.schneidi");
+    const QJsonArray savedCues = QJsonDocument::fromJson(ovJson).object()["timeline"].toObject()["subtitles"].toArray()[0].toObject()["cues"].toArray();
+    CHECK(savedCues[0].toObject().contains("style"));
+    CHECK(!savedCues[1].toObject().contains("style"));
+    ProjectData ovLoaded;
+    CHECK(ProjectFile::fromJson(ovJson, "/tmp/sub-ov.schneidi", &ovLoaded, &err));
+    CHECK(ovLoaded.timeline.subtitles[0].cues[0].style == pOv.timeline().subtitles[0].cues[0].style);
+    CHECK(!ovLoaded.timeline.subtitles[0].cues[1].hasStyle());
+    CHECK_EQ(ProjectFile::toJson(ovLoaded, "/tmp/sub-ov.schneidi"), ovJson);
+}
+
 int main(int argc, char** argv)
 {
     Check::initEnv();
@@ -987,6 +1172,7 @@ int main(int argc, char** argv)
     testProjectFile();
     testFrameRateChange();
     testStackedImport();
+    testCueStyleOverride();
     testSelectAllMixed();
     if (!Check::haveFfmpeg()) {
         Check::result();

@@ -807,6 +807,50 @@ struct CueWord {
     int from = 0, to = 0; // frames from the cue's start, [from, to)
     bool operator==(const CueWord&) const = default;
 };
+// Optional per-cue style override: only fields explicitly changed on the cue are set;
+// unset fields follow SubtitleTrack::style (so changing the track style still updates normal cues).
+struct SubtitleStyleOverride {
+    std::optional<QString> font;
+    std::optional<double> size;
+    std::optional<QColor> color;
+    std::optional<bool> bold;
+    std::optional<bool> italic;
+    std::optional<int> align;
+    std::optional<double> posX;
+    std::optional<double> posY;
+    std::optional<bool> outlineOn;
+    std::optional<QColor> outlineColor;
+    std::optional<double> outlineWidth;
+    std::optional<bool> boxOn;
+    std::optional<QColor> boxColor;
+    std::optional<double> boxPad;
+
+    bool isEmpty() const
+    {
+        return !font && !size && !color && !bold && !italic && !align && !posX && !posY
+            && !outlineOn && !outlineColor && !outlineWidth && !boxOn && !boxColor && !boxPad;
+    }
+    TitleStyle applyTo(const TitleStyle& trackStyle) const
+    {
+        TitleStyle s = trackStyle;
+        if (font) s.font = *font;
+        if (size) s.size = *size;
+        if (color) s.color = *color;
+        if (bold) s.bold = *bold;
+        if (italic) s.italic = *italic;
+        if (align) s.align = *align;
+        if (posX) s.posX = *posX;
+        if (posY) s.posY = *posY;
+        if (outlineOn) s.outlineOn = *outlineOn;
+        if (outlineColor) s.outlineColor = *outlineColor;
+        if (outlineWidth) s.outlineWidth = *outlineWidth;
+        if (boxOn) s.boxOn = *boxOn;
+        if (boxColor) s.boxColor = *boxColor;
+        if (boxPad) s.boxPad = *boxPad;
+        return s;
+    }
+    bool operator==(const SubtitleStyleOverride&) const = default;
+};
 struct SubtitleCue {
     int id = 0; // from the same counter as clip IDs (so the selection can tell clips and subtitles apart)
     int start = 0;
@@ -815,7 +859,14 @@ struct SubtitleCue {
     // Word captions: when each word of `text` is spoken (Captions::words splits it at white space; frames from
     // `start`). Empty or not one per word (text edited) = the words share the cue's time by their length.
     QVector<CueWord> words;
+    // Optional per-cue style override (nullopt = follow track style)
+    std::optional<SubtitleStyleOverride> style;
     int length() const { return end - start; }
+    bool hasStyle() const { return style && !style->isEmpty(); }
+    TitleStyle effectiveStyle(const TitleStyle& trackStyle) const
+    {
+        return style ? style->applyTo(trackStyle) : trackStyle;
+    }
     bool operator==(const SubtitleCue&) const = default;
 };
 

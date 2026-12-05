@@ -166,6 +166,46 @@ void Editor::setSubtitleStyle(int index, const QString& text, const std::functio
     m_project->edit(text, [&](Timeline& tl) { tl.subtitles[index].style = st; }, mergeKey);
 }
 
+void Editor::setSubtitleCueStyle(const QVector<int>& ids, const QString& text,
+                                 const std::function<void(SubtitleStyleOverride&)>& fn, const QString& mergeKey)
+{
+    const Timeline& cur = m_project->timeline();
+    QVector<int> targets;
+    QSet<int> seen;
+    bool changed = false;
+    for (int id : ids) {
+        if (seen.contains(id)) continue;
+        seen.insert(id);
+        int track = -1;
+        const SubtitleCue* c = Subtitles::find(cur, id, &track);
+        if (!c || cur.subtitles[track].locked) continue;
+        SubtitleStyleOverride ov = c->style.value_or(SubtitleStyleOverride{});
+        fn(ov);
+        const std::optional<SubtitleStyleOverride> after =
+            ov.isEmpty() ? std::nullopt : std::optional<SubtitleStyleOverride>(ov);
+        if (after != c->style) changed = true;
+        targets << id;
+    }
+    if (!changed) return;
+    m_project->edit(
+        text,
+        [&](Timeline& tl) {
+            for (int id : targets) {
+                SubtitleCue* c = Subtitles::find(tl, id);
+                if (!c) continue;
+                SubtitleStyleOverride ov = c->style.value_or(SubtitleStyleOverride{});
+                fn(ov);
+                c->style = ov.isEmpty() ? std::nullopt : std::optional<SubtitleStyleOverride>(ov);
+            }
+        },
+        mergeKey);
+}
+
+void Editor::resetSubtitleCueStyle(const QVector<int>& ids)
+{
+    setSubtitleCueStyle(ids, T("Auf Spurstil zurücksetzen"), [](SubtitleStyleOverride& ov) { ov = {}; });
+}
+
 int Editor::addSubtitle(int frame, int track, const QString& text)
 {
     frame = std::max(0, frame);

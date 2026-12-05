@@ -727,6 +727,12 @@ public:
     // Track style (font, color, outline, background, position); same mergeKey = one undo step
     void setSubtitleStyle(int index, const QString& text, const std::function<void(TitleStyle&)>& fn,
                           const QString& mergeKey = {});
+    // Per-cue style override for the given unlocked cue ids; unset fields continue to follow the track style.
+    // Same mergeKey = one undo step.
+    void setSubtitleCueStyle(const QVector<int>& ids, const QString& text,
+                             const std::function<void(SubtitleStyleOverride&)>& fn, const QString& mergeKey = {});
+    // Clear the style override on the given unlocked cue ids so they follow the track style again (one undo step)
+    void resetSubtitleCueStyle(const QVector<int>& ids);
     // Subtitle at the frame (default 3 s, shortened before the next entry) on track `track`, < 0 = visible track
     // (none present: create ST1). Gets selected; returns the id, 0 = one already lies there / track locked.
     int addSubtitle(int frame, int track = -1, const QString& text = {});

@@ -2753,7 +2753,7 @@ struct Renderer::Impl {
     void captionLayer(Image& canvas, const SubtitleTrack& st, const SubtitleCue& cue, int f, const Ctx& ctx)
     {
         const CaptionStyle& cs = st.captions;
-        const TitleStyle& t = st.style;
+        const TitleStyle t = cue.effectiveStyle(st.style);
         QStringList words = Captions::words(cue.text);
         if (words.isEmpty()) return;
         if (cs.uppercase)
@@ -2817,7 +2817,7 @@ struct Renderer::Impl {
                     captionLayer(canvas, st, cue, f, ctx);
                     break;
                 }
-                const TitleStyle& t = st.style;
+                const TitleStyle t = cue.effectiveStyle(st.style);
                 const double sx = ctx.W / ctx.PW, sy = ctx.H / ctx.PH;
                 QFont font(t.fontFamily());
                 font.setPixelSize(std::max(1, int(std::lround(t.size))));
