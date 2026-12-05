@@ -429,6 +429,10 @@ void opSnapToBeat(Session& s, const QJsonObject& op)
     if (how != "slip" && how != "move" && how != "roll") fail("BAD_ARGUMENT", "how: 'slip', 'move' or 'roll'");
     if (event == "start" && how == "slip") fail("BAD_ARGUMENT", "event 'start' moves cuts: how 'roll' (default) or 'move'");
     if (event != "start" && how == "roll") fail("BAD_ARGUMENT", "how 'roll' is for event 'start' (the cuts)");
+    const bool linked = op.value("linked").toBool(true);
+    if (!linked && how != "move")
+        fail("BAD_ARGUMENT", "snap_to_beat: linked:false is only supported with how:'move' (roll and slip keep linked "
+                             "audio and video in sync)");
     const int maxShift = op.contains("max_shift") ? timeOf(s, op, "max_shift") : int(std::lround(0.25 * f.rate.fps()));
     const QVector<double> targets = gridOf(s, op, grid);
     const auto nearest = [&](int t) {
@@ -459,11 +463,13 @@ void opSnapToBeat(Session& s, const QJsonObject& op)
             if (const Clip* c = videoClipAt(tl, m)) moments << qMakePair(m, c->id);
         if (moments.isEmpty()) fail("NOT_FOUND", "no timeline marker lies on a video clip");
     } else {
-        const QJsonArray events = op.value("events").isArray() ? op.value("events").toArray() : QJsonArray{op.value("events")};
+        const bool eventsArray = op.value("events").isArray();
+        const QJsonArray events = eventsArray ? op.value("events").toArray() : QJsonArray{op.value("events")};
         if (events.isEmpty() || events.first().isUndefined())
             fail("BAD_ARGUMENT", "event 'hit' needs 'events': the hit_s of `highlights` as [{media:'/path/clip.mkv', source:'7.67s'}]");
-        for (const QJsonValue& v : events) {
-            const int t = timeOf(s, QJsonObject{{"events", v}}, "events");
+        for (int i = 0; i < events.size(); ++i) {
+            const QJsonValue& v = events[i];
+            const int t = timeValue(s, v, eventsArray ? QString("events[%1]").arg(i) : QStringLiteral("events"));
             const Clip* c = v.toObject().contains("clip") ? &clipOf(s, v.toObject()) : videoClipAt(tl, t);
             if (!c) fail("NOT_FOUND", QString("no video clip plays the event at %1").arg(tc(t, f)));
             moments << qMakePair(t, c->id);
@@ -522,7 +528,7 @@ void opSnapToBeat(Session& s, const QJsonObject& op)
             return by;
         };
         if (how == "move") {
-            const QVector<int> ids = s.editor.withFollowers({id});
+            const QVector<int> ids = linked ? s.editor.withFollowers({id}) : QVector<int>{id};
             if (const int by = roomFor(ids, want)) s.editor.moveClips(ids, by, TrackKind::Video, 0);
             got = moved(startBefore);
         } else {
@@ -657,8 +663,10 @@ void addMusicOps(QVector<OpDef>& ops)
                  "times), the clip's content slips until the hit lies on the beat (how 'slip', default; animations "
                  "such as accents go with it) or the clip moves (how 'move'). event 'marker': the same for the "
                  "timeline markers on video clips (the marker moves along). max_shift (default 0.25 s): farther "
-                 "beats leave the moment alone. The answer's notes list every moment with its beat and shift.",
-                 opSnapToBeat, {"_beats", "clip", "linked"}};
+                 "beats leave the moment alone. linked (default true): linked:false moves only the given clip when "
+                 "how:'move' (roll/slip always keep linked audio and video in sync). The answer's notes list every "
+                 "moment with its beat and shift.",
+                 opSnapToBeat, kClipKeys + QStringList{"_beats"}, {{"events[]", kTimeRefKeys}}};
 }
 
 } // namespace Cli::detail

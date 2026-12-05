@@ -60,6 +60,9 @@ double meanDb(const std::vector<double>& db, int from, int to)
 
 } // namespace
 
+// Extra read-only keys that cmdBeats breaks[] adds beside from/to/from_s/to_s below
+const QStringList kBeatBreakExtraKeys{"bars", "bass_db", "energy_db", "intro", "outro"};
+
 QJsonObject cmdBeats(const QJsonObject& a, Context& ctx)
 {
     const QString file = a["file"].toString();

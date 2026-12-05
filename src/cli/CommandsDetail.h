@@ -54,6 +54,18 @@ QString tc(int frames, const ProjectFormat& fmt);
 double seconds(int frames, const ProjectFormat& fmt);
 // [from, to) as frames, seconds and timecode
 QJsonObject range(int from, int to, const ProjectFormat& fmt);
+// Read-only answer keys emitted alongside from/to by command producers (defined next to each producer so edit op
+// pass-back allow-lists stay tied to the producers instead of hand-copied):
+extern const QStringList kRangeExtraKeys;              // Commands.cpp: range() (silence, scenes, check, ...)
+extern const QStringList kHighlightCandidateExtraKeys; // AnalysisHighlights.cpp: highlights candidates[] / clean[]
+extern const QStringList kPeaksRangeExtraKeys;         // AnalysisAudio.cpp: peaks groups[] / events[]
+extern const QStringList kTranscribeRangeExtraKeys;    // AnalysisAudio.cpp: transcribe segments[] / found[]
+extern const QStringList kBeatBreakExtraKeys;          // AnalysisBeats.cpp: beats breaks[]
+extern const QStringList kPauseRangeExtraKeys;         // EditOpsPauses.cpp: cut_pauses note.ranges[]
+// Struct-to-JSON helpers used by cmdTranscribe (AnalysisAudio.cpp) and round-trip tests
+QJsonObject transcribeSegmentJson(const SubtitleCue& c, int limit, const ProjectFormat& f);
+QJsonObject transcribeWordJson(const TranscriptWord& w, int offset, const ProjectFormat& f);
+QJsonObject transcribeApplyCueJson(const SubtitleCue& c, int limit);
 // width/height/fps of `a` over `f` (the format of a new project's start template)
 ProjectFormat parseFormat(const QJsonObject& a, ProjectFormat f = {});
 // A project frame rate from `fps`: a standard rate (23.976 … 60) or 48/100/120; any other fails with the list
@@ -162,6 +174,12 @@ QJsonObject titleStyleJson(const TitleStyle& t, const TitleStyle& def);
 
 // ---------- Edit operations (EditOps*.cpp) ----------
 
+// Allowed keys of one nested JSON object accepted by an edit op (for `help edit --op <name>` and checkObjectKeys)
+struct NestedKeys {
+    QString path;      // e.g. "ranges[]", "compressor", "eq.bands[]"
+    QStringList keys;
+};
+
 // One `op` of the edit command; usage/summary go into the parameter description the AI reads, details into
 // `help edit`
 struct OpDef {
@@ -173,7 +191,25 @@ struct OpDef {
     // Keys the op reads besides those of its {op:'<name>', …} objects in the texts above: aliases (clip for clips),
     // linked, fields only the details name, private fields. Any other key is an error (a typo did nothing)
     QStringList moreKeys = {};
+    // Allowed keys of nested objects this op accepts (rendered by `help edit --op <name>` as `nested_keys`)
+    QVector<NestedKeys> nestedKeys = {};
 };
+// Rejects any key of `obj` not in `allowed` (or `extraAllowed`, e.g. read-only fields echoed from command answers)
+// with BAD_ARGUMENT, the same wording and nearest-key suggestion as applyOp's top-level check, prefixed with `path`.
+void checkObjectKeys(const QJsonObject& obj, const QStringList& allowed, const QString& path,
+                     const QStringList& extraAllowed = {}, bool caseInsensitive = false);
+// Hint prefix ("use '<nearest>'; " or empty) for an unknown key against `candidates` (shared by applyOp and checkObjectKeys)
+QString unknownKeyHint(const QString& key, const QStringList& candidates);
+// "; details: help {command:'edit', op:'<name>'}" while inside applyOp (thread-local), empty outside
+QString opDetailsSuffix();
+// Keys of a relative timeline time object ({clip, offset?|from_end|source} or {media, source})
+inline const QStringList kTimeRefKeys{"clip", "offset", "from_end", "source", "media"};
+// Keys of a range object ({from, to} or {start, end})
+inline const QStringList kRangeKeys{"from", "to", "start", "end"};
+// Keys of a title/shape shadow object ({on?, x?, y?, soft?, color?, opacity?})
+inline const QStringList kShadowKeys{"on", "x", "y", "soft", "color", "opacity"};
+// Keys of a shape/draw tracker follow object ({clip, node})
+inline const QStringList kFollowKeys{"clip", "node"};
 // moreKeys of ops that take `clips` through clipIds/clipsOn: one id as 'clip', and 'linked' (editHelp tells both)
 inline const QStringList kClipKeys{"clip", "linked"};
 const QVector<OpDef>& editOps();
@@ -309,6 +345,8 @@ QVector<int> onTracks(Session& s, const QVector<int>& ids, TrackKind kind, const
 // linked:true = all linked partners of this kind, linked:false = strictly the given clips. Fails if none is left
 QVector<int> clipsOn(Session& s, const QJsonObject& op, TrackKind kind, const char* what);
 int timeOf(Session& s, const QJsonObject& op, const char* key, int fallback = -1);
+// Like timeOf, for an arbitrary JSON value with an explicit path for errors (e.g. "events[2]", "points[0].at")
+int timeValue(Session& s, const QJsonValue& v, const QString& what);
 // A length or source time (fade in/out, length, in/out of a file): frames, "2s", a timecode - not a timeline
 // position {clip, …} (timeOf), which resolved to a place on the timeline used as a length
 int spanOf(Session& s, const QJsonObject& op, const char* key, int fallback = -1);

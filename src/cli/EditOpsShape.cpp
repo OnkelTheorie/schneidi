@@ -68,6 +68,7 @@ void applyFollow(Session& s, TitleStyle& t, const QJsonObject& op, const Clip& s
     int clip = 0, node = 0;
     if (v.isObject()) {
         const QJsonObject o = v.toObject();
+        checkObjectKeys(o, kFollowKeys, "follow");
         clip = o.value("clip").toInt();
         node = o.value("node").toInt();
     } else if (v.isDouble()) {
@@ -115,6 +116,8 @@ void applyFollow(Session& s, TitleStyle& t, const QJsonObject& op, const Clip& s
 }
 
 namespace {
+
+const QStringList kShapeStrokeKeys{"color", "width"};
 
 void opShape(Session& s, const QJsonObject& op)
 {
@@ -200,6 +203,7 @@ void opShape(Session& s, const QJsonObject& op)
         else if (v.isDouble()) t.outlineOn = v.toDouble() > 0, t.outlineWidth = numberOf(op, "stroke", 0, 2000);
         else if (v.isObject()) { // as `info` shows it: {color, width}
             const QJsonObject o = v.toObject();
+            checkObjectKeys(o, kShapeStrokeKeys, "stroke");
             t.outlineOn = true;
             if (o.contains("color")) t.outlineColor = colorOf(o.value("color"), "stroke.color"), t.outlineRef = 0;
             if (o.contains("width")) t.outlineWidth = numberOf(o, "width", 0, 2000), t.outlineOn = t.outlineWidth > 0;
@@ -208,6 +212,7 @@ void opShape(Session& s, const QJsonObject& op)
     if (op.contains("stroke_color")) t.outlineOn = true, t.outlineColor = colorOf(op.value("stroke_color"), "stroke_color"), t.outlineRef = 0;
     if (op.contains("stroke_width")) t.outlineWidth = numberOf(op, "stroke_width", 0, 2000), t.outlineOn = t.outlineWidth > 0;
     if (op.contains("shadow")) {
+        if (op.value("shadow").isObject()) checkObjectKeys(op.value("shadow").toObject(), kShadowKeys, "shadow");
         QString err;
         if (!TitleLookJson::read(QJsonObject{{"shadow", op.value("shadow")}}, t.look, false, &err)) fail("BAD_ARGUMENT", err);
     }
@@ -354,7 +359,7 @@ void addShapeOps(QVector<OpDef>& ops)
                  "draw_on:'0.5s', at:'3s', duration:'2s'}. Blur, pixelate and spotlight work on the shape's own "
                  "place (the clip transform's zoom/position/rotation apply, crop and effects not). `info` lists the "
                  "shape under clip.shape, `check` treats it like a title (safe areas).",
-                 opShape}
+                 opShape, {}, {{"stroke", kShapeStrokeKeys}, {"shadow", kShadowKeys}, {"follow", kFollowKeys}}}
         << OpDef{"solid", "{op:'solid', color, at?, length, track?}",
                  "a colour matte: a plain colour over the whole frame (a background, a plate behind a logo, an end card)",
                  "color \"#rrggbb\" or \"#aarrggbb\" (see-through), length e.g. '3s', at (default 0), track (default: a "
@@ -364,10 +369,10 @@ void addShapeOps(QVector<OpDef>& ops)
                  opSolid}
         << OpDef{"clip_shape",
                  "{op:'clip_shape', clips, shape?, size?, aspect?, x?, y?, corner?, points?, feather?, stroke_width?, "
-                 "stroke_color?, shadow?, shadow_soft?, shadow_opacity?}",
-                 "cut a clip's picture to a shape (a face cam as a circle) with stroke and shadow; shape:'none' removes it",
+                 "stroke_color?, shadow?, shadow_soft?, shadow_opacity?, remove?}",
+                 "cut a clip's picture to a shape (a face cam as a circle) with stroke and shadow; shape:'none' or remove:true removes it",
                  "shape: ellipse (default; aspect 1 = a circle), rect (corner = rounding in %), triangle, arrow, star, "
-                 "polygon (points), none. size = height of the shape in % of the picture's shorter side (default 90), "
+                 "polygon (points), none (or remove:true to remove). size = height of the shape in % of the picture's shorter side (default 90), "
                  "aspect = width / height, x/y = offset in % of the picture (y up), feather = soft edge, stroke_width "
                  "(pixels; given a stroke_color alone it gets a width), stroke_color, shadow true/false (shadow_soft, "
                  "shadow_opacity 0..1). It is the effect clip_shape: its values animate with op 'keyframe' "

@@ -175,6 +175,11 @@ QVariantMap nodeValues(Session& s, const PC::NodeType& k, const QJsonValue& v, c
     return out;
 }
 
+const QStringList kCompGraphKeys{"nodes", "links", "out"};
+const QStringList kCompNodeKeys{"id", "type", "params", "x", "y"};
+const QStringList kCompLinkKeys{"from", "to", "input"};
+const QStringList kCompNodeAddKeys{"type", "params"};
+
 // [from, to, input?] or {from, to, input?}; a missing input = the first input of `to` nothing is linked into yet
 // (unlink: the input `from` feeds)
 CompLink linkOf(const QJsonValue& v, const CompGraph& g, const QString& where, bool unlink = false)
@@ -190,6 +195,7 @@ CompLink linkOf(const QJsonValue& v, const CompGraph& g, const QString& where, b
         input = a.size() > 2 ? a[2] : QJsonValue();
     } else if (v.isObject()) {
         const QJsonObject o = v.toObject();
+        checkObjectKeys(o, kCompLinkKeys, where);
         l.from = o["from"].toInt();
         l.to = o["to"].toInt();
         input = o["input"];
@@ -239,18 +245,16 @@ Parsed parseGraph(Session& s, const QJsonValue& v)
 {
     if (!v.isObject()) fail("BAD_ARGUMENT", "'graph' must be an object {nodes:[{id, type, params?}], links:[[from, to, input?]], out?}");
     const QJsonObject o = v.toObject();
-    for (auto it = o.begin(); it != o.end(); ++it)
-        if (!QStringList{"nodes", "links", "out"}.contains(it.key()))
-            fail("BAD_ARGUMENT", QString("graph: unknown key '%1' (nodes, links, out)").arg(it.key()));
+    checkObjectKeys(o, kCompGraphKeys, "graph");
     Parsed p;
     const QJsonArray nodes = o["nodes"].toArray();
     if (nodes.isEmpty()) fail("BAD_ARGUMENT", "graph: 'nodes' must be a non-empty list [{id, type, params?}]");
     int nextId = 1;
-    for (const QJsonValue& nv : nodes) {
-        const QJsonObject n = nv.toObject();
-        for (auto it = n.begin(); it != n.end(); ++it)
-            if (!QStringList{"id", "type", "params", "x", "y"}.contains(it.key()))
-                fail("BAD_ARGUMENT", QString("graph node: unknown key '%1' (id, type, params, x, y)").arg(it.key()));
+    for (int i = 0; i < nodes.size(); ++i) {
+        const QString path = QString("graph.nodes[%1]").arg(i);
+        if (!nodes[i].isObject()) fail("BAD_ARGUMENT", path + ": must be an object {id?, type, params?, x?, y?}");
+        const QJsonObject n = nodes[i].toObject();
+        checkObjectKeys(n, kCompNodeKeys, path);
         CompNode node;
         node.id = n.contains("id") ? n["id"].toInt() : nextId;
         if (node.id < 1) fail("BAD_ARGUMENT", "graph node: 'id' must be a whole number >= 1");
@@ -262,8 +266,9 @@ Parsed parseGraph(Session& s, const QJsonValue& v)
         p.values[node.id] = nodeValues(s, kindOf(node.type, where), n["params"], where);
         nextId = std::max(nextId, node.id + 1);
     }
-    for (const QJsonValue& lv : o["links"].toArray()) {
-        const CompLink l = linkOf(lv, p.graph, "graph link");
+    const QJsonArray links = o["links"].toArray();
+    for (int i = 0; i < links.size(); ++i) {
+        const CompLink l = linkOf(links[i], p.graph, QString("graph.links[%1]").arg(i));
         p.graph.links << l;
     }
     p.graph.out = o.contains("out") ? o["out"].toInt() : p.graph.nodes.last().id;
@@ -432,10 +437,9 @@ void opNode(Session& s, const QJsonObject& op)
         if (!ok) fail("FAILED", err);
     };
     if (op.contains("add")) {
+        if (!op.value("add").isObject()) fail("BAD_ARGUMENT", "add: must be an object {type, params?}");
         const QJsonObject add = op.value("add").toObject();
-        for (auto it = add.begin(); it != add.end(); ++it)
-            if (it.key() != "type" && it.key() != "params")
-                fail("BAD_ARGUMENT", QString("node add: unknown key '%1' (type, params)").arg(it.key()));
+        checkObjectKeys(add, kCompNodeAddKeys, "add");
         const PC::NodeType& k = kindOf(add["type"].toString(), "node add");
         const QVariantMap values = nodeValues(s, k, add["params"], k.id);
         const CompGraph g = graphOfClip(c, false);
@@ -1013,7 +1017,8 @@ void addCompOps(QVector<OpDef>& ops)
                  "{op:'comp', clips:[id], save_recipe:'name', description?, replace?} saves the clip's graph as an own "
                  "recipe (its files copied along; media and text nodes become slots); `effects kind:'recipes'` with "
                  "export/to and import shares recipes as ZIP.",
-                 opComp, QStringList{"clip", "linked", "remove", "recipe", "with", "save_recipe", "description", "replace"}}
+                 opComp, kClipKeys,
+                 {{"graph", kCompGraphKeys}, {"graph.nodes[]", kCompNodeKeys}, {"graph.links[]", kCompLinkKeys}}}
         << OpDef{"comp_from", "{op:'comp_from', clips, name?}",
                  "the clips as one comp clip: a compound clip whose graph lays its tracks on each other (same picture)",
                  "Like {op:'compound'}, but the new clip carries a graph: a 'clip' node per inner video track (param "
@@ -1044,7 +1049,8 @@ void addCompOps(QVector<OpDef>& ops)
                  "node's range in timeline frames. File values (media path, grade lut, text texture) must be "
                  "readable files; a lut also by name as in op 'look'. Example: blur only in a mask - "
                  R"({"op":"node","clip":4,"add":{"type":"blur","params":{"radius":12}}} then {"op":"node","clip":4,"add":{"type":"mask","params":{"shape":"ellipse"}},"input":false} and {"op":"node","clip":4,"link":[3,2,"mask"]}.)",
-                 opNode, QStringList{"id", "params", "remove", "link", "unlink", "out", "at", "range"}}
+                 opNode, QStringList{"id", "params", "remove", "link", "unlink", "out", "at", "range"},
+                 {{"add", kCompNodeAddKeys}, {"link", kCompLinkKeys}, {"unlink", kCompLinkKeys}}}
         << OpDef{"track_node", "{op:'track_node', clip, node, from?, to?}",
                  "run a tracker node: follows its point(s) or a face over the clip; masks/transforms with follow:<id> "
                  "go along",
@@ -1070,7 +1076,7 @@ void addCompOps(QVector<OpDef>& ops)
                  "(default: hold for a face, else fade), 'fade' (fade out over 0.2 s, in again when found), 'hold' (stay at the last place seen) or "
                  "'bridge' (move straight through the gap, like before 0.22); gaps up to 5 frames are bridged "
                  "always. `info` lists each tracker's gaps, `check` warns (tracker_lost, tracker_ended). Face mode "
-                 "needs the 'faces' extension.",
+                 "needs the 'faces' extension. A single-element clips:[id] is also accepted as clip:id (with a note).",
                  opTrackNode, QStringList{"clips"}}
         << OpDef{"pick_region", "{op:'pick_region', clip, at?, point, tolerance?, add?, node?, combine?}",
                  "the even surface around a point (a wall, a pillar, a car) as a polygon; add:true makes it a mask the "

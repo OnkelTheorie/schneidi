@@ -208,11 +208,11 @@ QString sourceSpan(const Session& s, const Clip& c)
 // {clip, offset?} (from the clip start), {clip, from_end} (back from its end), {clip, source} (where the clip plays
 // this source time) or {media, source} (the first clip on the timeline that plays it). They are resolved when the op
 // runs, so earlier ops that move clips (speed ramps, ripple) do not shift them.
-int timeRef(Session& s, const QJsonObject& r, const char* key)
+int timeRef(Session& s, const QJsonObject& r, const QString& what)
 {
     const ProjectFormat& f = s.format();
-    const QString what = QString(key);
     if (r.contains("clip")) {
+        checkObjectKeys(r, {"clip", "offset", "from_end", "source"}, what);
         const Clip& c = clipOf(s, r);
         if (r.contains("source")) {
             if (c.kind != ClipKind::Media) fail("BAD_ARGUMENT", QString("%1: clip %2 has no source material").arg(what).arg(c.id));
@@ -229,28 +229,78 @@ int timeRef(Session& s, const QJsonObject& r, const char* key)
                                      .arg(part, tc(d, f)).arg(c.id).arg(tc(c.length(), f)).arg(c.length()));
         return fromEnd ? c.end() - d : c.start + d;
     }
-    if (r.contains("media") && r.contains("source")) {
-        const QString path = absolute(r["media"].toString());
-        const int source = parseTime(r["source"], f, what + ".source");
-        const Timeline& tl = s.project.timeline();
-        QStringList used;
-        int best = -1;
-        for (const QVector<Track>* tracks : {&tl.video, &tl.audio})
-            for (const Track& t : *tracks)
-                for (const Clip& c : t.clips) {
-                    if (c.kind != ClipKind::Media || !PathKey::same(c.mediaPath, path)) continue;
-                    const int at = timelineAtSource(s, c, source);
-                    if (at >= 0 && (best < 0 || at < best)) best = at;
-                    if (used.size() < 12) used << sourceSpan(s, c);
-                }
-        if (best >= 0) return best;
-        fail("BAD_ARGUMENT", used.isEmpty() ? QString("%1: %2 is not on the timeline").arg(what, path)
-                                            : QString("%1: no clip plays that source time (%2)").arg(what, used.join("; ")));
+    if (r.contains("media")) {
+        checkObjectKeys(r, {"media", "source"}, what);
+        if (r.contains("source")) {
+            const QString path = absolute(r["media"].toString());
+            const int source = parseTime(r["source"], f, what + ".source");
+            const Timeline& tl = s.project.timeline();
+            QStringList used;
+            int best = -1;
+            for (const QVector<Track>* tracks : {&tl.video, &tl.audio})
+                for (const Track& t : *tracks)
+                    for (const Clip& c : t.clips) {
+                        if (c.kind != ClipKind::Media || !PathKey::same(c.mediaPath, path)) continue;
+                        const int at = timelineAtSource(s, c, source);
+                        if (at >= 0 && (best < 0 || at < best)) best = at;
+                        if (used.size() < 12) used << sourceSpan(s, c);
+                    }
+            if (best >= 0) return best;
+            fail("BAD_ARGUMENT", used.isEmpty() ? QString("%1: %2 is not on the timeline").arg(what, path)
+                                                : QString("%1: no clip plays that source time (%2)").arg(what, used.join("; ")));
+        }
+    } else {
+        checkObjectKeys(r, kTimeRefKeys, what);
     }
     fail("BAD_ARGUMENT", QString("%1: a time object needs {clip, offset?|from_end|source} or {media, source}").arg(what));
 }
 
+thread_local QString g_currentOp;
+
+struct CurrentOpScope {
+    QString prev;
+    explicit CurrentOpScope(const QString& name) : prev(std::move(g_currentOp)) { g_currentOp = name; }
+    ~CurrentOpScope() { g_currentOp = std::move(prev); }
+};
+
 } // namespace
+
+QString opDetailsSuffix()
+{
+    return g_currentOp.isEmpty() ? QString()
+                                 : QString("; details: help {command:'edit', op:'%1'}").arg(g_currentOp);
+}
+
+QString unknownKeyHint(const QString& key, const QStringList& candidates)
+{
+    // The other usual name of a key this op/object has under its own name (transition duration -> length, time -> at)
+    static const QMultiHash<QString, QString> usual{{"duration", "length"}, {"length", "duration"},
+                                                    {"fade_in", "enter"},   {"fade_out", "exit"},
+                                                    {"fade_in", "in"},      {"fade_out", "out"},
+                                                    {"time", "at"},         {"frequency", "freq"},
+                                                    {"gain", "gain_db"},    {"start", "from"},
+                                                    {"end", "to"},          {"begin", "from"}};
+    for (const QString& other : usual.values(key))
+        if (candidates.contains(other)) return QString("use '%1'; ").arg(other);
+    const QStringList close = ToolText::nearest(key, candidates, 1);
+    return close.isEmpty() ? QString() : QString("use '%1'; ").arg(close.first());
+}
+
+void checkObjectKeys(const QJsonObject& obj, const QStringList& allowed, const QString& path,
+                     const QStringList& extraAllowed, bool caseInsensitive)
+{
+    const auto matches = [&](const QString& k, const QStringList& list) {
+        return caseInsensitive ? list.contains(k, Qt::CaseInsensitive) : list.contains(k);
+    };
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+        if (matches(it.key(), allowed) || matches(it.key(), extraAllowed)) continue;
+        const QString hint = unknownKeyHint(it.key(), allowed);
+        fail("BAD_ARGUMENT", QString("%1: unknown key '%2' (%3keys: %4%5)")
+                                 .arg(path, it.key(), hint,
+                                      allowed.isEmpty() ? QStringLiteral("none") : allowed.join(", "),
+                                      opDetailsSuffix()));
+    }
+}
 
 int spanOf(Session& s, const QJsonObject& op, const char* key, int fallback)
 {
@@ -279,14 +329,19 @@ bool rangeEnds(const QJsonValue& r, QJsonValue* from, QJsonValue* to)
     return false;
 }
 
+int timeValue(Session& s, const QJsonValue& v, const QString& what)
+{
+    if (v.isObject()) return timeRef(s, v.toObject(), what);
+    return parseTime(v, s.format(), what);
+}
+
 int timeOf(Session& s, const QJsonObject& op, const char* key, int fallback)
 {
     if (!op.contains(key)) {
         if (fallback >= 0) return fallback;
         fail("BAD_ARGUMENT", QString("missing '%1'").arg(key));
     }
-    if (op[key].isObject()) return timeRef(s, op[key].toObject(), key);
-    return parseTime(op[key], s.format(), key);
+    return timeValue(s, op[key], QString::fromLatin1(key));
 }
 
 QVector<int> onTracks(Session& s, const QVector<int>& ids, TrackKind kind, const char* what)
@@ -622,6 +677,26 @@ void opPlace(Session& s, const QJsonObject& op, bool append)
     placedInterpolate(s, op, m, at, at + len, speed);
 }
 
+const QStringList kKeepRangeKeys{"from", "to", "start", "end", "speed"};
+// Tolerated read-only fields emitted by analysis producers so their output arrays can be fed straight back into
+// keep.ranges and delete_range.ranges without stripping (built from the constants next to each producer)
+const QStringList& keepRangeAnswerKeys()
+{
+    static const QStringList keys = kRangeExtraKeys + kHighlightCandidateExtraKeys + kPeaksRangeExtraKeys
+                                    + kTranscribeRangeExtraKeys + kBeatBreakExtraKeys;
+    return keys;
+}
+const QStringList& deleteRangeAnswerKeys()
+{
+    static const QStringList keys = kRangeExtraKeys + kTranscribeRangeExtraKeys + kPauseRangeExtraKeys
+                                    + kHighlightCandidateExtraKeys + kPeaksRangeExtraKeys + kBeatBreakExtraKeys;
+    return keys;
+}
+const QStringList kAlignGridKeys{"first", "every"};
+const QStringList kReadableKeys{"lines", "line_chars", "cps", "min", "pause"};
+const QStringList kSubWordKeys{"from", "to", "text"};
+const QStringList kSubCueKeys{"from", "to", "text", "words"};
+
 void opKeep(Session& s, const QJsonObject& op)
 {
     const PresetsScope presets(s, op);
@@ -649,8 +724,10 @@ void opKeep(Session& s, const QJsonObject& op)
     if (ranges.isEmpty())
         fail("BAD_ARGUMENT", "missing 'ranges': the parts of the source to keep in order, e.g. "
                              "{\"op\":\"keep\",\"media\":\"/path/to/clip.mkv\",\"ranges\":[[\"2s\",\"5.5s\"],[\"10s\",\"12s\"]]}");
-    for (const QJsonValue& r : ranges) {
+    for (int i = 0; i < ranges.size(); ++i) {
+        const QJsonValue& r = ranges[i];
         const QJsonObject o = r.toObject();
+        if (r.isObject()) checkObjectKeys(o, kKeepRangeKeys, QString("ranges[%1]").arg(i), keepRangeAnswerKeys());
         // "2s-5s", ["5s"] or {from} without to had no in/out: the whole file was placed, silently
         QJsonValue rf, rt;
         if (!rangeEnds(r, &rf, &rt))
@@ -679,7 +756,8 @@ void opAlign(Session& s, const QJsonObject& op)
 {
     const ProjectFormat& f = s.format();
     const Timeline& tl = s.project.timeline();
-    const QJsonArray events = op.value("events").isArray() ? op.value("events").toArray() : QJsonArray{op.value("events")};
+    const bool eventsArray = op.value("events").isArray();
+    const QJsonArray events = eventsArray ? op.value("events").toArray() : QJsonArray{op.value("events")};
     if (events.isEmpty() || events.first().isUndefined())
         fail("BAD_ARGUMENT", "missing 'events': the moments to put on the beat, e.g. the hit_s of `highlights` as "
                              "[{media:'/path/clip.mkv', source:'7.67s'}]");
@@ -689,11 +767,16 @@ void opAlign(Session& s, const QJsonObject& op)
     QVector<int> list;
     double first = 0, every = 0;
     if (to.isArray()) {
-        for (const QJsonValue& v : to.toArray()) list << timeOf(s, QJsonObject{{"to", v}}, "to");
+        const QJsonArray arr = to.toArray();
+        for (int i = 0; i < arr.size(); ++i) list << timeValue(s, arr[i], QString("to[%1]").arg(i));
         std::sort(list.begin(), list.end());
         if (list.isEmpty()) fail("BAD_ARGUMENT", "'to' is an empty list");
-    } else if (to.isObject() && to.toObject().contains("first") && to.toObject().contains("every")) {
+    } else if (to.isObject()) {
         const QJsonObject g = to.toObject();
+        checkObjectKeys(g, kAlignGridKeys, "to");
+        if (!g.contains("first") || !g.contains("every"))
+            fail("BAD_ARGUMENT", "'to' is a list of times or a grid {first:<s>, every:<s>}: `beats` on the project (its "
+                                 "music track) gives beat_phase.s/beat_period.s, or downbeats.s/every_s for bar ones");
         const double fps = f.rate.fps();
         const auto secs = [&](const char* key) {
             const QJsonValue v = g.value(key);
@@ -740,8 +823,9 @@ void opAlign(Session& s, const QJsonObject& op)
     };
     QVector<int> done, landed;
     QJsonArray report;
-    for (const QJsonValue& v : events) {
-        const int t = timeOf(s, QJsonObject{{"events", v}}, "events");
+    for (int i = 0; i < events.size(); ++i) {
+        const QJsonValue& v = events[i];
+        const int t = timeValue(s, v, eventsArray ? QString("events[%1]").arg(i) : QStringLiteral("events"));
         const Clip* c = clipAt(v, t);
         if (!c) fail("NOT_FOUND", QString("no media clip plays the event at %1").arg(tc(t, f)));
         const int id = c->id;
@@ -977,6 +1061,7 @@ bool readableRules(const QJsonObject& op, Subtitles::ReadableRules* r)
     if (v.isUndefined() || v.isNull() || (v.isBool() && !v.toBool())) return false;
     if (!v.isBool() && !v.isObject()) fail("BAD_ARGUMENT", "readable must be true or {lines, line_chars, cps, min, pause}");
     const QJsonObject o = v.toObject();
+    if (v.isObject()) checkObjectKeys(o, kReadableKeys, "readable");
     if (o.contains("lines")) r->lines = int(numberOf(o, "lines", 1, 4));
     if (o.contains("line_chars")) r->lineChars = int(numberOf(o, "line_chars", 10, 200));
     if (o.contains("cps")) r->cps = numberOf(o, "cps", 5, 60);
@@ -1017,9 +1102,16 @@ void opSubtitles(Session& s, const QJsonObject& op)
         if (trackName.isEmpty()) trackName = QFileInfo(path).completeBaseName();
     } else if (op.contains("words")) {
         // One cue per word with its time: grouped into readable cues below, the word times kept
-        for (const QJsonValue& v : op.value("words").toArray()) {
-            const QJsonObject o = v.toObject();
-            const int from = timeOf(s, o, "from"), to = std::max(from + 1, timeOf(s, o, "to"));
+        const QJsonArray arr = op.value("words").toArray();
+        for (int i = 0; i < arr.size(); ++i) {
+            const QString where = QString("words[%1]").arg(i);
+            if (!arr[i].isObject()) fail("BAD_ARGUMENT", where + ": must be an object {from, to, text}");
+            const QJsonObject o = arr[i].toObject();
+            checkObjectKeys(o, kSubWordKeys, where, kRangeExtraKeys);
+            if (!o.contains("from")) fail("BAD_ARGUMENT", QString("%1: missing 'from'").arg(where));
+            if (!o.contains("to")) fail("BAD_ARGUMENT", QString("%1: missing 'to'").arg(where));
+            const int from = timeValue(s, o.value("from"), where + ".from");
+            const int to = std::max(from + 1, timeValue(s, o.value("to"), where + ".to"));
             const QString text = o.value("text").toString().simplified();
             if (text.isEmpty()) continue;
             SubtitleCue c{0, from, to, text};
@@ -1033,9 +1125,16 @@ void opSubtitles(Session& s, const QJsonObject& op)
                 if (!cues[i - 1].words.isEmpty()) cues[i - 1].words[0].to = cues[i - 1].length();
             }
     } else if (op.contains("cues")) {
-        for (const QJsonValue& v : op.value("cues").toArray()) {
-            const QJsonObject o = v.toObject();
-            const int from = timeOf(s, o, "from"), to = timeOf(s, o, "to");
+        const QJsonArray arr = op.value("cues").toArray();
+        for (int i = 0; i < arr.size(); ++i) {
+            const QString where = QString("cues[%1]").arg(i);
+            if (!arr[i].isObject()) fail("BAD_ARGUMENT", where + ": must be an object {from, to, text, words?}");
+            const QJsonObject o = arr[i].toObject();
+            checkObjectKeys(o, kSubCueKeys, where, kRangeExtraKeys);
+            if (!o.contains("from")) fail("BAD_ARGUMENT", QString("%1: missing 'from'").arg(where));
+            if (!o.contains("to")) fail("BAD_ARGUMENT", QString("%1: missing 'to'").arg(where));
+            const int from = timeValue(s, o.value("from"), where + ".from");
+            const int to = timeValue(s, o.value("to"), where + ".to");
             if (to <= from) fail("BAD_ARGUMENT", "cue 'to' must be after 'from'");
             SubtitleCue c{0, from, to, o.value("text").toString()};
             // Word times ([[from, to], …] timeline frames, one per word; `transcribe` readable gives them)
@@ -1308,15 +1407,20 @@ const char* const kPresetsDetails =
 QVector<OpDef> makeOps()
 {
     QVector<OpDef> ops{
-        {"append", "{op:'append', media, in?, out?|duration?, speed?, interpolate?, track?, presets?, video_only?, audio_only?, audio_streams?}",
-         "put a source range at the end of the timeline", kPresetsDetails,
-         [](Session& s, const QJsonObject& op) { opPlace(s, op, true); }, {"at"}},
+        {"append", "{op:'append', media, at?, in?, out?|duration?, speed?, interpolate?, track?, presets?, video_only?, audio_only?, audio_streams?}",
+         "put a source range at the end of the timeline (or at `at`, overwriting there like 'place')", kPresetsDetails,
+         [](Session& s, const QJsonObject& op) { opPlace(s, op, true); }},
         {"place", "{op:'place', media, at, in?, out?|duration?, speed?, interpolate?, track?, presets?, video_only?, audio_only?, audio_streams?}",
          "overwrite at a position", kPresetsDetails,
          [](Session& s, const QJsonObject& op) { opPlace(s, op, false); }},
         {"keep", "{op:'keep', media, ranges:[[from,to]|{from,to,speed?},...], at?, speed?, interpolate?, track?, presets?, video_only?, audio_only?, audio_streams?}",
-         "put several source ranges one after another (e.g. the 'sound' ranges of `silence`)", kPresetsDetails, opKeep,
-         {"range", "from", "to"}}, // one range written another way (small models)
+         "put several source ranges one after another (e.g. the 'sound' ranges of `silence`)",
+         QString::fromLatin1(kPresetsDetails)
+             + " For a single range, range:[from, to] or from/to on the op are also accepted as shorthand for "
+               "ranges:[[from, to]] (with a note); each range object accepts {from, to, speed?} (or {start, end}).",
+         opKeep,
+         {"range", "from", "to"}, // one range written another way (small models)
+         {{"ranges[]", kKeepRangeKeys}}},
         {"align", "{op:'align', events:[times], to:[times]|{first, every}, max_shift?, accent?, strength?}",
          "put events (kills) on the beat: each clip's content slips until its event lies on the nearest target",
          "events = the moments, best the hit_s of `highlights` as {media:'/path/clip.mkv', source:'7.67s'} (or "
@@ -1327,7 +1431,7 @@ QVector<OpDef> makeOps()
          "max_shift (default half a beat of the grid, 1 s for a list): farther targets leave the event alone. Not "
          "enough material at the clip's edge: it slips as far as it can (the answer's notes say so). accent: a preset "
          "('hit', 'drop', …; true = hit) puts accents on the events where they ended up, strength scales them",
-         opAlign},
+         opAlign, {}, {{"events[]", kTimeRefKeys}, {"to", kAlignGridKeys}}},
         {"split", "{op:'split', at, clip?, group?}",
          "cut all clips under `at` (or one clip with its linked partners; group:true: its group's clips under `at` "
          "too)",
@@ -1372,14 +1476,17 @@ QVector<OpDef> makeOps()
          [](Session& s, const QJsonObject& op) {
              QVector<QPair<int, int>> ranges;
              if (op.contains("ranges")) {
-                 for (const QJsonValue& v : op.value("ranges").toArray()) {
+                 const QJsonArray arr = op.value("ranges").toArray();
+                 for (int i = 0; i < arr.size(); ++i) {
+                     const QJsonValue& v = arr[i];
+                     const QString where = QString("ranges[%1]").arg(i);
+                     if (v.isObject()) checkObjectKeys(v.toObject(), kRangeKeys, where, deleteRangeAnswerKeys());
                      QJsonValue rf, rt;
                      if (!rangeEnds(v, &rf, &rt))
                          fail("BAD_ARGUMENT", QString("delete_range: %1 is no range - ranges are [from, to] pairs or "
                                                       "{from, to} objects (as silence and transcribe list them)")
                                                   .arg(jsonSnippet(v)));
-                     QJsonObject pair{{"from", rf}, {"to", rt}};
-                     ranges << qMakePair(timeOf(s, pair, "from"), timeOf(s, pair, "to"));
+                     ranges << qMakePair(timeValue(s, rf, where + ".from"), timeValue(s, rt, where + ".to"));
                  }
                  if (ranges.isEmpty()) fail("BAD_ARGUMENT", "'ranges' is empty");
              } else {
@@ -1397,7 +1504,8 @@ QVector<OpDef> makeOps()
              }
              const bool ripple = op.value("ripple").toBool(true);
              s.editor.deleteRanges(ranges, ripple, ripple ? "Delete ranges with ripple" : "Delete ranges");
-         }},
+         },
+         {}, {{"ranges[]", kRangeKeys}}},
         {"move", "{op:'move', clips, by|to, track_delta?, group?}",
          "clips may hold subtitle ids too (they move in time only); 'to' places the first id given",
          "track_delta: clips above the lowest one may get new tracks; with group:true a track_delta that cannot be "
@@ -1423,8 +1531,8 @@ QVector<OpDef> makeOps()
         {"subtitle", "{op:'subtitle', text, at, to?|duration?, track?:'ST1'}",
          "add a subtitle (default 3s, stops before the next one), or {op:'subtitle', id, text?, at?, to?} change one",
          {}, opSubtitle},
-        {"subtitles", "{op:'subtitles', srt?:file, cues?:[{from, to, text}], words?, readable?, length?, name?}",
-         "new subtitle track from an SRT file, cues or words",
+        {"subtitles", "{op:'subtitles', srt?:file, cues?:[{from, to, text, words?}], words?:[{from, to, text}], track?, readable?, length?, name?}",
+         "new subtitle track from an SRT file, cues or words (or regroup an existing `track`)",
          "readable:true regroups the cues into ones people can read (what `check` wants): at most 2 lines of 42 "
          "characters, split evenly at a phrase end, a new cue at a sentence end once slow enough, never across a "
          "pause > 0.7 s, each at least 0.8 s and at most ~17 characters per second where the next cue leaves room; "
@@ -1440,7 +1548,7 @@ QVector<OpDef> makeOps()
          "existing track into short cues: with the word times its cues carry (from `transcribe`), otherwise each "
          "cue's time is shared by the length of its words. "
          "`transcribe` with apply:true and readable:true does it in one call.",
-         opSubtitles, {"track"}},
+         opSubtitles, {}, {{"cues[]", kSubCueKeys}, {"words[]", kSubWordKeys}, {"readable", kReadableKeys}}},
         {"effect", "{op:'effect', clips, effect, params?:{key: value}, enabled?, remove?} or {op:'effect', clips, preset} "
                    "or {op:'effect', clips, effect, move:'up'|'down'|'first'|'last'|place}",
          "add/set/remove an effect (ids and parameters: `effects`); preset = effect preset from `effects` (bundled look 'edit' = LUT + light glow, one step); move = "
@@ -1685,16 +1793,8 @@ void applyOp(Session& s, const QJsonObject& given)
             for (const char* k : {"op", "file", "path", "why"}) shown.removeAll(k); // why: every op (editHelp)
             shown.erase(std::remove_if(shown.begin(), shown.end(), [](const QString& k) { return k.startsWith('_'); }),
                         shown.end());
-            // The other usual name of a key this op has under its own name (transition duration -> length)
-            static const QMultiHash<QString, QString> usual{{"duration", "length"}, {"length", "duration"},
-                                                            {"fade_in", "enter"},   {"fade_out", "exit"},
-                                                            {"fade_in", "in"},      {"fade_out", "out"}};
-            QString hint;
-            for (const QString& other : usual.values(it.key()))
-                if (keys.contains(other)) hint = QString("use '%1'; ").arg(other);
-            const QStringList close = hint.isEmpty() ? ToolText::nearest(it.key(), shown, 1) : QStringList();
             fail("BAD_ARGUMENT", QString("unknown key '%1' (%2keys: %3; details: help {command:'edit', op:'%4'})")
-                                     .arg(it.key(), close.isEmpty() ? hint : QString("use '%1'; ").arg(close.first()),
+                                     .arg(it.key(), unknownKeyHint(it.key(), shown),
                                           shown.isEmpty() ? "none" : shown.join(", "), name));
         }
     // The reason for the op (any op, free text): not evaluated, echoed in the edit's answer; the op never sees it
@@ -1738,6 +1838,7 @@ void applyOp(Session& s, const QJsonObject& given)
     }
     s.selection.clear();
     s.editor.takeNotice(); // (one from an earlier op is not this one's)
+    const CurrentOpScope opScope(name);
     def->run(s, op);
     // The editor refused (a ripple would take linked clips apart) or did not do all of it: an error the AI can act on,
     // resp. a note
@@ -1759,7 +1860,8 @@ QString editRules()
         "the clip plays that source time; speed and ramps included) or {media:file, source} (first clip that "
         "plays it); source times in seconds (\"12.4s\") are safest. Lengths and source times (fade in/out, length, "
         "in/out of a file) take no such object. Tracks: \"V1\", \"A2\" (a "
-        "media clip goes to V<n> and A<n>). Clip ids come from `info` and change when clips are split. "
+        "media clip goes to V<n> and A<n>). Clip ids come from `info` and change when clips are split "
+        "(ops taking `clips` also accept one id as `clip`). "
         "Linked audio/video partners are included unless linked:false; ops for one kind of clip (effect, color, "
         "transform, volume, keyframe …) take only the given clips of that kind, a clip of the other kind "
         "stands for its linked partners (linked:true = all partners, false = only the given ones). Subtitle ids work with 'delete' too. "
@@ -1786,6 +1888,11 @@ QJsonArray editOpsHelp()
         QJsonObject o{{"op", d.name}, {"usage", d.usage}};
         if (!d.summary.isEmpty()) o["summary"] = d.summary;
         if (!d.details.isEmpty()) o["details"] = d.details;
+        if (!d.nestedKeys.isEmpty()) {
+            QJsonObject nested;
+            for (const NestedKeys& n : d.nestedKeys) nested[n.path] = QJsonArray::fromStringList(n.keys);
+            o["nested_keys"] = nested;
+        }
         list << o;
     }
     return list;

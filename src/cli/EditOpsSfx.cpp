@@ -90,8 +90,10 @@ QVector<Moment> momentsOf(Session& s, const QJsonObject& op, const QString& on)
     const Timeline& tl = s.project.timeline();
     QVector<Moment> out;
     const QJsonValue at = op.value("at");
-    const QJsonArray times = at.isArray() ? at.toArray() : at.isUndefined() ? QJsonArray{} : QJsonArray{at};
-    for (const QJsonValue& v : times) out << Moment{double(timeOf(s, QJsonObject{{"at", v}}, "at"))};
+    const bool atArray = at.isArray();
+    const QJsonArray times = atArray ? at.toArray() : at.isUndefined() ? QJsonArray{} : QJsonArray{at};
+    for (int i = 0; i < times.size(); ++i)
+        out << Moment{double(timeValue(s, times[i], atArray ? QString("at[%1]").arg(i) : QStringLiteral("at")))};
     if (on == "cuts") {
         out += cutMoments(tl);
     } else if (on == "markers") {
