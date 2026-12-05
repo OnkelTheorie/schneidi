@@ -43,6 +43,7 @@ namespace {
 constexpr const char* kSettingKey = "playback/useProxy";
 constexpr const char* kImportKey = "proxy/onImport";
 constexpr const char* kQualityKey = "proxy/quality";
+constexpr const char* kEncoderKey = "proxy/encoder";
 // quality() is asked for every proxy lookup (preview, thumbnails): read the setting once. -1 = not read yet
 std::atomic<int> g_quality{-1};
 
@@ -65,9 +66,22 @@ struct SourceInfo {
 
 struct ProxyJob {
     QString error;
-    QStringList args; // ffmpeg arguments
+    QStringList args;         // ffmpeg arguments (hardware when chosen and available, else software)
+    QString hardwareCodec;    // non-empty when `args` use a hardware encoder
+    QStringList softwareArgs; // fallback software ffmpeg arguments when `hardwareCodec` is non-empty
     double durationUs = 0;
 };
+
+// Hardware H.264 codec actually used for `spec`, empty = software (alpha stays VP9)
+QString effectiveHardwareCodec(const ProxyManager::ProxySpec& spec)
+{
+    if (spec.alpha || spec.encoderMode == ProxyManager::Encoder::Software || spec.hardwareBroken) return {};
+    if (spec.hardwareCodec == "h264_vaapi" && spec.vaapiDevice.isEmpty()) return {};
+    if (spec.hardwareCodec == "h264_nvenc" || spec.hardwareCodec == "h264_qsv"
+        || spec.hardwareCodec == "h264_vaapi" || spec.hardwareCodec == "h264_amf")
+        return spec.hardwareCodec;
+    return {};
+}
 
 // Whether a decoded picture really has see-through pixels. Alpha formats are also written fully opaque (ProRes 4444
 // from many editors, screen recordings in bgra, palette video): those keep the fast H.264 proxy (VP9 with alpha
@@ -210,44 +224,6 @@ ProxyJob prepareJob(const QString& original, const QString& part, int maxSize)
         job.error = T("Für diese Datei lässt sich kein Proxy erzeugen (kein Video).");
         return job;
     }
-    job.durationUs = info.seconds * 1e6;
-
-    // Longer edge at most maxSize (quality Small: 1080p -> 540p, 4K -> quarter), never enlarge; anamorphic pixels
-    // (sar) are made square. Even dimensions for yuv420p.
-    const QString k = QString::number(maxSize);
-    const QString f = QString("min(1,%1/max(iw*sar,ih))").arg(k);
-    // Fix the color matrix as the decoder assumes it for the original (also for files without tag), so that ffmpeg does not
-    // "correct" it and the proxy looks exactly like the original in the preview
-    const char* cs = ffColorspace(info.colorspace);
-    const QString matrix = info.colorspace == 2020 ? "bt2020" : cs;
-    QString scale = QString("scale=w='trunc(%1*iw*sar/2)*2':h='trunc(%1*ih/2)*2'"
-                                  ":in_color_matrix=%2:out_color_matrix=%2:in_range=%3:out_range=tv,setsar=1")
-                              .arg(f, matrix, info.fullRange ? "pc" : "tv");
-    // Interlaced (DV, broadcast, camcorders): the two fields deinterlaced before scaling - scaled as one picture the
-    // fields of two moments blend into combs and ghosts in the proxy (the original's preview draws field by field)
-    if (info.interlaced) {
-        if (const QString deint = deinterlaceFilter(Bundle::tool("ffmpeg"), info.parity); !deint.isEmpty())
-            scale.prepend(deint + ',');
-        else
-            qWarning("Proxy of interlaced %s without deinterlacing: ffmpeg has neither bwdif nor yadif",
-                     qPrintable(original));
-    }
-    // Frame 0 of the proxy = frame 0 of the original. The decoder counts from the first video key frame;
-    // FFmpeg (without -copyts) shifts by the container start, the earliest of all streams. A recording whose sound
-    // starts before the picture (OBS, phones, games: ~1 frame) would put the first picture at +1 frame, and the
-    // constant frame rate fills the gap with a doubled first picture: proxy frame k = original frame k-1, cuts
-    // one frame off in the preview. Move the picture so the counted start lands on 0.
-    if (const std::optional<double> zero = Video::zeroOffset(original); zero && std::abs(*zero) > 1e-4)
-        scale.prepend(QString("setpts=PTS-(%1)/TB,").arg(QString::number(*zero, 'f', 6)));
-    // HDR: the primaries the tone mapping assumes (Reader: BT.2020 unless stated otherwise), not the matrix's
-    const char* primaries = info.tone.active() ? (info.tone.bt2020 ? "bt2020" : "bt709")
-                            : info.colorspace == 601  ? "smpte170m"
-                            : info.colorspace == 2020 ? "bt2020"
-                                                      : "bt709";
-    const char* trc = info.tone.transfer == HdrTone::Transfer::Hlg  ? "arib-std-b67"
-                      : info.tone.transfer == HdrTone::Transfer::Pq ? "smpte2084"
-                      : info.colorspace == 601                       ? "smpte170m"
-                                                                     : "bt709";
     // A source with alpha keeps it: H.264 has none (the proxy played opaque, covering the tracks below). VP9 with
     // alpha in WebM, which the reader decodes with libvpx - written under the usual <hash>.mp4 name (cleanup, lookup;
     // the reader goes by the content, not the name).
@@ -255,54 +231,134 @@ ProxyJob prepareJob(const QString& original, const QString& part, int maxSize)
         job.error = T("Für Video mit Transparenz lässt sich kein Proxy erzeugen (VP9-Encoder fehlt).");
         return job;
     }
-    QStringList args{"-hide_banner", "-nostdin", "-y", "-i", original,
-                     "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1",
-                     "-vf", scale,
-                     // short GOP without B-frames: jumping/scrubbing in the preview stays fast
-                     "-g", "10", "-bf", "0", "-pix_fmt", info.alpha ? "yuva420p" : "yuv420p",
-                     "-colorspace", cs, "-color_primaries", primaries, "-color_trc", trc, "-color_range", "tv"};
-    // x264, or OpenH264 in the GPL-free build; with alpha VP9 (fast settings, no hidden alt-ref frames: alpha needs
-    // them off)
-    if (info.alpha)
+    job.durationUs = info.seconds * 1e6;
+
+    ProxyManager::ProxySpec spec;
+    spec.original = original;
+    spec.output = part;
+    spec.maxSize = maxSize;
+    spec.width = info.width;
+    spec.height = info.height;
+    spec.rateNum = info.rateNum;
+    spec.rateDen = info.rateDen;
+    spec.colorspace = info.colorspace;
+    spec.tone = info.tone;
+    spec.fullRange = info.fullRange;
+    spec.alpha = info.alpha;
+    spec.decoder = info.decoder;
+    if (info.interlaced) {
+        spec.deinterlaceFilter = deinterlaceFilter(Bundle::tool("ffmpeg"), info.parity);
+        if (spec.deinterlaceFilter.isEmpty())
+            qWarning("Proxy of interlaced %s without deinterlacing: ffmpeg has neither bwdif nor yadif",
+                     qPrintable(original));
+    }
+    if (const std::optional<double> zero = Video::zeroOffset(original)) spec.zeroOffset = *zero;
+    if (Background::chosenThreads() > 0) spec.threads = Background::threads(1);
+    spec.encoderMode = ProxyManager::encoder();
+    if (!info.alpha && spec.encoderMode == ProxyManager::Encoder::Auto) {
+        spec.hardwareCodec = HardwareEncoders::proxyHardwareEncoder();
+        if (spec.hardwareCodec == "h264_vaapi") spec.vaapiDevice = HardwareEncoders::vaapiDevice();
+    }
+
+    job.args = ProxyManager::buildArguments(spec);
+    job.hardwareCodec = effectiveHardwareCodec(spec);
+    if (!job.hardwareCodec.isEmpty()) {
+        ProxyManager::ProxySpec swSpec = spec;
+        swSpec.encoderMode = ProxyManager::Encoder::Software;
+        job.softwareArgs = ProxyManager::buildArguments(swSpec);
+    }
+    return job;
+}
+
+} // namespace
+
+QStringList ProxyManager::buildArguments(const ProxySpec& spec)
+{
+    const QString hw = effectiveHardwareCodec(spec);
+    const bool vaapi = hw == "h264_vaapi";
+
+    // Longer edge at most maxSize (quality Small: 1080p -> 540p, 4K -> quarter), never enlarge; anamorphic pixels
+    // (sar) are made square. Even dimensions for yuv420p/nv12.
+    const QString k = QString::number(spec.maxSize);
+    const QString f = QString("min(1,%1/max(iw*sar,ih))").arg(k);
+    // Fix the color matrix as the decoder assumes it for the original (also for files without tag), so that ffmpeg does not
+    // "correct" it and the proxy looks exactly like the original in the preview
+    const char* cs = ffColorspace(spec.colorspace);
+    const QString matrix = spec.colorspace == 2020 ? "bt2020" : cs;
+    QString scale = QString("scale=w='trunc(%1*iw*sar/2)*2':h='trunc(%1*ih/2)*2'"
+                            ":in_color_matrix=%2:out_color_matrix=%2:in_range=%3:out_range=tv,setsar=1")
+                        .arg(f, matrix, spec.fullRange ? "pc" : "tv");
+    // Interlaced (DV, broadcast, camcorders): the two fields deinterlaced before scaling - scaled as one picture the
+    // fields of two moments blend into combs and ghosts in the proxy (the original's preview draws field by field)
+    if (!spec.deinterlaceFilter.isEmpty()) scale.prepend(spec.deinterlaceFilter + ',');
+    // Frame 0 of the proxy = frame 0 of the original. The decoder counts from the first video key frame;
+    // FFmpeg (without -copyts) shifts by the container start, the earliest of all streams. A recording whose sound
+    // starts before the picture (OBS, phones, games: ~1 frame) would put the first picture at +1 frame, and the
+    // constant frame rate fills the gap with a doubled first picture: proxy frame k = original frame k-1, cuts
+    // one frame off in the preview. Move the picture so the counted start lands on 0.
+    if (std::abs(spec.zeroOffset) > 1e-4)
+        scale.prepend(QString("setpts=PTS-(%1)/TB,").arg(QString::number(spec.zeroOffset, 'f', 6)));
+    // VAAPI: keep the entire CPU filter chain (setpts, deinterlace, scale, setsar) intact, then convert to NV12 and
+    // upload to the VAAPI device right before encoding
+    if (vaapi) scale.append(QStringLiteral(",format=nv12,hwupload"));
+
+    // HDR: the primaries the tone mapping assumes (Reader: BT.2020 unless stated otherwise), not the matrix's
+    const char* primaries = spec.tone.active() ? (spec.tone.bt2020 ? "bt2020" : "bt709")
+                            : spec.colorspace == 601  ? "smpte170m"
+                            : spec.colorspace == 2020 ? "bt2020"
+                                                      : "bt709";
+    const char* trc = spec.tone.transfer == HdrTone::Transfer::Hlg  ? "arib-std-b67"
+                      : spec.tone.transfer == HdrTone::Transfer::Pq ? "smpte2084"
+                      : spec.colorspace == 601                       ? "smpte170m"
+                                                                     : "bt709";
+
+    QStringList args{"-hide_banner", "-nostdin", "-y"};
+    if (vaapi) args << "-vaapi_device" << spec.vaapiDevice;
+    if (spec.threads > 0) args << "-threads" << QString::number(spec.threads);
+    // VP8/VP9 alpha: ffmpeg's own decoders drop it, libvpx reads it (as the reader does)
+    if (spec.alpha && spec.decoder.startsWith("libvpx")) args << "-c:v" << spec.decoder;
+    args << "-i" << spec.original
+         << "-map" << "0:v:0" << "-map" << "0:a:0?" << "-sn" << "-dn" << "-map_metadata" << "-1"
+         << "-vf" << scale
+         // short GOP without B-frames: jumping/scrubbing in the preview stays fast
+         << "-g" << "10" << "-bf" << "0";
+    if (!vaapi) {
+        const QString pixFmt = spec.alpha ? QStringLiteral("yuva420p")
+                                          : hw.isEmpty() ? QStringLiteral("yuv420p")
+                                                         : HardwareEncoders::pixelFormat(hw);
+        args << "-pix_fmt" << pixFmt;
+    }
+    args << "-colorspace" << cs << "-color_primaries" << primaries << "-color_trc" << trc << "-color_range" << "tv";
+
+    // Hardware H.264 encoder when chosen and working, else x264 (or OpenH264 in the GPL-free build);
+    // with alpha always VP9 (fast settings, no hidden alt-ref frames: alpha needs them off)
+    if (spec.alpha)
         args << "-c:v" << "libvpx-vp9" << "-deadline" << "realtime" << "-cpu-used" << "8" << "-row-mt" << "1"
              << "-b:v" << "0" << "-crf" << "30" << "-auto-alt-ref" << "0";
     else {
         // The proxy's size (without the sar correction, close enough for the bit rate)
-        const double f = std::min(1.0, double(maxSize) / std::max({info.width, info.height, 1}));
-        args << HardwareEncoders::proxyVideoArguments(QSize(int(info.width * f), int(info.height * f)),
-                                                      maxSize >= ProxyManager::kFullSize);
-    }
-    // VP8/VP9 alpha: ffmpeg's own decoders drop it, libvpx reads it (as the reader does)
-    if (info.alpha && info.decoder.startsWith("libvpx")) {
-        const qsizetype input = args.indexOf("-i");
-        args.insert(input, info.decoder);
-        args.insert(input, "-c:v");
+        const double ratio = std::min(1.0, double(spec.maxSize) / std::max({spec.width, spec.height, 1}));
+        args << HardwareEncoders::proxyVideoArguments(QSize(int(spec.width * ratio), int(spec.height * ratio)),
+                                                      spec.maxSize >= ProxyManager::kFullSize, hw);
     }
     // Constant frame rate equal to the source (phone clips with variable frame rate -> CFR)
-    if (info.rateNum > 0 && info.rateDen > 0)
-        args << "-r" << QString("%1/%2").arg(info.rateNum).arg(info.rateDen);
+    if (spec.rateNum > 0 && spec.rateDen > 0)
+        args << "-r" << QString("%1/%2").arg(spec.rateNum).arg(spec.rateDen);
     // Threads chosen in the settings: decoding (before -i), filters and encoding; otherwise ffmpeg's own choice
-    if (Background::chosenThreads() > 0) {
-        const QString n = QString::number(Background::threads(1));
-        const qsizetype input = args.indexOf("-i");
-        args.insert(input, n);
-        args.insert(input, "-threads");
+    if (spec.threads > 0) {
+        const QString n = QString::number(spec.threads);
         args << "-threads" << n << "-filter_threads" << n;
     }
     args << "-fps_mode" << "cfr";
-    if (!info.alpha)
+    if (!spec.alpha)
         args << "-c:a" << "aac" << "-b:a" << "192k" << "-movflags" << "+faststart" << "-f" << "mp4";
     else if (avcodec_find_encoder_by_name("libopus"))
         args << "-c:a" << "libopus" << "-b:a" << "160k" << "-f" << "webm";
     else
         args << "-c:a" << "libvorbis" << "-f" << "webm";
-    args << "-progress" << "pipe:1" << "-nostats" << part;
-
-    job.args = args;
-    return job;
+    args << "-progress" << "pipe:1" << "-nostats" << spec.output;
+    return args;
 }
-
-} // namespace
 
 QStringList ProxyManager::proxyArguments(const QString& original, int maxSize)
 {
@@ -490,6 +546,17 @@ QStringList ProxyManager::missing(const QStringList& originals) const
     return out;
 }
 
+ProxyManager::Encoder ProxyManager::encoder()
+{
+    const QString v = QSettings().value(kEncoderKey).toString();
+    return v == "software" ? Encoder::Software : Encoder::Auto;
+}
+
+void ProxyManager::setEncoder(Encoder e)
+{
+    QSettings().setValue(kEncoderKey, e == Encoder::Software ? "software" : "auto");
+}
+
 ProxyManager::ImportRule ProxyManager::importRule()
 {
     const QString v = QSettings().value(kImportKey).toString();
@@ -594,6 +661,8 @@ void ProxyManager::stopCurrent()
     if (!m_currentPart.isEmpty()) QFile::remove(m_currentPart); // half-finished file gone
     m_current.clear();
     m_currentPart.clear();
+    m_currentHardwareCodec.clear();
+    m_currentSoftwareArgs.clear();
     m_progress = 0;
 }
 
@@ -637,18 +706,22 @@ void ProxyManager::startNext()
     connect(m_probeThread, &QThread::finished, this, [this, result, original, job, thread = m_probeThread] {
         thread->deleteLater();
         if (m_probeThread == thread) m_probeThread = nullptr;
-        if (job == m_job) launch(original, result->args, result->durationUs, result->error);
+        if (job == m_job)
+            launch(original, result->args, result->hardwareCodec, result->softwareArgs, result->durationUs, result->error);
     });
     m_probeThread->start();
 }
 
-void ProxyManager::launch(const QString& original, const QStringList& args, double durationUs, const QString& error)
+void ProxyManager::launch(const QString& original, const QStringList& args, const QString& hardwareCodec,
+                          const QStringList& softwareArgs, double durationUs, const QString& error)
 {
     QString ffmpeg = Bundle::tool("ffmpeg");
     if (!QFileInfo(ffmpeg).isAbsolute()) ffmpeg.clear(); // neither bundled nor in PATH
     if (!error.isEmpty() || ffmpeg.isEmpty()) {
         m_current.clear();
         m_currentPart.clear();
+        m_currentHardwareCodec.clear();
+        m_currentSoftwareArgs.clear();
         emit failed(original, !error.isEmpty() ? error : T("ffmpeg wurde nicht gefunden. Bitte ffmpeg installieren."));
         if (ffmpeg.isEmpty()) m_queue.clear();
         emit progress(original, -1);
@@ -657,6 +730,8 @@ void ProxyManager::launch(const QString& original, const QStringList& args, doub
         return;
     }
     QDir().mkpath(cacheDir());
+    m_currentHardwareCodec = hardwareCodec;
+    m_currentSoftwareArgs = softwareArgs;
     m_durationUs = durationUs;
     m_process = new QProcess(this);
     connect(m_process, &QProcess::readyReadStandardOutput, this, &ProxyManager::onOutput);
@@ -696,18 +771,42 @@ void ProxyManager::onFinished(int exitCode, bool crashed)
     const QString original = m_current;
     const QString part = m_currentPart;
     const QString tail = m_errorTail.trimmed();
-    m_process->deleteLater();
-    m_process = nullptr;
-    m_current.clear();
-    m_currentPart.clear();
-    m_progress = 0;
+    const QString hwCodec = m_currentHardwareCodec;
+    const QStringList swArgs = m_currentSoftwareArgs;
+    if (m_process) {
+        m_process->disconnect(this);
+        m_process->deleteLater();
+        m_process = nullptr;
+    }
 
     const QString target = proxyPath(original, m_currentSize); // the size it was made at
     if (!crashed && exitCode == 0 && QFileInfo(part).size() > 0) {
+        m_current.clear();
+        m_currentPart.clear();
+        m_currentHardwareCodec.clear();
+        m_currentSoftwareArgs.clear();
+        m_progress = 0;
         QFile::remove(target);
         QFile::rename(part, target); // only now visible -> never half-finished proxies in the preview
         ProxyCleanup::writeNote(target, original, m_currentSize); // which file it is for (cleaning up tells why it goes)
+    } else if (!hwCodec.isEmpty() && !swArgs.isEmpty()) {
+        // Hardware encode failed: remember for this session and retry this same proxy once with software
+        QFile::remove(part);
+        qWarning("Proxy hardware encoder %s failed (%s, Code %d), retrying with software: %s",
+                 qPrintable(hwCodec), qPrintable(original), exitCode, qPrintable(tail));
+        HardwareEncoders::markProxyHardwareBroken(hwCodec);
+        m_currentHardwareCodec.clear();
+        m_currentSoftwareArgs.clear();
+        m_progress = 0;
+        m_errorTail.clear();
+        launch(original, swArgs, {}, {}, m_durationUs, {});
+        return;
     } else {
+        m_current.clear();
+        m_currentPart.clear();
+        m_currentHardwareCodec.clear();
+        m_currentSoftwareArgs.clear();
+        m_progress = 0;
         QFile::remove(part);
         qWarning("Proxy fehlgeschlagen (%s, Code %d): %s", qPrintable(original), exitCode, qPrintable(tail));
         emit failed(original, T("Proxy konnte nicht erzeugt werden:\n%1").arg(tail.section('\n', -3)));

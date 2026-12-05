@@ -399,6 +399,14 @@ QWidget* SettingsDialog::buildGeneral()
     m_proxyQuality->addItem(T("Volle Auflösung (nur leichter Codec)"), int(Q::Full));
     m_proxyQuality->setCurrentIndex(std::max(0, m_proxyQuality->findData(int(ProxyManager::quality()))));
     xform->addRow(T("Qualität"), m_proxyQuality);
+    m_proxyEncoder = new QComboBox;
+    m_proxyEncoder->setObjectName("proxy_encoder");
+    m_proxyEncoder->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_proxyEncoder->setMinimumContentsLength(12);
+    m_proxyEncoder->addItem(T("Automatisch (Grafikkarte, wenn möglich)"), int(ProxyManager::Encoder::Auto));
+    m_proxyEncoder->addItem(T("Nur Software (x264)"), int(ProxyManager::Encoder::Software));
+    m_proxyEncoder->setCurrentIndex(std::max(0, m_proxyEncoder->findData(int(ProxyManager::encoder()))));
+    xform->addRow(T("Proxy-Encoder"), m_proxyEncoder);
     xform->addRow(hint(T("Proxy-Medien sind kleine Kopien für eine flüssige Vorschau, der Export nutzt immer die "
                          "Originale. Von Hand: Wiedergabe › Proxy-Medien erzeugen oder Rechtsklick auf einen Clip.")));
     lay->addWidget(proxyBox);
@@ -573,6 +581,11 @@ QString SettingsDialog::audioInput() const
 ProxyManager::Quality SettingsDialog::proxyQuality() const
 {
     return ProxyManager::Quality(m_proxyQuality->currentData().toInt());
+}
+
+ProxyManager::Encoder SettingsDialog::proxyEncoder() const
+{
+    return ProxyManager::Encoder(m_proxyEncoder->currentData().toInt());
 }
 
 ProxyManager::ImportRule SettingsDialog::proxyImportRule() const
