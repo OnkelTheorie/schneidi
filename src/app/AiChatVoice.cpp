@@ -2,50 +2,120 @@
 #include "app/AiChatVoice.h"
 
 #include "core/I18n.h"
+#include "core/Transcript.h"
 #include "core/Vocabulary.h"
 #include "engine/Extensions.h"
 #include "engine/Transcriber.h"
 
+#include <QDateTime>
+#include <QDir>
 #include <QFile>
-#include <QStringList>
+#include <QFileInfo>
+#include <QSettings>
+#include <QStandardPaths>
 
-AiChatVoice::AiChatVoice(QObject* parent) : QObject(parent) {}
+#include <limits>
+
+namespace {
+
+bool modelFitsLanguage(const QString& path, const QString& lang)
+{
+    if (path.isEmpty() || !QFileInfo(path).isFile()) return false;
+    if (Transcriber::isParakeet(path))
+        return !Extensions::parakeetProgram().isEmpty() && Transcriber::parakeetLanguage(lang);
+    if (Extensions::whisperProgram().isEmpty()) return false;
+    return lang == QLatin1String("en") || !AiChatVoice::isEnglishOnlyModel(path);
+}
+
+} // namespace
+
+AiChatVoice::AiChatVoice(QObject* parent) : QObject(parent)
+{
+    sweepStaleTempFiles();
+}
 
 AiChatVoice::~AiChatVoice()
 {
     ++m_serial;
-    if (m_active) {
-        delete m_active.data(); // ~Transcriber kills the process and waits before we remove the WAV (Windows lock)
-        m_active = nullptr;
+    // Destroy every active or still-exiting Transcriber before removing its WAV: ~Transcriber kills the process and
+    // waits for it to exit, releasing Windows file locks before QFile::remove runs.
+    const QVector<Job> jobs = std::exchange(m_jobs, {});
+    for (const Job& job : jobs) {
+        if (job.transcriber) delete job.transcriber.data();
+        if (!job.wavPath.isEmpty()) QFile::remove(job.wavPath);
     }
-    if (!m_activeWav.isEmpty()) QFile::remove(m_activeWav);
 }
 
 QString AiChatVoice::normalizeLanguage(const QString& uiLanguage)
 {
-    const QString code = uiLanguage.trimmed().toLower().left(2);
-    if (code.isEmpty() || code == QLatin1String("au") || uiLanguage.trimmed().compare(QLatin1String("auto"), Qt::CaseInsensitive) == 0)
-        return QStringLiteral("de");
-    return code;
+    const QString trimmed = uiLanguage.trimmed();
+    if (trimmed.compare(QLatin1String("auto"), Qt::CaseInsensitive) == 0) return QStringLiteral("de");
+    const QString code = trimmed.toLower().left(2);
+    return code.isEmpty() || code == QLatin1String("au") ? QStringLiteral("de") : code;
+}
+
+bool AiChatVoice::isEnglishOnlyModel(const QString& modelPath)
+{
+    const QString name = QFileInfo(modelPath).fileName().toLower();
+    return name.contains(QLatin1String(".en.")) || name.contains(QLatin1String(".en-"))
+           || name.endsWith(QLatin1String(".en"));
 }
 
 QString AiChatVoice::pickModel(const QString& language)
 {
     const QString lang = normalizeLanguage(language);
+    // 1. User's stored transcription model ("transcribe/model") if installed and compatible with `lang`
+    const QString chosen = QSettings().value(QStringLiteral("transcribe/model")).toString().trimmed();
+    if (!chosen.isEmpty()) {
+        const QString chosenPath =
+            chosen == QLatin1String("parakeet") ? Extensions::parakeetModel() : Extensions::whisperModelPath(chosen);
+        if (modelFitsLanguage(chosenPath, lang)) return chosenPath;
+    }
+    // 2. Smallest installed multilingual whisper model (catalog lists largest/best first, all catalog models are
+    // multilingual; custom models checked by file size, skipping *.en unless lang == "en")
     if (!Extensions::whisperProgram().isEmpty()) {
-        // Extensions::detectionWhisperModel picks the smallest installed catalog whisper model (tiny, base, small,
-        // turbo/"Schnell", large), else the first existing custom whisper model
-        if (const QString model = Extensions::detectionWhisperModel(); !model.isEmpty()) return model;
+        const QStringList ids = Extensions::installedWhisperModels();
+        for (auto it = ids.crbegin(); it != ids.crend(); ++it) {
+            if (const Extensions::Item* item = Extensions::find(*it)) {
+                const QString path = Extensions::installedPath(*item);
+                if (modelFitsLanguage(path, lang)) return path;
+            }
+        }
+        QString bestCustom;
+        qint64 bestSize = std::numeric_limits<qint64>::max();
+        for (const QString& raw : Extensions::customWhisperModels()) {
+            const QFileInfo fi(raw);
+            const QString path = fi.absoluteFilePath();
+            if (modelFitsLanguage(path, lang) && fi.size() < bestSize) {
+                bestSize = fi.size();
+                bestCustom = path;
+            }
+        }
+        if (!bestCustom.isEmpty()) return bestCustom;
     }
-    if (!Extensions::parakeetProgram().isEmpty() && Transcriber::parakeetLanguage(lang)) {
-        if (const QString pk = Extensions::parakeetModel(); !pk.isEmpty()) return pk;
-    }
+    // 3. Fallback to Parakeet if installed and it supports `lang`
+    const QString pk = Extensions::parakeetModel();
+    if (modelFitsLanguage(pk, lang)) return pk;
     return {};
 }
 
 QString AiChatVoice::missingModelMessage()
 {
     return T("Dafür wird die Erweiterung „Whisper“ mit einem Sprachmodell gebraucht (einmaliger Download).");
+}
+
+int AiChatVoice::sweepStaleTempFiles(qint64 maxAgeSeconds, const QString& dir)
+{
+    const QString folder = dir.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::TempLocation) : dir;
+    if (folder.isEmpty()) return 0;
+    const QDateTime cutoff = QDateTime::currentDateTimeUtc().addSecs(-std::max<qint64>(0, maxAgeSeconds));
+    int removed = 0;
+    const QFileInfoList entries =
+        QDir(folder).entryInfoList({QStringLiteral("schneidi-chat-voice-*.wav")}, QDir::Files | QDir::NoSymLinks);
+    for (const QFileInfo& fi : entries) {
+        if (fi.lastModified().toUTC() <= cutoff && QFile::remove(fi.absoluteFilePath())) ++removed;
+    }
+    return removed;
 }
 
 bool AiChatVoice::available(const QString& language, QString* missingMessage) const
@@ -68,8 +138,7 @@ void AiChatVoice::transcribe(const QString& wavPath, const QString& language,
         return;
     }
     auto* transcriber = new Transcriber(this);
-    m_active = transcriber;
-    m_activeWav = wavPath;
+    m_jobs << Job{transcriber, wavPath};
 
     TranscribeRequest req;
     req.media = wavPath;
@@ -82,17 +151,10 @@ void AiChatVoice::transcribe(const QString& wavPath, const QString& language,
             [this, transcriber, serial, wavPath, onFinished = std::move(onFinished)](bool ok, const QString& error) {
                 // Process has exited: safe to delete the temp WAV on Windows too
                 if (!wavPath.isEmpty()) QFile::remove(wavPath);
-                if (m_active == transcriber) {
-                    m_active = nullptr;
-                    m_activeWav.clear();
+                for (qsizetype i = m_jobs.size() - 1; i >= 0; --i) {
+                    if (m_jobs[i].transcriber == transcriber || !m_jobs[i].transcriber) m_jobs.removeAt(i);
                 }
-                QString text;
-                if (ok) {
-                    QStringList parts;
-                    for (const Transcript::Word& w : transcriber->result().words)
-                        if (!w.text.isEmpty()) parts << w.text;
-                    text = parts.join(QLatin1Char(' ')).trimmed();
-                }
+                const QString text = ok ? Transcript::text(transcriber->result().words) : QString();
                 transcriber->deleteLater();
                 if (serial != m_serial) return;
                 if (onFinished) onFinished(ok, text, error);
@@ -100,9 +162,9 @@ void AiChatVoice::transcribe(const QString& wavPath, const QString& language,
 
     QString error;
     if (!transcriber->start(req, &error)) {
+        for (qsizetype i = m_jobs.size() - 1; i >= 0; --i)
+            if (m_jobs[i].transcriber == transcriber) m_jobs.removeAt(i);
         if (!wavPath.isEmpty()) QFile::remove(wavPath);
-        m_active = nullptr;
-        m_activeWav.clear();
         transcriber->deleteLater();
         if (onFinished) onFinished(false, {}, error.isEmpty() ? T("Spracherkennung fehlgeschlagen.") : error);
     }
@@ -111,11 +173,9 @@ void AiChatVoice::transcribe(const QString& wavPath, const QString& language,
 void AiChatVoice::cancel()
 {
     ++m_serial;
-    if (!m_active) return;
-    Transcriber* old = m_active.data();
-    const QString wav = std::exchange(m_activeWav, {});
-    m_active = nullptr;
-    // Let the cancelled Transcriber finish exiting and delete its WAV in its finished slot
-    if (!wav.isEmpty()) QFile::remove(wav); // works immediately on Linux; Windows retries on finished
-    old->cancel();
+    for (Job& job : m_jobs) {
+        if (job.transcriber && job.transcriber->isRunning()) job.transcriber->cancel();
+        // Immediate best-effort removal (succeeds at once on Linux; Windows retries after exit in finished / ~AiChatVoice)
+        if (!job.wavPath.isEmpty()) QFile::remove(job.wavPath);
+    }
 }

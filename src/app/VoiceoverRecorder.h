@@ -19,6 +19,7 @@
 #include <QString>
 #include <QVector>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -111,6 +112,7 @@ private:
     void followTracks(); // the timeline changed: the armed track and the take's track follow theirs (Voiceover::findTrack)
     void updateMeter(); // the armed track's level meter on/off
     void goLive();
+    void finishClipStop();
     Engine* m_engine;
     Project* m_project;
     Editor* m_editor;
@@ -129,9 +131,14 @@ private:
     QTimer* m_clipTimer;
     QTimer* m_clipOpenTimeout;
     QString m_clipPath;
+    QString m_clipClosingPath;
+    bool m_clipStopRequested = false;
+    QElapsedTimer m_clipStopWait;
     std::function<void()> m_clipStarted;
     std::function<void(float)> m_clipLevel;
     std::function<void(const QString&)> m_clipFailed;
+    std::function<void(bool ok, const QString& error)> m_clipPendingStop;
+    std::shared_ptr<std::atomic<bool>> m_alive = std::make_shared<std::atomic<bool>>(true);
     Voiceover::Alignment m_alignment;
     Voiceover::Settings m_settings;
     Voiceover::LiveTake m_take;

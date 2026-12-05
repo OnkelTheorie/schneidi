@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "app/AiChatPanel.h"
 
+#include "app/AiChatVoice.h"
 #include "app/Theme.h"
 #include "core/I18n.h"
 
@@ -754,8 +755,7 @@ void AiChatPanel::sendText(const QString& text)
 
 QString AiChatPanel::voiceLanguage() const
 {
-    const QString code = I18n::installedLanguage().trimmed().toLower().left(2);
-    return code.isEmpty() || code == QLatin1String("au") ? QStringLiteral("de") : code;
+    return AiChatVoice::normalizeLanguage(I18n::installedLanguage());
 }
 
 QString AiChatPanel::voiceMessage() const
