@@ -1092,6 +1092,7 @@ void MainWindow::buildActions()
         showAiChat(true);
         emit m_chatPanel->sideRequested(false);
     });
+    makeAction(panels, "ai_chat_voice", T("KI-Chat: Spracheingabe"), QKeySequence(), [this] { toggleChatVoice(); });
     panels->addSeparator();
     makeAction(panels, "layout_reset", T("Bereichsgrößen zurücksetzen"), QKeySequence(), [this] { resetSizes(); });
     // What AIs connected to the app did (also opens with a click on the AI indicator)

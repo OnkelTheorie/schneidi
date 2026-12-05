@@ -77,6 +77,14 @@ public:
     void setMeterShown(bool shown);
     bool metering() const { return m_meter != nullptr || m_meterOpening != nullptr; }
 
+    // Standalone capture to a WAV file (AI chat voice input): reuses the same chosen input device, backend (WASAPI
+    // on Windows) and InputThread (COM) as voice-over, pausing the armed track's level meter while active.
+    bool clipRecording() const { return m_clipCapture != nullptr || m_clipOpening != nullptr; }
+    void startClip(const QString& path, std::function<void()> onStarted, std::function<void(float level)> onLevel,
+                   std::function<void(const QString& error)> onFailed);
+    void stopClip(std::function<void(bool ok, const QString& error)> onStopped);
+    void cancelClip();
+
 signals:
     void armedChanged(int track);
     void recordingChanged(bool on);
@@ -110,12 +118,20 @@ private:
     std::function<bool(const QString&)> m_import;
     std::unique_ptr<Audio::Capture> m_capture;
     std::unique_ptr<Audio::Capture> m_meter; // armed, not recording: the input level only
+    std::unique_ptr<Audio::Capture> m_clipCapture; // standalone clip capture (AI chat voice input)
     std::unique_ptr<InputThread> m_inputs;
     std::shared_ptr<Opening> m_opening;      // the take's input opening
     std::shared_ptr<Opening> m_meterOpening; // the meter's input opening
+    std::shared_ptr<Opening> m_clipOpening;  // standalone clip input opening
     QTimer* m_timer;
     QTimer* m_meterTimer;
     QTimer* m_openTimeout; // an input that does not open: the take ends with failed()
+    QTimer* m_clipTimer;
+    QTimer* m_clipOpenTimeout;
+    QString m_clipPath;
+    std::function<void()> m_clipStarted;
+    std::function<void(float)> m_clipLevel;
+    std::function<void(const QString&)> m_clipFailed;
     Voiceover::Alignment m_alignment;
     Voiceover::Settings m_settings;
     Voiceover::LiveTake m_take;

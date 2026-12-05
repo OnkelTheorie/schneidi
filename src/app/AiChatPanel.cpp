@@ -10,6 +10,8 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QCursor>
+#include <QDir>
+#include <QFile>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QJsonArray>
@@ -23,18 +25,30 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStackedWidget>
+#include <QStandardPaths>
+#include <QTextCursor>
 #include <QTimer>
 #include <QToolButton>
+#include <QUuid>
 #include <QSslSocket>
 #include <QVBoxLayout>
 
+#include <cmath>
+
 namespace {
 QIcon sendIcon(bool stop); // the round send/stop button (below)
+QIcon micIcon(AiChatPanel::VoiceState state, float pulse, float level); // the round voice input button (below)
+
+QString defaultInputPlaceholder()
+{
+    return T("Was soll die KI tun? (Enter sendet, Umschalt+Enter: neue Zeile)");
+}
 }
 
 namespace {
@@ -593,12 +607,50 @@ AiChatPanel::AiChatPanel(AiChat* chat, QWidget* parent) : QWidget(parent), m_cha
     m_approval->hide();
     lay->addWidget(m_approval);
 
+    // Inline voice input notice (missing whisper model with Extensions button, or mic/device error)
+    m_voiceNotice = new QWidget;
+    m_voiceNotice->setObjectName("ai_voice_notice");
+    auto* vnl = new QVBoxLayout(m_voiceNotice);
+    vnl->setContentsMargins(2, 0, 2, 0);
+    vnl->setSpacing(4);
+    m_voiceMessage = new QLabel;
+    m_voiceMessage->setObjectName("ai_voice_message");
+    m_voiceMessage->setWordWrap(true);
+    m_voiceMessage->setTextFormat(Qt::PlainText);
+    m_voiceMessage->setStyleSheet(QString("QLabel { color: %1; }").arg(Theme::warning.name()));
+    vnl->addWidget(m_voiceMessage);
+    m_voiceExtensions = new QPushButton(T("Erweiterungen öffnen…"));
+    m_voiceExtensions->setObjectName("ai_voice_extensions");
+    m_voiceExtensions->setFocusPolicy(Qt::NoFocus);
+    connect(m_voiceExtensions, &QPushButton::clicked, this, &AiChatPanel::extensionsRequested);
+    m_voiceExtensions->hide();
+    vnl->addWidget(m_voiceExtensions, 0, Qt::AlignLeft);
+    m_voiceNotice->hide();
+    lay->addWidget(m_voiceNotice);
+
     auto* inputRow = new QHBoxLayout;
     auto* input = new ChatInput;
-    input->submit = [this] { submit(); };
+    input->submit = [this] {
+        if (m_voiceState == VoiceState::Recording) {
+            stopVoiceInput();
+            return;
+        }
+        submit();
+    };
     m_input = input;
     m_input->setObjectName("ai_input");
-    m_input->setPlaceholderText(T("Was soll die KI tun? (Enter sendet, Umschalt+Enter: neue Zeile)"));
+    m_input->setPlaceholderText(defaultInputPlaceholder());
+    m_micButton = new QToolButton;
+    m_micButton->setObjectName("ai_voice");
+    m_micButton->setFocusPolicy(Qt::NoFocus);
+    m_micButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    m_micButton->setIconSize(QSize(28, 28));
+    m_micButton->setAutoRaise(true);
+    m_micButton->setStyleSheet(QString("QToolButton#ai_voice { border: none; padding: 2px; background: transparent; "
+                                       "border-radius: 16px; } QToolButton#ai_voice:hover { background: %1; } "
+                                       "QToolButton#ai_voice:pressed { background: %2; }")
+                                   .arg(Theme::control.name(), Theme::controlLight.name()));
+    connect(m_micButton, &QToolButton::clicked, this, &AiChatPanel::toggleVoiceInput);
     m_sendButton = new QToolButton;
     m_sendButton->setObjectName("ai_send");
     m_sendButton->setFocusPolicy(Qt::NoFocus);
@@ -617,6 +669,7 @@ AiChatPanel::AiChatPanel(AiChat* chat, QWidget* parent) : QWidget(parent), m_cha
         else submit();
     });
     inputRow->addWidget(m_input, 1);
+    inputRow->addWidget(m_micButton, 0, Qt::AlignBottom);
     inputRow->addWidget(m_sendButton, 0, Qt::AlignBottom);
     lay->addLayout(inputRow);
 
@@ -649,6 +702,18 @@ AiChatPanel::AiChatPanel(AiChat* chat, QWidget* parent) : QWidget(parent), m_cha
     m_tick = new QTimer(this);
     m_tick->setInterval(1000);
     connect(m_tick, &QTimer::timeout, this, &AiChatPanel::updateWorking);
+    m_voiceLimit = new QTimer(this);
+    m_voiceLimit->setSingleShot(true);
+    connect(m_voiceLimit, &QTimer::timeout, this, &AiChatPanel::stopVoiceInput);
+    m_voicePulse = new QTimer(this);
+    m_voicePulse->setInterval(66); // ~15 Hz pulse / level ring refresh while recording
+    connect(m_voicePulse, &QTimer::timeout, this, [this] {
+        ++m_voicePulseStep;
+        updateVoiceUi();
+    });
+#ifdef Q_OS_ANDROID
+    m_voiceOfferExtensions = false;
+#endif
     connect(m_chat, &AiChat::entryAdded, this, &AiChatPanel::addEntry);
     connect(m_chat, &AiChat::entryChanged, this, [this](int i) {
         if (!m_dirty.contains(i)) m_dirty << i;
@@ -660,6 +725,12 @@ AiChatPanel::AiChatPanel(AiChat* chat, QWidget* parent) : QWidget(parent), m_cha
     rebuild();
     updateBusy(m_chat->busy());
     updateUsage();
+    updateVoiceUi();
+}
+
+AiChatPanel::~AiChatPanel()
+{
+    cancelVoiceInput();
 }
 
 // ---------- Chat page ----------
@@ -667,7 +738,8 @@ AiChatPanel::AiChatPanel(AiChat* chat, QWidget* parent) : QWidget(parent), m_cha
 void AiChatPanel::submit()
 {
     const QString text = m_input->toPlainText().trimmed();
-    if (text.isEmpty() || m_chat->busy() || approvalShown() || !m_send) return;
+    if (text.isEmpty() || m_chat->busy() || approvalShown() || m_voiceState != VoiceState::Idle || !m_send) return;
+    clearVoiceMessage();
     m_follow = true;
     if (m_send(text)) m_input->clear();
 }
@@ -676,6 +748,236 @@ void AiChatPanel::sendText(const QString& text)
 {
     m_input->setPlainText(text);
     submit();
+}
+
+// ---------- Voice input ----------
+
+QString AiChatPanel::voiceLanguage() const
+{
+    const QString code = I18n::installedLanguage().trimmed().toLower().left(2);
+    return code.isEmpty() || code == QLatin1String("au") ? QStringLiteral("de") : code;
+}
+
+QString AiChatPanel::voiceMessage() const
+{
+    return m_voiceNotice && !m_voiceNotice->isHidden() ? m_voiceMessage->text() : QString();
+}
+
+void AiChatPanel::clearVoiceMessage()
+{
+    if (!m_voiceNotice) return;
+    m_voiceMessage->clear();
+    m_voiceExtensions->hide();
+    m_voiceNotice->hide();
+}
+
+void AiChatPanel::showVoiceMessage(const QString& text, bool offerExtensions)
+{
+    if (!m_voiceNotice) return;
+    m_voiceMessage->setText(text);
+    m_voiceExtensions->setVisible(offerExtensions && m_voiceOfferExtensions);
+    m_voiceNotice->setVisible(!text.isEmpty());
+}
+
+void AiChatPanel::cleanupVoiceFile()
+{
+    if (!m_voiceWavPath.isEmpty()) {
+        QFile::remove(m_voiceWavPath);
+        m_voiceWavPath.clear();
+    }
+}
+
+void AiChatPanel::toggleVoiceInput()
+{
+    if (setupShown() || approvalShown()) return;
+    if (m_voiceState == VoiceState::Recording) {
+        stopVoiceInput();
+    } else if (m_voiceState == VoiceState::Idle) {
+        startVoiceInput();
+    }
+}
+
+void AiChatPanel::startVoiceInput()
+{
+    if (m_voiceState != VoiceState::Idle || setupShown() || approvalShown()) return;
+    clearVoiceMessage();
+    const QString lang = voiceLanguage();
+    QString missing;
+    if (!m_voiceTranscriber.available || !m_voiceTranscriber.transcribe || !m_voiceTranscriber.available(lang, &missing)) {
+        showVoiceMessage(missing.isEmpty()
+                             ? T("Dafür wird die Erweiterung „Whisper“ mit einem Sprachmodell gebraucht (einmaliger Download).")
+                             : missing,
+                         true);
+        return;
+    }
+    if (!m_voiceRecorder.start || !m_voiceRecorder.stop) {
+        showVoiceMessage(T("Kein Eingabegerät verfügbar."));
+        return;
+    }
+    const QString tempDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    if (tempDir.isEmpty() || !QDir().mkpath(tempDir)) {
+        showVoiceMessage(T("Kein Eingabegerät verfügbar."));
+        return;
+    }
+    m_voiceWavPath = QDir(tempDir).filePath(
+        QString("schneidi-chat-voice-%1.wav").arg(QUuid::createUuid().toString(QUuid::Id128).left(12)));
+    m_voiceLanguage = lang;
+    m_voiceState = VoiceState::Recording;
+    m_voiceLevel = 0.f;
+    m_voicePulseStep = 0;
+    const int serial = ++m_voiceSerial;
+    m_voiceLimit->start(m_voiceMaxMs);
+    m_voicePulse->start();
+    updateVoiceUi();
+    m_input->setFocus();
+
+    QPointer<AiChatPanel> self(this);
+    m_voiceRecorder.start(
+        m_voiceWavPath,
+        [self, serial] {
+            if (!self) return;
+            if (serial != self->m_voiceSerial || self->m_voiceState != VoiceState::Recording) {
+                if (self->m_voiceRecorder.cancel) self->m_voiceRecorder.cancel();
+                return;
+            }
+            // Restart the limit timer once audio capture actually started
+            self->m_voiceLimit->start(self->m_voiceMaxMs);
+        },
+        [self, serial](float level) {
+            if (!self || serial != self->m_voiceSerial || self->m_voiceState != VoiceState::Recording) return;
+            self->m_voiceLevel = std::clamp(level, 0.f, 1.f);
+        },
+        [self, serial](const QString& error) {
+            if (!self || serial != self->m_voiceSerial || self->m_voiceState != VoiceState::Recording) return;
+            self->m_voiceLimit->stop();
+            self->m_voicePulse->stop();
+            self->cleanupVoiceFile();
+            self->m_voiceState = VoiceState::Idle;
+            self->m_voiceLevel = 0.f;
+            self->updateVoiceUi();
+            self->showVoiceMessage(error.isEmpty() ? T("Kein Eingabegerät verfügbar.") : error);
+            self->m_input->setFocus();
+        });
+}
+
+void AiChatPanel::stopVoiceInput()
+{
+    if (m_voiceState != VoiceState::Recording) return;
+    m_voiceLimit->stop();
+    m_voicePulse->stop();
+    m_voiceLevel = 0.f;
+    m_voiceState = VoiceState::Transcribing;
+    const int serial = m_voiceSerial;
+    const QString wavPath = m_voiceWavPath;
+    const QString lang = m_voiceLanguage;
+    m_input->setPlaceholderText(T("Wird erkannt …"));
+    updateVoiceUi();
+    m_input->setFocus();
+
+    QPointer<AiChatPanel> self(this);
+    m_voiceRecorder.stop([self, serial, wavPath, lang](bool ok, const QString& error) {
+        if (!self || serial != self->m_voiceSerial || self->m_voiceState != VoiceState::Transcribing) {
+            if (!wavPath.isEmpty()) QFile::remove(wavPath);
+            return;
+        }
+        if (!ok) {
+            self->cleanupVoiceFile();
+            self->m_voiceState = VoiceState::Idle;
+            self->m_input->setPlaceholderText(defaultInputPlaceholder());
+            self->updateVoiceUi();
+            self->showVoiceMessage(error.isEmpty() ? T("Nichts aufgenommen.") : error);
+            self->m_input->setFocus();
+            return;
+        }
+        self->m_voiceTranscriber.transcribe(
+            wavPath, lang, [self, serial](bool ok, const QString& text, const QString& error) {
+                if (!self || serial != self->m_voiceSerial || self->m_voiceState != VoiceState::Transcribing) return;
+                self->cleanupVoiceFile();
+                self->m_voiceState = VoiceState::Idle;
+                self->m_input->setPlaceholderText(defaultInputPlaceholder());
+                self->updateVoiceUi();
+                if (!ok) {
+                    self->showVoiceMessage(error.isEmpty() ? T("Spracherkennung fehlgeschlagen.") : error);
+                    self->m_input->setFocus();
+                    return;
+                }
+                const QString trimmed = text.trimmed();
+                if (trimmed.isEmpty()) {
+                    self->showVoiceMessage(T("Keine Sprache erkannt."));
+                } else {
+                    self->clearVoiceMessage();
+                    self->insertVoiceText(trimmed);
+                }
+                self->m_input->setFocus();
+            });
+    });
+}
+
+void AiChatPanel::cancelVoiceInput()
+{
+    if (m_voiceState == VoiceState::Idle) return;
+    const VoiceState prev = m_voiceState;
+    ++m_voiceSerial;
+    m_voiceLimit->stop();
+    m_voicePulse->stop();
+    m_voiceState = VoiceState::Idle;
+    m_voiceLevel = 0.f;
+    if (prev == VoiceState::Recording && m_voiceRecorder.cancel) m_voiceRecorder.cancel();
+    if (prev == VoiceState::Transcribing) {
+        if (m_voiceRecorder.cancel) m_voiceRecorder.cancel();
+        if (m_voiceTranscriber.cancel) m_voiceTranscriber.cancel();
+    }
+    cleanupVoiceFile();
+    m_input->setPlaceholderText(defaultInputPlaceholder());
+    clearVoiceMessage();
+    updateVoiceUi();
+    if (m_input->isEnabled()) m_input->setFocus();
+}
+
+void AiChatPanel::insertVoiceText(const QString& text)
+{
+    const QString doc = m_input->toPlainText();
+    QTextCursor c = m_input->textCursor();
+    const int selStart = std::min(c.anchor(), c.position());
+    const int selEnd = std::max(c.anchor(), c.position());
+    QString out = text;
+    if (selStart > 0 && selStart <= doc.size()) {
+        const QChar before = doc.at(selStart - 1);
+        if (!before.isSpace() && !QStringLiteral("([{\"'„/").contains(before)) out.prepend(QLatin1Char(' '));
+    }
+    if (selEnd >= 0 && selEnd < doc.size()) {
+        const QChar after = doc.at(selEnd);
+        if (!after.isSpace() && !QStringLiteral(".,;:!?)]}\"'“").contains(after)) out.append(QLatin1Char(' '));
+    }
+    c.insertText(out);
+    m_input->setTextCursor(c);
+    m_input->ensureCursorVisible();
+}
+
+void AiChatPanel::updateVoiceUi()
+{
+    if (!m_micButton) return;
+    const float pulse = 0.5f + 0.5f * std::sin(m_voicePulseStep * 0.42f);
+    // Boost quiet speech levels gently so normal voice visibly moves the level ring
+    const float level = std::sqrt(std::clamp(m_voiceLevel, 0.f, 1.f));
+    m_micButton->setIcon(micIcon(m_voiceState, pulse, level));
+    switch (m_voiceState) {
+    case VoiceState::Idle:
+        m_micButton->setEnabled(!approvalShown());
+        m_micButton->setText(T("Spracheingabe"));
+        m_micButton->setToolTip(T("Spracheingabe"));
+        break;
+    case VoiceState::Recording:
+        m_micButton->setEnabled(!approvalShown());
+        m_micButton->setText(T("Aufnahme beenden"));
+        m_micButton->setToolTip(T("Aufnahme läuft – klicken zum Beenden"));
+        break;
+    case VoiceState::Transcribing:
+        m_micButton->setEnabled(false);
+        m_micButton->setText(T("Wird erkannt …"));
+        m_micButton->setToolTip(T("Wird erkannt …"));
+        break;
+    }
 }
 
 void AiChatPanel::addEntry(int index)
@@ -799,6 +1101,73 @@ QIcon sendIcon(bool stop)
     return icon;
 }
 
+// Round microphone button matching sendPixmap's size and style: grey circle + mic glyph when idle, red with a pulsing
+// dot and audio-level ring while recording, three dots while whisper transcribes.
+QPixmap micPixmap(AiChatPanel::VoiceState state, float pulse, float level, qreal dpr)
+{
+    constexpr int kSize = 28;
+    QPixmap pm(QSize(kSize, kSize) * dpr);
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+
+    const auto drawMic = [&](const QColor& fg, qreal scale) {
+        p.save();
+        p.translate(14.0, 14.0);
+        p.scale(scale, scale);
+        p.translate(-14.0, -14.0);
+        p.setPen(Qt::NoPen);
+        p.setBrush(fg);
+        p.drawRoundedRect(QRectF(11.3, 6.8, 5.4, 8.6), 2.7, 2.7);
+        QPen pen(fg, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        p.setPen(pen);
+        p.setBrush(Qt::NoBrush);
+        p.drawArc(QRectF(8.7, 8.2, 10.6, 9.8), 180 * 16, 180 * 16);
+        p.drawLine(QPointF(14.0, 18.0), QPointF(14.0, 20.8));
+        p.drawLine(QPointF(11.2, 20.8), QPointF(16.8, 20.8));
+        p.restore();
+    };
+
+    if (state == AiChatPanel::VoiceState::Recording) {
+        const float ring = std::clamp(std::max(0.25f + 0.55f * pulse, level), 0.f, 1.f);
+        // Outer level/pulse ring
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(Theme::alpha(Theme::recording, int(70 + 185 * ring)), 1.5 + 1.0 * ring));
+        const qreal inset = 1.6 - 0.5 * ring;
+        p.drawEllipse(QRectF(inset, inset, kSize - 2 * inset, kSize - 2 * inset));
+        // Solid red circle + white microphone
+        p.setPen(Qt::NoPen);
+        p.setBrush(Theme::recording);
+        p.drawEllipse(QRectF(3.2, 3.2, kSize - 6.4, kSize - 6.4));
+        drawMic(Qt::white, 0.85);
+        // Pulsing dot at top-right
+        p.setPen(Qt::NoPen);
+        p.setBrush(Theme::alpha(Qt::white, int(110 + 145 * pulse)));
+        p.drawEllipse(QPointF(22.2, 5.8), 2.0, 2.0);
+    } else if (state == AiChatPanel::VoiceState::Transcribing) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(Theme::control);
+        p.drawEllipse(QRectF(0.5, 0.5, kSize - 1, kSize - 1));
+        p.setBrush(Theme::textDim);
+        for (qreal x : {9.5, 14.0, 18.5}) p.drawEllipse(QPointF(x, 14.0), 1.6, 1.6);
+    } else {
+        p.setPen(Qt::NoPen);
+        p.setBrush(Theme::control);
+        p.drawEllipse(QRectF(0.5, 0.5, kSize - 1, kSize - 1));
+        drawMic(Theme::text, 1.0);
+    }
+    p.end();
+    return pm;
+}
+
+QIcon micIcon(AiChatPanel::VoiceState state, float pulse, float level)
+{
+    QIcon icon;
+    for (qreal dpr : {1.0, 1.5, 2.0, 3.0}) icon.addPixmap(micPixmap(state, pulse, level, dpr));
+    return icon;
+}
+
 } // namespace
 
 void AiChatPanel::updateBusy(bool busy)
@@ -817,9 +1186,9 @@ void AiChatPanel::updateBusy(bool busy)
 
 bool AiChatPanel::event(QEvent* e)
 {
-    // Window shortcuts on Escape (drawing, large viewer, voice-over) would take it first: while the AI works it
-    // belongs to the chat (the key reaches the panel from its focused child: the input, the list)
-    if (e->type() == QEvent::ShortcutOverride && m_chat->busy()) {
+    // Window shortcuts on Escape (drawing, large viewer, voice-over) would take it first: while voice input is active
+    // or the AI works, Escape belongs to the chat (the key reaches the panel from its focused child: input, list)
+    if (e->type() == QEvent::ShortcutOverride && (m_chat->busy() || voiceBusy())) {
         auto* k = static_cast<QKeyEvent*>(e);
         if (k->key() == Qt::Key_Escape && k->modifiers() == Qt::NoModifier) {
             e->accept();
@@ -831,8 +1200,21 @@ bool AiChatPanel::event(QEvent* e)
 
 void AiChatPanel::keyPressEvent(QKeyEvent* e)
 {
-    if (e->key() == Qt::Key_Escape && e->modifiers() == Qt::NoModifier && m_chat->busy()) {
-        m_chat->stop();
+    if (e->key() == Qt::Key_Escape && e->modifiers() == Qt::NoModifier) {
+        if (voiceBusy()) {
+            cancelVoiceInput();
+            e->accept();
+            return;
+        }
+        if (m_chat->busy()) {
+            m_chat->stop();
+            e->accept();
+            return;
+        }
+    }
+    if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && !(e->modifiers() & Qt::ShiftModifier)
+        && m_voiceState == VoiceState::Recording) {
+        stopVoiceInput();
         e->accept();
         return;
     }
@@ -885,10 +1267,12 @@ void AiChatPanel::setDockedLeft(bool left)
 
 void AiChatPanel::showApproval(const QString& text)
 {
+    cancelVoiceInput();
     m_approvalText->setText(text);
     m_approval->show();
     m_input->setEnabled(false);
     m_sendButton->setEnabled(false);
+    updateVoiceUi();
 }
 
 void AiChatPanel::hideApproval()
@@ -896,6 +1280,7 @@ void AiChatPanel::hideApproval()
     m_approval->hide();
     m_input->setEnabled(true);
     m_sendButton->setEnabled(true);
+    updateVoiceUi();
 }
 
 bool AiChatPanel::approvalShown() const { return !m_approval->isHidden(); }
@@ -1066,6 +1451,7 @@ void AiChatPanel::updateCompactHeader()
 void AiChatPanel::showSetup(bool on, const QString& provider, const QString& message)
 {
     if (on) {
+        cancelVoiceInput();
         if (const int i = m_setupProvider->findData(provider); i >= 0) m_setupProvider->setCurrentIndex(i);
         setupProviderChanged();
         m_setupMessage->setText(message);
