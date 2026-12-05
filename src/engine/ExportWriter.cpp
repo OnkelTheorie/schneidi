@@ -402,7 +402,7 @@ struct ExportWriter::Impl {
     AVFormatContext* oc = nullptr;
     AVCodecContext* venc = nullptr;
     AVStream* vst = nullptr;
-    // The sound streams: the mix first, then one per stem (Own::stems), all with the same encoder settings
+    // The sound streams: the mix first, then one per tapped stem (Audio::Mixer::tapCount), all with the same encoder settings
     struct SoundOut {
         AVCodecContext* enc = nullptr;
         AVStream* st = nullptr;
@@ -684,41 +684,9 @@ struct ExportWriter::Impl {
         return f;
     }
 
-    // Fetch thread: the sound of output frame i appended to pcm, one entry per stream: the mix, then each stem
-    void soundOwn(int i, std::vector<std::vector<uint8_t>>& pcm)
+    // Pack planar float samples into interleaved encoder sample bytes, appending to pcm
+    void packPcm(const float* const* planes, int mixed, int count, std::vector<uint8_t>& pcm) const
     {
-        pcm.resize(1 + o.stems.size());
-        soundOf(*o.mixer, i, pcm[0]);
-        for (size_t k = 0; k < o.stems.size(); ++k) soundOf(*o.stems[k], i, pcm[k + 1]);
-    }
-
-    // The sound of output frame i from one mixer appended to pcm (interleaved, encoder sample type)
-    void soundOf(Audio::Mixer& mixer, int i, std::vector<uint8_t>& pcm)
-    {
-        int64_t a = 0, b = 0;
-        if (o.rate == o.timelineRate) {
-            a = mixer.frameStart(o.from + i);
-            b = mixer.frameStart(o.from + i + 1);
-        } else { // the mixer's rounding on the output's frame grid
-            const int64_t base = mixer.frameStart(o.from);
-            auto start = [&](int64_t k) {
-                const int64_t v = k * int64_t(mixer.rate()) * o.rate.den;
-                const int64_t num = 2 * v + o.rate.num, den = 2 * int64_t(o.rate.num);
-                return base + (num >= 0 ? num / den : -((-num + den - 1) / den));
-            };
-            a = start(i);
-            b = start(i + 1);
-        }
-        const int count = int(std::max<int64_t>(0, b - a));
-        if (count <= 0) return;
-        const int mixed = mixer.outputChannels();
-        mixPlanes.resize(size_t(mixed));
-        float* planes[Audio::Mixer::kMaxChannels];
-        for (int c = 0; c < mixed; ++c) {
-            mixPlanes[size_t(c)].resize(size_t(count));
-            planes[c] = mixPlanes[size_t(c)].data();
-        }
-        mixer.render(a, count, planes);
         const float* mixL = planes[0];
         const float* mixR = planes[std::min(1, mixed - 1)];
         const int channels = s.audioChannels;
@@ -755,6 +723,43 @@ struct ExportWriter::Impl {
                 }
                 }
             }
+    }
+
+    // Fetch thread: the sound of output frame i appended to pcm, one entry per stream: the mix, then each tapped stem
+    void soundOwn(int i, std::vector<std::vector<uint8_t>>& pcm)
+    {
+        Audio::Mixer& mixer = *o.mixer;
+        const int taps = mixer.tapCount();
+        pcm.resize(1 + size_t(taps));
+        int64_t a = 0, b = 0;
+        if (o.rate == o.timelineRate) {
+            a = mixer.frameStart(o.from + i);
+            b = mixer.frameStart(o.from + i + 1);
+        } else { // the mixer's rounding on the output's frame grid
+            const int64_t base = mixer.frameStart(o.from);
+            auto start = [&](int64_t k) {
+                const int64_t v = k * int64_t(mixer.rate()) * o.rate.den;
+                const int64_t num = 2 * v + o.rate.num, den = 2 * int64_t(o.rate.num);
+                return base + (num >= 0 ? num / den : -((-num + den - 1) / den));
+            };
+            a = start(i);
+            b = start(i + 1);
+        }
+        const int count = int(std::max<int64_t>(0, b - a));
+        if (count <= 0) return;
+        const int mixed = mixer.outputChannels();
+        mixPlanes.resize(size_t(mixed));
+        float* planes[Audio::Mixer::kMaxChannels];
+        for (int c = 0; c < mixed; ++c) {
+            mixPlanes[size_t(c)].resize(size_t(count));
+            planes[c] = mixPlanes[size_t(c)].data();
+        }
+        mixer.render(a, count, planes);
+        packPcm(planes, mixed, count, pcm[0]);
+        for (int k = 0; k < taps; ++k) {
+            mixer.pullTap(k, count, planes);
+            packPcm(planes, mixed, count, pcm[size_t(k) + 1]);
+        }
     }
 
     // Fetch thread: output frames [a, b) in order (picture and sound); restart marks a's picture as the
@@ -1375,7 +1380,7 @@ struct ExportWriter::Impl {
         // Sound: the mix, then the stems (named like their tracks; players play the mix, the default stream)
         if (!s.audioCodec.isEmpty()) {
             const AVCodec* acodec = avcodec_find_encoder_by_name(s.audioCodec.toUtf8().constData());
-            sounds.resize(1 + o.stems.size());
+            sounds.resize(1 + size_t(o.mixer ? o.mixer->tapCount() : 0));
             for (size_t k = 0; k < sounds.size(); ++k) {
                 SoundOut& a = sounds[k];
                 a.st = acodec ? avformat_new_stream(oc, acodec) : nullptr;
@@ -2386,7 +2391,6 @@ ExportWriter::ExportWriter(const Settings& s, Own own) : d(std::make_unique<Impl
     d->aspect = AVRational{1, 1};
     if (s.videoCodec.isEmpty()) own.renderer.reset();
     if (s.audioCodec.isEmpty()) own.mixer.reset();
-    if (!own.mixer) own.stems.clear();
     d->o = std::move(own);
     if (!s.videoCodec.isEmpty()) {
         d->pixFmt = av_get_pix_fmt(s.pixFmt.toUtf8().constData());

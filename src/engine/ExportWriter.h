@@ -58,7 +58,7 @@ public:
         // SEI and the container
         int colorTransfer = 0;
         QByteArray masteringDisplay, contentLight;
-        // Separate audio tracks (Own::stems): the stream titles - the mix's, then one per stem
+        // Separate audio tracks (Audio::Mixer::Options::tapTracks): the stream titles - the mix's, then one per stem
         QString mixName;
         QStringList stemNames;
         bool fastStart = false; // MP4/MOV: index at the front ("movflags=+faststart")
@@ -109,9 +109,8 @@ public:
     // Picture engine and audio mixer
     struct Own {
         std::shared_ptr<Picture::Renderer> renderer; // nullptr = audio only
-        std::shared_ptr<Audio::Mixer> mixer;         // nullptr = no sound
-        // Separate audio tracks: one more sound stream each after the mix (same encoder settings), in this order
-        std::vector<std::shared_ptr<Audio::Mixer>> stems;
+        // nullptr = no sound; tapped tracks (Mixer::tapCount() > 0) write one extra sound stream each after the mix
+        std::shared_ptr<Audio::Mixer> mixer;
         QSize size;              // output size (even)
         FrameRate rate;          // output frame rate
         FrameRate timelineRate;  // frame rate of the timeline (differs: frame rate conversion)
