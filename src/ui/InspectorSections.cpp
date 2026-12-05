@@ -788,7 +788,7 @@ Inspector::Param* Inspector::makeParam(const Section& s, const QString& key, con
         }
         apply(p->kind, key, text, [this, p, field, v](Clip& c) {
             // animated: changing the value sets a keyframe at the playhead (like DaVinci)
-            if (p->anim) Keys::setValue(c, *p->anim, localFrame(c), v);
+            if (p->anim) Keys::setValue(c, *p->anim, localFrame(c), v / p->scale);
             else field(c) = v;
         }, p->title, p->effect);
     };
@@ -846,7 +846,10 @@ Inspector::Param* Inspector::addSlider(Section& s, const QString& key, const QSt
         if (p->edit->onChange) p->edit->onChange(def);
         if (p->edit->onFinish) p->edit->onFinish();
     }), s.rows, 2);
-    if (anim) s.grid->addWidget(keyButtons(s.kind, s.title, {*anim}, s.effect), s.rows, 3);
+    if (anim) {
+        p->keyBox = keyButtons(s.kind, s.title, {*anim}, s.effect);
+        s.grid->addWidget(p->keyBox, s.rows, 3);
+    }
     ++s.rows;
     return p;
 }

@@ -51,10 +51,15 @@ constexpr NamedParam kNamed[] = {
     {"crop_left", AnimParam::CropLeft},
     {"crop_right", AnimParam::CropRight},   {"crop_top", AnimParam::CropTop},
     {"crop_bottom", AnimParam::CropBottom}, {"opacity", AnimParam::Opacity},
-    {"title_size", AnimParam::TitleSize},   {"title_x", AnimParam::TitlePosX},
-    {"title_y", AnimParam::TitlePosY},      {"title_color", AnimParam::TitleColor},
-    {"volume", AnimParam::Volume},          {"pan", AnimParam::Pan},
-    {"shape_width", AnimParam::ShapeWidth}, {"shape_height", AnimParam::ShapeHeight},
+    {"title_size", AnimParam::TitleSize},       {"title_x", AnimParam::TitlePosX},
+    {"title_y", AnimParam::TitlePosY},          {"title_color", AnimParam::TitleColor},
+    {"title_outline_width", AnimParam::TitleOutlineWidth},
+    {"title_outline_color", AnimParam::TitleOutlineColor},
+    {"title_box_padding", AnimParam::TitleBoxPad},
+    {"title_box_color", AnimParam::TitleBoxColor},
+    {"fit_blur", AnimParam::FillBlur},          {"fit_dim", AnimParam::FillDim},
+    {"volume", AnimParam::Volume},              {"pan", AnimParam::Pan},
+    {"shape_width", AnimParam::ShapeWidth},     {"shape_height", AnimParam::ShapeHeight},
     {"shape_rotation", AnimParam::ShapeRotation}, {"shape_reveal", AnimParam::ShapeReveal},
 };
 
@@ -678,6 +683,8 @@ void opTransform(Session& s, const QJsonObject& op)
     s.editor.modifyClips(ids, "Transform", [&](Clip& c) {
         if (reset) {
             for (const auto& [name, p] : fields) Keys::clear(c, p);
+            Keys::clear(c, P::FillBlur);
+            Keys::clear(c, P::FillDim);
             c.transform = ClipTransform{};
         }
         for (const auto& [p, v] : values) {
@@ -689,8 +696,14 @@ void opTransform(Session& s, const QJsonObject& op)
             if (op.contains(name)) c.transform.*member = op.value(name).toBool();
         if (!c.isTitle()) {
             if (fill) c.transform.fill = *fill;
-            if (fillBlur) c.transform.fillBlur = *fillBlur;
-            if (fillDim) c.transform.fillDim = *fillDim;
+            if (fillBlur) {
+                if (hasAt) Keys::setValue(c, P::FillBlur, localFrame(c, at), *fillBlur);
+                else setBase(c, P::FillBlur, *fillBlur);
+            }
+            if (fillDim) {
+                if (hasAt) Keys::setValue(c, P::FillDim, localFrame(c, at), *fillDim);
+                else setBase(c, P::FillDim, *fillDim);
+            }
         }
     });
 }
@@ -845,7 +858,14 @@ void opKeyframe(Session& s, const QJsonObject& op)
                 continue;
             }
             // Without a value: keyframe with the value the clip has there now (like clicking the diamond)
-            for (AnimParam q : params) Keys::setKey(c, q, t, k.value ? *k.value : Keys::valueAt(c, q, t));
+            for (AnimParam q : params) {
+                if (q == AnimParam::TitleColor) c.title.colorRef = 0;
+                if (q == AnimParam::TitleOutlineColor) c.title.outlineRef = 0;
+                if (q == AnimParam::TitleBoxColor) c.title.boxRef = 0;
+                if (q == AnimParam::TitleOutlineWidth || q == AnimParam::TitleOutlineColor) c.title.outlineOn = true;
+                if (q == AnimParam::TitleBoxPad || q == AnimParam::TitleBoxColor) c.title.boxOn = true;
+                Keys::setKey(c, q, t, k.value ? *k.value : Keys::valueAt(c, q, t));
+            }
             if (k.ease) Keys::setEase(c, {t}, *k.ease, params);
         }
     });
@@ -1345,10 +1365,14 @@ void addLookOps(QVector<OpDef>& ops)
                  "animate a value",
                  "param: zoom (zoom_x and zoom_y together; `info` shows them as zoom while they match), zoom_x, "
                  "zoom_y, x, y, rotation, tilt_x, tilt_y, fov, crop_left, crop_right, crop_top, crop_bottom, opacity, "
-                 "title_size, title_x, title_y, title_color (\"#rrggbb\"; a shape: its fill), shape_width, shape_height, "
-                 "shape_rotation, shape_reveal (0..100, the stroke drawing itself), volume (dB, audio clips), pan (-100..100, "
-                 "audio clips) or an effect parameter \"<effect>.<key>\" (keys: `effects <id>`; grade values: "
-                 "grade.liftY, grade.gainR, grade.saturation, …). at = timeline frame inside the clip (its end counts as "
+                 "fit_blur (0..100, blurred background fill), fit_dim (0..100), title_size, title_x, title_y, "
+                 "title_color (\"#rrggbb\" or \"#aarrggbb\"; a shape: its fill), title_outline_width (pixels), "
+                 "title_outline_color (\"#rrggbb\" or \"#aarrggbb\"), title_box_padding (pixels), title_box_color "
+                 "(\"#rrggbb\" or \"#aarrggbb\"), shape_width, shape_height, shape_rotation, shape_reveal (0..100, "
+                 "the stroke drawing itself), volume (dB, audio clips), pan (-100..100, audio clips) or an effect "
+                 "parameter \"<effect>.<key>\" (keys: `effects <id>`; e.g. chromakey.distance, chromakey.softness, "
+                 "chromakey.spill, chromakey.spill_range, chromakey.spill_edge; grade values: grade.liftY, "
+                 "grade.gainR, grade.saturation, …). at = timeline frame inside the clip (its end counts as "
                  "its last frame; outside is an error - with several clips, ones no time falls in are left alone), or "
                  "{clip, offset} / {clip, source} (relative to the clip, stays right when clips move: "
                  "at:{clip:7, offset:\"2s\"} = 2 s after clip 7 starts). Without value "

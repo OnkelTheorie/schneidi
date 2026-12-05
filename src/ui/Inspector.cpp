@@ -191,7 +191,7 @@ Inspector::Inspector(Editor* editor, QWidget* parent) : QWidget(parent), m_edito
         c.transform.fillDim = d.fillDim;
         c.transform.transformOn = true;
         for (AnimParam p : {AnimParam::ZoomX, AnimParam::ZoomY, AnimParam::PosX, AnimParam::PosY, AnimParam::Rotation,
-                            AnimParam::TiltX, AnimParam::TiltY, AnimParam::Fov})
+                            AnimParam::TiltX, AnimParam::TiltY, AnimParam::Fov, AnimParam::FillBlur, AnimParam::FillDim})
             Keys::clear(c, p);
     }, [](Clip& c) -> bool& { return c.transform.transformOn; });
 
@@ -265,9 +265,9 @@ Inspector::Inspector(Editor* editor, QWidget* parent) : QWidget(parent), m_edito
     ++tr.rows;
     const ClipTransform defaults;
     Param* fillBlur = addSlider(tr, "fillBlur", T("Unschärfe"), 0, 100, defaults.fillBlur, 0.5, 1,
-                                [](Clip& c) -> double& { return c.transform.fillBlur; });
+                                [](Clip& c) -> double& { return c.transform.fillBlur; }, AnimParam::FillBlur);
     Param* fillDim = addSlider(tr, "fillDim", T("Abdunkeln"), 0, 100, defaults.fillDim, 0.5, 1,
-                               [](Clip& c) -> double& { return c.transform.fillDim; });
+                               [](Clip& c) -> double& { return c.transform.fillDim; }, AnimParam::FillDim);
     m_refreshers << [this, fillBox, fillBlur, fillDim] {
         const Clip* c = primary(TrackKind::Video);
         if (!c) return;
@@ -278,6 +278,7 @@ Inspector::Inspector(Editor* editor, QWidget* parent) : QWidget(parent), m_edito
         for (Param* p : {fillBlur, fillDim}) {
             p->slider->setEnabled(blur);
             p->edit->setEnabled(blur);
+            if (p->keyBox) p->keyBox->setEnabled(blur);
         }
     };
 
@@ -427,7 +428,7 @@ Inspector::Inspector(Editor* editor, QWidget* parent) : QWidget(parent), m_edito
 
     // ---- Green Screen (effect from the EffectRegistry) ----
     Section key = addSection(videoLay, V, T("Greenscreen"), [](Clip& c) {
-        c.effects.removeIf([](const EffectInstance& x) { return x.effectId == "chromakey"; });
+        EffectRegistry::remove(c, "chromakey");
     }, [](Clip& c) -> bool& { return ensureEffect(c, "chromakey").enabled; });
     auto* swatch = new QToolButton;
     swatch->setFixedSize(46, 18);
@@ -468,21 +469,41 @@ Inspector::Inspector(Editor* editor, QWidget* parent) : QWidget(parent), m_edito
     key.grid->addWidget(rowLabel(T("Farbe")), key.rows, 0);
     key.grid->addLayout(colorBox, key.rows, 1);
     ++key.rows;
-    // Registry stores 0..1, percent is displayed; own onChange writes into the effect
-    Param* tol = addSlider(key, "keyTolerance", T("Toleranz"), 0, 100, 30, 0.5, 2, [](Clip& c) -> double& {
-        static double shown;
-        shown = effectParam(c, "chromakey", "distance").toDouble() * 100.0;
-        return shown;
-    });
-    tol->edit->onChange = [this, tol](double v) {
-        const QSignalBlocker b(tol->slider);
-        tol->slider->setValue(sliderPos(v, tol->min, tol->max));
-        apply(TrackKind::Video, "keyTolerance", T("Key-Toleranz"), [v](Clip& c) {
-            EffectInstance& e = ensureEffect(c, "chromakey");
-            e.params["distance"] = v / 100.0;
-            e.enabled = true;
-        });
+    // Registry stores 0..1, percent is displayed; own onChange ensures the effect and writes keyframes or static value
+    const EffectDescriptor* keyDesc = EffectRegistry::find("chromakey");
+    auto addKeySlider = [&](const char* uiKey, const char* paramKey, const QString& label, double defPct) {
+        const AnimParam anim = Keys::effectParam("chromakey", paramKey);
+        Param* p = addSlider(key, uiKey, label, 0, 100, defPct, 0.5, 2,
+                             [paramKey](Clip& c) -> double& {
+                                 static double shown;
+                                 shown = effectParam(c, "chromakey", paramKey).toDouble() * 100.0;
+                                 return shown;
+                             },
+                             anim);
+        p->scale = 100.0;
+        p->edit->onChange = [this, p, uiKey, label, anim](double v) {
+            const QSignalBlocker b(p->slider);
+            p->slider->setValue(sliderPos(v, p->min, p->max));
+            apply(TrackKind::Video, uiKey, label, [this, anim, v](Clip& c) {
+                EffectInstance& e = ensureEffect(c, "chromakey");
+                e.enabled = true;
+                Keys::setValue(c, anim, localFrame(c), v / 100.0);
+            });
+        };
+        if (keyDesc)
+            if (const EffectParam* ep = EffectRegistry::findParam(*keyDesc, paramKey); ep && !ep->description.isEmpty()) {
+                if (QLayoutItem* l = key.grid->itemAtPosition(key.rows - 1, 0); l && l->widget())
+                    l->widget()->setToolTip(ep->description);
+                p->slider->setToolTip(ep->description);
+                p->edit->setToolTip(ep->description);
+            }
+        return p;
     };
+    addKeySlider("keyTolerance", "distance", T("Toleranz"), 30);
+    addKeySlider("keySoftness", "softness", T("Weiche Kante"), 20);
+    addKeySlider("keySpill", "spill", T("Farbsaum entfernen"), 100);
+    addKeySlider("keySpillRange", "spill_range", T("Farbsaum-Reichweite"), 100);
+    addKeySlider("keySpillEdge", "spill_edge", T("Farbsaum nur an der Kante"), 0);
     videoLay->addStretch(1);
 
     // ---- Effects tab: effects from the Effects Library (Open FX) and the Color page grade ----
@@ -862,7 +883,7 @@ void Inspector::refresh()
         if (c && !p->effect.isEmpty() && !EffectRegistry::has(*c, p->effect)) c = nullptr; // section hidden
         if (!c) continue;
         Clip copy = *c;
-        const double val = p->anim ? Keys::valueAt(copy, *p->anim, localFrame(copy)) : p->field(copy);
+        const double val = p->anim ? Keys::valueAt(copy, *p->anim, localFrame(copy)) * p->scale : p->field(copy);
         p->edit->setValue(val);
         if (p->slider) {
             const QSignalBlocker b(p->slider);

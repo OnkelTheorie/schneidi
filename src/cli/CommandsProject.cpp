@@ -1703,7 +1703,8 @@ QJsonObject cmdEffects(const QJsonObject& a, Context&)
         if (d.id == "grade")
             o["note"] = "the Color page grade (lift/gamma/gain/offset, LUT); windows (shape masks) via the `window` op";
         if (d.id == "chromakey")
-            o["note"] = "own keyer (chroma distance, soft edge, spill suppression); fixed stage after the grade";
+            o["note"] = "own keyer (chroma distance, soft edge, spill suppression); fixed stage after the grade; "
+                        "distance, softness, spill, spill_range and spill_edge take keyframes";
         if (d.id == Stabilizer::EffectId)
             o["note"] = "needs an analysis pass (background in the app, before encoding in `render`)";
         // Custom effects (0.19): what the code may use, and whether this machine renders them
@@ -1741,6 +1742,7 @@ QJsonObject cmdEffects(const QJsonObject& a, Context&)
                     po["max"] = p.max;
                 }
                 if (p.type == EffectParam::Choice) po["choices"] = QJsonArray::fromStringList(p.choices);
+                if (p.anim != AnimParam::Count) po["animatable"] = true;
                 if (p.analysis) po["analysis"] = true; // changing it means a new analysis pass
                 po["default"] = p.type == EffectParam::Color ? QJsonValue(p.defaultValue.value<QColor>().name())
                                                              : QJsonValue::fromVariant(p.defaultValue);

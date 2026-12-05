@@ -488,6 +488,9 @@ enum class AnimParam {
     GradeOffsetY, GradeOffsetR, GradeOffsetG, GradeOffsetB,
     GradeContrast, GradePivot, GradeSaturation, GradeTemp, GradeTint, GradeExposure,
     ShapeWidth, ShapeHeight, ShapeRotation, ShapeReveal, // shape title (0.22, TitleStyle::shape)
+    TitleOutlineWidth, TitleOutlineColor,                // title/shape outline (color as ARGB number)
+    TitleBoxPad, TitleBoxColor,                          // title background box (color as ARGB number)
+    FillBlur, FillDim,                                   // Transform: blurred background fill (FitFill::Blur)
     Count
 };
 // Interpolation at a keyframe (right-click on the diamond as in DaVinci):
