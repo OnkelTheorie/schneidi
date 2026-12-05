@@ -162,6 +162,7 @@ void Editor::pasteAttributes(int attrs)
                     t.fill = st.fill;
                     t.fillBlur = st.fillBlur;
                     t.fillDim = st.fillDim;
+                    copyKeys(c, *s, {AnimParam::FillBlur, AnimParam::FillDim});
                 }
             }
             if (attrs & AttrPosition) {

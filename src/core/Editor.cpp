@@ -1495,10 +1495,21 @@ void Editor::setKeyframes(const QVector<int>& idsIn, const QVector<AnimParam>& p
             if (!c) continue;
             const int t = std::clamp(frame - c->start, 0, c->length() - 1);
             for (AnimParam p : params) {
-                if (on) Keys::setKey(*c, p, t, Keys::valueAt(*c, p, t));
-                else Keys::removeKey(*c, p, t);
-                // An animated text colour is a fixed one (Brand::resolve would end the animation)
-                if (on && p == AnimParam::TitleColor) c->title.colorRef = 0;
+                if (on) {
+                    if (QString fxId; Keys::effectParamOf(p, &fxId, nullptr) && fxId == QLatin1String("chromakey")) {
+                        if (!EffectRegistry::has(*c, fxId)) EffectRegistry::add(*c, fxId);
+                        if (EffectInstance* e = EffectRegistry::instance(*c, fxId)) e->enabled = true;
+                    }
+                    // An animated title colour is a fixed one (Brand::resolve would end the animation)
+                    if (p == AnimParam::TitleColor) c->title.colorRef = 0;
+                    if (p == AnimParam::TitleOutlineColor) c->title.outlineRef = 0;
+                    if (p == AnimParam::TitleBoxColor) c->title.boxRef = 0;
+                    if (p == AnimParam::TitleOutlineWidth || p == AnimParam::TitleOutlineColor) c->title.outlineOn = true;
+                    if (p == AnimParam::TitleBoxPad || p == AnimParam::TitleBoxColor) c->title.boxOn = true;
+                    Keys::setKey(*c, p, t, Keys::valueAt(*c, p, t));
+                } else {
+                    Keys::removeKey(*c, p, t);
+                }
             }
         }
     });

@@ -607,6 +607,9 @@ schneidi_test(test_caption_check) # 25.11.: short captions: voice streams heard 
 target_link_libraries(test_caption_check PRIVATE schneidi_cli_lib)
 schneidi_test(test_edit_op_keys) # edit ops: nested-key validation with paths/hints, moreKeys docs, pass-through objects, help nested_keys
 target_link_libraries(test_edit_op_keys PRIVATE schneidi_cli_lib)
+schneidi_test(test_keyframes_border_key) # keyframes for border, background (title box + blur fill), and green screen (CPU/GPU, file, CLI, Inspector)
+target_link_libraries(test_keyframes_border_key PRIVATE schneidi_cli_lib)
+set_tests_properties(test_keyframes_border_key PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SCHNEIDI_AUDIO_DEVICE=null")
 
 # Every test_*.cpp without a schneidi_test() line above (CONFIGURE_DEPENDS: a new file is picked up by the next build)
 file(GLOB _schneidi_test_sources CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/test_*.cpp)

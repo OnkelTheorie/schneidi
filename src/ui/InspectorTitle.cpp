@@ -312,8 +312,9 @@ void Inspector::buildTitlePage(QVBoxLayout* page)
         p->edit->onChange = [this, p, key, text, on, V](double v) {
             const QSignalBlocker b(p->slider);
             p->slider->setValue(sliderPos(v, p->min, p->max));
-            apply(V, key, text, [p, v, on](Clip& c) {
-                p->field(c) = v;
+            apply(V, key, text, [this, p, v, on](Clip& c) {
+                if (p->anim) Keys::setValue(c, *p->anim, localFrame(c), v / p->scale);
+                else p->field(c) = v;
                 on(c) = true;
             }, true);
         };
@@ -324,11 +325,14 @@ void Inspector::buildTitlePage(QVBoxLayout* page)
         c.title.outlineColor = d.outlineColor;
         c.title.outlineWidth = d.outlineWidth;
         c.title.outlineRef = 0;
+        Keys::clear(c, AnimParam::TitleOutlineColor);
+        Keys::clear(c, AnimParam::TitleOutlineWidth);
     }, outlineOn, true);
     addColor(ol, T("Farbe"), T("Umrandungsfarbe"), [](Clip& c) -> QColor& { return c.title.outlineColor; }, true,
-             [](Clip& c) { c.title.outlineOn = true; }, {}, [](Clip& c) -> int& { return c.title.outlineRef; });
+             [](Clip& c) { c.title.outlineOn = true; }, AnimParam::TitleOutlineColor,
+             [](Clip& c) -> int& { return c.title.outlineRef; });
     autoOn(addSlider(ol, "titleOutline", T("Breite"), 0, 40, TitleStyle().outlineWidth, 0.1, 1,
-                     [](Clip& c) -> double& { return c.title.outlineWidth; }),
+                     [](Clip& c) -> double& { return c.title.outlineWidth; }, AnimParam::TitleOutlineWidth),
            "titleOutline", T("Umrandung"), outlineOn);
 
     const Flag boxOn = [](Clip& c) -> bool& { return c.title.boxOn; };
@@ -337,12 +341,15 @@ void Inspector::buildTitlePage(QVBoxLayout* page)
         c.title.boxColor = d.boxColor;
         c.title.boxPad = d.boxPad;
         c.title.boxRef = 0;
+        Keys::clear(c, AnimParam::TitleBoxColor);
+        Keys::clear(c, AnimParam::TitleBoxPad);
     }, boxOn, true);
     addColor(box, T("Farbe"), T("Hintergrundfarbe"), [](Clip& c) -> QColor& { return c.title.boxColor; }, true,
-             [](Clip& c) { c.title.boxOn = true; }, {}, [](Clip& c) -> int& { return c.title.boxRef; });
+             [](Clip& c) { c.title.boxOn = true; }, AnimParam::TitleBoxColor,
+             [](Clip& c) -> int& { return c.title.boxRef; });
     const int padRow = box.rows;
     autoOn(addSlider(box, "titleBoxPad", T("Abstand"), 0, 200, TitleStyle().boxPad, 0.5, 1,
-                     [](Clip& c) -> double& { return c.title.boxPad; }),
+                     [](Clip& c) -> double& { return c.title.boxPad; }, AnimParam::TitleBoxPad),
            "titleBoxPad", T("Hintergrund"), boxOn);
     const QVector<QWidget*> textOnly = textRows + rowWidgets(box.grid, padRow, box.rows);
     m_refreshers << [textOnly, current] {

@@ -85,6 +85,8 @@ private:
         double min, max;
         std::optional<AnimParam> anim; // animatable: value comes from Keys::valueAt, changing sets a keyframe if needed
         QString effect;                // effect parameter: only acts on selected clips with this effect
+        double scale = 1.0;            // display = stored * scale (e.g. 100 for 0..1 effect params shown as %)
+        QWidget* keyBox = nullptr;     // keyframe buttons (for enabling/disabling with the row)
     };
     struct Section {
         QGridLayout* grid;

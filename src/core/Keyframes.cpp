@@ -69,6 +69,12 @@ constexpr Keys::ParamInfo kParams[] = {
     {AnimParam::ShapeHeight, "shapeHeight", false, N_("Form Höhe"), 0, kBig},
     {AnimParam::ShapeRotation, "shapeRotation", false, N_("Form Drehung"), -kBig, kBig},
     {AnimParam::ShapeReveal, "shapeReveal", false, N_("Rand gezeichnet"), 0, 100},
+    {AnimParam::TitleOutlineWidth, "titleOutlineWidth", false, N_("Randbreite"), 0, 2000},
+    {AnimParam::TitleOutlineColor, "titleOutlineColor", true, N_("Umrandungsfarbe"), 0, 0},
+    {AnimParam::TitleBoxPad, "titleBoxPad", false, "", 0, 500},
+    {AnimParam::TitleBoxColor, "titleBoxColor", true, N_("Hintergrundfarbe"), 0, 0},
+    {AnimParam::FillBlur, "fillBlur", false, "", 0, 100},
+    {AnimParam::FillDim, "fillDim", false, "", 0, 100},
 };
 
 // Dynamic effect parameters (Keys::effectParam): interned per "fx:<effect>:<key>". Read from render threads too
@@ -266,6 +272,9 @@ bool fromId(const QString& id, AnimParam* p)
 
 QString label(AnimParam p)
 {
+    if (p == AnimParam::TitleBoxPad) return QStringLiteral("%1: %2").arg(T("Hintergrund"), T("Abstand"));
+    if (p == AnimParam::FillBlur) return QStringLiteral("%1: %2").arg(T("Hintergrund"), T("Unschärfe"));
+    if (p == AnimParam::FillDim) return QStringLiteral("%1: %2").arg(T("Hintergrund"), T("Abdunkeln"));
     const ParamInfo& i = info(p);
     if (i.name) return T(i.name);
     const EffectDescriptor* e = nullptr;
@@ -310,6 +319,12 @@ double staticValue(const Clip& c, AnimParam p)
     case AnimParam::TitlePosX: return c.title.posX;
     case AnimParam::TitlePosY: return c.title.posY;
     case AnimParam::TitleColor: return fromColor(c.title.color);
+    case AnimParam::TitleOutlineWidth: return c.title.outlineWidth;
+    case AnimParam::TitleOutlineColor: return fromColor(c.title.outlineColor);
+    case AnimParam::TitleBoxPad: return c.title.boxPad;
+    case AnimParam::TitleBoxColor: return fromColor(c.title.boxColor);
+    case AnimParam::FillBlur: return t.fillBlur;
+    case AnimParam::FillDim: return t.fillDim;
     case AnimParam::ShapeWidth: return c.title.shape.width;
     case AnimParam::ShapeHeight: return c.title.shape.height;
     case AnimParam::ShapeRotation: return c.title.shape.rotation;
@@ -348,6 +363,12 @@ void setStaticValue(Clip& c, AnimParam p, double v)
     case AnimParam::TitlePosX: c.title.posX = v; break;
     case AnimParam::TitlePosY: c.title.posY = v; break;
     case AnimParam::TitleColor: c.title.color = toColor(v); break;
+    case AnimParam::TitleOutlineWidth: c.title.outlineWidth = v; break;
+    case AnimParam::TitleOutlineColor: c.title.outlineColor = toColor(v); break;
+    case AnimParam::TitleBoxPad: c.title.boxPad = v; break;
+    case AnimParam::TitleBoxColor: c.title.boxColor = toColor(v); break;
+    case AnimParam::FillBlur: t.fillBlur = v; break;
+    case AnimParam::FillDim: t.fillDim = v; break;
     case AnimParam::ShapeWidth: c.title.shape.width = v; break;
     case AnimParam::ShapeHeight: c.title.shape.height = v; break;
     case AnimParam::ShapeRotation: c.title.shape.rotation = v; break;
