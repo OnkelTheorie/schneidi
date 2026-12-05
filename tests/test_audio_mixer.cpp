@@ -857,7 +857,7 @@ void checkTaps(const Synth& src)
                             std::vector<std::vector<std::vector<float>>>* tapsOut) {
         const int ch = m.outputChannels();
         const int ntaps = tapsOut ? m.tapCount() : 0;
-        std::vector<std::vector<float>> mix(size_t(ch), std::vector<float>(size_t(count)));
+        std::vector<std::vector<float>> mix{size_t(ch), std::vector<float>(size_t(count))};
         if (tapsOut)
             tapsOut->assign(size_t(ntaps), std::vector<std::vector<float>>(size_t(ch), std::vector<float>(size_t(count))));
         // Mix of small (< limiter latency) and normal block sizes
