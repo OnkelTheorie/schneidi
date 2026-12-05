@@ -118,8 +118,39 @@ const QString kLookFields =
     "true/false; animated 3D text: the comp node text3d (keyframes comp.n<id>.rot_y). All off by default; outline and "
     "box stay as they are";
 
+const QStringList kGradientKeys{"stops", "angle"};
+const QStringList kGradientStopKeys{"at", "color"};
+const QStringList kTextureKeys{"path", "scale", "x", "y"};
+const QStringList kEdge3dKeys{"on", "depth", "angle", "color", "light"};
+const QStringList kGlowKeys{"on", "radius", "color", "strength"};
+const QStringList kText3dKeys{"on", "depth", "bevel", "rot_x", "rot_y", "rot_z", "fov", "distance",
+                              "light_angle", "light_height", "side", "shine", "metal"};
+const QStringList kAnimKeys{"type", "duration"};
+const QStringList kScrollKeys{"type", "hold"};
+const QStringList kCaptionWordKeys{"from", "to", "text", "speaker"};
+const QStringList kSpeedRampPointKeys{"at", "speed", "smooth"};
+const QStringList kMinMaxKeys{"min", "max"};
+const QStringList kDateRangeKeys{"from", "to"};
+
 void applyLook(TitleLook& look, const QJsonObject& op)
 {
+    if (const QJsonValue gv = op.value("gradient"); gv.isObject()) {
+        const QJsonObject g = gv.toObject();
+        checkObjectKeys(g, kGradientKeys, "gradient");
+        const QJsonArray stops = g.value("stops").toArray();
+        for (int i = 0; i < stops.size(); ++i)
+            if (stops[i].isObject()) checkObjectKeys(stops[i].toObject(), kGradientStopKeys, QString("gradient.stops[%1]").arg(i));
+    } else if (gv.isArray()) {
+        const QJsonArray stops = gv.toArray();
+        for (int i = 0; i < stops.size(); ++i)
+            if (stops[i].isObject()) checkObjectKeys(stops[i].toObject(), kGradientStopKeys, QString("gradient[%1]").arg(i));
+    }
+    if (op.value("texture").isObject()) checkObjectKeys(op.value("texture").toObject(), kTextureKeys, "texture");
+    if (op.value("edge3d").isObject()) checkObjectKeys(op.value("edge3d").toObject(), kEdge3dKeys, "edge3d");
+    if (op.value("shadow").isObject()) checkObjectKeys(op.value("shadow").toObject(), kShadowKeys, "shadow");
+    if (op.value("glow").isObject()) checkObjectKeys(op.value("glow").toObject(), kGlowKeys, "glow");
+    if (op.value("text3d").isObject()) checkObjectKeys(op.value("text3d").toObject(), kText3dKeys, "text3d");
+
     QJsonObject o = op;
     if (const QJsonValue tex = op.value("texture"); tex.isString() || tex.isObject()) {
         // The picture as an absolute path (the project file stores it relative too); in a work folder only one in it
@@ -149,6 +180,7 @@ void applyAnim(Session& s, TitleStyle& t, const QJsonObject& op)
     const auto one = [&](const char* key, TitleAnim* anim, double* len) {
         if (!op.contains(key)) return;
         const QJsonValue v = op.value(key);
+        if (v.isObject()) checkObjectKeys(v.toObject(), kAnimKeys, QString::fromLatin1(key));
         const QJsonObject o = v.isObject() ? v.toObject() : QJsonObject{{"type", v.isBool() && !v.toBool() ? QStringLiteral("none") : v.toString()}};
         if (o.contains("type")) {
             const QString id = o.value("type").toString();
@@ -192,6 +224,7 @@ void applyScroll(Session& s, TitleStyle& t, const QJsonObject& op)
 {
     if (!op.contains("scroll")) return;
     const QJsonValue v = op.value("scroll");
+    if (v.isObject()) checkObjectKeys(v.toObject(), kScrollKeys, "scroll");
     const QJsonObject o = v.isObject() ? v.toObject() : QJsonObject{{"type", v.isBool() && !v.toBool() ? QStringLiteral("none") : v.toString()}};
     if (o.contains("type")) {
         const QString id = o.value("type").toString();
@@ -695,11 +728,16 @@ void opCaptions(Session& s, const QJsonObject& op)
     bool bySpeaker = op.contains("speakers");
     if (op.contains("words")) {
         // Word times given (e.g. `transcribe` with words:true: timeline frames)
-        for (const QJsonValue& v : op.value("words").toArray()) {
-            const QJsonObject o = v.toObject();
+        const QJsonArray arr = op.value("words").toArray();
+        for (int i = 0; i < arr.size(); ++i) {
+            const QString where = QString("words[%1]").arg(i);
+            if (!arr[i].isObject()) fail("BAD_ARGUMENT", where + " must be an object {from, to, text, speaker?}");
+            const QJsonObject o = arr[i].toObject();
+            checkObjectKeys(o, kCaptionWordKeys, where);
+            if (!o.contains("from")) fail("BAD_ARGUMENT", QString("%1: missing 'from'").arg(where));
             TranscriptCut::Word w;
-            w.from = timeOf(s, o, "from");
-            w.to = w.spokenTo = std::max(w.from + 1, timeOf(s, o, "to", w.from + 1));
+            w.from = timeValue(s, o.value("from"), where + ".from");
+            w.to = w.spokenTo = std::max(w.from + 1, o.contains("to") ? timeValue(s, o.value("to"), where + ".to") : w.from + 1);
             w.text = o.value("text").toString().trimmed();
             w.track = o.value("speaker").toInt(0); // (a caption never mixes two speakers' words)
             bySpeaker = bySpeaker || o.contains("speaker");
@@ -967,13 +1005,18 @@ void opSpeedRamp(Session& s, const QJsonObject& op)
     QVector<Point> points;
     bool fromStart = false;
     double startSpeed = 0;
-    if (!op.value("clear").toBool())
-        for (const QJsonValue& v : op.value("points").toArray()) {
-            const QJsonObject p = v.toObject();
+    if (!op.value("clear").toBool()) {
+        const QJsonArray arr = op.value("points").toArray();
+        for (int i = 0; i < arr.size(); ++i) {
+            const QString where = QString("points[%1]").arg(i);
+            if (!arr[i].isObject()) fail("BAD_ARGUMENT", where + " must be an object {at, speed, smooth?}");
+            const QJsonObject p = arr[i].toObject();
+            checkObjectKeys(p, kSpeedRampPointKeys, where);
+            if (!p.contains("at")) fail("BAD_ARGUMENT", QString("%1: missing 'at'").arg(where));
             Point pt{0, numberOf(p, "speed", Retime::kMinSpeed, Retime::kMaxSpeed),
-                     p.contains("smooth") ? timeOf(s, p, "smooth") : 0};
+                     p.contains("smooth") ? timeValue(s, p.value("smooth"), where + ".smooth") : 0};
             if (!p.value("at").isObject()) {
-                const int at = timeOf(s, p, "at");
+                const int at = timeValue(s, p.value("at"), where + ".at");
                 // A point at the clip's first frame is the speed from the start on (03-#3: refused as "not inside")
                 if (at == now.start) {
                     fromStart = true;
@@ -991,6 +1034,7 @@ void opSpeedRamp(Session& s, const QJsonObject& op)
             }
             points << pt;
         }
+    }
     // Start over: remove the old points (last first)
     for (int i = clip().ramp.size() - 1; i >= 0; --i) ed.removeSpeedPoint(id, i);
     if (op.value("clear").toBool()) return;
@@ -1001,13 +1045,15 @@ void opSpeedRamp(Session& s, const QJsonObject& op)
         const Clip c = clip();
         const RetimeMap map(c, fileLength(c));
         int i = 0;
-        for (const QJsonValue& v : op.value("points").toArray()) {
-            const QJsonObject p = v.toObject();
+        const QJsonArray arr = op.value("points").toArray();
+        for (int idx = 0; idx < arr.size(); ++idx) {
+            const QJsonObject p = arr[idx].toObject();
+            const QString where = QString("points[%1].at").arg(idx);
             if (!p.value("at").isObject()) {
-                if (timeOf(s, p, "at") != now.start) ++i;
+                if (timeValue(s, p.value("at"), where) != now.start) ++i;
                 continue;
             }
-            points[i++].at = timeOf(s, p, "at");
+            points[i++].at = timeValue(s, p.value("at"), where);
         }
         for (Point& p : points)
             if (p.file >= 0) p.at = c.start + int(std::lround(map.materialAtFile(p.file))) - c.in;
@@ -1154,6 +1200,13 @@ void opSmartBin(Session& s, const QJsonObject& op)
     if (op.contains("rules")) {
         if (!op.value("rules").isObject()) fail("BAD_ARGUMENT", "rules: an object, e.g. {used:false, kind:['video']}");
         QJsonObject given = op.value("rules").toObject();
+        checkObjectKeys(given, SmartBins::keys(), "rules");
+        if (given.value("fps").isObject()) checkObjectKeys(given.value("fps").toObject(), kMinMaxKeys, "rules.fps");
+        if (given.value("duration").isObject()) checkObjectKeys(given.value("duration").toObject(), kMinMaxKeys, "rules.duration");
+        if (given.contains("date")) {
+            if (!given.value("date").isObject()) fail("BAD_ARGUMENT", "rules.date must be {from, to} as YYYY-MM-DD");
+            checkObjectKeys(given.value("date").toObject(), kDateRangeKeys, "rules.date");
+        }
         // bin: a path like op bin's ("Clips/B-Roll"; the bin and its sub-bins), or an id; "Master" = the whole project
         if (const QJsonValue b = given.value("bin"); b.isString()) {
             const int bin = findBin(s, b.toString());
@@ -1346,7 +1399,17 @@ void addEditOps(QVector<OpDef>& ops)
                      + ". Example counter: {op:'title', kind:'counter', from:0, to:1000, suffix:' kills', at:'2s', "
                        "duration:'3s', size:160}. Example credits: {op:'title', text:'Credits\\n\\nDirector\\tAnna\\nCamera\\tBen', "
                        "scroll:'roll', at:'1:20', duration:'20s', size:50}.",
-                 opTitle, kStyleKeys + kGeneratorKeys + TitleLookJson::keys()}
+                 opTitle, kStyleKeys + kGeneratorKeys + TitleLookJson::keys(),
+                 {{"gradient", kGradientKeys},
+                  {"gradient.stops[]", kGradientStopKeys},
+                  {"texture", kTextureKeys},
+                  {"edge3d", kEdge3dKeys},
+                  {"shadow", kShadowKeys},
+                  {"glow", kGlowKeys},
+                  {"text3d", kText3dKeys},
+                  {"enter", kAnimKeys},
+                  {"exit", kAnimKeys},
+                  {"scroll", kScrollKeys}}}
         << OpDef{"trim", "{op:'trim', clip, edge?:'start'|'end', by|to, mode?, overwrite?}",
                  "move a clip edge; mode normal (default, no ripple), ripple, roll (the cut), slip (content, by only), "
                  "slide (clip between its neighbours)",
@@ -1354,7 +1417,8 @@ void addEditOps(QVector<OpDef>& ops)
                  "(the neighbour is shortened or removed where the clip now lies, like dragging an edge in the app). slip shows other source frames in the same place: by > 0 = later "
                  "material; the clip's keyframes stay where they are in the clip (an animation keeps its timing, "
                  "they never leave the clip). Only the place of Color page windows (x, y, size, rotation) moves with the "
-                 "content, so a window tracked to a face stays on it.",
+                 "content, so a window tracked to a face stays on it. A single-element clips:[id] is also accepted as "
+                 "clip:id (with a note).",
                  opTrim, {"clips"}} // clipOf: a list of one
         << OpDef{"transition", "{op:'transition', at|clips, type?, length?, align?, kind?, trim?, remove?, …}",
                  "transition at the cut nearest to `at` (all tracks) or at both edges of the clips (default cross "
@@ -1402,7 +1466,7 @@ void addEditOps(QVector<OpDef>& ops)
                        "Word styles are burned into the picture; an embedded subtitle stream (render "
                        "embed_subtitles:true) or an SRT/VTT file carries the plain text. Change it later with "
                        "{op:'track', track:'ST2', captions:'word', highlight:'#ff0'}.",
-                 opCaptions, kStyleKeys + kCaptionKeys}
+                 opCaptions, kStyleKeys + kCaptionKeys, {{"words[]", kCaptionWordKeys}}}
         << OpDef{"link", "{op:'link'|'unlink', clips}", "link clips (move/cut together) or unlink them", {},
                  [](Session& s, const QJsonObject& op) { opLink(s, op, true); }}
         << OpDef{"unlink", {}, {}, {}, [](Session& s, const QJsonObject& op) { opLink(s, op, false); }}
@@ -1446,8 +1510,8 @@ void addEditOps(QVector<OpDef>& ops)
                  "first frame = the speed from the start (like speed). speed replaces the clip's own speed before the "
                  "first point; without it that stays. smooth = frames of a soft change around the "
                  "point. The clip length follows the speeds, later clips move. Replaces earlier points. interpolate as "
-                 "for speed ('flow' = smooth slow parts).",
-                 opSpeedRamp, {"clips"}} // clipOf: a list of one
+                 "for speed ('flow' = smooth slow parts). A single-element clips:[id] is also accepted as clip:id (with a note).",
+                 opSpeedRamp, {"clips"}, {{"points[]", kSpeedRampPointKeys}}} // clipOf: a list of one
         << OpDef{"marker", "{op:'marker', at, name?, remove?}",
                  "at may be {media, source} to mark a moment of the material",
                  "name: the marker's name (also on a marker already there; \"\" = none) - named markers become "
@@ -1490,7 +1554,11 @@ void addEditOps(QVector<OpDef>& ops)
                  "Given rules replace the old ones. Built in (cannot be changed): Unbenutzt/Unused, Hochformat/Vertical, "
                  "Mit Sprache/With speech. `info` lists the project's smart bins with their rules and matching media. "
                  "Example: {op:'smart_bin', name:'Vertical 60', rules:{kind:['video'], shape:'portrait', fps:{min:50}}}.",
-                 opSmartBin}
+                 opSmartBin, {},
+                 {{"rules", SmartBins::keys()},
+                  {"rules.fps", kMinMaxKeys},
+                  {"rules.duration", kMinMaxKeys},
+                  {"rules.date", kDateRangeKeys}}}
         << OpDef{"copy", "{op:'copy', clips, at, group?}", "copy clips to `at` (same tracks, overwrites)", {}, opCopy,
                  kClipKeys}
         << OpDef{"insert", "{op:'insert'|'replace'|'place_on_top'|'ripple_overwrite', media, at, in?, out?, track?}",

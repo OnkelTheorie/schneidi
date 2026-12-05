@@ -416,12 +416,19 @@ void mixToLoudness(Session& s, int track, double target)
                                                     {"limiter", true}}}};
 }
 
+const QStringList kCompressorKeys{"on", "threshold_db", "ratio", "attack_ms", "release_ms", "knee_db", "makeup_db"};
+const QStringList kEqKeys{"on", "bands"};
+const QStringList kEqBandKeys{"band", "on", "freq", "gain_db", "q"};
+const QStringList kTrackVolPointKeys{"at", "db"};
+const QStringList kTrackPanPointKeys{"at", "pan"};
+
 // compressor:{on?, threshold_db?, ratio?, attack_ms?, release_ms?, knee_db?, makeup_db?} onto d; giving values
 // without `on` switches it on (like the app's dialog, where changing a value is meant to be heard)
 TrackDynamics compressorFrom(const QJsonValue& v, TrackDynamics d)
 {
     if (!v.isObject()) fail("BAD_ARGUMENT", "'compressor' must be an object like {on:true, threshold_db:-20, ratio:4}");
     const QJsonObject o = v.toObject();
+    checkObjectKeys(o, kCompressorKeys, "compressor");
     using C = Compressor;
     const std::tuple<const char*, double*, double, double> fields[] = {
         {"threshold_db", &d.thresholdDb, C::kMinThreshold, C::kMaxThreshold},
@@ -436,9 +443,6 @@ TrackDynamics compressorFrom(const QJsonValue& v, TrackDynamics d)
             *field = numberOf(o, key, lo, hi);
             values = true;
         }
-    for (const QString& key : o.keys())
-        if (key != "on" && std::none_of(std::begin(fields), std::end(fields), [&](const auto& f) { return key == std::get<0>(f); }))
-            fail("BAD_ARGUMENT", QString("unknown compressor field '%1'").arg(key));
     d.on = o.contains("on") ? o.value("on").toBool() : (values || d.on);
     return d;
 }
@@ -453,9 +457,15 @@ TrackEq eqFrom(const QJsonValue& v, TrackEq eq)
     }
     if (!v.isObject()) fail("BAD_ARGUMENT", "'eq' must be an object like {on:true, bands:[{band:3, freq:2500, gain_db:3}]} or 'voice'");
     const QJsonObject o = v.toObject();
+    checkObjectKeys(o, kEqKeys, "eq");
+    if (o.contains("bands") && !o.value("bands").isArray()) fail("BAD_ARGUMENT", "'bands' must be an array");
     bool changed = false;
-    for (const QJsonValue& bv : o.value("bands").toArray()) {
-        const QJsonObject b = bv.toObject();
+    const QJsonArray bands = o.value("bands").toArray();
+    for (int i = 0; i < bands.size(); ++i) {
+        const QString where = QString("eq.bands[%1]").arg(i);
+        if (!bands[i].isObject()) fail("BAD_ARGUMENT", where + " must be an object {band, on?, freq?, gain_db?, q?}");
+        const QJsonObject b = bands[i].toObject();
+        checkObjectKeys(b, kEqBandKeys, where);
         const int index = int(numberOf(b, "band", 1, 6)) - 1;
         if (index + 1 != b.value("band").toDouble()) fail("BAD_ARGUMENT", "'band' must be a whole number 1-6");
         EqBand& band = eq.bands[size_t(index)];
@@ -470,7 +480,6 @@ TrackEq eqFrom(const QJsonValue& v, TrackEq eq)
         band.on = b.contains("on") ? b.value("on").toBool() : (values || band.on);
         changed = true;
     }
-    if (o.contains("bands") && !o.value("bands").isArray()) fail("BAD_ARGUMENT", "'bands' must be an array");
     eq.on = o.contains("on") ? o.value("on").toBool() : (changed || eq.on);
     return eq;
 }
@@ -759,14 +768,19 @@ void opTrackAutomation(Session& s, const QJsonObject& op, AutoTarget target)
                                  : "points must be a list like [{at:0, db:0}, {at:'2s', db:-12}]");
     AutoCurve pts;
     const double lo = Automation::minValue(target), hi = Automation::maxValue(target);
-    for (const QJsonValue& v : op.value("points").toArray()) {
+    const QJsonArray arr = op.value("points").toArray();
+    for (int i = 0; i < arr.size(); ++i) {
+        const QJsonValue& v = arr[i];
+        const QString where = QString("points[%1]").arg(i);
         QJsonValue at, val;
         if (v.isArray() && v.toArray().size() == 2) {
             at = v.toArray()[0];
             val = v.toArray()[1];
         } else if (v.isObject()) {
-            at = v.toObject().value("at");
-            val = v.toObject().value(key);
+            const QJsonObject po = v.toObject();
+            checkObjectKeys(po, pan ? kTrackPanPointKeys : kTrackVolPointKeys, where);
+            at = po.value("at");
+            val = po.value(key);
         }
         if (at.isUndefined() || !val.isDouble())
             fail("BAD_ARGUMENT", QString("every point needs at (a time) and %1 (a number)").arg(key));
@@ -774,7 +788,7 @@ void opTrackAutomation(Session& s, const QJsonObject& op, AutoTarget target)
         if (d < lo || d > hi)
             fail("BAD_ARGUMENT", QString("%1 %2 out of range %3..%4 (on top of the %5)")
                                      .arg(key).arg(d).arg(lo).arg(hi).arg(pan ? "pan knob" : "fader"));
-        pts << AutoPoint{timeOf(s, QJsonObject{{"points.at", at}}, "points.at"), d}; // {clip, offset} too
+        pts << AutoPoint{timeValue(s, at, where + ".at"), d}; // {clip, offset} too
     }
     if (pts.isEmpty() && !part) fail("BAD_ARGUMENT", "points is empty (to remove the curve give clear:true)");
     AutoCurve next = Automation::normalized(pts, target);
@@ -1514,7 +1528,7 @@ void addAudioOps(QVector<OpDef>& ops)
                  "front to surround (7.1: 50 = side, 100 = back), center 0..100 = share of the front pair in the "
                  "centre speaker, lfe_db = send to the LFE (-60 = off, low-passed at 120 Hz). A 5.1/7.1 file's centre, "
                  "LFE and surrounds pass through; the panner places its front pair and mono/stereo clips.",
-                 opMixer}
+                 opMixer, {}, {{"compressor", kCompressorKeys}, {"eq", kEqKeys}, {"eq.bands[]", kEqBandKeys}}}
         << OpDef{"track_volume", "{op:'track_volume', track:'A1', points?:[{at, db}], from?, to?, clear?}",
                  "volume automation of an audio track: a curve over the timeline's time on top of the track fader "
                  "(music down under a voice-over without touching the clips)",
@@ -1529,7 +1543,7 @@ void addAudioOps(QVector<OpDef>& ops)
                  "time. The track fader ({op:'mixer', volume_db}) trims the whole curve. `info` lists it on the "
                  "track (volume_automation: [{at, db}]). Clip volume keyframes (op 'volume', 'duck') come on top. "
                  "Older schneidi versions cannot open a project with track automation (format 8). Pan: op 'track_pan'.",
-                 opTrackVolume}
+                 opTrackVolume, {}, {{"points[]", kTrackVolPointKeys}}}
         << OpDef{"track_pan", "{op:'track_pan', track:'A1', points?:[{at, pan}], from?, to?, clear?}",
                  "pan automation of an audio track: a curve over the timeline's time on top of the track's pan knob "
                  "(a sound wandering from left to right)",
@@ -1541,7 +1555,7 @@ void addAudioOps(QVector<OpDef>& ops)
                  "edits move it like the volume curve; the pan knob trims the whole curve. In 5.1/7.1 it moves the "
                  "surround panner's left/right (depth, center, lfe stay). `info` lists it on the track "
                  "(pan_automation: [{at, pan}]). Format 8 like track_volume.",
-                 opTrackPan}
+                 opTrackPan, {}, {{"points[]", kTrackPanPointKeys}}}
         << OpDef{"normalize", "{op:'normalize', clips, mode?:'peak'|'lufs', target?, relative?, allow_track_gain?}",
                  "Normalize Audio Levels: sets only the given clips' volume",
                  "Changes only the clips given (with their linked partners unless linked:false): one clip id = that "
@@ -1556,7 +1570,7 @@ void addAudioOps(QVector<OpDef>& ops)
                  "limiter; relative: all together) and corrected toward the target (never the master); the notes "
                  "say what was reached and why when not. Measures the files (takes a while).",
                  opNormalize, kClipKeys}
-        << OpDef{"duck", "{op:'duck', clips|track, by?, under?, amount_db?, threshold_db?|'auto', attack?, release?, hold?, remove?}",
+        << OpDef{"duck", "{op:'duck', clips|track, by?, under?, amount_db?, threshold_db?|'auto', attack?, release?, hold?, replace?:true, remove?}",
                  "ducking: lower the music while other tracks have sound (volume keyframes)",
                  "clips or track = the music (track: \"A2\", or stream/track names like \"System Output\": all the tracks they "
                  "name); by = the tracks that duck it ([\"A1\",\"A3\"], \"A1,A3\" or stream/"
@@ -1570,15 +1584,15 @@ void addAudioOps(QVector<OpDef>& ops)
                  "first counts as game sound; a number applies to all of 'under'), attack/release: ramp before/after "
                  "a sound, hold: pauses shorter than this stay ducked - these three are times: a plain number is "
                  "frames (project rate), seconds are written \"0.3s\" (defaults 0.15s / 0.4s / 0.5s). "
-                 "Replaces the clips' volume "
-                 "keyframes; run it again after editing. remove:true takes the ducking off again (the clips' volume "
+                 "replace (default true): replaces the clips' volume keyframes (replace:false skips clips that already "
+                 "have volume keyframes); run it again after editing. remove:true takes the ducking off again (the clips' volume "
                  "keyframes go, their volume stays; no 'by' needed).",
-                 opDuck, {"clip", "linked", "replace"}} // replace:false keeps clips that have volume keyframes
-        << OpDef{"clean_voice", "{op:'clean_voice', clips|track, amount?, gate?, clicks?, shape?, room?, eq?, remove?}",
+                 opDuck, kClipKeys}
+        << OpDef{"clean_voice", "{op:'clean_voice', clips|track|tracks, amount?, gate?, clicks?, shape?, room?, eq?, remove?}",
                  "\"Stimme säubern\": clean speech in one call (voice-overs, TTS, voice chat in game clips) - noise "
                  "and background sounds out (a soft room sound stays), pauses lowered, voice evened out",
                  "Adds the audio effect voiceclean to the clips (a video clip stands for its linked audio) or to every "
-                 "clip of the audio tracks in track (\"A2\" or [\"A1\",\"A3\"]); runs again = sets the values. "
+                 "clip of the audio tracks in track or tracks (\"A2\" or [\"A1\",\"A3\"]); runs again = sets the values. "
                  "amount 0..100 (default 100) = how much of the noise-suppressed sound (neural noise suppression, "
                  "RNNoise); gate (default true) = lower everything between words - turn it off where game sound or "
                  "music under the voice should stay; clicks (default true) = dampen bumps and key/mouse clicks away "
@@ -1592,7 +1606,7 @@ void addAudioOps(QVector<OpDef>& ops)
                  "Works at any sample rate, "
                  "offline and the same in preview and export; the effect's ~57 ms delay is compensated (lips stay in "
                  "sync). The same effect is in `effects` (id voiceclean) for the generic effect op.",
-                 opCleanVoice, {"clip", "linked", "tracks"}}
+                 opCleanVoice, kClipKeys}
         << OpDef{"speak", "{op:'speak', text, voice?, at?, track?, speed?, pause?, captions?, max_words?, name?}",
                  "text to speech: a spoken voice clip (offline, Piper) at `at` on a free audio track",
                  "voice: an installed voice ('de_DE-ramona', 'en_US-ljspeech', 'de_DE-thorsten'; `extensions` lists them, install:'piper,"

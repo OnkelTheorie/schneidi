@@ -16,6 +16,8 @@ namespace Cli::detail {
 
 namespace {
 
+const QStringList kDrawStrokeKeys{"points", "color", "width", "opacity", "pressure"};
+
 // One stroke of op draw: {points, color?, width?, opacity?, pressure?}; points [[x, y], …] or [x0, y0, x1, y1, …] in
 // 0..1 of the frame (units 'frame') or pixels from the top left (units 'pixels'); width in pixels of the format.
 // def = the op's color/width/opacity for strokes without their own
@@ -24,8 +26,10 @@ DrawStroke strokeOf(const QJsonValue& v, int index, bool pixels, const ProjectFo
     const QString where = QString("strokes[%1]").arg(index);
     QJsonObject o;
     if (v.isArray()) o["points"] = v; // just the points
-    else if (v.isObject()) o = v.toObject();
-    else fail("BAD_ARGUMENT", where + " is {points, color?, width?, opacity?} or a list of points");
+    else if (v.isObject()) {
+        o = v.toObject();
+        checkObjectKeys(o, kDrawStrokeKeys, where);
+    } else fail("BAD_ARGUMENT", where + " is {points, color?, width?, opacity?} or a list of points");
     const QJsonArray raw = o.value("points").toArray();
     QVector<QPointF> pts;
     const auto add = [&](const QJsonValue& x, const QJsonValue& y) {
@@ -214,7 +218,7 @@ void addDrawOps(QVector<OpDef>& ops)
                  "at:'3s', duration:'2s', reveal:'0.6s', width:10, color:'#ff3030', strokes:[{points:[0.5,0.3, "
                  "0.57,0.33, 0.6,0.4, 0.57,0.47, 0.5,0.5, 0.43,0.47, 0.4,0.4, 0.43,0.33, 0.5,0.3]}]}; an arrow: "
                  "strokes:[[[0.2,0.8],[0.45,0.55]], [[0.38,0.55],[0.45,0.55],[0.45,0.62]]].",
-                 opDraw};
+                 opDraw, {}, {{"strokes[]", kDrawStrokeKeys}, {"follow", kFollowKeys}}};
 }
 
 } // namespace Cli::detail

@@ -85,6 +85,9 @@ using Multicam::SyncMethod;
 
 // ---------- parsing ----------
 
+const QStringList kMulticamAngleKeys{"name", "files"};
+const QStringList kAngleCutKeys{"at", "angle"};
+
 // The recordings of a multicam op: files (one angle each) or angles [{name?, files}]; absolute paths
 QVector<Multicam::Source> sourcesOf(const QJsonObject& op)
 {
@@ -103,7 +106,10 @@ QVector<Multicam::Source> sourcesOf(const QJsonObject& op)
         const QJsonArray angles = op.value("angles").toArray();
         if (angles.isEmpty()) fail("BAD_ARGUMENT", "'angles' must be a non-empty list of {name?, files}");
         for (int i = 0; i < angles.size(); ++i) {
+            const QString where = QString("angles[%1]").arg(i);
+            if (!angles[i].isObject()) fail("BAD_ARGUMENT", where + " must be an object {name?, files}");
             const QJsonObject a = angles[i].toObject();
+            checkObjectKeys(a, kMulticamAngleKeys, where);
             const QString what = QString("angle %1").arg(i + 1);
             if (!a.contains("files")) fail("BAD_ARGUMENT", what + ": missing 'files' (the recording, several = split recording)");
             out << Multicam::Source{a.value("name").toString(), paths(a.value("files"), what)};
@@ -413,13 +419,15 @@ void opAngleCuts(Session& s, const QJsonObject& op)
     QVector<Cut> cuts;
     // All checked first: a bad cut applies none of them
     for (int i = 0; i < list.size(); ++i) {
+        const QString where = QString("cuts[%1]").arg(i);
+        if (list[i].isObject()) checkObjectKeys(list[i].toObject(), kAngleCutKeys, where);
         try {
             QJsonObject c;
             if (list[i].isArray() && list[i].toArray().size() == 2) c = {{"at", list[i][0]}, {"angle", list[i][1]}};
             else if (list[i].isObject() && list[i].toObject().contains("at") && list[i].toObject().contains("angle"))
                 c = list[i].toObject();
             else fail("BAD_ARGUMENT", "a cut is [at, angle] or {at, angle}");
-            const int at = timeOf(s, c, "at");
+            const int at = timeValue(s, c.value("at"), where + ".at");
             const Sequence& q = sequenceAt(s, t, at);
             const int angle = angleOf(q, c.value("angle"));
             checkAngleMode(q, angle, mode);
@@ -831,7 +839,7 @@ void addMulticamOps(QVector<OpDef>& ops)
                  "to source markers, else to the start of its angle (a note names it). The multicam clip is a timeline "
                  "(`info` timelines: multicam, angles with each file's start and how it was synced). Its segments in a "
                  "timeline show one angle each (clip kind 'multicam', angle 1-based); cut with 'angle'/'angle_cuts'.",
-                 opMulticam, {"_sound"}} // withSoundSync: measured by schneidi-cli for the app
+                 opMulticam, {"_sound"}, {{"angles[]", kMulticamAngleKeys}}} // withSoundSync: measured by schneidi-cli for the app
         << OpDef{"source_marker", "{op:'source_marker', media, at, remove?}",
                  "source marker in a media file (M in the source viewer), for sync:'marker'",
                  "at = source time in the file (frames in the project rate or \"12.4s\"); remove:true removes the marker "
@@ -850,7 +858,7 @@ void addMulticamOps(QVector<OpDef>& ops)
                  "cuts: [at, angle] or {at, angle} in any order, angle = number from 1 or name. All are checked first: "
                  "a bad cut (its index is named) or two cuts at the same time apply none of them. mode and clip as in "
                  "'angle'.",
-                 opAngleCuts}
+                 opAngleCuts, {}, {{"cuts[]", kAngleCutKeys}}}
         << OpDef{"speaker_cuts", "{op:'speaker_cuts', clip?, wide?, min_shot?, margin_db?, above_db?, from?, to?, mode?}",
                  "multicam by speaker: cut to the angle whose microphone has the voice (one microphone per person)",
                  "Needs at least two angles with sound of their own (each person's microphone on their angle). Per moment "

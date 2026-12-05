@@ -77,11 +77,19 @@ void opSlot(Session& s, const QJsonObject& op)
                    .arg(slot.id, kSlotKindIds[int(slot.kind)], rules.isEmpty() ? QString() : ": " + rules.join(", "));
 }
 
+const QStringList kFillValueKeys{"file", "from", "to", "text"};
+
 void opFill(Session& s, const QJsonObject& op)
 {
     const QString id = op.value("slot").toString().trimmed();
     if (id.isEmpty()) fail("BAD_ARGUMENT", "fill needs slot (its id, see `templates` info)");
     if (!op.contains("value")) fail("BAD_ARGUMENT", "fill needs value: a file, {file, from?, to?} or a text");
+    if (op.value("value").isObject()) {
+        const QJsonObject vo = op.value("value").toObject();
+        if (vo.contains("text")) checkObjectKeys(vo, {"text"}, "value");
+        else if (vo.contains("file")) checkObjectKeys(vo, {"file", "from", "to"}, "value");
+        else checkObjectKeys(vo, kFillValueKeys, "value");
+    }
     const ProjectData d = s.project.data();
     const TemplateFill::Values values = fillValues(QJsonObject{{id, op.value("value")}}, d, d.format);
     const QString reframe = op.value("reframe").toString("cached").trimmed().toLower();
@@ -118,7 +126,7 @@ void addTemplateOps(QVector<OpDef>& ops)
                  "text shrunk as the slot says, the notes tell what was done. reframe: cached (default: auto where "
                  "the file was analysed, else center) or auto (measure now). Several slots at once: `templates` "
                  "with project + values.",
-                 opFill, {"_beats"}};
+                 opFill, {"_beats"}, {{"value", kFillValueKeys}}};
 }
 
 } // namespace Cli::detail

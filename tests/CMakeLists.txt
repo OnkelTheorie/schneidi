@@ -605,6 +605,8 @@ schneidi_test(test_speaker_cuts_app) # 0.27: "Nach Sprecher schneiden…": multi
 target_link_libraries(test_speaker_cuts_app PRIVATE schneidi_cli_lib)
 schneidi_test(test_caption_check) # 25.11.: short captions: voice streams heard in the played parts, model in the cache key, check rules
 target_link_libraries(test_caption_check PRIVATE schneidi_cli_lib)
+schneidi_test(test_edit_op_keys) # edit ops: nested-key validation with paths/hints, moreKeys docs, pass-through objects, help nested_keys
+target_link_libraries(test_edit_op_keys PRIVATE schneidi_cli_lib)
 
 # Every test_*.cpp without a schneidi_test() line above (CONFIGURE_DEPENDS: a new file is picked up by the next build)
 file(GLOB _schneidi_test_sources CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/test_*.cpp)

@@ -459,11 +459,13 @@ void opSnapToBeat(Session& s, const QJsonObject& op)
             if (const Clip* c = videoClipAt(tl, m)) moments << qMakePair(m, c->id);
         if (moments.isEmpty()) fail("NOT_FOUND", "no timeline marker lies on a video clip");
     } else {
-        const QJsonArray events = op.value("events").isArray() ? op.value("events").toArray() : QJsonArray{op.value("events")};
+        const bool eventsArray = op.value("events").isArray();
+        const QJsonArray events = eventsArray ? op.value("events").toArray() : QJsonArray{op.value("events")};
         if (events.isEmpty() || events.first().isUndefined())
             fail("BAD_ARGUMENT", "event 'hit' needs 'events': the hit_s of `highlights` as [{media:'/path/clip.mkv', source:'7.67s'}]");
-        for (const QJsonValue& v : events) {
-            const int t = timeOf(s, QJsonObject{{"events", v}}, "events");
+        for (int i = 0; i < events.size(); ++i) {
+            const QJsonValue& v = events[i];
+            const int t = timeValue(s, v, eventsArray ? QString("events[%1]").arg(i) : QStringLiteral("events"));
             const Clip* c = v.toObject().contains("clip") ? &clipOf(s, v.toObject()) : videoClipAt(tl, t);
             if (!c) fail("NOT_FOUND", QString("no video clip plays the event at %1").arg(tc(t, f)));
             moments << qMakePair(t, c->id);
@@ -658,7 +660,7 @@ void addMusicOps(QVector<OpDef>& ops)
                  "such as accents go with it) or the clip moves (how 'move'). event 'marker': the same for the "
                  "timeline markers on video clips (the marker moves along). max_shift (default 0.25 s): farther "
                  "beats leave the moment alone. The answer's notes list every moment with its beat and shift.",
-                 opSnapToBeat, {"_beats", "clip", "linked"}};
+                 opSnapToBeat, {"_beats", "clip"}, {{"events[]", kTimeRefKeys}}};
 }
 
 } // namespace Cli::detail
