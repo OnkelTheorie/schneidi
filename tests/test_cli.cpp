@@ -675,6 +675,45 @@ int runTests(int argc, char** argv)
               .toJson().contains("blur.strength 500 is outside its range: set to 100"));
     CHECK_EQ(tl["subtitles"][0]["cues"].toArray().size(), 2);
     CHECK_EQ(tl["subtitles"][0]["cues"][0]["text"].toString(), QString("Two!"));
+    // Per-cue style override on op `subtitle`: create with style, update, clear single field, reset with style:null;
+    // `info` and edit answers show only the override fields (normal cues have no `style` key)
+    {
+        CHECK(!tl["subtitles"][0]["cues"][0].toObject().contains("style"));
+        const QString sp = dir.filePath("sub-style.schneidi");
+        run("new", {{"project", sp}});
+        const QJsonObject added = run("edit", {{"project", sp},
+                                               {"ops", R"([{"op":"subtitle","text":"Plain","at":0,"duration":30},
+                                                            {"op":"subtitle","text":"Styled","at":50,"duration":50,
+                                                             "style":{"color":"#ff0000","size":72,"bold":true,"y":180,"box":false}}])"}});
+        const QJsonArray addedList = added["changes"]["added"].toArray();
+        CHECK_EQ(addedList.size(), 2);
+        CHECK(!addedList[0].toObject().contains("style"));
+        const QJsonObject addedCue = addedList[1].toObject();
+        CHECK_EQ(addedCue["style"]["color"].toString(), QString("#ff0000"));
+        CHECK_EQ(addedCue["style"]["size"].toDouble(), 72.0);
+        CHECK(addedCue["style"]["bold"].toBool());
+        CHECK_EQ(addedCue["style"]["y"].toDouble(), 180.0);
+        CHECK(!addedCue["style"]["box"].toBool());
+        CHECK(!addedCue["style"].toObject().contains("italic")); // unset fields omitted
+        const int sid = addedCue["id"].toInt();
+        const QJsonObject info1 = run("info", {{"project", sp}})["timeline"]["subtitles"][0].toObject();
+        CHECK(!info1["cues"][0].toObject().contains("style"));
+        const QJsonObject infoCue = info1["cues"][1].toObject();
+        CHECK_EQ(infoCue["id"].toInt(), sid);
+        CHECK_EQ(infoCue["style"]["color"].toString(), QString("#ff0000"));
+        CHECK_EQ(infoCue["style"]["size"].toDouble(), 72.0);
+        // Partial update + clear one field (null)
+        const QJsonObject upd = run("edit", {{"project", sp},
+                                             {"ops", QString(R"([{"op":"subtitle","id":%1,"style":{"italic":true,"bold":null}}])").arg(sid)}});
+        const QJsonObject chg = upd["changes"]["changed"][0].toObject()["style"].toObject();
+        CHECK(chg["italic"].toBool() && !chg.contains("bold") && chg["color"].toString() == "#ff0000");
+        // Reset whole override with style:null -> answer reports style:null and `info` omits `style`
+        const QJsonObject rst = run("edit", {{"project", sp},
+                                             {"ops", QString(R"([{"op":"subtitle","id":%1,"style":null}])").arg(sid)}});
+        CHECK(rst["changes"]["changed"][0].toObject()["style"].isNull());
+        const QJsonObject info2 = run("info", {{"project", sp}})["timeline"]["subtitles"][0].toObject();
+        CHECK(!info2["cues"][1].toObject().contains("style"));
+    }
     // Without ops / an empty list: says what came and shows an example (Qwen 4B repeated it 8 times, 26.11.)
     {
         const QString missing = messageOf("edit", {{"project", g_path}, {"dry_run", true}});

@@ -618,6 +618,31 @@ QJsonObject titleStyleJson(const TitleStyle& t, const TitleStyle& def)
     return o;
 }
 
+QJsonObject subtitleStyleOverrideJson(const std::optional<SubtitleStyleOverride>& style)
+{
+    if (!style || style->isEmpty()) return {};
+    const SubtitleStyleOverride& ov = *style;
+    QJsonObject o;
+    const auto color = [&](const char* k, const std::optional<QColor>& v) {
+        if (v) o[k] = v->alpha() == 255 ? v->name() : v->name(QColor::HexArgb);
+    };
+    if (ov.font) o["font"] = *ov.font;
+    if (ov.size) o["size"] = *ov.size;
+    color("color", ov.color);
+    if (ov.bold) o["bold"] = *ov.bold;
+    if (ov.italic) o["italic"] = *ov.italic;
+    if (ov.align) o["align"] = QStringList{"left", "center", "right"}.value(*ov.align);
+    if (ov.posX) o["x"] = *ov.posX;
+    if (ov.posY) o["y"] = *ov.posY;
+    if (ov.outlineOn) o["outline"] = *ov.outlineOn;
+    color("outline_color", ov.outlineColor);
+    if (ov.outlineWidth) o["outline_width"] = *ov.outlineWidth;
+    if (ov.boxOn) o["box"] = *ov.boxOn;
+    color("box_color", ov.boxColor);
+    if (ov.boxPad) o["box_padding"] = *ov.boxPad;
+    return o;
+}
+
 QJsonObject clipJson(const Project& p, const Clip& c, TrackRef ref)
 {
     const ProjectFormat& f = p.format();
@@ -864,9 +889,12 @@ QJsonObject timelineJson(const Project& p)
     for (int i = 0; i < tl.subtitles.size(); ++i) {
         const SubtitleTrack& st = tl.subtitles[i];
         QJsonArray cues;
-        for (const SubtitleCue& c : st.cues)
-            cues << QJsonObject{{"id", c.id}, {"start", c.start}, {"end", c.end}, {"start_tc", tc(c.start, f)},
-                                {"end_tc", tc(c.end, f)}, {"text", c.text}};
+        for (const SubtitleCue& c : st.cues) {
+            QJsonObject co{{"id", c.id}, {"start", c.start}, {"end", c.end}, {"start_tc", tc(c.start, f)},
+                           {"end_tc", tc(c.end, f)}, {"text", c.text}};
+            if (const QJsonObject style = subtitleStyleOverrideJson(c.style); !style.isEmpty()) co["style"] = style;
+            cues << co;
+        }
         QJsonObject so{{"track", QString("ST%1").arg(i + 1)}, {"cues", cues}};
         if (!st.name.isEmpty()) so["name"] = st.name;
         if (!st.enabled) so["enabled"] = false; // not shown/burnt in (every enabled track is)

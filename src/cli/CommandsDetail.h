@@ -171,6 +171,9 @@ QJsonArray timelinesJson(const Project& p, const QHash<int, QVector<Multicam::An
 enum class Asset { Lut, Luma, Preset };
 QString findAsset(Asset kind, const QString& name);
 QJsonObject titleStyleJson(const TitleStyle& t, const TitleStyle& def);
+QJsonObject subtitleStyleOverrideJson(const std::optional<SubtitleStyleOverride>& style);
+// Apply a CLI `style` object onto a per-cue style override (field:null clears that field; checks keys against kStyleKeys)
+void applySubtitleStyleOverride(SubtitleStyleOverride& ov, const QJsonObject& so, const BrandKit& kit);
 
 // ---------- Edit operations (EditOps*.cpp) ----------
 
@@ -206,6 +209,9 @@ QString opDetailsSuffix();
 inline const QStringList kTimeRefKeys{"clip", "offset", "from_end", "source", "media"};
 // Keys of a range object ({from, to} or {start, end})
 inline const QStringList kRangeKeys{"from", "to", "start", "end"};
+// Keys of a title/subtitle style object (shared by op `title`, subtitle `track`, and per-cue `subtitle.style`)
+inline const QStringList kStyleKeys{"font", "size", "color", "bold", "italic", "align", "x", "y", "outline",
+                                    "outline_color", "outline_width", "box", "box_color", "box_padding"};
 // Keys of a title/shape shadow object ({on?, x?, y?, soft?, color?, opacity?})
 inline const QStringList kShadowKeys{"on", "x", "y", "soft", "color", "opacity"};
 // Keys of a shape/draw tracker follow object ({clip, node})
