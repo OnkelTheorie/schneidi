@@ -132,11 +132,13 @@ void Equalizer::processPlanar(float* data, int samples, int channels, int rate)
                 const double out = k.b0 * in + s1;
                 s1 = k.b1 * in - k.a1 * out + s2;
                 s2 = k.b2 * in - k.a2 * out;
+                // Flush decaying tails per sample so the output is independent of block boundaries
+                if (std::abs(s1) <= 1e-30 && std::abs(s2) <= 1e-30) s1 = s2 = 0;
                 x[i] = float(out);
             }
-            // Denormals/blow-ups never stay in the state
-            s[0] = std::isfinite(s1) && std::abs(s1) > 1e-30 ? s1 : 0;
-            s[1] = std::isfinite(s2) && std::abs(s2) > 1e-30 ? s2 : 0;
+            // Blow-ups never stay in the state
+            s[0] = std::isfinite(s1) ? s1 : 0;
+            s[1] = std::isfinite(s2) ? s2 : 0;
         }
     }
 }

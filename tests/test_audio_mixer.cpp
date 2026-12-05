@@ -948,6 +948,51 @@ void checkTaps(const Synth& src)
     Audio::Mixer::Options tapOpt = base;
     tapOpt.tapTracks = tapTracks;
 
+    auto diagnose = [](const char* label, size_t k, const std::vector<std::vector<float>>& got,
+                       const std::vector<std::vector<float>>& want) {
+        if (got == want) return;
+        double maxDiff = 0.0;
+        size_t firstAt = SIZE_MAX, maxAt = 0;
+        int maxCh = 0;
+        for (size_t c = 0; c < got.size() && c < want.size(); ++c) {
+            const size_t n = std::min(got[c].size(), want[c].size());
+            for (size_t i = 0; i < n; ++i) {
+                const double d = std::abs(double(got[c][i]) - double(want[c][i]));
+                if (d > 0 && firstAt == SIZE_MAX) firstAt = i;
+                if (d > maxDiff) {
+                    maxDiff = d;
+                    maxAt = i;
+                    maxCh = int(c);
+                }
+            }
+        }
+        int bestLag = 0;
+        double bestMax = maxDiff;
+        const size_t n = got.empty() ? 0 : got[0].size();
+        for (int lag = -300; lag <= 300; ++lag) {
+            double worst = 0.0;
+            for (size_t c = 0; c < got.size(); ++c) {
+                const size_t a = lag < 0 ? size_t(-lag) : 0;
+                const size_t b = lag > 0 ? n - size_t(lag) : n;
+                for (size_t i = a; i < b; ++i) {
+                    const double d = std::abs(double(got[c][i + size_t(lag)]) - double(want[c][i]));
+                    if (d > worst) worst = d;
+                    if (worst >= bestMax) break;
+                }
+                if (worst >= bestMax) break;
+            }
+            if (worst < bestMax) {
+                bestMax = worst;
+                bestLag = lag;
+            }
+        }
+        std::printf("       [%s stem %zu] maxDiff=%.3e (ch %d @%zu, first @%zu, got=%.7f want=%.7f), bestLag=%d (max=%.3e)\n",
+                    label, k, maxDiff, maxCh, maxAt, firstAt,
+                    maxAt < got[size_t(maxCh)].size() ? got[size_t(maxCh)][maxAt] : 0.f,
+                    maxAt < want[size_t(maxCh)].size() ? want[size_t(maxCh)][maxAt] : 0.f,
+                    bestLag, bestMax);
+    };
+
     {
         Audio::Mixer shared(tl, fps, tapOpt);
         Audio::Mixer plain(tl, fps, base);
@@ -957,8 +1002,11 @@ void checkTaps(const Synth& src)
         const auto gotMix = renderPlanar(shared, 0, total, &stems);
         const auto wantMix = renderPlanar(plain, 0, total, nullptr);
         bool ok = CHECK(gotMix == wantMix);
-        for (size_t k = 0; k < tapTracks.size(); ++k)
-            ok = CHECK(stems[k] == oldStem(tl, tapTracks[k], base, 0, total)) && ok;
+        for (size_t k = 0; k < tapTracks.size(); ++k) {
+            const auto ref = oldStem(tl, tapTracks[k], base, 0, total);
+            diagnose("main", k, stems[k], ref);
+            ok = CHECK(stems[k] == ref) && ok;
+        }
         CHECK(peakOf(stems[1]) > 0.05f); // muted track still rendered into its stem
         CHECK(stems[0] != gotMix);       // stem ignores master fader / limiter
         CHECK_EQ(shared.stats().readersOpened, 3); // one reader per clip (not decoded twice)
@@ -971,8 +1019,11 @@ void checkTaps(const Synth& src)
         const auto gotJump = renderPlanar(shared, jumpFrom, jumpLen, &jumped);
         Audio::Mixer freshPlain(tl, fps, base);
         bool jumpOk = CHECK(gotJump == renderPlanar(freshPlain, jumpFrom, jumpLen, nullptr));
-        for (size_t k = 0; k < tapTracks.size(); ++k)
-            jumpOk = CHECK(jumped[k] == oldStem(tl, tapTracks[k], base, jumpFrom, jumpLen)) && jumpOk;
+        for (size_t k = 0; k < tapTracks.size(); ++k) {
+            const auto ref = oldStem(tl, tapTracks[k], base, jumpFrom, jumpLen);
+            diagnose("jump", k, jumped[k], ref);
+            jumpOk = CHECK(jumped[k] == ref) && jumpOk;
+        }
         std::printf("  Stems nach Sprung (mit Limiter): %s\n", jumpOk ? "sample-exakt" : "ANDERS");
     }
 
