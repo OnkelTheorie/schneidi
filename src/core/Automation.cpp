@@ -312,4 +312,18 @@ AutoCurve releasedCurve(const Touch& touch, int frame, double fps)
     return c;
 }
 
+AutoCurve latchedCurve(const Touch& touch, int frame, double fps)
+{
+    if (touch.heard.isEmpty()) return touch.original;
+    AutoCurve rec = thinned(touch, fps);
+    const int end = std::max(frame, touch.heard.last().first);
+    if (rec.last().frame < end) rec << AutoPoint{end, rec.last().db}; // held until stop / jump
+    AutoCurve c = touch.original;
+    // No glide back: the written value holds up to `end`, and the old curve continues unchanged at `end + 1`.
+    // Audio::Mixer::Impl::applyAutomation / applyPanAutomation interpolate linearly across every frame (>= 16.7 ms at
+    // 60 fps, longer than Mixer's 10 ms kGlide), so there is no click at the boundary.
+    replaceRange(c, touch.start, end, rec, touch.target);
+    return c;
+}
+
 } // namespace Automation

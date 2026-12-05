@@ -527,6 +527,216 @@ void testWriter()
     }
 }
 
+void testLatch()
+{
+    // Pure-function tests of Automation::latchedCurve (volume and pan): holds last value up to stop frame, old curve
+    // continues unchanged at the next frame (no glide back).
+    {
+        Track t{TrackKind::Audio};
+        t.volumeDb = 0;
+        t.volumeAuto = {{0, 0}, {500, -20}}; // linear ramp: -0.04 dB/frame
+        Automation::Touch empty = Automation::beginTouch(t, AutoTarget::Volume);
+        CHECK(Automation::latchedCurve(empty, 200, 50.0) == t.volumeAuto);
+
+        Automation::Touch run = Automation::beginTouch(t, AutoTarget::Volume);
+        for (int f = 100; f <= 140; ++f) Automation::record(run, f, -10.0);
+        // Live curve holds -10 dB beyond the last recorded frame
+        const AutoCurve live = Automation::touchingCurve(run, 50.0);
+        CHECK(near(Automation::valueAt(live, 99), Automation::valueAt(t.volumeAuto, 99)));
+        CHECK(near(Automation::valueAt(live, 300), -10.0, 0.15));
+        // Stopped at frame 200: holds -10 dB through 200, old curve resumes at 201 (no glide back)
+        const AutoCurve stopped = Automation::latchedCurve(run, 200, 50.0);
+        CHECK(near(Automation::valueAt(stopped, 50), Automation::valueAt(t.volumeAuto, 50)));
+        CHECK(near(Automation::valueAt(stopped, 99), Automation::valueAt(t.volumeAuto, 99)));
+        CHECK(near(Automation::valueAt(stopped, 100), -10.0, 0.15));
+        CHECK(near(Automation::valueAt(stopped, 175), -10.0, 0.15));
+        CHECK(near(Automation::valueAt(stopped, 200), -10.0, 0.15));
+        CHECK(near(Automation::valueAt(stopped, 201), Automation::valueAt(t.volumeAuto, 201)));
+        CHECK(near(Automation::valueAt(stopped, 400), Automation::valueAt(t.volumeAuto, 400)));
+
+        // Starting at frame 0 (no point before frame 0)
+        Automation::Touch atZero = Automation::beginTouch(t, AutoTarget::Volume);
+        Automation::record(atZero, 0, -6.0);
+        const AutoCurve z = Automation::latchedCurve(atZero, 30, 25.0);
+        CHECK(near(Automation::valueAt(z, 0), -6.0, 0.15));
+        CHECK(near(Automation::valueAt(z, 30), -6.0, 0.15));
+        CHECK(near(Automation::valueAt(z, 31), Automation::valueAt(t.volumeAuto, 31)));
+
+        // Pan target: same hold + immediate resume of old curve at next frame
+        Track p{TrackKind::Audio};
+        p.pan = 0;
+        p.panAuto = {{0, -50}, {400, 50}};
+        Automation::Touch prun = Automation::beginTouch(p, AutoTarget::Pan);
+        Automation::record(prun, 50, 80.0);
+        const AutoCurve pstop = Automation::latchedCurve(prun, 120, 25.0);
+        CHECK(near(Automation::valueAt(pstop, 49), Automation::valueAt(p.panAuto, 49)));
+        CHECK(near(Automation::valueAt(pstop, 50), 80.0, 0.6));
+        CHECK(near(Automation::valueAt(pstop, 120), 80.0, 0.6));
+        CHECK(near(Automation::valueAt(pstop, 121), Automation::valueAt(p.panAuto, 121)));
+    }
+
+    // AutomationWriter in Latch mode
+    Project p;
+    Selection sel;
+    Editor ed(&p, &sel);
+    p.edit("setup", [](Timeline& tl) {
+        tl.audio = {Track{TrackKind::Audio}, Track{TrackKind::Audio}};
+        tl.audio[0].clips << audioClip(1, 0, 600);
+        tl.audio[1].clips << audioClip(2, 0, 600);
+        tl.audio[0].volumeDb = 0;
+        tl.audio[0].volumeAuto = {{0, 0}, {500, -20}}; // -0.04 dB/frame
+        tl.audio[1].pan = 0;
+        tl.audio[1].panAuto = {{0, -60}, {500, 60}};
+    });
+    const AutoCurve origVol = p.timeline().audio[0].volumeAuto;
+    const AutoCurve origPan = p.timeline().audio[1].panAuto;
+    QUndoStack* undo = p.undoStack();
+    AutomationWriter w(&ed);
+    CHECK(w.mode() == AutoWriteMode::Touch); // default stays Touch
+
+    // Off mode ignores moves
+    w.setMode(AutoWriteMode::Off);
+    const int beforeOff = undo->index();
+    w.move(0, AutoTarget::Volume, 50, -12.0);
+    CHECK(!w.inPass() && !w.touching());
+    CHECK_EQ(undo->index(), beforeOff);
+
+    // Latch: start -> release holds -> hold extends -> re-move continues same run -> release holds -> stop ends ->
+    // 1 undo step, no glide back
+    w.setMode(AutoWriteMode::Latch);
+    {
+        const int idx = undo->index();
+        for (int f = 50; f <= 70; ++f) w.move(0, AutoTarget::Volume, f, -10.0);
+        CHECK(w.inPass() && w.touching(0, AutoTarget::Volume) && !w.latched(0, AutoTarget::Volume));
+        w.release(0, AutoTarget::Volume, 75);
+        // Release does NOT end the run or glide back: stays touching + latched
+        CHECK(w.inPass() && w.touching(0, AutoTarget::Volume) && w.latched(0, AutoTarget::Volume));
+        CHECK(near(Automation::levelAt(p.timeline().audio[0], 150), -10.0, 0.15));
+        for (int f = 76; f <= 120; f += 2) w.hold(f);
+        CHECK(w.latched(0, AutoTarget::Volume));
+        // Re-moving the control while latched continues the same run
+        for (int f = 121; f <= 140; ++f) w.move(0, AutoTarget::Volume, f, -18.0);
+        CHECK(w.touching(0, AutoTarget::Volume) && !w.latched(0, AutoTarget::Volume));
+        w.release(0, AutoTarget::Volume, 145);
+        CHECK(w.latched(0, AutoTarget::Volume));
+        // Latch a second track's pan in the same pass
+        w.move(1, AutoTarget::Pan, 150, 90.0);
+        w.release(1, AutoTarget::Pan, 152);
+        CHECK(w.latched(1, AutoTarget::Pan));
+        for (int f = 153; f <= 200; f += 2) w.hold(f);
+        // Playback stops at frame 200
+        w.endPass(200);
+        CHECK(!w.inPass() && !w.touching() && !w.latched());
+        const Track& a0 = p.timeline().audio[0];
+        const Track& a1 = p.timeline().audio[1];
+        // Volume: before 50 old curve, 50..120 = -10, 121..200 = -18, 201+ = old curve unchanged
+        CHECK(near(Automation::levelAt(a0, 49), Automation::valueAt(origVol, 49)));
+        CHECK(near(Automation::levelAt(a0, 60), -10.0, 0.15));
+        CHECK(near(Automation::levelAt(a0, 100), -10.0, 0.15));
+        CHECK(near(Automation::levelAt(a0, 130), -18.0, 0.15));
+        CHECK(near(Automation::levelAt(a0, 180), -18.0, 0.15));
+        CHECK(near(Automation::levelAt(a0, 200), -18.0, 0.15));
+        CHECK(near(Automation::levelAt(a0, 201), Automation::valueAt(origVol, 201)));
+        CHECK(near(Automation::levelAt(a0, 350), Automation::valueAt(origVol, 350)));
+        // Pan: before 150 old curve, 150..200 = 90, 201+ = old curve unchanged
+        CHECK(near(Automation::panAt(a1, 149), Automation::valueAt(origPan, 149)));
+        CHECK(near(Automation::panAt(a1, 175), 90.0, 0.6));
+        CHECK(near(Automation::panAt(a1, 200), 90.0, 0.6));
+        CHECK(near(Automation::panAt(a1, 201), Automation::valueAt(origPan, 201)));
+        // Whole pass = one undo step
+        CHECK_EQ(undo->index(), idx + 1);
+        CHECK_EQ(undo->undoText(), QString("Automation schreiben"));
+        undo->undo();
+        CHECK(p.timeline().audio[0].volumeAuto == origVol);
+        CHECK(p.timeline().audio[1].panAuto == origPan);
+    }
+
+    // Playhead jump / loop while latched: ends at the last frame before the jump without glide back, does not resume
+    // overwriting after the jump
+    for (int how = 0; how < 3; ++how) {
+        const int idx = undo->index();
+        w.move(0, AutoTarget::Volume, 50, -12.0);
+        w.release(0, AutoTarget::Volume, 60);
+        for (int f = 61; f <= 100; f += 2) w.hold(f);
+        // last recorded frame is 99 (61, 63, ..., 99); make sure 100 is recorded
+        w.hold(100);
+        if (how == 0) {
+            w.jumped(); // Engine::seeked (seek or loop wrap)
+            w.hold(30); // playback continues after loop wrap: must not overwrite
+            w.hold(120);
+        } else if (how == 1) {
+            w.hold(20); // loop wrap seen directly by hold()
+            w.hold(60);
+            w.hold(120);
+        } else {
+            w.hold(400); // forward seek seen directly by hold()
+            w.hold(420);
+        }
+        CHECK(!w.touching(0, AutoTarget::Volume) && !w.latched());
+        w.endPass(120);
+        const Track& a0 = p.timeline().audio[0];
+        CHECK(near(Automation::levelAt(a0, 49), Automation::valueAt(origVol, 49)));
+        CHECK(near(Automation::levelAt(a0, 75), -12.0, 0.15));
+        CHECK(near(Automation::levelAt(a0, 100), -12.0, 0.15));
+        CHECK(near(Automation::levelAt(a0, 101), Automation::valueAt(origVol, 101)));
+        CHECK(near(Automation::levelAt(a0, 300), Automation::valueAt(origVol, 300)));
+        CHECK_EQ(undo->index(), idx + 1);
+        undo->undo();
+        CHECK(p.timeline().audio[0].volumeAuto == origVol);
+    }
+
+    // Switching mode mid-pass finalizes the latched run in Latch mode and closes the undo step
+    {
+        const int idx = undo->index();
+        w.move(0, AutoTarget::Volume, 50, -15.0);
+        w.release(0, AutoTarget::Volume, 60);
+        for (int f = 61; f <= 80; ++f) w.hold(f);
+        CHECK(w.latched(0, AutoTarget::Volume));
+        w.setMode(AutoWriteMode::Touch);
+        CHECK(!w.inPass() && !w.touching() && !w.latched());
+        const Track& a0 = p.timeline().audio[0];
+        CHECK(near(Automation::levelAt(a0, 80), -15.0, 0.15));
+        CHECK(near(Automation::levelAt(a0, 81), Automation::valueAt(origVol, 81)));
+        CHECK_EQ(undo->index(), idx + 1);
+        undo->undo();
+        CHECK(p.timeline().audio[0].volumeAuto == origVol);
+    }
+
+    // Release after a jump in Latch mode ends at the last recorded frame before the jump
+    w.setMode(AutoWriteMode::Latch);
+    {
+        const int idx = undo->index();
+        w.move(0, AutoTarget::Volume, 50, -15.0);
+        w.release(0, AutoTarget::Volume, 200); // jumped from 50 to 200
+        CHECK(!w.touching() && !w.latched());
+        w.endPass(200);
+        const Track& a0 = p.timeline().audio[0];
+        CHECK(near(Automation::levelAt(a0, 50), -15.0, 0.15));
+        CHECK(near(Automation::levelAt(a0, 51), Automation::valueAt(origVol, 51)));
+        CHECK(near(Automation::levelAt(a0, 150), Automation::valueAt(origVol, 150)));
+        CHECK_EQ(undo->index(), idx + 1);
+        undo->undo();
+        CHECK(p.timeline().audio[0].volumeAuto == origVol);
+    }
+
+    // Stale track dropped while another track stays latched: dropStale() finalizes the remaining track properly
+    {
+        const int idx = undo->index();
+        w.move(0, AutoTarget::Volume, 50, -14.0);
+        w.release(0, AutoTarget::Volume, 60);
+        w.move(1, AutoTarget::Pan, 55, 70.0);
+        w.release(1, AutoTarget::Pan, 60);
+        // Remove track 1 under the pass: track 0 stays valid and must be finalized (latchedCurve) while track 1 is dropped
+        p.edit("remove track 1", [](Timeline& tl) { tl.audio.removeAt(1); });
+        w.hold(65);
+        CHECK(!w.inPass() && !w.touching() && !w.latched());
+        const Track& a0 = p.timeline().audio[0];
+        CHECK(near(Automation::levelAt(a0, 60), -14.0, 0.15));
+        CHECK(near(Automation::levelAt(a0, 61), Automation::valueAt(origVol, 61)));
+        undo->setIndex(idx);
+    }
+}
+
 QJsonObject cli(const QStringList& args)
 {
     QProcess p;
@@ -740,6 +950,7 @@ int main(int argc, char** argv)
     testRipple();
     testEditor();
     testWriter();
+    testLatch();
     testTimelineView();
     QTemporaryDir tmp;
     if (!CHECK(tmp.isValid())) return Check::result();
