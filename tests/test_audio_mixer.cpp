@@ -845,6 +845,200 @@ void checkRetimed(const Synth& src)
     }
 }
 
+// Track taps (Options::tapTracks / pullTap): the shared mixer produces the exact same stems as the old per-track
+// mixer (ignoring mute/solo, master fader and master limiter) while opening each source only once.
+void checkTaps(const Synth& src)
+{
+    auto fileLen = [](const QString&) { return int(kSynthSeconds * kFps); };
+    const FrameRate fps{kFps, 1};
+    const int64_t total = int64_t(75 * kSpf); // 3 s at 25 fps
+
+    auto renderPlanar = [&](Audio::Mixer& m, int64_t from, int64_t count,
+                            std::vector<std::vector<std::vector<float>>>* tapsOut) {
+        const int ch = m.outputChannels();
+        const int ntaps = tapsOut ? m.tapCount() : 0;
+        std::vector<std::vector<float>> mix(size_t(ch), std::vector<float>(size_t(count)));
+        if (tapsOut)
+            tapsOut->assign(size_t(ntaps), std::vector<std::vector<float>>(size_t(ch), std::vector<float>(size_t(count))));
+        // Mix of small (< limiter latency) and normal block sizes
+        static const int sizes[] = {100, 1920, 7, 4096, 333, 250};
+        int bi = 0;
+        for (int64_t pos = 0; pos < count;) {
+            const int n = int(std::min<int64_t>(count - pos, sizes[bi++ % 6]));
+            float* out[Audio::Mixer::kMaxChannels];
+            for (int c = 0; c < ch; ++c) out[c] = mix[size_t(c)].data() + pos;
+            m.render(from + pos, n, out);
+            for (int k = 0; k < ntaps; ++k) {
+                float* tapOut[Audio::Mixer::kMaxChannels];
+                for (int c = 0; c < ch; ++c) tapOut[c] = (*tapsOut)[size_t(k)][size_t(c)].data() + pos;
+                m.pullTap(k, n, tapOut);
+            }
+            pos += n;
+        }
+        return mix;
+    };
+
+    // Old per-track stem reference: a timeline copy with only track `trackIdx`, unmuted/unsoloed, plain master
+    auto oldStem = [&](const Timeline& tl, int trackIdx, Audio::Mixer::Options o, int64_t from, int64_t count) {
+        Timeline one = tl;
+        one.video.clear();
+        one.audio = {tl.audio[trackIdx]};
+        one.audio[0].muted = one.audio[0].solo = false;
+        one.masterVolumeDb = 0.0;
+        one.masterLimiter = false;
+        o.tapTracks.clear();
+        Audio::Mixer m(one, fps, o);
+        return renderPlanar(m, from, count, nullptr);
+    };
+
+    auto peakOf = [](const std::vector<std::vector<float>>& planar) {
+        float p = 0.f;
+        for (const auto& ch : planar)
+            for (float v : ch) p = std::max(p, std::abs(v));
+        return p;
+    };
+
+    // 1. Muted track, fader + pan + EQ + compressor + automation, master fader != 0 dB and master limiter on
+    Timeline tl;
+    tl.audio.resize(4);
+    for (Track& t : tl.audio) t.kind = TrackKind::Audio;
+    {
+        Clip c0 = synthClip(src.tone, 0, 75, 1.0, false, false);
+        c0.id = 1;
+        tl.audio[0].clips << c0;
+        tl.audio[0].volumeDb = -4.5;
+        tl.audio[0].pan = 35;
+        tl.audio[0].eq.on = true;
+        tl.audio[0].eq.bands[2].gainDb = 5.0;
+        tl.audio[0].eq.bands[4].gainDb = -4.0;
+        tl.audio[0].dynamics.on = true;
+        tl.audio[0].dynamics.thresholdDb = -24;
+        tl.audio[0].dynamics.ratio = 4;
+
+        // Starts silent, plays [15, 65), then ends silent: also exercises the silence early-out with limiter delay
+        Clip c1 = synthClip(src.bursts, 0, 50, 1.0, false, false);
+        c1.id = 2;
+        c1.start = 15;
+        tl.audio[1].clips << c1;
+        tl.audio[1].muted = true;
+        tl.audio[1].volumeDb = 2.0;
+        tl.audio[1].pan = -40;
+        tl.audio[1].eq.on = true;
+        tl.audio[1].eq.bands[1].gainDb = 4.0;
+        tl.audio[1].volumeAuto = {{15, -3.0}, {40, 2.0}, {65, -1.0}};
+        tl.audio[1].panAuto = {{15, -20.0}, {50, 30.0}};
+
+        // Track 2 intentionally empty (skipped by taps, like Exporter::separateAudioTracks)
+
+        Clip c3 = synthClip(src.tone, 30, 65, 1.0, false, false);
+        c3.id = 3;
+        c3.start = 10;
+        c3.fadeIn = 10;
+        tl.audio[3].clips << c3;
+        tl.audio[3].volumeDb = -2.0;
+
+        tl.masterVolumeDb = -6.0;
+        tl.masterLimiter = true;
+        tl.masterLimiterDb = -3.0;
+    }
+
+    const std::vector<int> tapTracks = {0, 1, 3};
+    Audio::Mixer::Options base;
+    base.fileLength = fileLen;
+    Audio::Mixer::Options tapOpt = base;
+    tapOpt.tapTracks = tapTracks;
+
+    {
+        Audio::Mixer shared(tl, fps, tapOpt);
+        Audio::Mixer plain(tl, fps, base);
+        CHECK_EQ(shared.tapCount(), int(tapTracks.size()));
+        CHECK_EQ(plain.tapCount(), 0);
+        std::vector<std::vector<std::vector<float>>> stems;
+        const auto gotMix = renderPlanar(shared, 0, total, &stems);
+        const auto wantMix = renderPlanar(plain, 0, total, nullptr);
+        bool ok = CHECK(gotMix == wantMix);
+        for (size_t k = 0; k < tapTracks.size(); ++k)
+            ok = CHECK(stems[k] == oldStem(tl, tapTracks[k], base, 0, total)) && ok;
+        CHECK(peakOf(stems[1]) > 0.05f); // muted track still rendered into its stem
+        CHECK(stems[0] != gotMix);       // stem ignores master fader / limiter
+        CHECK_EQ(shared.stats().readersOpened, 3); // one reader per clip (not decoded twice)
+        std::printf("  Stems (stumm, Fader/Pan/EQ/Kompressor, Master -6 dB + Limiter): %s (%d Reader)\n",
+                    ok ? "sample-exakt" : "ANDERS", shared.stats().readersOpened);
+
+        // Jump / restart on the same mixer with limiter on: stems stay sample-exact after restart
+        const int64_t jumpFrom = int64_t(20 * kSpf), jumpLen = int64_t(40 * kSpf);
+        std::vector<std::vector<std::vector<float>>> jumped;
+        const auto gotJump = renderPlanar(shared, jumpFrom, jumpLen, &jumped);
+        Audio::Mixer freshPlain(tl, fps, base);
+        bool jumpOk = CHECK(gotJump == renderPlanar(freshPlain, jumpFrom, jumpLen, nullptr));
+        for (size_t k = 0; k < tapTracks.size(); ++k)
+            jumpOk = CHECK(jumped[k] == oldStem(tl, tapTracks[k], base, jumpFrom, jumpLen)) && jumpOk;
+        std::printf("  Stems nach Sprung (mit Limiter): %s\n", jumpOk ? "sample-exakt" : "ANDERS");
+    }
+
+    // 2. Solo on another track + master fader != 0 dB (no limiter)
+    {
+        Timeline soloTl = tl;
+        soloTl.audio[0].solo = true;
+        soloTl.audio[1].muted = false;
+        soloTl.masterVolumeDb = 3.5;
+        soloTl.masterLimiter = false;
+        Audio::Mixer shared(soloTl, fps, tapOpt);
+        Audio::Mixer plain(soloTl, fps, base);
+        std::vector<std::vector<std::vector<float>>> stems;
+        const auto gotMix = renderPlanar(shared, 0, total, &stems);
+        const auto wantMix = renderPlanar(plain, 0, total, nullptr);
+        bool ok = CHECK(gotMix == wantMix);
+        for (size_t k = 0; k < tapTracks.size(); ++k)
+            ok = CHECK(stems[k] == oldStem(soloTl, tapTracks[k], base, 0, total)) && ok;
+        CHECK(peakOf(stems[1]) > 0.05f && peakOf(stems[2]) > 0.05f); // non-solo tracks still rendered into stems
+        CHECK(stems[0] != gotMix); // master fader +3.5 dB ignored in stem
+        std::printf("  Stems (Solo auf A1, Master +3,5 dB): %s\n", ok ? "sample-exakt" : "ANDERS");
+    }
+
+    // 3. 5.1 surround timeline exported downmixed to stereo (outputChannels = 2, limitOutput = true, masterLimiter = true)
+    {
+        Timeline sur;
+        sur.audioChannels = 6;
+        sur.audio.resize(2);
+        for (Track& t : sur.audio) t.kind = TrackKind::Audio;
+        sur.audio[0].clips << synthClip(src.tone, 0, 60, 1.0, false, false);
+        sur.audio[0].pan = -25;
+        sur.audio[0].panDepth = 60;
+        sur.audio[0].panCenter = 30;
+        sur.audio[0].lfeDb = -6;
+        Clip c1 = synthClip(src.bursts, 0, 50, 1.0, false, false);
+        c1.id = 2;
+        c1.start = 5;
+        sur.audio[1].clips << c1;
+        sur.audio[1].muted = true;
+        sur.audio[1].pan = 40;
+        sur.audio[1].panDepth = 80;
+        sur.audio[1].lfeDb = -3;
+        sur.audio[1].panAuto = {{0, -30.0}, {50, 30.0}};
+        sur.masterVolumeDb = -4.0;
+        sur.masterLimiter = true;
+        sur.masterLimiterDb = -2.0;
+
+        Audio::Mixer::Options surBase = base;
+        surBase.outputChannels = 2;
+        surBase.limitOutput = true;
+        Audio::Mixer::Options surTap = surBase;
+        surTap.tapTracks = {0, 1};
+        const int64_t surTotal = int64_t(60 * kSpf);
+        Audio::Mixer shared(sur, fps, surTap);
+        Audio::Mixer plain(sur, fps, surBase);
+        std::vector<std::vector<std::vector<float>>> stems;
+        const auto gotMix = renderPlanar(shared, 0, surTotal, &stems);
+        const auto wantMix = renderPlanar(plain, 0, surTotal, nullptr);
+        bool ok = CHECK(gotMix == wantMix);
+        for (size_t k = 0; k < surTap.tapTracks.size(); ++k)
+            ok = CHECK(stems[k] == oldStem(sur, surTap.tapTracks[k], surBase, 0, surTotal)) && ok;
+        CHECK(peakOf(stems[1]) > 0.05f);
+        std::printf("  Stems (5.1 -> Stereo Downmix + Limiter): %s\n", ok ? "sample-exakt" : "ANDERS");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -861,6 +1055,7 @@ int main(int argc, char** argv)
             checkCurves(src);
             checkJumps(src);
             checkLive(src);
+            checkTaps(src);
             checkRetimed(src);
             // Speech-like sound (noise bursts and a tone) as AAC: decoding and seeking cost like a real clip
             const QString voice = Check::makeMedia(tmp.filePath("voice.m4a"),

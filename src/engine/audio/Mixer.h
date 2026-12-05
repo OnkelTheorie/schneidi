@@ -54,6 +54,10 @@ public:
         // centre and the surrounds into the front pair and could go over it). Off (the monitor): the limiter works on
         // the mix as before, the downmix comes after it. lastMix() stays empty then.
         bool limitOutput = false;
+        // Separate audio tracks (export stems): audio track indices in Timeline::audio to tap after each track's own
+        // chain (clip effects, EQ, compressor, automation, fader and pan/surround panner) but before the master fader
+        // and limiter, ignoring mute and solo. Empty (default) = no taps, zero overhead on the playback path.
+        std::vector<int> tapTracks;
     };
 
     Mixer(const Timeline& timeline, FrameRate fps, const Options& options);
@@ -77,6 +81,11 @@ public:
 
     // Mixes [pos, pos + count) into out[0..outputChannels()) (planar). Positions outside the timeline give silence.
     void render(int64_t pos, int count, float* const* out);
+    // Tapped tracks (Options::tapTracks): count and the planar signal of tap `index` (0 <= index < tapCount()) for the
+    // last render() block, converted to outputChannels() like render() without the master fader/limiter and independent
+    // of mute/solo.
+    int tapCount() const;
+    void pullTap(int index, int count, float* const* out) const;
     // When outputChannels() differs from channels(): the mix of the last render() in the mix's own format, before the
     // conversion (planar, channel c at [c * count]); empty otherwise. The monitor plays the stereo downmix but measures
     // loudness and true peak over all channels of the mix (what the export writes).

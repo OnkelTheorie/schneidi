@@ -136,6 +136,7 @@ struct Voice {
 struct TrackPlan {
     std::vector<Voice> voices; // sorted by tStart
     bool audible = true;
+    bool tapped = false;  // tapped as a separate stem (Options::tapTracks): processed even when muted/non-solo
     bool planned = false; // voices planned (a track that was silent when planned has none)
     TrackEq eq;
     TrackDynamics dynamics;
@@ -233,8 +234,18 @@ struct Mixer::Impl {
         // Automation: the gain of the curve at the last sample (1 = none), and whether a live change glides from it
         double autoLast = 1.0;
         bool autoGlide = false;
+        // Tapped tracks: mute/solo gain applied only when adding to the mix (so the tap stays unmuted)
+        double mixApplied = 1.0;
+    };
+    struct Tap {
+        int track = -1; // audio track index in Timeline::audio (-1 = out of range)
+        std::vector<std::vector<float>> buf;   // last render() block: nch planes
+        std::vector<std::vector<float>> delay; // limiter latency delay line (nch planes of `latency` samples)
+        int delayPos = 0;
     };
     std::vector<TrackState> trackStates;
+    std::vector<Tap> taps;
+    int tapSamples = 0; // sample count of the last render() held in taps[].buf
     PeakLimiter peakLimiter;
     double masterApplied = 1.0;
     bool metering = false;
@@ -263,24 +274,25 @@ struct Mixer::Impl {
         if (nch > 2) lfeLowPass.design(o.rate);
     }
 
-    // The gains a track's fader, pan and mute ask for (TrackState::applied)
-    std::vector<double> trackTarget(const TrackPlan& tp) const { return trackTarget(tp, tp.pan); }
-    std::vector<double> trackTarget(const TrackPlan& tp, double pan) const;
+    // The gains a track's fader, pan and mute ask for (TrackState::applied); ignoreMute for tapped tracks
+    std::vector<double> trackTarget(const TrackPlan& tp, double pan, bool ignoreMute = false) const;
     // Pan automation: the gains at sample `s` (those of the frame boundaries around it, linear in between)
-    std::vector<double> panGains(const TrackPlan& tp, int64_t s) const;
+    std::vector<double> panGains(const TrackPlan& tp, int64_t s, bool ignoreMute = false) const;
     double panAtFrame(const TrackPlan& tp, int64_t frame) const;
     // Pan automation on track[0..nch) for [pos, pos + count), gliding from ts.applied when `glide`
-    void applyPanAutomation(const TrackPlan& tp, TrackState& ts, int64_t pos, int count, bool glide);
+    void applyPanAutomation(const TrackPlan& tp, TrackState& ts, int64_t pos, int count, bool glide, bool ignoreMute = false);
     // Volume automation on track[0..nch) for [pos, pos + count): gains at the frame boundaries, linear in between
     double autoGain(const TrackPlan& tp, int64_t frame) const;
     void applyAutomation(const TrackPlan& tp, TrackState& ts, int64_t pos, int count);
+    void initTaps(const std::vector<int>& trackIndices, qsizetype audioTracks);
+    void captureTap(size_t ti, int count, bool silent, bool priming);
     void open(Voice& v, VoiceState& st);
 
     int fileLength(const QString& path);
     void plan(const Timeline& tl);
     void applyMixValues(const Timeline& tl);
     void planTrack(const Track& track, TrackPlan& out);
-    void renderMix(int64_t pos, int count);
+    void renderMix(int64_t pos, int count, bool priming = false);
     void renderVoice(Voice& v, VoiceState& st, int64_t u, int count, float* const* out);
     bool readSource(Voice& v, VoiceState& st, int64_t u, int count, float* const* out);
     void restart();
@@ -300,15 +312,86 @@ int Mixer::Impl::fileLength(const QString& path)
     return n;
 }
 
+void Mixer::Impl::initTaps(const std::vector<int>& trackIndices, qsizetype audioTracks)
+{
+    if (trackIndices.empty()) return;
+    taps.reserve(trackIndices.size());
+    for (int idx : trackIndices) {
+        Tap tap;
+        tap.track = (idx >= 0 && idx < audioTracks) ? idx : -1;
+        taps.push_back(std::move(tap));
+    }
+}
+
+void Mixer::Impl::captureTap(size_t ti, int count, bool silent, bool priming)
+{
+    for (Tap& tap : taps) {
+        if (tap.track != int(ti)) continue;
+        if (latency <= 0) {
+            for (int c = 0; c < nch; ++c) {
+                float* dst = tap.buf[size_t(c)].data();
+                if (silent) std::fill(dst, dst + count, 0.f);
+                else std::copy(track[size_t(c)].begin(), track[size_t(c)].begin() + count, dst);
+            }
+            continue;
+        }
+        // Limiter latency compensation: delay the stem by `latency` samples so it aligns with the limited mix
+        const int L = latency;
+        const int p0 = tap.delayPos;
+        if (priming) {
+            for (int c = 0; c < nch; ++c) {
+                float* d = tap.delay[size_t(c)].data();
+                int p = p0;
+                if (silent) {
+                    for (int i = 0; i < count; ++i) {
+                        d[p] = 0.f;
+                        if (++p == L) p = 0;
+                    }
+                } else {
+                    const float* s = track[size_t(c)].data();
+                    for (int i = 0; i < count; ++i) {
+                        d[p] = s[i];
+                        if (++p == L) p = 0;
+                    }
+                }
+            }
+        } else {
+            for (int c = 0; c < nch; ++c) {
+                float* d = tap.delay[size_t(c)].data();
+                float* dst = tap.buf[size_t(c)].data();
+                int p = p0;
+                if (silent) {
+                    for (int i = 0; i < count; ++i) {
+                        dst[i] = d[p];
+                        d[p] = 0.f;
+                        if (++p == L) p = 0;
+                    }
+                } else {
+                    const float* s = track[size_t(c)].data();
+                    for (int i = 0; i < count; ++i) {
+                        dst[i] = d[p];
+                        d[p] = s[i];
+                        if (++p == L) p = 0;
+                    }
+                }
+            }
+        }
+        tap.delayPos = (p0 + count) % L;
+    }
+}
+
 void Mixer::Impl::plan(const Timeline& tl)
 {
     planned = tl;
     tracks.resize(size_t(tl.audio.size()));
+    for (const Tap& tap : taps)
+        if (tap.track >= 0 && size_t(tap.track) < tracks.size()) tracks[size_t(tap.track)].tapped = true;
     applyMixValues(tl);
     for (int i = 0; i < tl.audio.size(); ++i) {
         TrackPlan& p = tracks[size_t(i)];
-        if (p.audible) planTrack(tl.audio[i], p);
-        p.planned = p.audible;
+        const bool need = p.audible || p.tapped;
+        if (need) planTrack(tl.audio[i], p);
+        p.planned = need;
     }
     limiter = tl.masterLimiter;
     masterApplied = masterGain;
@@ -531,6 +614,15 @@ void Mixer::Impl::restart()
     peakLimiter.prepare(limitCh > 0 ? limitCh : nch, opt.rate);
     latency = limiter ? peakLimiter.latency() : 0;
     masterApplied = masterGain;
+    for (Tap& tap : taps) {
+        tap.delayPos = 0;
+        if (latency > 0) {
+            tap.delay.resize(size_t(nch));
+            for (auto& ch : tap.delay) ch.assign(size_t(latency), 0.f);
+        } else {
+            tap.delay.clear();
+        }
+    }
 }
 
 // Backwards (setChunked): the next chunk lies before the one mixed last. Every voice starts over at its new
@@ -550,7 +642,9 @@ void Mixer::Impl::open(Voice& v, VoiceState& st)
     st.opened = true;
     st.channels = nch;
     if (v.sequence) {
-        auto sub = std::make_unique<Impl>(opt, clock.fps, nch); // a nested sequence mixes in the same format
+        Options subOpt = opt;
+        subOpt.tapTracks.clear(); // nested sequences mix normally; only the top timeline's tracks are tapped
+        auto sub = std::make_unique<Impl>(subOpt, clock.fps, nch); // a nested sequence mixes in the same format
         sub->outCh = nch;
         sub->nested = nested;
         sub->stats = stats;
@@ -715,14 +809,15 @@ void Mixer::Impl::renderVoice(Voice& v, VoiceState& st, int64_t u, int count, fl
     if (v.declickOut >= 0) ramp(v.declickOut - v.declickOutLen, v.declickOutLen, false);
 }
 
-std::vector<double> Mixer::Impl::trackTarget(const TrackPlan& tp, double pan) const
+std::vector<double> Mixer::Impl::trackTarget(const TrackPlan& tp, double pan, bool ignoreMute) const
 {
+    const bool active = ignoreMute || tp.audible;
     if (nch == 2) { // fader, then balance
         const double side[2] = {pan < 0 ? 1.0 : std::max(0.0, 1.0 - pan), pan < 0 ? std::max(0.0, pan + 1.0) : 1.0};
-        return {tp.audible ? tp.gain * side[0] : 0.0, tp.audible ? tp.gain * side[1] : 0.0};
+        return {active ? tp.gain * side[0] : 0.0, active ? tp.gain * side[1] : 0.0};
     }
     const ChannelLayout::PanGains g = ChannelLayout::surroundPan(nch, pan * 100.0, tp.panDepth, tp.panCenter, tp.lfeDb);
-    const double gain = tp.audible ? tp.gain : 0.0;
+    const double gain = active ? tp.gain : 0.0;
     std::vector<double> t(size_t(nch) * 2 + 2);
     for (int o = 0; o < nch; ++o)
         for (int i = 0; i < 2; ++i) t[size_t(o) * 2 + size_t(i)] = gain * g.m[size_t(o)][size_t(i)];
@@ -736,24 +831,25 @@ double Mixer::Impl::panAtFrame(const TrackPlan& tp, int64_t frame) const
     return std::clamp(tp.pan * 100.0 + Automation::valueAt(tp.panCurve, double(frame)), -100.0, 100.0) / 100.0;
 }
 
-std::vector<double> Mixer::Impl::panGains(const TrackPlan& tp, int64_t s) const
+std::vector<double> Mixer::Impl::panGains(const TrackPlan& tp, int64_t s, bool ignoreMute) const
 {
     const int64_t f = clock.frameAt(s);
     const int64_t s0 = clock.start(f), s1 = clock.start(f + 1);
-    std::vector<double> a = trackTarget(tp, panAtFrame(tp, f));
+    std::vector<double> a = trackTarget(tp, panAtFrame(tp, f), ignoreMute);
     if (s1 <= s0 || s == s0) return a;
-    const std::vector<double> b = trackTarget(tp, panAtFrame(tp, f + 1));
+    const std::vector<double> b = trackTarget(tp, panAtFrame(tp, f + 1), ignoreMute);
     const double t = double(s - s0) / double(s1 - s0);
     for (size_t k = 0; k < a.size(); ++k) a[k] += (b[k] - a[k]) * t;
     return a;
 }
 
-void Mixer::Impl::applyPanAutomation(const TrackPlan& tp, TrackState& ts, int64_t pos, int count, bool glide)
+void Mixer::Impl::applyPanAutomation(const TrackPlan& tp, TrackState& ts, int64_t pos, int count, bool glide, bool ignoreMute)
 {
     // Like the volume automation: gains per frame boundary, linear inside a frame (no steps); a live change glides
     int64_t f = clock.frameAt(pos);
     int64_t s0 = clock.start(f), s1 = clock.start(f + 1);
-    std::vector<double> g0 = trackTarget(tp, panAtFrame(tp, f)), g1 = trackTarget(tp, panAtFrame(tp, f + 1));
+    std::vector<double> g0 = trackTarget(tp, panAtFrame(tp, f), ignoreMute),
+                        g1 = trackTarget(tp, panAtFrame(tp, f + 1), ignoreMute);
     const size_t n = g0.size();
     const int len = glide ? std::min(count, kGlide) : 0;
     const std::vector<double> from = ts.applied;
@@ -767,7 +863,7 @@ void Mixer::Impl::applyPanAutomation(const TrackPlan& tp, TrackState& ts, int64_
             s0 = s1;
             s1 = clock.start(f + 1);
             g0 = std::move(g1);
-            g1 = trackTarget(tp, panAtFrame(tp, f + 1));
+            g1 = trackTarget(tp, panAtFrame(tp, f + 1), ignoreMute);
         }
         const double t = s1 > s0 ? double(s - s0) / double(s1 - s0) : 0.0;
         for (size_t k = 0; k < n; ++k) {
@@ -793,7 +889,7 @@ void Mixer::Impl::applyPanAutomation(const TrackPlan& tp, TrackState& ts, int64_
         y[ChannelLayout::LFE] += lfe;
         for (int o = 0; o < nch; ++o) track[size_t(o)][size_t(i)] = float(y[o]);
     }
-    ts.applied = panGains(tp, pos + count); // what the next block starts from (no glide when nothing changed)
+    ts.applied = panGains(tp, pos + count, ignoreMute); // what the next block starts from (no glide when nothing changed)
 }
 
 double Mixer::Impl::autoGain(const TrackPlan& tp, int64_t frame) const
@@ -831,7 +927,7 @@ void Mixer::Impl::applyAutomation(const TrackPlan& tp, TrackState& ts, int64_t p
 }
 
 // Track and master mix of [pos, pos + count) into `mix`, before the master limiter
-void Mixer::Impl::renderMix(int64_t pos, int count)
+void Mixer::Impl::renderMix(int64_t pos, int count, bool priming)
 {
     for (int c = 0; c < nch; ++c) std::fill(mix[size_t(c)].begin(), mix[size_t(c)].begin() + count, 0.f);
     const size_t stride = tracks.size() * 2;
@@ -848,19 +944,25 @@ void Mixer::Impl::renderMix(int64_t pos, int count)
         TrackPlan& tp = tracks[ti];
         TrackState& ts = trackStates[ti];
         // Fader, then balance (5.1/7.1: the surround panner); a changed value glides (updateMix). With pan
-        // automation the target is the gains at this block's first sample.
+        // automation the target is the gains at this block's first sample. Tapped tracks keep their unmuted gains
+        // so the stem ignores mute/solo; mute/solo is applied separately when adding to the mix.
         const bool panAuto = !tp.panCurve.isEmpty();
-        const std::vector<double> target = panAuto ? panGains(tp, pos) : trackTarget(tp);
-        if (!ts.levelSet) ts.applied = target;
+        const std::vector<double> target = panAuto ? panGains(tp, pos, tp.tapped) : trackTarget(tp, tp.pan, tp.tapped);
+        const double mixTarget = tp.audible ? 1.0 : 0.0;
+        if (!ts.levelSet) {
+            ts.applied = target;
+            ts.mixApplied = mixTarget;
+        }
         ts.levelSet = true;
         const bool glide = target != ts.applied;
+        const bool mixGlide = tp.tapped && mixTarget != ts.mixApplied;
         float* peak = metering ? peaks.data() + 2 * ti : nullptr;
         float* chPeak = metering ? chPeaks.data() + size_t(nch) * ti : nullptr;
         if (peak) {
             peak[0] = peak[1] = 0.f;
             std::fill(chPeak, chPeak + nch, 0.f);
         }
-        if (!tp.audible && !glide) continue;
+        if (!tp.tapped && !tp.audible && !glide) continue;
         for (int c = 0; c < nch; ++c) std::fill(track[size_t(c)].begin(), track[size_t(c)].begin() + count, 0.f);
         while (ts.firstVoice < tp.voices.size() && tp.voices[ts.firstVoice].tEnd <= pos) {
             ts.voices[ts.firstVoice] = {}; // done: close its reader
@@ -881,9 +983,13 @@ void Mixer::Impl::renderMix(int64_t pos, int count)
         }
         // EQ and compressor run on silence too (their tails), so does the LFE send's low pass
         if (!any && !tp.eq.on && !tp.dynamics.on && (nch == 2 || (ts.lfeZ1 == 0 && ts.lfeZ2 == 0))) {
-            ts.applied = panAuto ? panGains(tp, end) : target;
+            ts.applied = panAuto ? panGains(tp, end, tp.tapped) : target;
             ts.autoLast = tp.autoCurve.isEmpty() ? 1.0 : autoGain(tp, clock.frameAt(end));
             ts.autoGlide = false;
+            if (tp.tapped) {
+                ts.mixApplied = mixTarget;
+                captureTap(ti, count, true, priming);
+            }
             continue;
         }
         if (tp.eq.on || tp.dynamics.on) {
@@ -899,7 +1005,7 @@ void Mixer::Impl::renderMix(int64_t pos, int count)
         // Automation (fader + curve) where the fader would be: after EQ and compressor, before the pan
         if (!tp.autoCurve.isEmpty() || ts.autoGlide) applyAutomation(tp, ts, pos, count);
         if (panAuto) {
-            applyPanAutomation(tp, ts, pos, count, glide);
+            applyPanAutomation(tp, ts, pos, count, glide, tp.tapped);
         } else if (nch == 2) {
             const double side[2] = {tp.pan < 0 ? 1.0 : std::max(0.0, 1.0 - tp.pan),
                                     tp.pan < 0 ? std::max(0.0, tp.pan + 1.0) : 1.0};
@@ -951,6 +1057,20 @@ void Mixer::Impl::renderMix(int64_t pos, int count)
             }
             ts.applied = target;
         }
+        if (tp.tapped) {
+            captureTap(ti, count, false, priming);
+            if (!tp.audible && !mixGlide) continue;
+            if (mixGlide) {
+                const int len = std::min(count, kGlide);
+                const double from = ts.mixApplied;
+                for (int c = 0; c < nch; ++c)
+                    for (int i = 0; i < count; ++i) {
+                        const double g = i < len ? from + (mixTarget - from) * (i + 1) / len : mixTarget;
+                        track[size_t(c)][size_t(i)] = float(track[size_t(c)][size_t(i)] * g);
+                    }
+                ts.mixApplied = mixTarget;
+            }
+        }
         for (int c = 0; c < nch; ++c) {
             const int side = meterSide(c);
             for (int i = 0; i < count; ++i) {
@@ -1001,6 +1121,7 @@ Mixer::Mixer(const Timeline& timeline, FrameRate fps, const Options& options)
         if (const int lc = d->outCh == 1 ? 2 : d->outCh; lc < d->nch) d->limitCh = lc; // a downmix only
     d->nested = timeline.nested;
     d->stats = &d->ownStats;
+    d->initTaps(options.tapTracks, timeline.audio.size());
     d->plan(timeline);
 }
 
@@ -1068,6 +1189,46 @@ void Mixer::render(int64_t pos, int count, float* const* out)
     const float* from[kMaxChannels];
     for (int c = 0; c < m.nch; ++c) from[c] = in[c];
     convertChannels(from, m.nch, out, m.outCh, count);
+}
+
+int Mixer::tapCount() const { return int(d->taps.size()); }
+
+void Mixer::pullTap(int index, int count, float* const* out) const
+{
+    if (count <= 0 || !out) return;
+    const Impl& m = *d;
+    const int n = (index >= 0 && size_t(index) < m.taps.size()) ? std::min(count, m.tapSamples) : 0;
+    if (n > 0) {
+        const Impl::Tap& tap = m.taps[size_t(index)];
+        const float* from[kMaxChannels];
+        for (int c = 0; c < m.nch; ++c) from[c] = tap.buf[size_t(c)].data();
+        if (m.outCh == m.nch) {
+            for (int c = 0; c < m.nch; ++c) std::copy(from[c], from[c] + n, out[c]);
+        } else if (m.outCh == 1) {
+            const ChannelLayout::Matrix k = ChannelLayout::conversion(m.nch, 2);
+            if (m.limitCh > 0) {
+                for (int i = 0; i < n; ++i) {
+                    double lr[2] = {0.0, 0.0};
+                    for (int o = 0; o < 2; ++o)
+                        for (int c = 0; c < m.nch; ++c)
+                            if (const double g = k[size_t(o)][size_t(c)]; g != 0.0) lr[o] += g * from[c][i];
+                    out[0][i] = float(0.5 * (double(float(lr[0])) + double(float(lr[1]))));
+                }
+            } else {
+                for (int i = 0; i < n; ++i) {
+                    double sum = 0;
+                    for (int o = 0; o < 2; ++o)
+                        for (int c = 0; c < m.nch; ++c) sum += k[size_t(o)][size_t(c)] * from[c][i];
+                    out[0][i] = float(0.5 * sum);
+                }
+            }
+        } else {
+            convertChannels(from, m.nch, out, m.outCh, n);
+        }
+    }
+    if (n < count) {
+        for (int c = 0; c < m.outCh; ++c) std::fill(out[c] + n, out[c] + count, 0.f);
+    }
 }
 
 void Mixer::setMetering(bool on)
@@ -1152,7 +1313,10 @@ bool Mixer::updateMix(const Timeline& timeline)
 
 void Mixer::Impl::render(int64_t pos, int count, float* const* out)
 {
-    if (count <= 0) return;
+    if (count <= 0) {
+        tapSamples = 0;
+        return;
+    }
     Impl& m = *this;
     const bool restarted = pos != m.expected;
     if (restarted) {
@@ -1166,6 +1330,13 @@ void Mixer::Impl::render(int64_t pos, int count, float* const* out)
     for (int c = 0; c < nch; ++c) {
         for (auto* v : {&m.mix[size_t(c)], &m.track[size_t(c)], &m.voice[size_t(c)]})
             if (v->size() < need) v->resize(need);
+    }
+    for (Tap& tap : m.taps) {
+        tap.buf.resize(size_t(nch));
+        for (auto& ch : tap.buf) {
+            if (ch.size() < size_t(count)) ch.resize(size_t(count));
+            if (tap.track < 0) std::fill(ch.begin(), ch.begin() + count, 0.f);
+        }
     }
     // Options::limitOutput with a downmix: the mix converted first, the limiter on what is written
     const int lch = m.limitCh > 0 ? m.limitCh : nch;
@@ -1193,10 +1364,11 @@ void Mixer::Impl::render(int64_t pos, int count, float* const* out)
     };
     // The limiter's delay is compensated by mixing that far ahead (primed on a fresh start)
     if (restarted && m.latency > 0) {
-        m.renderMix(pos, m.latency);
+        m.renderMix(pos, m.latency, true);
         limit(m.latency);
     }
-    m.renderMix(pos + m.latency, count);
+    m.renderMix(pos + m.latency, count, false);
+    m.tapSamples = count;
     limit(count);
     if (m.metering) m.meterMaster(lch == nch ? limited : m.mix, count); // a downmix limited inside: the mix before it
     for (int c = 0; c < lch; ++c) std::copy(limited[size_t(c)].begin(), limited[size_t(c)].begin() + count, out[c]);

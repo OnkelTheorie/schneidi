@@ -780,8 +780,9 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
     m_buildCancel = std::make_shared<std::atomic<bool>>(false);
     std::optional<Timeline> mixed;
     if (sound) mixed = tl;
-    // Separate audio tracks: one timeline per track with only that one audible (solo), the master plain
-    std::vector<Timeline> stems;
+    // Separate audio tracks: tap each audio track with clips on the main mixer (post-track chain, pre-master, ignoring
+    // mute/solo) so each source is decoded and processed once
+    std::vector<int> tapTracks;
     m_stemNames.clear();
     if (sound && s.separateAudioTracks) {
         const QVector<int> tracks = separateAudioTracks(tl);
@@ -789,22 +790,14 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
             const QString why = T("Tonspuren getrennt: geht nur in MP4, MOV, MKV und WebM – nur die Mischung geschrieben.");
             m_note = m_note.isEmpty() ? why : m_note + ' ' + why;
         } else if (tracks.size() >= 2) {
-            for (int i : tracks) {
-                Timeline one = tl;
-                one.video.clear(); // (video tracks carry no sound)
-                one.audio = {tl.audio[i]}; // only this track: the mixer plans nothing else
-                one.audio[0].muted = one.audio[0].solo = false;
-                one.masterVolumeDb = 0.0;
-                one.masterLimiter = false;
-                stems.push_back(std::move(one));
-                m_stemNames << trackDisplayName(tl.audio[i], {TrackKind::Audio, i});
-            }
+            tapTracks.assign(tracks.begin(), tracks.end());
+            for (int i : tracks) m_stemNames << trackDisplayName(tl.audio[i], {TrackKind::Audio, i});
         }
     }
     // A cancel (stopBuild) waits for this thread: it stops between its steps and between the files it opens. What it
     // made then is never used (its finished() is stale).
     m_build = QThread::create([graph, cancel = m_buildCancel, scaled = std::move(scaled), mixed = std::move(mixed),
-                               stems = std::move(stems), out, s,
+                               tapTracks = std::move(tapTracks), out, s,
                                threads, from, length, frames, rate, convertRate, smart, audioChannels, copy = m_copy] {
         Graph& g = *graph;
         {
@@ -831,11 +824,8 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
                 o.rate = s.audioRate > 0 ? s.audioRate : 48000;
                 o.outputChannels = std::max(2, audioChannels); // mono: the writer takes the mean of the stereo mix
                 o.limitOutput = true; // a downmix stays under the limiter's ceiling
+                o.tapTracks = tapTracks;
                 g.mixer = std::make_shared<Audio::Mixer>(*mixed, s.format.rate, o);
-                for (const Timeline& one : stems) {
-                    if (*cancel) return;
-                    g.stems.push_back(std::make_shared<Audio::Mixer>(one, s.format.rate, o));
-                }
             }
             g.length = convertRate ? std::max(1, int(std::lround(length * rate.fps() / s.format.rate.fps()))) : length;
         }
@@ -853,7 +843,6 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
         }
         m_renderer = std::move(graph->renderer);
         m_mixer = std::move(graph->mixer);
-        m_stems = std::move(graph->stems);
         m_colorspace = m_hdrTransfer ? 2020 : graph->colorspace; // (HDR sources: BT.2020 primaries and matrix)
         m_length = graph->length;
         QString error;
@@ -1178,8 +1167,7 @@ bool Exporter::startWriter(const QString& codec, QString* error)
         ExportWriter::Own o;
         o.renderer = m_renderer;
         o.mixer = m_mixer;
-        o.stems = m_stems;
-        if (!m_stems.empty()) {
+        if (m_mixer && m_mixer->tapCount() > 0) {
             w.mixName = T("Mischung");
             w.stemNames = m_stemNames;
         }
@@ -1523,7 +1511,6 @@ void Exporter::cleanup()
     m_copy.clear();
     m_renderer.reset();
     m_mixer.reset();
-    m_stems.clear();
     Picture::releasePools();
     MemoryRelease::requestRelease(); // the app gives the heap back once nothing renders any more
 }

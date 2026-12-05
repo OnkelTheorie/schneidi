@@ -285,7 +285,6 @@ private:
     struct Graph {
         std::shared_ptr<Picture::Renderer> renderer;
         std::shared_ptr<Audio::Mixer> mixer;
-        std::vector<std::shared_ptr<Audio::Mixer>> stems; // ExportSettings::separateAudioTracks
         int colorspace = 709;
         int length = 0;
         QString error;
@@ -319,8 +318,7 @@ private:
     bool m_convertRate = false;
     std::shared_ptr<Picture::Renderer> m_renderer;
     std::shared_ptr<Audio::Mixer> m_mixer;
-    std::vector<std::shared_ptr<Audio::Mixer>> m_stems; // separate audio tracks, named m_stemNames
-    QStringList m_stemNames;
+    QStringList m_stemNames; // separate audio tracks tapped on m_mixer
     // HDR passed through (ExportSettings::hdr with a 10-bit format): the file's transfer tag (AVColorTransfer…, 0 =
     // SDR) and the source's metadata (ExportWriter::Settings)
     int m_hdrTransfer = 0;
