@@ -412,6 +412,10 @@ void testVoiceBackendAndSlowCancel()
     // ---- Transcript::text ----
     CHECK_EQ(Transcript::text({{0, 100, "Hallo"}, {100, 120, ","}, {120, 200, "Welt"}, {200, 220, "!"}}),
              QString("Hallo, Welt!"));
+    CHECK_EQ(Transcript::text({{0, 100, "Er"}, {100, 200, "sagte"}, {200, 300, "\"Hallo\""}}),
+             QString("Er sagte \"Hallo\""));
+    CHECK_EQ(Transcript::text({{0, 100, "He"}, {100, 200, "said"}, {200, 300, QString::fromUtf8("“hello”")}}),
+             QString::fromUtf8("He said “hello”"));
     CHECK_EQ(Transcript::text({{0, 100, QString::fromUtf8("你好")}, {100, 200, QString::fromUtf8("世界")}}),
              QString::fromUtf8("你好世界"));
     CHECK_EQ(Transcript::text({{0, 100, QString::fromUtf8("こんにちは")}, {100, 200, QString::fromUtf8("世界")}}),

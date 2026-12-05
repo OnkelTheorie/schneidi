@@ -710,7 +710,10 @@ bool isNoSpaceScript(QChar c)
 }
 bool isClosingPunct(const QString& s)
 {
-    return !s.isEmpty() && QStringLiteral(".,;:!?)]}\"'“”»›").contains(s.front());
+    if (s.isEmpty()) return false;
+    // Pure closing punctuation / standalone closing quotes only (never opening or symmetric quotes like ", ', “)
+    static const QString kClosing = QStringLiteral(".,;:!?…)]}”’»›");
+    return std::all_of(s.cbegin(), s.cend(), [](QChar c) { return kClosing.contains(c); });
 }
 } // namespace
 
