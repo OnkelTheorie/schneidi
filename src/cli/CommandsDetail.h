@@ -54,6 +54,18 @@ QString tc(int frames, const ProjectFormat& fmt);
 double seconds(int frames, const ProjectFormat& fmt);
 // [from, to) as frames, seconds and timecode
 QJsonObject range(int from, int to, const ProjectFormat& fmt);
+// Read-only answer keys emitted alongside from/to by command producers (defined next to each producer so edit op
+// pass-back allow-lists stay tied to the producers instead of hand-copied):
+extern const QStringList kRangeExtraKeys;              // Commands.cpp: range() (silence, scenes, check, ...)
+extern const QStringList kHighlightCandidateExtraKeys; // AnalysisHighlights.cpp: highlights candidates[] / clean[]
+extern const QStringList kPeaksRangeExtraKeys;         // AnalysisAudio.cpp: peaks groups[] / events[]
+extern const QStringList kTranscribeRangeExtraKeys;    // AnalysisAudio.cpp: transcribe segments[] / found[]
+extern const QStringList kBeatBreakExtraKeys;          // AnalysisBeats.cpp: beats breaks[]
+extern const QStringList kPauseRangeExtraKeys;         // EditOpsPauses.cpp: cut_pauses note.ranges[]
+// Struct-to-JSON helpers used by cmdTranscribe (AnalysisAudio.cpp) and round-trip tests
+QJsonObject transcribeSegmentJson(const SubtitleCue& c, int limit, const ProjectFormat& f);
+QJsonObject transcribeWordJson(const TranscriptWord& w, int offset, const ProjectFormat& f);
+QJsonObject transcribeApplyCueJson(const SubtitleCue& c, int limit);
 // width/height/fps of `a` over `f` (the format of a new project's start template)
 ProjectFormat parseFormat(const QJsonObject& a, ProjectFormat f = {});
 // A project frame rate from `fps`: a standard rate (23.976 … 60) or 48/100/120; any other fails with the list
@@ -188,6 +200,8 @@ void checkObjectKeys(const QJsonObject& obj, const QStringList& allowed, const Q
                      const QStringList& extraAllowed = {}, bool caseInsensitive = false);
 // Hint prefix ("use '<nearest>'; " or empty) for an unknown key against `candidates` (shared by applyOp and checkObjectKeys)
 QString unknownKeyHint(const QString& key, const QStringList& candidates);
+// "; details: help {command:'edit', op:'<name>'}" while inside applyOp (thread-local), empty outside
+QString opDetailsSuffix();
 // Keys of a relative timeline time object ({clip, offset?|from_end|source} or {media, source})
 inline const QStringList kTimeRefKeys{"clip", "offset", "from_end", "source", "media"};
 // Keys of a range object ({from, to} or {start, end})

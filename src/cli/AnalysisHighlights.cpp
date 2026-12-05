@@ -314,6 +314,12 @@ QString cacheFile(const QString& key)
 
 } // namespace
 
+// Extra read-only keys that highlights candidates[] and candidates[].clean[] add on top of range() above
+// (referenced by keep/delete_range so candidates can be passed straight back as ranges)
+const QStringList kHighlightCandidateExtraKeys{"score",        "kills",       "kill_frames", "kill_s",  "hit_frames",
+                                               "hit_s",        "hit_by",      "teamkills",   "teamkill_s",
+                                               "loud_moments", "loudest_db",  "stutter",     "clean",   "reasons"};
+
 QJsonObject highlightsFile(const QJsonObject& a, Context& ctx)
 {
     // Key: the file (path, size, modification time), the frame rate frames count in and every setting that changes

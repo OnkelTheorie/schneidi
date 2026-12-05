@@ -198,8 +198,9 @@ void opColor(Session& s, const QJsonObject& op)
         for (auto it = curves.begin(); it != curves.end(); ++it) {
             GradeCurves::Kind kind;
             if (!GradeCurves::fromCliName(it.key(), &kind))
-                fail("BAD_ARGUMENT", QString("curves: unknown curve '%1' (%2keys: %3)")
-                                         .arg(it.key(), unknownKeyHint(it.key(), kCurveKeys), kCurveKeys.join(", ")));
+                fail("BAD_ARGUMENT", QString("curves: unknown curve '%1' (%2keys: %3%4)")
+                                         .arg(it.key(), unknownKeyHint(it.key(), kCurveKeys), kCurveKeys.join(", "),
+                                              opDetailsSuffix()));
             QVector<QPointF> points;
             if (!it.value().isNull() && !it.value().isArray())
                 fail("BAD_ARGUMENT", "curve " + it.key() + " is a list of [x, y] points (0..1), [] = straight");
@@ -780,7 +781,7 @@ void opKeyframe(Session& s, const QJsonObject& op)
     QVector<Key> list;
     for (int i = 0; i < keys.size(); ++i) {
         const QString where = fromList ? QString("keys[%1]").arg(i) : QStringLiteral("keyframe");
-        if (!keys[i].isObject()) fail("BAD_ARGUMENT", where + " must be an object {at, value?, ease?, remove?, move_to?}");
+        if (!keys[i].isObject()) fail("BAD_ARGUMENT", where + ": must be an object {at, value?, ease?, remove?, move_to?}");
         const QJsonObject k = keys[i].toObject();
         checkObjectKeys(k, kKeyframeKeys, where);
         if (!k.contains("at")) fail("BAD_ARGUMENT", QString("%1: missing 'at'").arg(where));

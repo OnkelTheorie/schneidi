@@ -731,9 +731,9 @@ void opCaptions(Session& s, const QJsonObject& op)
         const QJsonArray arr = op.value("words").toArray();
         for (int i = 0; i < arr.size(); ++i) {
             const QString where = QString("words[%1]").arg(i);
-            if (!arr[i].isObject()) fail("BAD_ARGUMENT", where + " must be an object {from, to, text, speaker?}");
+            if (!arr[i].isObject()) fail("BAD_ARGUMENT", where + ": must be an object {from, to, text, speaker?}");
             const QJsonObject o = arr[i].toObject();
-            checkObjectKeys(o, kCaptionWordKeys, where);
+            checkObjectKeys(o, kCaptionWordKeys, where, kRangeExtraKeys);
             if (!o.contains("from")) fail("BAD_ARGUMENT", QString("%1: missing 'from'").arg(where));
             TranscriptCut::Word w;
             w.from = timeValue(s, o.value("from"), where + ".from");
@@ -1009,7 +1009,7 @@ void opSpeedRamp(Session& s, const QJsonObject& op)
         const QJsonArray arr = op.value("points").toArray();
         for (int i = 0; i < arr.size(); ++i) {
             const QString where = QString("points[%1]").arg(i);
-            if (!arr[i].isObject()) fail("BAD_ARGUMENT", where + " must be an object {at, speed, smooth?}");
+            if (!arr[i].isObject()) fail("BAD_ARGUMENT", where + ": must be an object {at, speed, smooth?}");
             const QJsonObject p = arr[i].toObject();
             checkObjectKeys(p, kSpeedRampPointKeys, where);
             if (!p.contains("at")) fail("BAD_ARGUMENT", QString("%1: missing 'at'").arg(where));
@@ -1198,13 +1198,13 @@ void opSmartBin(Session& s, const QJsonObject& op)
     }
     SmartRules rules = found ? found->rules : SmartRules{};
     if (op.contains("rules")) {
-        if (!op.value("rules").isObject()) fail("BAD_ARGUMENT", "rules: an object, e.g. {used:false, kind:['video']}");
+        if (!op.value("rules").isObject()) fail("BAD_ARGUMENT", "rules: must be an object, e.g. {used:false, kind:['video']}");
         QJsonObject given = op.value("rules").toObject();
         checkObjectKeys(given, SmartBins::keys(), "rules");
         if (given.value("fps").isObject()) checkObjectKeys(given.value("fps").toObject(), kMinMaxKeys, "rules.fps");
         if (given.value("duration").isObject()) checkObjectKeys(given.value("duration").toObject(), kMinMaxKeys, "rules.duration");
         if (given.contains("date")) {
-            if (!given.value("date").isObject()) fail("BAD_ARGUMENT", "rules.date must be {from, to} as YYYY-MM-DD");
+            if (!given.value("date").isObject()) fail("BAD_ARGUMENT", "rules.date: must be an object {from, to} as YYYY-MM-DD");
             checkObjectKeys(given.value("date").toObject(), kDateRangeKeys, "rules.date");
         }
         // bin: a path like op bin's ("Clips/B-Roll"; the bin and its sub-bins), or an id; "Master" = the whole project

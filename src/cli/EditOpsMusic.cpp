@@ -429,6 +429,10 @@ void opSnapToBeat(Session& s, const QJsonObject& op)
     if (how != "slip" && how != "move" && how != "roll") fail("BAD_ARGUMENT", "how: 'slip', 'move' or 'roll'");
     if (event == "start" && how == "slip") fail("BAD_ARGUMENT", "event 'start' moves cuts: how 'roll' (default) or 'move'");
     if (event != "start" && how == "roll") fail("BAD_ARGUMENT", "how 'roll' is for event 'start' (the cuts)");
+    const bool linked = op.value("linked").toBool(true);
+    if (!linked && how != "move")
+        fail("BAD_ARGUMENT", "snap_to_beat: linked:false is only supported with how:'move' (roll and slip keep linked "
+                             "audio and video in sync)");
     const int maxShift = op.contains("max_shift") ? timeOf(s, op, "max_shift") : int(std::lround(0.25 * f.rate.fps()));
     const QVector<double> targets = gridOf(s, op, grid);
     const auto nearest = [&](int t) {
@@ -524,7 +528,7 @@ void opSnapToBeat(Session& s, const QJsonObject& op)
             return by;
         };
         if (how == "move") {
-            const QVector<int> ids = s.editor.withFollowers({id});
+            const QVector<int> ids = linked ? s.editor.withFollowers({id}) : QVector<int>{id};
             if (const int by = roomFor(ids, want)) s.editor.moveClips(ids, by, TrackKind::Video, 0);
             got = moved(startBefore);
         } else {
@@ -659,8 +663,10 @@ void addMusicOps(QVector<OpDef>& ops)
                  "times), the clip's content slips until the hit lies on the beat (how 'slip', default; animations "
                  "such as accents go with it) or the clip moves (how 'move'). event 'marker': the same for the "
                  "timeline markers on video clips (the marker moves along). max_shift (default 0.25 s): farther "
-                 "beats leave the moment alone. The answer's notes list every moment with its beat and shift.",
-                 opSnapToBeat, {"_beats", "clip"}, {{"events[]", kTimeRefKeys}}};
+                 "beats leave the moment alone. linked (default true): linked:false moves only the given clip when "
+                 "how:'move' (roll/slip always keep linked audio and video in sync). The answer's notes list every "
+                 "moment with its beat and shift.",
+                 opSnapToBeat, kClipKeys + QStringList{"_beats"}, {{"events[]", kTimeRefKeys}}};
 }
 
 } // namespace Cli::detail

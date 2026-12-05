@@ -255,7 +255,21 @@ int timeRef(Session& s, const QJsonObject& r, const QString& what)
     fail("BAD_ARGUMENT", QString("%1: a time object needs {clip, offset?|from_end|source} or {media, source}").arg(what));
 }
 
+thread_local QString g_currentOp;
+
+struct CurrentOpScope {
+    QString prev;
+    explicit CurrentOpScope(const QString& name) : prev(std::move(g_currentOp)) { g_currentOp = name; }
+    ~CurrentOpScope() { g_currentOp = std::move(prev); }
+};
+
 } // namespace
+
+QString opDetailsSuffix()
+{
+    return g_currentOp.isEmpty() ? QString()
+                                 : QString("; details: help {command:'edit', op:'%1'}").arg(g_currentOp);
+}
 
 QString unknownKeyHint(const QString& key, const QStringList& candidates)
 {
@@ -281,8 +295,10 @@ void checkObjectKeys(const QJsonObject& obj, const QStringList& allowed, const Q
     for (auto it = obj.begin(); it != obj.end(); ++it) {
         if (matches(it.key(), allowed) || matches(it.key(), extraAllowed)) continue;
         const QString hint = unknownKeyHint(it.key(), allowed);
-        fail("BAD_ARGUMENT", QString("%1: unknown key '%2' (%3keys: %4)")
-                                 .arg(path, it.key(), hint, allowed.isEmpty() ? QStringLiteral("none") : allowed.join(", ")));
+        fail("BAD_ARGUMENT", QString("%1: unknown key '%2' (%3keys: %4%5)")
+                                 .arg(path, it.key(), hint,
+                                      allowed.isEmpty() ? QStringLiteral("none") : allowed.join(", "),
+                                      opDetailsSuffix()));
     }
 }
 
@@ -662,8 +678,20 @@ void opPlace(Session& s, const QJsonObject& op, bool append)
 }
 
 const QStringList kKeepRangeKeys{"from", "to", "start", "end", "speed"};
-const QStringList kRangeAnswerKeys{"from_s", "to_s", "from_tc", "to_tc"};
-const QStringList kDeleteRangeAnswerKeys{"from_s", "to_s", "from_tc", "to_tc", "text"};
+// Tolerated read-only fields emitted by analysis producers so their output arrays can be fed straight back into
+// keep.ranges and delete_range.ranges without stripping (built from the constants next to each producer)
+const QStringList& keepRangeAnswerKeys()
+{
+    static const QStringList keys = kRangeExtraKeys + kHighlightCandidateExtraKeys + kPeaksRangeExtraKeys
+                                    + kTranscribeRangeExtraKeys + kBeatBreakExtraKeys;
+    return keys;
+}
+const QStringList& deleteRangeAnswerKeys()
+{
+    static const QStringList keys = kRangeExtraKeys + kTranscribeRangeExtraKeys + kPauseRangeExtraKeys
+                                    + kHighlightCandidateExtraKeys + kPeaksRangeExtraKeys + kBeatBreakExtraKeys;
+    return keys;
+}
 const QStringList kAlignGridKeys{"first", "every"};
 const QStringList kReadableKeys{"lines", "line_chars", "cps", "min", "pause"};
 const QStringList kSubWordKeys{"from", "to", "text"};
@@ -699,7 +727,7 @@ void opKeep(Session& s, const QJsonObject& op)
     for (int i = 0; i < ranges.size(); ++i) {
         const QJsonValue& r = ranges[i];
         const QJsonObject o = r.toObject();
-        if (r.isObject()) checkObjectKeys(o, kKeepRangeKeys, QString("ranges[%1]").arg(i), kRangeAnswerKeys);
+        if (r.isObject()) checkObjectKeys(o, kKeepRangeKeys, QString("ranges[%1]").arg(i), keepRangeAnswerKeys());
         // "2s-5s", ["5s"] or {from} without to had no in/out: the whole file was placed, silently
         QJsonValue rf, rt;
         if (!rangeEnds(r, &rf, &rt))
@@ -1077,9 +1105,9 @@ void opSubtitles(Session& s, const QJsonObject& op)
         const QJsonArray arr = op.value("words").toArray();
         for (int i = 0; i < arr.size(); ++i) {
             const QString where = QString("words[%1]").arg(i);
-            if (!arr[i].isObject()) fail("BAD_ARGUMENT", where + " must be an object {from, to, text}");
+            if (!arr[i].isObject()) fail("BAD_ARGUMENT", where + ": must be an object {from, to, text}");
             const QJsonObject o = arr[i].toObject();
-            checkObjectKeys(o, kSubWordKeys, where);
+            checkObjectKeys(o, kSubWordKeys, where, kRangeExtraKeys);
             if (!o.contains("from")) fail("BAD_ARGUMENT", QString("%1: missing 'from'").arg(where));
             if (!o.contains("to")) fail("BAD_ARGUMENT", QString("%1: missing 'to'").arg(where));
             const int from = timeValue(s, o.value("from"), where + ".from");
@@ -1100,9 +1128,9 @@ void opSubtitles(Session& s, const QJsonObject& op)
         const QJsonArray arr = op.value("cues").toArray();
         for (int i = 0; i < arr.size(); ++i) {
             const QString where = QString("cues[%1]").arg(i);
-            if (!arr[i].isObject()) fail("BAD_ARGUMENT", where + " must be an object {from, to, text, words?}");
+            if (!arr[i].isObject()) fail("BAD_ARGUMENT", where + ": must be an object {from, to, text, words?}");
             const QJsonObject o = arr[i].toObject();
-            checkObjectKeys(o, kSubCueKeys, where, kRangeAnswerKeys);
+            checkObjectKeys(o, kSubCueKeys, where, kRangeExtraKeys);
             if (!o.contains("from")) fail("BAD_ARGUMENT", QString("%1: missing 'from'").arg(where));
             if (!o.contains("to")) fail("BAD_ARGUMENT", QString("%1: missing 'to'").arg(where));
             const int from = timeValue(s, o.value("from"), where + ".from");
@@ -1450,7 +1478,7 @@ QVector<OpDef> makeOps()
                  for (int i = 0; i < arr.size(); ++i) {
                      const QJsonValue& v = arr[i];
                      const QString where = QString("ranges[%1]").arg(i);
-                     if (v.isObject()) checkObjectKeys(v.toObject(), kRangeKeys, where, kDeleteRangeAnswerKeys);
+                     if (v.isObject()) checkObjectKeys(v.toObject(), kRangeKeys, where, deleteRangeAnswerKeys());
                      QJsonValue rf, rt;
                      if (!rangeEnds(v, &rf, &rt))
                          fail("BAD_ARGUMENT", QString("delete_range: %1 is no range - ranges are [from, to] pairs or "
@@ -1800,6 +1828,7 @@ void applyOp(Session& s, const QJsonObject& given)
     }
     s.selection.clear();
     s.editor.takeNotice(); // (one from an earlier op is not this one's)
+    const CurrentOpScope opScope(name);
     def->run(s, op);
     // The editor refused (a ripple would take linked clips apart) or did not do all of it: an error the AI can act on,
     // resp. a note

@@ -107,7 +107,7 @@ QVector<Multicam::Source> sourcesOf(const QJsonObject& op)
         if (angles.isEmpty()) fail("BAD_ARGUMENT", "'angles' must be a non-empty list of {name?, files}");
         for (int i = 0; i < angles.size(); ++i) {
             const QString where = QString("angles[%1]").arg(i);
-            if (!angles[i].isObject()) fail("BAD_ARGUMENT", where + " must be an object {name?, files}");
+            if (!angles[i].isObject()) fail("BAD_ARGUMENT", where + ": must be an object {name?, files}");
             const QJsonObject a = angles[i].toObject();
             checkObjectKeys(a, kMulticamAngleKeys, where);
             const QString what = QString("angle %1").arg(i + 1);

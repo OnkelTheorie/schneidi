@@ -252,7 +252,7 @@ Parsed parseGraph(Session& s, const QJsonValue& v)
     int nextId = 1;
     for (int i = 0; i < nodes.size(); ++i) {
         const QString path = QString("graph.nodes[%1]").arg(i);
-        if (!nodes[i].isObject()) fail("BAD_ARGUMENT", path + " must be an object {id?, type, params?, x?, y?}");
+        if (!nodes[i].isObject()) fail("BAD_ARGUMENT", path + ": must be an object {id?, type, params?, x?, y?}");
         const QJsonObject n = nodes[i].toObject();
         checkObjectKeys(n, kCompNodeKeys, path);
         CompNode node;

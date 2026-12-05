@@ -214,6 +214,38 @@ QJsonObject peaksOne(const QJsonObject& a, Context& ctx)
 }
 } // namespace
 
+// Extra read-only keys added beside from/to by peaks groups[] (hits, peak_db, per_s) and events[] (kind, conf, by;
+// AudioEvents::toJson); referenced by keep/delete_range pass-back allow-lists
+const QStringList kPeaksRangeExtraKeys{"hits", "peak_db", "per_s", "kind", "conf", "by"};
+
+// Extra read-only keys added beside from/to/kRangeExtraKeys by transcribe segments[] (text) and found[] (text, score)
+const QStringList kTranscribeRangeExtraKeys{"text", "score"};
+
+QJsonObject transcribeSegmentJson(const SubtitleCue& c, int limit, const ProjectFormat& f)
+{
+    QJsonObject o = range(c.start, std::min(c.end, limit), f);
+    o["text"] = c.text;
+    return o;
+}
+
+QJsonObject transcribeWordJson(const TranscriptWord& w, int offset, const ProjectFormat& f)
+{
+    const auto fr = [&](qint64 ms) { return offset + int(std::lround(ms / 1000.0 * f.rate.fps())); };
+    const int from = fr(w.from);
+    return {{"from", from}, {"to", std::max(from + 1, fr(Transcript::spokenEnd(w)))}, {"text", w.text}};
+}
+
+QJsonObject transcribeApplyCueJson(const SubtitleCue& c, int limit)
+{
+    QJsonObject o{{"from", c.start}, {"to", std::min(c.end, limit)}, {"text", c.text}};
+    if (!c.words.isEmpty()) { // readable: when each word is spoken (timeline frames)
+        QJsonArray times;
+        for (const CueWord& w : c.words) times << QJsonArray{c.start + w.from, c.start + w.to};
+        o["words"] = times;
+    }
+    return o;
+}
+
 QJsonObject cmdSilence(const QJsonObject& a, Context& ctx)
 {
     const auto report = [&ctx](double p) {
@@ -575,11 +607,7 @@ QJsonObject cmdTranscribe(const QJsonObject& a, Context& ctx)
     if (shortCues && chosen == Subtitles::CueLength::Auto && !a.contains("captions"))
         notes << QString("short cues (one line, a few words) for the vertical picture; length:\"normal\" for 1-2 lines");
     QJsonArray segments;
-    for (const SubtitleCue& c : cues) {
-        QJsonObject o = range(c.start, std::min(c.end, offset + length), f);
-        o["text"] = c.text;
-        segments << o;
-    }
+    for (const SubtitleCue& c : cues) segments << transcribeSegmentJson(c, offset + length, f);
     QJsonObject out{{"source", absolute(src)}, {"language", r.language}, {"fps", formatJson(f)["fps"]},
                     {"model", QFileInfo(t.usedModel()).fileName()}, {"segments", segments}};
     if (!a.contains("captions")) out["length"] = Subtitles::cueLengthKey(cueLength);
@@ -634,34 +662,22 @@ QJsonObject cmdTranscribe(const QJsonObject& a, Context& ctx)
     if (a["words"].toBool()) {
         // Word times for cutting: `to` is where the word is spoken to (pauses after it are left out)
         QJsonArray words;
-        const auto fr = [&](qint64 ms) { return offset + int(std::lround(ms / 1000.0 * f.rate.fps())); };
-        for (const Transcript::Word& w : r.words)
-            words << QJsonObject{{"from", fr(w.from)}, {"to", std::max(fr(w.from) + 1, fr(Transcript::spokenEnd(w)))},
-                                 {"text", w.text}};
+        for (const Transcript::Word& w : r.words) words << transcribeWordJson(w, offset, f);
         out["words"] = words;
     }
     if (a["apply"].toBool()) {
         // Straight onto the timeline as a new subtitle track (live in the app: one undo step there)
         if (!isProjectFile(src)) fail("BAD_ARGUMENT", "apply needs a project as source (\"@app\" or a .schneidi file)");
         QJsonArray list;
-        for (const SubtitleCue& c : cues) {
-            QJsonObject o{{"from", c.start}, {"to", std::min(c.end, offset + length)}, {"text", c.text}};
-            if (!c.words.isEmpty()) { // readable: when each word is spoken (timeline frames)
-                QJsonArray times;
-                for (const CueWord& w : c.words) times << QJsonArray{c.start + w.from, c.start + w.to};
-                o["words"] = times;
-            }
-            list << o;
-        }
+        for (const SubtitleCue& c : cues) list << transcribeApplyCueJson(c, offset + length);
         QJsonObject op{{"op", "subtitles"}, {"cues", list}};
         if (a.contains("captions")) {
             // Word captions (edit op 'captions') from the word times instead of plain lines
             QJsonArray words;
-            const auto fr = [&](qint64 ms) { return offset + int(std::lround(ms / 1000.0 * f.rate.fps())); };
-            for (const Transcript::Word& w : r.words)
-                if (fr(w.from) < offset + length)
-                    words << QJsonObject{{"from", fr(w.from)}, {"to", std::max(fr(w.from) + 1, fr(Transcript::spokenEnd(w)))},
-                                         {"text", w.text}};
+            for (const Transcript::Word& w : r.words) {
+                const QJsonObject wj = transcribeWordJson(w, offset, f);
+                if (wj["from"].toInt() < offset + length) words << wj;
+            }
             op = QJsonObject{{"op", "captions"}, {"style", a["captions"]}, {"words", words}};
             for (const char* key : {"max_words", "beats", "bpm", "first_beat"})
                 if (a.contains(key)) op[key] = a[key];

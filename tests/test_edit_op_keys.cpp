@@ -102,11 +102,21 @@ void expectNestedError(const QJsonObject& op, const QString& pathPrefix, const Q
 {
     const QString msg = editError(QJsonArray{op});
     const QString want = pathPrefix + ": unknown key '" + badKey + "'";
-    const bool ok = msg.startsWith("BAD_ARGUMENT") && msg.contains(want)
+    const QString details = QString("; details: help {command:'edit', op:'%1'}").arg(op["op"].toString());
+    const bool ok = msg.startsWith("BAD_ARGUMENT") && msg.contains(want) && msg.contains(details)
                     && (suggestion.isEmpty() || msg.contains("use '" + suggestion + "'"));
     if (!CHECK(ok))
-        std::printf("       expected '%s'%s, got: %s\n", qPrintable(want),
-                    suggestion.isEmpty() ? "" : qPrintable(" + use '" + suggestion + "'"), qPrintable(msg));
+        std::printf("       expected '%s'%s + '%s', got: %s\n", qPrintable(want),
+                    suggestion.isEmpty() ? "" : qPrintable(" + use '" + suggestion + "'"),
+                    qPrintable(details), qPrintable(msg));
+}
+
+void expectMustBeObject(const QJsonObject& op, const QString& pathPrefix)
+{
+    const QString msg = editError(QJsonArray{op});
+    const QString want = pathPrefix + ": must be an object";
+    if (!CHECK(msg.startsWith("BAD_ARGUMENT") && msg.contains(want)))
+        std::printf("       expected '%s', got: %s\n", qPrintable(want), qPrintable(msg));
 }
 
 QJsonObject opHelp(const QString& name)
@@ -151,17 +161,36 @@ int main(int argc, char** argv)
                                 qPrintable(d.name), qPrintable(key));
             }
         }
-        // Specific former moreKeys decisions
+        // Specific former moreKeys decisions: documented AND still accepted by editOpKeys()
         CHECK(opHelp("append")["usage"].toString().contains("at?"));
+        CHECK(Cli::detail::editOpKeys("append").contains("at"));
         CHECK(opHelp("keep")["details"].toString().contains("range:") && opHelp("keep")["details"].toString().contains("from/to"));
+        for (const char* k : {"range", "from", "to"}) CHECK(Cli::detail::editOpKeys("keep").contains(k));
         CHECK(opHelp("duck")["usage"].toString().contains("replace") && opHelp("duck")["details"].toString().contains("replace:false"));
+        CHECK(Cli::detail::editOpKeys("duck").contains("replace"));
         CHECK(opHelp("clean_voice")["usage"].toString().contains("tracks"));
+        CHECK(Cli::detail::editOpKeys("clean_voice").contains("tracks"));
+        CHECK(opHelp("subtitles")["usage"].toString().contains("track?"));
+        CHECK(Cli::detail::editOpKeys("subtitles").contains("track"));
         CHECK(opHelp("clip_shape")["usage"].toString().contains("remove?"));
-        // Dead 'linked' removed from snap_to_beat
-        CHECK(!Cli::detail::editOpKeys("snap_to_beat").contains("linked"));
+        CHECK(Cli::detail::editOpKeys("clip_shape").contains("remove"));
+        for (const char* k : {"remove", "recipe", "with", "save_recipe", "description", "replace"})
+            CHECK(Cli::detail::editOpKeys("comp").contains(k));
+        for (const char* opName : {"trim", "speed_ramp", "track_node", "cutout_node"})
+            CHECK(Cli::detail::editOpKeys(opName).contains("clips"));
+        // snap_to_beat accepts 'linked' (matching editRules()): honored for how:'move', clear error for roll/slip
+        CHECK(Cli::detail::editOpKeys("snap_to_beat").contains("linked"));
         writeProject();
-        const QString deadMsg = editError(QJsonArray{QJsonObject{{"op", "snap_to_beat"}, {"linked", true}}});
-        CHECK(deadMsg.startsWith("BAD_ARGUMENT") && deadMsg.contains("unknown key 'linked'"));
+        const QString rollLinked = editError(QJsonArray{QJsonObject{
+            {"op", "snap_to_beat"}, {"how", "roll"}, {"linked", false}}});
+        CHECK(rollLinked.startsWith("BAD_ARGUMENT") && !rollLinked.contains("unknown key")
+              && rollLinked.contains("how:'move'"));
+        const QString moveLinked = editError(QJsonArray{QJsonObject{
+            {"op", "snap_to_beat"}, {"how", "move"}, {"linked", false}}});
+        CHECK(!moveLinked.contains("unknown key") && !moveLinked.contains("how:'move'"));
+        const QString rollLinkedTrue = editError(QJsonArray{QJsonObject{
+            {"op", "snap_to_beat"}, {"how", "roll"}, {"linked", true}}});
+        CHECK(!rollLinkedTrue.contains("unknown key") && !rollLinkedTrue.contains("how:'move'"));
     }
 
     // ---- 2. Unknown nested keys rejected per op family with path and nearest-key hint ----
@@ -270,7 +299,7 @@ int main(int argc, char** argv)
                 QJsonObject{{"op", "color"}, {"clips", QJsonArray{1}},
                             {"curves", QJsonObject{{"hue_stat", QJsonArray{QJsonArray{0, 0.5}, QJsonArray{1, 0.5}}}}}}});
             CHECK(msg.startsWith("BAD_ARGUMENT") && msg.contains("curves: unknown curve 'hue_stat'")
-                  && msg.contains("use 'hue_sat'"));
+                  && msg.contains("use 'hue_sat'") && msg.contains("; details: help {command:'edit', op:'color'}"));
         }
         expectNestedError({{"op", "keyframe"},
                            {"clips", QJsonArray{1}},
@@ -327,6 +356,19 @@ int main(int argc, char** argv)
         expectNestedError({{"op", "cut_pauses"},
                            {"ranges", QJsonArray{QJsonObject{{"form", 10}, {"to", 20}}}}},
                           "ranges[0]", "form", "from");
+
+        // Uniform "<path>: must be an object" wording across nested checks
+        expectMustBeObject({{"op", "subtitles"}, {"words", QJsonArray{1}}}, "words[0]");
+        expectMustBeObject({{"op", "subtitles"}, {"cues", QJsonArray{1}}}, "cues[0]");
+        expectMustBeObject({{"op", "mixer"}, {"track", "A1"}, {"eq", QJsonObject{{"bands", QJsonArray{1}}}}}, "eq.bands[0]");
+        expectMustBeObject({{"op", "comp"}, {"clips", QJsonArray{1}}, {"graph", QJsonObject{{"nodes", QJsonArray{1}}}}}, "graph.nodes[0]");
+        expectMustBeObject({{"op", "node"}, {"clip", 1}, {"add", 1}}, "add");
+        expectMustBeObject({{"op", "captions"}, {"words", QJsonArray{1}}}, "words[0]");
+        expectMustBeObject({{"op", "speed_ramp"}, {"clip", 1}, {"points", QJsonArray{1}}}, "points[0]");
+        expectMustBeObject({{"op", "smart_bin"}, {"name", "S"}, {"rules", 1}}, "rules");
+        expectMustBeObject({{"op", "smart_bin"}, {"name", "S"}, {"rules", QJsonObject{{"date", 1}}}}, "rules.date");
+        expectMustBeObject({{"op", "keyframe"}, {"clips", QJsonArray{1}}, {"param", "opacity"}, {"keys", QJsonArray{1}}}, "keys[0]");
+        expectMustBeObject({{"op", "multicam"}, {"angles", QJsonArray{1}}}, "angles[0]");
 
         // None of the failing ops modified the project
         CHECK_EQ(saved(), before);
@@ -479,6 +521,90 @@ int main(int argc, char** argv)
         CHECK(hasNestedKeys(opHelp("fill"), "value", {"file", "from", "to", "text"}));
         CHECK(hasNestedKeys(opHelp("cut_pauses"), "ranges[]", {"from", "to"}));
         CHECK(hasNestedKeys(opHelp("snap_to_beat"), "events[]", {"clip", "offset", "from_end", "source", "media"}));
+    }
+
+    // ---- 6. Real producer -> consumer round trips (silence, highlights, peaks, cut_pauses, transcribe helpers) ----
+    {
+        // Transcribe struct-to-JSON helpers (exact functions cmdTranscribe uses in AnalysisAudio.cpp)
+        writeProject();
+        ProjectFormat fmt;
+        fmt.width = 320;
+        fmt.height = 180;
+        fmt.rate = FrameRate{25, 1};
+        const QVector<TranscriptWord> rawWords{
+            {0, 400, "Hello"}, {400, 900, "world"}, {1000, 1500, "today"}};
+        QJsonArray wordsJson;
+        for (const TranscriptWord& w : rawWords) wordsJson << Cli::detail::transcribeWordJson(w, 0, fmt);
+        const SubtitleCue cue{0, 0, 38, "Hello world today", {{0, 10}, {10, 21}, {25, 36}}};
+        const QJsonArray segmentsJson{Cli::detail::transcribeSegmentJson(cue, 200, fmt)};
+        const QJsonArray applyCuesJson{Cli::detail::transcribeApplyCueJson(cue, 200)};
+        // Feed transcribe words & segments unchanged into subtitles, captions, delete_range, keep
+        CHECK(editOk({QJsonObject{{"op", "subtitles"}, {"words", wordsJson}}}));
+        CHECK(editOk({QJsonObject{{"op", "subtitles"}, {"cues", segmentsJson}}}));
+        CHECK(editOk({QJsonObject{{"op", "subtitles"}, {"cues", applyCuesJson}}}));
+        CHECK(editOk({QJsonObject{{"op", "captions"}, {"words", wordsJson}}}));
+        CHECK(editOk({QJsonObject{{"op", "delete_range"}, {"ranges", wordsJson}}}));
+        CHECK(editOk({QJsonObject{{"op", "delete_range"}, {"ranges", segmentsJson}}}));
+        CHECK(editOk({QJsonObject{{"op", "keep"}, {"media", "/x/a.mp4"}, {"ranges", segmentsJson}}}));
+
+        // Synthetic audio round trips: silence, cut_pauses, highlights, peaks -> keep, delete_range, cut_pauses
+        if (Check::haveFfmpeg()) {
+            // 6 s pink noise: quiet baseline, 2 s silence at 2..4 s, two loud bursts at 0.7..1.0 s & 4.7..5.0 s
+            const QString audio = Check::makeMedia(
+                dir.filePath("rt.mka"),
+                {"-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.05:duration=6:seed=7:sample_rate=48000",
+                 "-af", "volume=enable='between(t,2,4)':volume=0,volume=enable='between(t,0.7,1.0)+between(t,4.7,5.0)':volume=12",
+                 "-ac", "2", "-c:a", "flac"});
+            if (CHECK(!audio.isEmpty())) {
+                const QString rtProj = dir.filePath("rt.schneidi");
+                run("new", {{"project", rtProj}});
+                run("edit", {{"project", rtProj},
+                             {"ops", QJsonArray{QJsonObject{{"op", "append"}, {"media", audio}}}}});
+                const auto rtOk = [&](const QJsonArray& ops) {
+                    try {
+                        const QJsonObject r = run("edit", {{"project", rtProj}, {"ops", ops}, {"dry_run", true}});
+                        return r.contains("changes") && !r["saved"].toBool() && r["ops"].toInt() == ops.size();
+                    } catch (const Cli::Error& e) {
+                        std::printf("       round-trip error %s: %s\n", qPrintable(e.code), qPrintable(e.message));
+                        return false;
+                    }
+                };
+
+                // silence (file & project) -> keep (sound) & delete_range (silence)
+                const QJsonObject siFile = run("silence", {{"file", audio}, {"threshold_db", -45}});
+                CHECK(!siFile["sound"].toArray().isEmpty());
+                CHECK(!siFile["silence"].toArray().isEmpty());
+                CHECK(rtOk({QJsonObject{{"op", "keep"}, {"media", audio}, {"ranges", siFile["sound"].toArray()}}}));
+                const QJsonObject siProj = run("silence", {{"file", rtProj}, {"threshold_db", -45}});
+                CHECK(!siProj["silence"].toArray().isEmpty());
+                CHECK(rtOk({QJsonObject{{"op", "delete_range"}, {"ranges", siProj["silence"].toArray()}}}));
+
+                // cut_pauses dry_run -> its note.ranges[] fed straight back into cut_pauses & delete_range
+                const QJsonObject cpDry = run("edit", {{"project", rtProj}, {"dry_run", true},
+                                                       {"ops", QJsonArray{QJsonObject{{"op", "cut_pauses"}, {"threshold", -45}}}}});
+                QJsonArray pauseRanges;
+                for (const QJsonValue& nv : cpDry["notes"].toArray())
+                    if (nv.isObject() && nv.toObject().contains("cut_pauses"))
+                        pauseRanges = nv.toObject()["cut_pauses"].toObject()["ranges"].toArray();
+                CHECK(!pauseRanges.isEmpty());
+                CHECK(rtOk({QJsonObject{{"op", "cut_pauses"}, {"ranges", pauseRanges}}}));
+                CHECK(rtOk({QJsonObject{{"op", "delete_range"}, {"ranges", pauseRanges}}}));
+
+                // highlights (sound-only, game:'none') -> keep (both keep[] and candidates[]) & delete_range (candidates[])
+                const QJsonObject hl = run("highlights", {{"file", audio}, {"game", "none"}});
+                CHECK(!hl["keep"].toArray().isEmpty());
+                CHECK(!hl["candidates"].toArray().isEmpty());
+                CHECK(rtOk({QJsonObject{{"op", "keep"}, {"media", audio}, {"ranges", hl["keep"].toArray()}}}));
+                CHECK(rtOk({QJsonObject{{"op", "keep"}, {"media", audio}, {"ranges", hl["candidates"].toArray()}}}));
+                CHECK(rtOk({QJsonObject{{"op", "delete_range"}, {"ranges", hl["candidates"].toArray()}}}));
+
+                // peaks (group:'1s') -> groups[] fed straight into keep & delete_range
+                const QJsonObject pk = run("peaks", {{"file", audio}, {"group", "1s"}});
+                CHECK(!pk["groups"].toArray().isEmpty());
+                CHECK(rtOk({QJsonObject{{"op", "keep"}, {"media", audio}, {"ranges", pk["groups"].toArray()}}}));
+                CHECK(rtOk({QJsonObject{{"op", "delete_range"}, {"ranges", pk["groups"].toArray()}}}));
+            }
+        }
     }
 
     return Check::result();

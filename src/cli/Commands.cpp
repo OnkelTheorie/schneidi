@@ -209,7 +209,10 @@ void checkFrameLimit(qint64 end, const QString& what)
 QString tc(int frames, const ProjectFormat& fmt) { return Timecode::format(frames, fmt.rate.timebase()); }
 double seconds(int frames, const ProjectFormat& fmt) { return std::round(frames / fmt.rate.fps() * 1000) / 1000; }
 
-// [from, to) as frames, seconds and timecode
+// [from, to) as frames, seconds and timecode; kRangeExtraKeys lists the read-only fields added beside from/to
+// (referenced by edit ops that accept silence/scenes/transcribe/highlights range objects back unchanged)
+const QStringList kRangeExtraKeys{"from_s", "to_s", "from_tc", "to_tc"};
+
 QJsonObject range(int from, int to, const ProjectFormat& fmt)
 {
     return {{"from", from}, {"to", to}, {"from_s", seconds(from, fmt)}, {"to_s", seconds(to, fmt)},

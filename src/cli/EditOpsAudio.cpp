@@ -463,7 +463,7 @@ TrackEq eqFrom(const QJsonValue& v, TrackEq eq)
     const QJsonArray bands = o.value("bands").toArray();
     for (int i = 0; i < bands.size(); ++i) {
         const QString where = QString("eq.bands[%1]").arg(i);
-        if (!bands[i].isObject()) fail("BAD_ARGUMENT", where + " must be an object {band, on?, freq?, gain_db?, q?}");
+        if (!bands[i].isObject()) fail("BAD_ARGUMENT", where + ": must be an object {band, on?, freq?, gain_db?, q?}");
         const QJsonObject b = bands[i].toObject();
         checkObjectKeys(b, kEqBandKeys, where);
         const int index = int(numberOf(b, "band", 1, 6)) - 1;

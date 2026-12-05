@@ -521,9 +521,6 @@ void fadeCutEdges(Session& s, const QVector<QPair<int, int>>& merged)
     });
 }
 
-const QStringList kPauseRangeAnswerKeys{"n", "kind", "from_s", "to_s", "from_tc", "to_tc", "length_s",
-                                        "quiet_s", "tracks", "text", "before", "after", "turn"};
-
 void opCutPauses(Session& s, const QJsonObject& op)
 {
     const ProjectFormat f = s.format();
@@ -536,9 +533,10 @@ void opCutPauses(Session& s, const QJsonObject& op)
         const QJsonArray list = op.value("ranges").toArray();
         if (list.isEmpty() && !op.value("ranges").isArray())
             fail("BAD_ARGUMENT", "ranges: [[from, to], ...] or [{from, to}, ...] (timeline times)");
+        const QStringList passBack = kRangeExtraKeys + kPauseRangeExtraKeys;
         for (int i = 0; i < list.size(); ++i) {
             const QJsonValue& v = list[i];
-            if (v.isObject()) checkObjectKeys(v.toObject(), kRangeKeys, QString("ranges[%1]").arg(i), kPauseRangeAnswerKeys);
+            if (v.isObject()) checkObjectKeys(v.toObject(), kRangeKeys, QString("ranges[%1]").arg(i), passBack);
             // A pair, or an entry of the list an earlier run answered ({n, from, to, ...})
             QJsonValue rf, rt;
             if (!rangeEnds(v, &rf, &rt))
@@ -646,6 +644,10 @@ void opCutPauses(Session& s, const QJsonObject& op)
 }
 
 } // namespace
+
+// Extra read-only keys emitted by opCutPauses's note.ranges[] above beside from/to/kRangeExtraKeys
+// (shared by opCutPauses and delete_range so a dry_run/plan answer can be passed straight back)
+const QStringList kPauseRangeExtraKeys{"n", "kind", "length_s", "quiet_s", "tracks", "text", "before", "after", "turn"};
 
 QJsonObject preparePauses(const QJsonObject& editArgs, Context& ctx)
 {
