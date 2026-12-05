@@ -1146,7 +1146,7 @@ int main(int argc, char** argv)
             CHECK(panel.runCheck());
             QPushButton* fix = panel.fixButton();
             if (CHECK(fix && !fix->isHidden())) {
-                CHECK(fix->text().contains(T("Lücke %1 schließen").arg("0:02")));
+                CHECK(fix->text().contains(T("Lücke bei %1 schließen (nachrücken)").arg("0:02")));
                 CHECK(fix->text().contains(T("Untertitel kürzen")));
                 CHECK(fix->text().contains(T("Untertitel nach Ende entfernen")));
                 CHECK(fix->text().contains(T("Limiter an (%1 dBTP)").arg(QString("-1,2").replace(',', I18n::decimalPoint()))));
@@ -1154,6 +1154,7 @@ int main(int argc, char** argv)
                 fix->click();
                 QApplication::processEvents();
                 CHECK_EQ(q.undoStack()->count(), steps + 1);
+                CHECK(q.undoStack()->undoText().contains(T("Lücke bei %1 schließen (nachrücken)").arg("0:02")));
                 const Timeline& tl = q.timeline();
                 CHECK_EQ(tl.video[0].clips[1].start, 50);
                 CHECK_EQ(tl.audio[0].clips[1].start, 50);
@@ -1165,6 +1166,110 @@ int main(int argc, char** argv)
                 CHECK(fix->isHidden());
                 q.undoStack()->undo();
                 CHECK(q.timeline() == before);
+            }
+        }
+        // Still image before gap in DeliverPanel: button and undo text say "Standbild bis 0:03 verlängern"
+        {
+            const QString photo = tmp.filePath("card.png");
+            QImage card(320, 180, QImage::Format_RGB32);
+            card.fill(Qt::darkGreen);
+            card.save(photo);
+            Project q;
+            ProjectData d;
+            d.format.width = 320;
+            d.format.height = 180;
+            d.media << MediaInfo{photo, "card.png", 50, true, false, true}
+                    << MediaInfo{clip, "clip.mp4", 50, true, false, false};
+            TimelineOps::ensureTracks(d.timeline, TrackKind::Video, 1);
+            Clip s1;
+            s1.id = 1;
+            s1.mediaPath = photo;
+            s1.out = 49; // 0..50
+            Clip v2;
+            v2.id = 2;
+            v2.mediaPath = clip;
+            v2.start = 75; // 0:03 (gap 50..75)
+            v2.out = 49;
+            d.timeline.video[0].clips << s1 << v2;
+            d.lastClipId = 2;
+            q.load(d);
+            DeliverPanel panel(&q);
+            CHECK(panel.runCheck());
+            QPushButton* fix = panel.fixButton();
+            if (CHECK(fix && !fix->isHidden())) {
+                CHECK(fix->text().contains(T("Standbild bis %1 verlängern").arg("0:03")));
+                fix->click();
+                QApplication::processEvents();
+                CHECK(q.undoStack()->undoText().contains(T("Standbild bis %1 verlängern").arg("0:03")));
+                CHECK_EQ(q.timeline().video[0].clips[0].end(), 75);
+                CHECK_EQ(q.timeline().video[0].clips[1].start, 75);
+                CHECK(fix->isHidden());
+            }
+        }
+        // Music + loudness in DeliverPanel: click 1 lowers music and skips master level (re-check offers master with
+        // the right number afterwards); click 2 brings loudness within target tolerance
+        {
+            const QString speech = Check::makeMedia(
+                tmp.filePath("speech_dp.wav"),
+                {"-f", "lavfi", "-i",
+                 "aevalsrc='0.4*sin(2*PI*700*t)*lt(mod(t\\,1)\\,0.08)+0.004*sin(2*PI*200*t)':d=6:s=48000",
+                 "-c:a", "pcm_s16le"});
+            const QString song = Check::makeMedia(tmp.filePath("song_dp.wav"),
+                                                  {"-f", "lavfi", "-i", "sine=frequency=300:duration=6"});
+            if (CHECK(!speech.isEmpty() && !song.isEmpty())) {
+                Project q;
+                ProjectData d;
+                d.format.width = 320;
+                d.format.height = 180;
+                d.media << MediaInfo{clip, "clip.mp4", 50, true, false, false}
+                        << MediaInfo{speech, "speech_dp.wav", 150, false, true, false}
+                        << MediaInfo{song, "song_dp.wav", 150, false, true, false};
+                TimelineOps::ensureTracks(d.timeline, TrackKind::Video, 1);
+                TimelineOps::ensureTracks(d.timeline, TrackKind::Audio, 2);
+                for (int i = 0; i < 3; ++i) {
+                    Clip v;
+                    v.id = 1 + i;
+                    v.mediaPath = clip;
+                    v.start = i * 50;
+                    v.out = 49;
+                    d.timeline.video[0].clips << v;
+                }
+                Clip a1;
+                a1.id = 4;
+                a1.mediaPath = speech;
+                a1.out = 149;
+                Clip a2;
+                a2.id = 5;
+                a2.mediaPath = song;
+                a2.out = 149;
+                d.timeline.audio[0].name = "Stimme";
+                d.timeline.audio[0].volumeDb = -20;
+                d.timeline.audio[0].clips << a1;
+                d.timeline.audio[1].name = "Musik";
+                d.timeline.audio[1].volumeDb = 0; // way louder than speech AND louder than -14 LUFS overall
+                d.timeline.audio[1].clips << a2;
+                d.lastClipId = 5;
+                q.load(d);
+                DeliverPanel panel(&q);
+                CHECK(panel.runCheck());
+                QPushButton* fix = panel.fixButton();
+                if (CHECK(fix && !fix->isHidden())) {
+                    CHECK(fix->text().contains(T("Musik")));
+                    CHECK(!fix->text().contains("Master")); // master level deferred until after music is lowered
+                    fix->click();
+                    QApplication::processEvents(); // automatic re-check runs with the lowered music
+                    CHECK(q.timeline().audio[1].volumeDb < -10);
+                    CHECK(q.timeline().masterVolumeDb == 0);
+                    // Now the re-check offers master level with the accurate gain for the new mix
+                    if (CHECK(!fix->isHidden())) {
+                        CHECK(!fix->text().contains(T("Musik")));
+                        CHECK(fix->text().contains("Master"));
+                        fix->click();
+                        QApplication::processEvents();
+                        CHECK(q.timeline().masterVolumeDb > 0);
+                        CHECK(fix->isHidden());
+                    }
+                }
             }
         }
     }

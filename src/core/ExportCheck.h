@@ -128,21 +128,21 @@ SoundFix soundFix(const QVector<Issue>& sound, double integratedLufs, const Time
 void apply(const SoundFix& fix, Timeline& tl);
 
 // Safe one-click fixes across timeline and mix (Deliver page Fix button, `check`'s "fix"), applied in one undo step:
-// - gaps: black holes between clips on V1 inside [from, to) -> extend the clip before (with linked partners) when its
-//   source has enough material (stills/titles always can), otherwise ripple-close (same rules as Editor::closeLeadGap;
-//   refused when any locked track has content or another track spans the gap)
-// - subtitles: cues on enabled, unlocked tracks running past `to` -> shorten to `to`, or remove when starting at/after
-//   `to` (or when cropping a word caption leaves no words)
-// - music: music tracks flagged by mix() (under_music / music_loud) -> lower their track fader by the computed dB (or
-//   kDefaultMusicDropDb when no number was computed)
+// - gaps: black holes between clips on V1 inside [from, to) -> extend the clip before ONLY when it is an unlinked
+//   still image (so cut footage never comes back), otherwise ripple-close (same rules as Editor::closeLeadGap; refused
+//   when any locked track has content or another track spans the gap)
+// - subtitles: when `to` reaches the timeline end, cues on enabled, unlocked tracks running past `to` -> shorten to
+//   `to`, or remove when starting at/after `to` (or when cropping a word caption leaves no words)
+// - music: music tracks active during a mix() finding (under_music / music_loud) -> lower their track fader by the
+//   computed dB (or kDefaultMusicDropDb when no number was computed)
 // - sound: master limiter and master fader (SoundFix)
 inline constexpr double kDefaultMusicDropDb = 6.0;
 
 struct GapFix {
     int from = 0;
     int to = 0;
-    bool extend = false; // true = extend `clip` (+ linked) right by to - from; false = ripple-close [from, to)
-    int clip = 0;        // when extend == true: V1 clip before the gap
+    bool extend = false; // true = extend still image `clip` right to `to`; false = ripple-close [from, to)
+    int clip = 0;        // when extend == true: V1 still clip before the gap
 };
 struct SubtitleFix {
     int track = -1;      // index in Timeline::subtitles
@@ -165,13 +165,12 @@ struct Fix {
     bool any() const { return sound.any() || !gaps.isEmpty() || !subtitles.isEmpty() || !music.isEmpty(); }
     bool hasTimelineEdits() const { return !gaps.isEmpty() || !subtitles.isEmpty(); }
 };
-// Plans all safe fixes for `issues` in [from, to) on `tl`. `sourceLength` gives a clip's retimed source length in
-// frames (<= 0 = unlimited, e.g. stills/titles; unknown media should return clip.out + 1 so it is not extended blindly).
-// Null `sourceLength`: only titles and freeze frames extend; media clips fall back to ripple.
+// Plans all safe fixes for `issues` in [from, to) on `tl`. `isStill` reports whether a media path is a still image
+// (only unlinked still images extend across gaps; all other clips prefer ripple).
+using IsStill = std::function<bool(const QString& path)>;
 Fix planFix(const QVector<Issue>& issues, const Timeline& tl, int from, int to,
-            const TimelineOps::SourceLength& sourceLength = {}, double integratedLufs = -200,
-            const Options& o = {});
-void apply(const Fix& fix, Timeline& tl, const TimelineOps::SourceLength& sourceLength = {});
+            const IsStill& isStill = {}, double integratedLufs = -200, const Options& o = {});
+void apply(const Fix& fix, Timeline& tl);
 // Stretches longer than minFrames where the per-frame peak stays below thresholdDb, as [from, to) with `offset`
 QVector<QPair<int, int>> silentStretches(const std::vector<float>& framePeaks, int offset, double thresholdDb,
                                          int minFrames);

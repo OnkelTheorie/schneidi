@@ -1231,14 +1231,19 @@ bool DeliverPanel::addToQueue(bool confirm)
 void DeliverPanel::prepareFix(const QVector<ExportCheck::Issue>& issues, const Timeline& tl, int from, int to,
                               double fps, double integratedLufs)
 {
-    const TimelineOps::SourceLength srcLen = [p = m_project](const Clip& c) {
-        if (c.isNested()) return p->sequenceLength(c.sequenceId);
-        if (c.isTitle() || c.freeze) return 0;
-        const MediaInfo* m = p->mediaInfo(c.mediaPath);
-        if (!m) return c.out + 1;
-        return m->isImage ? 0 : c.retimedLength(m->length);
+    const ExportCheck::IsStill isStill = [p = m_project](const QString& path) {
+        const MediaInfo* m = p->mediaInfo(path);
+        return m && m->isImage;
     };
-    const ExportCheck::Fix fix = ExportCheck::planFix(issues, tl, from, to, srcLen, integratedLufs);
+    ExportCheck::Fix fix = ExportCheck::planFix(issues, tl, from, to, isStill, integratedLufs);
+    // Lowering music shifts the mix's integrated loudness: leave master level to the re-check afterwards (with the
+    // right number), keeping only peak protection if clipping/true_peak was present
+    if (!fix.music.isEmpty() && fix.sound.level) {
+        QVector<ExportCheck::Issue> peaksOnly;
+        for (const ExportCheck::Issue& i : issues)
+            if (i.check != QLatin1String("loudness")) peaksOnly << i;
+        fix.sound = ExportCheck::soundFix(peaksOnly, integratedLufs, tl);
+    }
     if (!fix.any()) return;
     const auto fmtDb = [](double v, bool alwaysDecimal) {
         const int decimals = !alwaysDecimal && std::abs(v - std::round(v)) < 0.05 ? 0 : 1;
@@ -1249,15 +1254,30 @@ void DeliverPanel::prepareFix(const QVector<ExportCheck::Issue>& issues, const T
         return Chapters::clock(qint64(std::llround(sec * 1000.0)), sec >= 3600);
     };
     QStringList what, tipParts;
-    if (fix.gaps.size() == 1) {
-        const QString s = T("Lücke %1 schließen").arg(gapClock(fix.gaps[0].from));
+    QVector<ExportCheck::GapFix> rippleGaps, extendGaps;
+    for (const ExportCheck::GapFix& g : fix.gaps) {
+        if (g.extend) extendGaps << g;
+        else rippleGaps << g;
+    }
+    if (rippleGaps.size() == 1) {
+        const QString s = T("Lücke bei %1 schließen (nachrücken)").arg(gapClock(rippleGaps[0].from));
         what << s;
         tipParts << s;
-    } else if (fix.gaps.size() > 1) {
+    } else if (rippleGaps.size() > 1) {
         QStringList times;
-        for (const ExportCheck::GapFix& g : fix.gaps) times << gapClock(g.from);
-        what << T("%1 Lücken schließen").arg(fix.gaps.size());
-        tipParts << T("%1 Lücken schließen (%2)").arg(fix.gaps.size()).arg(times.join(", "));
+        for (const ExportCheck::GapFix& g : rippleGaps) times << gapClock(g.from);
+        what << T("%1 Lücken schließen (nachrücken)").arg(rippleGaps.size());
+        tipParts << T("%1 Lücken schließen (nachrücken: %2)").arg(rippleGaps.size()).arg(times.join(", "));
+    }
+    if (extendGaps.size() == 1) {
+        const QString s = T("Standbild bis %1 verlängern").arg(gapClock(extendGaps[0].to));
+        what << s;
+        tipParts << s;
+    } else if (extendGaps.size() > 1) {
+        QStringList times;
+        for (const ExportCheck::GapFix& g : extendGaps) times << gapClock(g.to);
+        what << T("%1 Standbilder verlängern").arg(extendGaps.size());
+        tipParts << T("%1 Standbilder verlängern (%2)").arg(extendGaps.size()).arg(times.join(", "));
     }
     int trimmedSubs = 0, removedSubs = 0;
     for (const ExportCheck::SubtitleFix& sf : fix.subtitles) {
@@ -1297,8 +1317,9 @@ void DeliverPanel::prepareFix(const QVector<ExportCheck::Issue>& issues, const T
         (timelineEdits ? T("Ein Rückgängig-Schritt: %1. Danach wird neu geprüft.")
                        : T("Ein Rückgängig-Schritt im Mischpult: %1. Danach wird neu geprüft."))
             .arg(tipParts.join(", ")));
-    m_fixUndoText = timelineEdits ? T("Prüfung: Probleme behoben") : T("Prüfung: Ton behoben");
-    m_fix = [fix, srcLen](Timeline& t) { ExportCheck::apply(fix, t, srcLen); };
+    m_fixUndoText = (timelineEdits || !fix.music.isEmpty()) ? T("Prüfung: %1").arg(what.join(", "))
+                                                            : T("Prüfung: Ton behoben");
+    m_fix = [fix](Timeline& t) { ExportCheck::apply(fix, t); };
     m_fixSequence = m_project->currentSequence();
     m_fixBtn->show();
 }

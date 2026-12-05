@@ -366,11 +366,14 @@ QJsonObject fixJson(const ExportCheck::Fix& fix, const QVector<ExportCheck::Issu
 
     // 1. Subtitles first (before any gap ripple shifts frame positions)
     QJsonArray removeIds;
+    QVector<const ExportCheck::SubtitleFix*> emittedSubs;
     int trimmedSubs = 0;
     for (const ExportCheck::SubtitleFix& sf : fix.subtitles) {
+        if (sf.cueId <= 0) continue; // CLI ops identify cues by id
+        emittedSubs << &sf;
         if (sf.remove) {
-            if (sf.cueId > 0) removeIds << sf.cueId;
-        } else if (sf.cueId > 0) {
+            removeIds << sf.cueId;
+        } else {
             ops << QJsonObject{{"op", "subtitle"}, {"id", sf.cueId}, {"to", sf.newEnd}};
             ++trimmedSubs;
         }
@@ -379,13 +382,12 @@ QJsonObject fixJson(const ExportCheck::Fix& fix, const QVector<ExportCheck::Issu
 
     // 2. Gaps: `what` in timeline order, `ops` from right to left so earlier gap frames stay valid
     for (const ExportCheck::GapFix& g : fix.gaps) {
-        const QString at = tc(g.from, f);
-        what << (g.extend ? QString("extend clip %1 across gap at %2").arg(g.clip).arg(at)
-                          : QString("close gap at %1 (ripple)").arg(at));
+        what << (g.extend ? QString("extend still clip %1 to %2").arg(g.clip).arg(tc(g.to, f))
+                          : QString("close gap at %1 (ripple)").arg(tc(g.from, f)));
     }
     for (auto it = fix.gaps.crbegin(); it != fix.gaps.crend(); ++it) {
         if (it->extend) ops << QJsonObject{{"op", "trim"}, {"clip", it->clip}, {"edge", "end"}, {"by", it->to - it->from}};
-        else ops << QJsonObject{{"op", "delete_range"}, {"from", it->from}, {"to", it->to}, {"ripple", true}};
+        else ops << QJsonObject{{"op", "delete_range"}, {"from", it->from}, {"to", it->to}, {"gap", true}};
     }
     if (trimmedSubs > 0)
         what << (trimmedSubs == 1 ? QStringLiteral("shorten 1 subtitle to the end")
@@ -416,7 +418,10 @@ QJsonObject fixJson(const ExportCheck::Fix& fix, const QVector<ExportCheck::Issu
         ops << QJsonObject{{"op", "mixer"}, {"track", "master"}, {"limiter", true}, {"limiter_db", fix.sound.ceiling}};
     }
 
-    // Which issue check ids this fix resolves completely (for `short` and callers)
+    const int baseOps = (!timeline.isUndefined() && !timeline.isNull()) ? 1 : 0;
+    if (ops.size() <= baseOps || what.isEmpty()) return {};
+
+    // Which issue check ids the emitted ops really resolve completely (for `short` and callers)
     QJsonArray solved;
     const auto hasCheck = [&issues](const char* id) {
         return std::any_of(issues.begin(), issues.end(), [id](const ExportCheck::Issue& i) { return i.check == id; });
@@ -429,19 +434,32 @@ QJsonObject fixJson(const ExportCheck::Fix& fix, const QVector<ExportCheck::Issu
         });
         if (allFixed) solved << QStringLiteral("black");
     }
-    if (!fix.subtitles.isEmpty()) {
-        const bool allFixed = std::all_of(issues.begin(), issues.end(), [&fix](const ExportCheck::Issue& i) {
+    if (!emittedSubs.isEmpty()) {
+        const bool allFixed = std::all_of(issues.begin(), issues.end(), [&emittedSubs](const ExportCheck::Issue& i) {
             if (i.check != QLatin1String("subtitle_end")) return true;
-            return std::any_of(fix.subtitles.begin(), fix.subtitles.end(), [&i](const ExportCheck::SubtitleFix& s) {
-                return i.clip > 0 ? s.cueId == i.clip : (s.from == i.from && s.to == i.to);
+            return std::any_of(emittedSubs.begin(), emittedSubs.end(), [&i](const ExportCheck::SubtitleFix* s) {
+                return i.clip > 0 ? s->cueId == i.clip : (s->from == i.from && s->to == i.to);
             });
         });
         if (allFixed) solved << QStringLiteral("subtitle_end");
     }
-    if (!fix.music.isEmpty()) {
-        if (hasCheck("under_music")) solved << QStringLiteral("under_music");
-        if (hasCheck("music_loud")) solved << QStringLiteral("music_loud");
-    }
+    const auto musicSolved = [&](const char* checkId) {
+        bool any = false;
+        for (const ExportCheck::Issue& i : issues) {
+            if (i.check != QLatin1String(checkId)) continue;
+            any = true;
+            if (i.tracks.isEmpty()) return false;
+            const double want = i.dropDb > 0 ? i.dropDb : ExportCheck::kDefaultMusicDropDb;
+            for (int tr : i.tracks) {
+                const auto it = std::find_if(fix.music.begin(), fix.music.end(),
+                                             [tr](const ExportCheck::MusicFix& m) { return m.track == tr; });
+                if (it == fix.music.end() || -it->change + 0.1 < want) return false;
+            }
+        }
+        return any;
+    };
+    if (musicSolved("under_music")) solved << QStringLiteral("under_music");
+    if (musicSolved("music_loud")) solved << QStringLiteral("music_loud");
     if (fix.sound.limiter) {
         if (hasCheck("clipping")) solved << QStringLiteral("clipping");
         if (hasCheck("true_peak")) solved << QStringLiteral("true_peak");
@@ -790,15 +808,12 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
             if (const auto balance = CheckMeasure::mix(f, render, from, soundTo, picture, opt, progress(0.55, 1)))
                 issues += *balance;
         }
-        const TimelineOps::SourceLength srcLen = [&s](const Clip& c) {
-            if (c.isNested()) return s.project.sequenceLength(c.sequenceId);
-            if (c.isTitle() || c.freeze) return 0;
-            const MediaInfo* m = s.project.mediaInfo(c.mediaPath);
-            if (!m) return c.out + 1;
-            return m->isImage ? 0 : c.retimedLength(m->length);
+        const ExportCheck::IsStill isStill = [&s](const QString& path) {
+            const MediaInfo* m = s.project.mediaInfo(path);
+            return m && m->isImage;
         };
         const double integratedLufs = withSound ? measured.loudness.integrated : -200;
-        fix = fixJson(ExportCheck::planFix(issues, tl, from, to, srcLen, integratedLufs, opt), issues, f,
+        fix = fixJson(ExportCheck::planFix(issues, tl, from, to, isStill, integratedLufs, opt), issues, f,
                       a["timeline"], opt.targetLufs);
         // Pace and story: from the timeline, the measured peaks and the transcripts (no decoding of their own)
         const ExportCheck::Pace pace = ExportCheck::pace(tl, from, to, f, opt);

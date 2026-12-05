@@ -771,6 +771,27 @@ bool Editor::closeGap(TrackRef on, int from, int to, QString* why)
     return true;
 }
 
+bool Editor::closeGaps(const QVector<QPair<int, int>>& input, QString* why)
+{
+    const QVector<QPair<int, int>> ranges = TranscriptCut::mergeRanges(input);
+    if (ranges.isEmpty()) return false;
+    const Timeline& tl = m_project->timeline();
+    TrackRef on{TrackKind::Video, -1};
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (int i = 0; i < tl.tracks(k).size() && on.index < 0; ++i)
+            if (!tl.tracks(k)[i].locked) on = {k, i};
+    if (on.index < 0) {
+        if (why) *why = T("Alle Spuren sind gesperrt – eine entsperren, dann lässt sich die Lücke schließen");
+        return false;
+    }
+    for (const auto& [from, to] : ranges)
+        if (!TimelineOps::canCloseGap(tl, on, from, to, true, why)) return false;
+    m_project->edit(T("Lücke schließen"), [&](Timeline& t) {
+        for (auto r = ranges.crbegin(); r != ranges.crend(); ++r) TimelineOps::closeGapRipple(t, r->first, r->second);
+    });
+    return true;
+}
+
 int Editor::leadGap() const
 {
     const Timeline& tl = m_project->timeline();
