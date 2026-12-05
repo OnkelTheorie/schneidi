@@ -766,49 +766,8 @@ void Editor::deleteRange(int from, int to, bool ripple)
 
 bool Editor::closeGap(TrackRef on, int from, int to, QString* why)
 {
-    const Timeline& now = m_project->timeline();
-    from = std::max(0, from);
-    if (to <= from || on.index < 0 || on.index >= now.tracks(on.kind).size()) return false;
-    if (now.tracks(on.kind)[on.index].locked) { // the others would move, this one not: out of sync
-        if (why) *why = T("Die Spur %1 ist gesperrt – entsperren, dann lässt sich die Lücke schließen").arg(trackShortName(on));
-        return false;
-    }
-    for (TrackKind k : {TrackKind::Video, TrackKind::Audio}) {
-        const QVector<Track>& tracks = now.tracks(k);
-        for (int i = 0; i < tracks.size(); ++i) {
-            if (tracks[i].locked) continue;
-            for (const Clip& c : tracks[i].clips)
-                if (c.start < to && c.end() > from) {
-                    if (why)
-                        *why = T("Auf %1 liegt in der Lücke etwas – die Spur sperren, dann lässt sich die Lücke schließen")
-                                   .arg(trackShortName({k, i}));
-                    return false;
-                }
-        }
-    }
-    for (const SubtitleTrack& st : now.subtitles) {
-        if (st.locked) continue;
-        for (const SubtitleCue& cue : st.cues)
-            if (cue.start < to && cue.end > from) {
-                if (why) *why = T("In der Lücke liegt ein Untertitel – die Untertitelspur sperren, dann geht es");
-                return false;
-            }
-    }
-    // A clip that moves up but is linked to one that stays (its sound on a locked track) would come apart from it
-    QSet<int> staying, moving;
-    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
-        for (const Track& t : now.tracks(k))
-            for (const Clip& c : t.clips)
-                if (c.linkId) (!t.locked && c.start >= to ? moving : staying).insert(c.linkId);
-    if (staying.intersects(moving)) {
-        if (why) *why = T("Hinter der Lücke liegt ein Clip, dessen Ton (oder Bild) auf einer gesperrten Spur liegt – er würde "
-                          "auseinanderlaufen; die Spur entsperren");
-        return false;
-    }
-    // Markers in the empty gap mark a moment, not content: they land on the cut point
-    m_project->edit(T("Lücke schließen"), [&](Timeline& tl) {
-        TimelineOps::rippleTracks(tl, {{to, from - to}}, {}, nullptr, TimelineOps::MarkerCut::MoveToCut);
-    });
+    if (!TimelineOps::canCloseGap(m_project->timeline(), on, from, to, false, why)) return false;
+    m_project->edit(T("Lücke schließen"), [&](Timeline& tl) { TimelineOps::closeGapRipple(tl, from, to); });
     return true;
 }
 
@@ -830,27 +789,27 @@ bool Editor::closeLeadGap(QString* why)
     const int lead = leadGap();
     if (lead <= 0) return false;
     const Timeline& tl = m_project->timeline();
-    TrackRef on{TrackKind::Video, -1}; // any unlocked track: closeGap moves every unlocked one
+    TrackRef on{TrackKind::Video, -1}; // any unlocked track: closeGapRipple moves every unlocked one
     for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
-        for (int i = 0; i < tl.tracks(k).size(); ++i) {
-            const Track& t = tl.tracks(k)[i];
-            if (t.locked && !t.clips.isEmpty()) {
-                if (why) *why = T("Die Spur %1 ist gesperrt – sie würde nicht mitrücken; entsperren, dann lässt sich die "
-                                  "Lücke schließen").arg(trackShortName({k, i}));
-                return false;
-            }
-            if (!t.locked && on.index < 0) on = {k, i};
-        }
-    for (const SubtitleTrack& st : tl.subtitles)
-        if (st.locked && !st.cues.isEmpty()) {
-            if (why) *why = T("Eine Untertitelspur ist gesperrt – sie würde nicht mitrücken; entsperren, dann geht es");
-            return false;
-        }
-    if (on.index < 0) { // only subtitles, every video and audio track locked (and empty)
+        for (int i = 0; i < tl.tracks(k).size() && on.index < 0; ++i)
+            if (!tl.tracks(k)[i].locked) on = {k, i};
+    if (on.index < 0) {
+        // Every video/audio track is locked: report a non-empty locked one first, else "all locked" (only subtitles)
+        for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+            for (int i = 0; i < tl.tracks(k).size(); ++i)
+                if (!tl.tracks(k)[i].clips.isEmpty()) {
+                    if (why)
+                        *why = T("Die Spur %1 ist gesperrt – sie würde nicht mitrücken; entsperren, dann lässt sich "
+                                 "die Lücke schließen")
+                                   .arg(trackShortName({k, i}));
+                    return false;
+                }
         if (why) *why = T("Alle Spuren sind gesperrt – eine entsperren, dann lässt sich die Lücke schließen");
         return false;
     }
-    return closeGap(on, 0, lead, why);
+    if (!TimelineOps::canCloseGap(tl, on, 0, lead, true, why)) return false;
+    m_project->edit(T("Lücke schließen"), [&](Timeline& t) { TimelineOps::closeGapRipple(t, 0, lead); });
+    return true;
 }
 
 void Editor::deleteRanges(const QVector<QPair<int, int>>& input, bool ripple, const QString& text,

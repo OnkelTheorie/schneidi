@@ -1099,6 +1099,74 @@ int main(int argc, char** argv)
                 CHECK(!q.timeline().masterLimiter && q.timeline().masterVolumeDb == 0);
             }
         }
+        // Combined timeline + sound fix in DeliverPanel: gap at 0:02, subtitle past end + after end, and quiet sound
+        // all fixed in ONE undo step with every change named in the button text
+        {
+            Project q;
+            ProjectData d;
+            d.format.width = 320;
+            d.format.height = 180;
+            d.media << MediaInfo{clip, "clip.mp4", 50, true, false, false}
+                    << MediaInfo{quiet, "quiet.wav", 50, false, true, false};
+            TimelineOps::ensureTracks(d.timeline, TrackKind::Video, 1);
+            TimelineOps::ensureTracks(d.timeline, TrackKind::Audio, 1);
+            d.timeline.subtitles.resize(1);
+            Clip v1;
+            v1.id = 1;
+            v1.linkId = 1;
+            v1.mediaPath = clip;
+            v1.out = 49; // 0..50 (0:00..0:02), no spare frames -> ripple
+            Clip v2;
+            v2.id = 2;
+            v2.linkId = 2;
+            v2.mediaPath = clip;
+            v2.start = 60;
+            v2.out = 49; // 60..110 (gap 50..60 at 0:02)
+            Clip a1;
+            a1.id = 3;
+            a1.linkId = 1;
+            a1.mediaPath = quiet;
+            a1.out = 49;
+            Clip a2;
+            a2.id = 4;
+            a2.linkId = 2;
+            a2.mediaPath = quiet;
+            a2.start = 60;
+            a2.out = 49;
+            d.timeline.video[0].clips << v1 << v2;
+            d.timeline.audio[0].clips << a1 << a2;
+            d.timeline.subtitles[0].cues << SubtitleCue{10, 90, 140, "Trim"} << SubtitleCue{11, 120, 150, "Drop"};
+            d.lastClipId = 11;
+            q.load(d);
+            const Timeline before = q.timeline();
+            DeliverPanel panel(&q);
+            RenderSettings s = panel.settings();
+            s.subtitles = RenderSettings::BurnSubtitles;
+            panel.setSettings(s);
+            CHECK(panel.runCheck());
+            QPushButton* fix = panel.fixButton();
+            if (CHECK(fix && !fix->isHidden())) {
+                CHECK(fix->text().contains(T("Lücke %1 schließen").arg("0:02")));
+                CHECK(fix->text().contains(T("Untertitel kürzen")));
+                CHECK(fix->text().contains(T("Untertitel nach Ende entfernen")));
+                CHECK(fix->text().contains(T("Limiter an (%1 dBTP)").arg(QString("-1,2").replace(',', I18n::decimalPoint()))));
+                const int steps = q.undoStack()->count();
+                fix->click();
+                QApplication::processEvents();
+                CHECK_EQ(q.undoStack()->count(), steps + 1);
+                const Timeline& tl = q.timeline();
+                CHECK_EQ(tl.video[0].clips[1].start, 50);
+                CHECK_EQ(tl.audio[0].clips[1].start, 50);
+                if (CHECK_EQ(tl.subtitles[0].cues.size(), 1)) {
+                    CHECK_EQ(tl.subtitles[0].cues[0].start, 80);
+                    CHECK_EQ(tl.subtitles[0].cues[0].end, 100);
+                }
+                CHECK(tl.masterLimiter && tl.masterVolumeDb > 2);
+                CHECK(fix->isHidden());
+                q.undoStack()->undo();
+                CHECK(q.timeline() == before);
+            }
+        }
     }
 
     // --- The same check for a vertical video: a title in the zone TikTok/Reels/Shorts cover is listed with its time

@@ -7,6 +7,7 @@
 
 #include "core/ProjectFormat.h"
 #include "core/Stutter.h"
+#include "core/TimelineOps.h"
 #include "core/Types.h"
 
 #include <QRectF>
@@ -38,9 +39,11 @@ struct Issue {
     QString message; // for people, in the UI language
     int from = -1;   // frames (exclusive end), -1 = whole video
     int to = -1;
-    int clip = 0;    // the clip it is about (title outside the safe area, recording with stutter), 0 = none
+    int clip = 0;    // the clip (or subtitle cue) it is about (title outside the safe area, recording with stutter), 0 = none
     QVector<int> clips; // all clips when one finding stands for several (titles of a track in the same zone)
     int at = -1;        // a moment it points at (the cut before a retention drop), -1 = none
+    QVector<int> tracks; // audio track indices in Timeline::audio (under_music / music_loud: the music tracks)
+    double dropDb = 0;   // music lowering computed by mix() (positive dB to lower by; 0 = none computed)
 };
 
 struct Options {
@@ -123,6 +126,52 @@ struct SoundFix {
 };
 SoundFix soundFix(const QVector<Issue>& sound, double integratedLufs, const Timeline& tl, const Options& o = {});
 void apply(const SoundFix& fix, Timeline& tl);
+
+// Safe one-click fixes across timeline and mix (Deliver page Fix button, `check`'s "fix"), applied in one undo step:
+// - gaps: black holes between clips on V1 inside [from, to) -> extend the clip before (with linked partners) when its
+//   source has enough material (stills/titles always can), otherwise ripple-close (same rules as Editor::closeLeadGap;
+//   refused when any locked track has content or another track spans the gap)
+// - subtitles: cues on enabled, unlocked tracks running past `to` -> shorten to `to`, or remove when starting at/after
+//   `to` (or when cropping a word caption leaves no words)
+// - music: music tracks flagged by mix() (under_music / music_loud) -> lower their track fader by the computed dB (or
+//   kDefaultMusicDropDb when no number was computed)
+// - sound: master limiter and master fader (SoundFix)
+inline constexpr double kDefaultMusicDropDb = 6.0;
+
+struct GapFix {
+    int from = 0;
+    int to = 0;
+    bool extend = false; // true = extend `clip` (+ linked) right by to - from; false = ripple-close [from, to)
+    int clip = 0;        // when extend == true: V1 clip before the gap
+};
+struct SubtitleFix {
+    int track = -1;      // index in Timeline::subtitles
+    int cueId = 0;       // SubtitleCue::id (0 = match by from/to on `track`)
+    int from = 0;        // cue's original start
+    int to = 0;          // cue's original end
+    int newEnd = 0;      // when remove == false: shortened end
+    bool remove = false; // true = remove the cue
+};
+struct MusicFix {
+    int track = -1;      // index in Timeline::audio
+    double volumeDb = 0; // target track fader (clamped, rounded to 0.1 dB)
+    double change = 0;   // negative difference (volumeDb - before)
+};
+struct Fix {
+    SoundFix sound;
+    QVector<GapFix> gaps;           // ascending by `from`
+    QVector<SubtitleFix> subtitles; // in track/cue order
+    QVector<MusicFix> music;        // ascending by `track`
+    bool any() const { return sound.any() || !gaps.isEmpty() || !subtitles.isEmpty() || !music.isEmpty(); }
+    bool hasTimelineEdits() const { return !gaps.isEmpty() || !subtitles.isEmpty(); }
+};
+// Plans all safe fixes for `issues` in [from, to) on `tl`. `sourceLength` gives a clip's retimed source length in
+// frames (<= 0 = unlimited, e.g. stills/titles; unknown media should return clip.out + 1 so it is not extended blindly).
+// Null `sourceLength`: only titles and freeze frames extend; media clips fall back to ripple.
+Fix planFix(const QVector<Issue>& issues, const Timeline& tl, int from, int to,
+            const TimelineOps::SourceLength& sourceLength = {}, double integratedLufs = -200,
+            const Options& o = {});
+void apply(const Fix& fix, Timeline& tl, const TimelineOps::SourceLength& sourceLength = {});
 // Stretches longer than minFrames where the per-frame peak stays below thresholdDb, as [from, to) with `offset`
 QVector<QPair<int, int>> silentStretches(const std::vector<float>& framePeaks, int offset, double thresholdDb,
                                          int minFrames);

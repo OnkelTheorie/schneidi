@@ -78,9 +78,10 @@ public:
     // measured with progress (engine/CheckMeasure, cancelable); the result as a list under the buttons. false = canceled.
     bool runCheck();
     QListWidget* checkList() const { return m_checkList; }
-    // "Fix" under the results, for what has one clear remedy: peaks (master limiter on at -1 dBTP) and loudness off
-    // the target (the master fader by the difference, the limiter on when it goes up). One undo step, then the check
-    // runs again. Hidden when nothing can be fixed this way.
+    // "Fix" under the results, for what has one clear remedy: gaps on V1 (extend clip or ripple-close), subtitles
+    // running past the end (shorten or remove), loud music over speech/game sound (lower music fader), and master
+    // peaks / loudness (limiter and master fader). One undo step, then the check runs again. Hidden when nothing can
+    // be fixed this way.
     QPushButton* fixButton() const { return m_fixBtn; }
 
     // Encoder choices and the "better quality" hint again (after the extensions dialog)
@@ -107,8 +108,9 @@ private:
     void updateSourceBitrate(); // quality "like source": its target in the choice ("Wie Quelle (≈ 30 Mbit/s)")
     void reloadPresets(const QString& select = {});
     void syncPresetToSettings(); // setting changed -> matching preset or "Eigene Einstellungen"
-    // The fix button for the sound findings of a check (loudness measured on the checked timeline `tl`)
-    void prepareFix(const QVector<ExportCheck::Issue>& sound, double integratedLufs, const Timeline& tl);
+    // The fix button for the fixable findings of a check on `tl` in [from, to)
+    void prepareFix(const QVector<ExportCheck::Issue>& issues, const Timeline& tl, int from, int to, double fps,
+                    double integratedLufs);
     void presetMenu();
     void browse();
     int selectSize(QSize s); // choose resolution (add if needed)
@@ -166,6 +168,7 @@ private:
     QListWidget* m_checkList; // results of the last check (hidden until one ran)
     QPushButton* m_fixBtn;
     std::function<void(Timeline&)> m_fix; // what the fix button changes (from the last check)
+    QString m_fixUndoText;                // undo step label for m_fix
     int m_fixSequence = 0;                 // on that timeline (another one opened: the button goes)
     QLabel* m_status;
 };

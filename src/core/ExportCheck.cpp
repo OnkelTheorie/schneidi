@@ -414,15 +414,24 @@ QVector<Issue> timeline(const Timeline& tl, int from, int to, const ProjectForma
         if (at < to) gap(at, to);
     }
 
-    // Subtitles: readable long enough, not faster than people read, not cut off by the end
+    // Subtitles: readable long enough, not faster than people read, not cut off by the end (or orphaned past it)
+    const bool atEnd = to >= TimelineOps::endFrame(tl);
     for (const SubtitleTrack& st : tl.subtitles) {
         if (!st.enabled) continue;
         for (const SubtitleCue& cue : st.cues) {
-            if (cue.end <= from || cue.start >= to) continue;
+            if (cue.end <= from) continue;
+            if (cue.start >= to) {
+                if (atEnd)
+                    out << issue(Severity::Warning, "subtitle_end",
+                                 T("Untertitel liegt nach dem Ende: „%1“").arg(cue.text.simplified()),
+                                 cue.start, cue.end, cue.id);
+                continue;
+            }
             const double seconds = cue.length() / fps;
             if (cue.end > to)
-                out << issue(Severity::Warning, "subtitle_end", T("Untertitel läuft über das Ende hinaus: „%1“").arg(cue.text.simplified()),
-                             cue.start, cue.end);
+                out << issue(Severity::Warning, "subtitle_end",
+                             T("Untertitel läuft über das Ende hinaus: „%1“").arg(cue.text.simplified()),
+                             cue.start, cue.end, cue.id);
             // Word captions are read word by word as they are spoken: short cues and fast speech are fine there
             if (st.captions.mode != CaptionMode::Lines) continue;
             if (seconds < o.subtitleMinS)
@@ -498,6 +507,155 @@ void apply(const SoundFix& fix, Timeline& tl)
         tl.masterLimiterDb = fix.ceiling;
     }
     if (fix.level) tl.masterVolumeDb = fix.volumeDb;
+}
+
+namespace {
+
+TimelineOps::SourceLength safeSourceLength(const TimelineOps::SourceLength& sourceLength)
+{
+    return [&sourceLength](const Clip& c) {
+        if (c.isTitle() || c.freeze) return 0; // unlimited
+        return sourceLength ? sourceLength(c) : c.out + 1;
+    };
+}
+
+} // namespace
+
+Fix planFix(const QVector<Issue>& issues, const Timeline& tl, int from, int to,
+            const TimelineOps::SourceLength& sourceLength, double integratedLufs, const Options& o)
+{
+    Fix fix;
+    if (integratedLufs > LoudnessMeter::kSilence) fix.sound = soundFix(issues, integratedLufs, tl, o);
+
+    const TimelineOps::SourceLength effectiveLen = safeSourceLength(sourceLength);
+
+    // 1. Gaps between clips on V1 inside [from, to)
+    if (!tl.video.isEmpty() && !tl.video[0].hidden && !tl.video[0].locked) {
+        QVector<QPair<int, int>> gaps;
+        for (const Issue& i : issues) {
+            if (i.check != QLatin1String("black") || i.clip != 0 || !i.clips.isEmpty()) continue;
+            if (i.from < from || i.to > to || i.to <= i.from) continue;
+            const QPair<int, int> span{i.from, i.to};
+            if (!gaps.contains(span)) gaps << span;
+        }
+        std::sort(gaps.begin(), gaps.end());
+        const Track& main = tl.video[0];
+        for (const auto& [gapFrom, gapTo] : gaps) {
+            const Clip* before = nullptr;
+            const Clip* after = nullptr;
+            bool blocked = false;
+            for (const Clip& c : main.clips) {
+                if (c.start < gapTo && c.end() > gapFrom) {
+                    blocked = true;
+                    break;
+                }
+                if (c.enabled && c.end() == gapFrom) before = &c;
+                if (c.enabled && c.start == gapTo) after = &c;
+            }
+            if (blocked || !before || !after) continue;
+            const int delta = gapTo - gapFrom;
+            const QVector<int> ids = TimelineOps::linkedGroup(tl, before->id);
+            const bool linkedLocked = std::any_of(ids.begin(), ids.end(),
+                                                  [&tl](int id) { return TimelineOps::isLocked(tl, id); });
+            if (!linkedLocked && TimelineOps::clampTrim(tl, ids, TimelineOps::Edge::End, delta, effectiveLen, false) == delta) {
+                fix.gaps << GapFix{gapFrom, gapTo, true, before->id};
+            } else if (TimelineOps::canCloseGap(tl, {TrackKind::Video, 0}, gapFrom, gapTo, true)) {
+                fix.gaps << GapFix{gapFrom, gapTo, false, 0};
+            }
+        }
+    }
+
+    // 2. Subtitle cues running past `to` (shorten) or starting at/after `to` (remove)
+    QSet<QPair<int, int>> seenCues;
+    for (const Issue& i : issues) {
+        if (i.check != QLatin1String("subtitle_end")) continue;
+        for (int ti = 0; ti < tl.subtitles.size(); ++ti) {
+            const SubtitleTrack& st = tl.subtitles[ti];
+            if (!st.enabled || st.locked) continue;
+            bool matched = false;
+            for (int ci = 0; ci < st.cues.size(); ++ci) {
+                const SubtitleCue& cue = st.cues[ci];
+                const bool hit = i.clip > 0 ? cue.id == i.clip : (cue.start == i.from && cue.end == i.to);
+                if (!hit) continue;
+                matched = true;
+                if (seenCues.contains({ti, ci})) break;
+                if (cue.start >= to) {
+                    seenCues.insert({ti, ci});
+                    fix.subtitles << SubtitleFix{ti, cue.id, cue.start, cue.end, 0, true};
+                } else if (cue.end > to) {
+                    SubtitleCue test = cue;
+                    Captions::crop(test, cue.start, to);
+                    const bool remove = Captions::lostAllWords(cue, test);
+                    seenCues.insert({ti, ci});
+                    fix.subtitles << SubtitleFix{ti, cue.id, cue.start, cue.end, remove ? 0 : to, remove};
+                }
+                break;
+            }
+            if (matched) break;
+        }
+    }
+
+    // 3. Music tracks covering speech/game sound (under_music / music_loud) -> lower track fader
+    QMap<int, double> dropByTrack;
+    for (const Issue& i : issues) {
+        if (i.check != QLatin1String("under_music") && i.check != QLatin1String("music_loud")) continue;
+        const double drop = i.dropDb > 0 ? i.dropDb : kDefaultMusicDropDb;
+        QVector<int> tracks = i.tracks;
+        if (tracks.isEmpty())
+            for (int ti = 0; ti < tl.audio.size(); ++ti)
+                if (soundRole(tl, ti, [](const QString&) { return false; }) == SoundRole::Music) tracks << ti;
+        for (int ti : tracks)
+            if (ti >= 0 && ti < tl.audio.size() && !tl.audio[ti].muted)
+                dropByTrack[ti] = std::max(dropByTrack.value(ti, 0.0), drop);
+    }
+    for (auto it = dropByTrack.cbegin(); it != dropByTrack.cend(); ++it) {
+        const double before = tl.audio[it.key()].volumeDb;
+        if (before <= kMinVolumeDb) continue; // already muted
+        double target = std::min(before, std::clamp(before - it.value(), kMinVolumeDb + 1.0, kMaxVolumeDb));
+        target = std::round(target * 10) / 10;
+        const double change = target - before;
+        if (change < -0.05) fix.music << MusicFix{it.key(), target, change};
+    }
+
+    return fix;
+}
+
+void apply(const Fix& fix, Timeline& tl, const TimelineOps::SourceLength& sourceLength)
+{
+    // 1. Subtitles first (before any gap ripple shifts frame positions)
+    for (const SubtitleFix& sf : fix.subtitles) {
+        if (sf.track < 0 || sf.track >= tl.subtitles.size() || tl.subtitles[sf.track].locked) continue;
+        QVector<SubtitleCue>& cues = tl.subtitles[sf.track].cues;
+        for (int i = 0; i < cues.size(); ++i) {
+            const bool hit = sf.cueId > 0 ? cues[i].id == sf.cueId : (cues[i].start == sf.from && cues[i].end == sf.to);
+            if (!hit) continue;
+            if (sf.remove) cues.removeAt(i);
+            else Captions::crop(cues[i], cues[i].start, sf.newEnd);
+            break;
+        }
+    }
+
+    // 2. Gaps from right to left so earlier gap frames stay valid while later ones ripple
+    const TimelineOps::SourceLength effectiveLen = safeSourceLength(sourceLength);
+    for (auto it = fix.gaps.crbegin(); it != fix.gaps.crend(); ++it) {
+        const GapFix& g = *it;
+        if (g.extend) {
+            const QVector<int> ids = TimelineOps::linkedGroup(tl, g.clip);
+            const bool linkedLocked = std::any_of(ids.begin(), ids.end(),
+                                                  [&tl](int id) { return TimelineOps::isLocked(tl, id); });
+            if (!ids.isEmpty() && !linkedLocked)
+                TimelineOps::trimClips(tl, ids, TimelineOps::Edge::End, g.to - g.from, effectiveLen);
+        } else if (TimelineOps::canCloseGap(tl, {TrackKind::Video, 0}, g.from, g.to, true)) {
+            TimelineOps::closeGapRipple(tl, g.from, g.to);
+        }
+    }
+
+    // 3. Music track faders
+    for (const MusicFix& m : fix.music)
+        if (m.track >= 0 && m.track < tl.audio.size()) tl.audio[m.track].volumeDb = m.volumeDb;
+
+    // 4. Master limiter and level
+    apply(fix.sound, tl);
 }
 
 QVector<Issue> sound(const std::vector<float>& framePeaks, int offset, double integratedLufs, double truePeakDb,
@@ -861,31 +1019,40 @@ QVector<Issue> mix(const Timeline& tl, const QVector<TrackSound>& sounds, int fr
                     ++count;
                 }
             const double under = count > 0 ? db(mu) - db(ev) : 0; // sums of the same blocks: the ratio of the means
-            if (events && count >= 2 && under > o.underMusicLu) {
-                const QString label = audioTrackLabel(tl, s.track);
-                out << issue(Severity::Warning, "under_music",
-                             T("%1 geht unter der Musik unter: %2 LU leiser als %3 – %1 lauter stellen oder die Musik "
-                               "absenken")
-                                 .arg(label, num(under), musicNames.join(", ")),
-                             from + int(std::lround(both[i] * 0.1 * fps)),
-                             from + int(std::lround((both[j] * 0.1 + 0.4) * fps)));
-            } else if (events && (both[j] - both[i]) * 0.1 + 0.4 >= o.musicLoudS) {
-                // The music louder than the track as a whole (its quiet parts too) for a long stretch: no background
+            const bool longEnough = (both[j] - both[i]) * 0.1 + 0.4 >= o.musicLoudS;
+            double over = 0;
+            if (longEnough) {
                 double all = 0, mus = 0;
                 for (size_t x = i; x <= j; ++x) {
                     all += e[both[x]];
                     mus += music[both[x]];
                 }
-                const double over = db(mus) - db(all);
-                if (over > o.musicLoudLu) {
-                    const QString label = audioTrackLabel(tl, s.track);
-                    out << issue(Severity::Warning, "music_loud",
-                                 T("Die Musik ist lauter als %1: %2 LU darüber – %3 um etwa %4 dB absenken (Hintergrund: "
-                                   "rund 7 LU unter %1) oder unter %1 ducken")
-                                     .arg(label, num(over), musicNames.join(", "), num(std::ceil(over + 7), 0)),
+                over = db(mus) - db(all);
+            }
+            if (events && count >= 2 && under > o.underMusicLu) {
+                const QString label = audioTrackLabel(tl, s.track);
+                Issue is = issue(Severity::Warning, "under_music",
+                                 T("%1 geht unter der Musik unter: %2 LU leiser als %3 – %1 lauter stellen oder die Musik "
+                                   "absenken")
+                                     .arg(label, num(under), musicNames.join(", ")),
                                  from + int(std::lround(both[i] * 0.1 * fps)),
                                  from + int(std::lround((both[j] * 0.1 + 0.4) * fps)));
-                }
+                is.tracks = musicTracks;
+                is.dropDb = std::ceil(std::max(under, longEnough ? over : under) + 7);
+                out << is;
+            } else if (events && longEnough && over > o.musicLoudLu) {
+                // The music louder than the track as a whole (its quiet parts too) for a long stretch: no background
+                const QString label = audioTrackLabel(tl, s.track);
+                const double drop = std::ceil(over + 7);
+                Issue is = issue(Severity::Warning, "music_loud",
+                                 T("Die Musik ist lauter als %1: %2 LU darüber – %3 um etwa %4 dB absenken (Hintergrund: "
+                                   "rund 7 LU unter %1) oder unter %1 ducken")
+                                     .arg(label, num(over), musicNames.join(", "), num(drop, 0)),
+                                 from + int(std::lround(both[i] * 0.1 * fps)),
+                                 from + int(std::lround((both[j] * 0.1 + 0.4) * fps)));
+                is.tracks = musicTracks;
+                is.dropDb = drop;
+                out << is;
             }
             i = j + 1;
         }
