@@ -947,8 +947,13 @@ private:
         TrackRef ref;
         std::optional<MediaInfo> media; // media clip: its Media Pool entry (pasting into another project adds it)
     };
+    struct ClipboardCue {
+        SubtitleCue cue; // start/end relative to the earliest copied item (clip or cue)
+        int track = 0;   // source subtitle track index (0 = ST1)
+    };
     // Paste Attributes: first copied clip on a track of this kind (nullptr = none)
     static const Clip* clipboardSource(const QVector<ClipboardItem>& items, TrackKind kind);
+    void copyIds(const QSet<int>& ids);
 
     Project* m_project;
     Selection* m_selection;
@@ -968,13 +973,15 @@ private:
     };
     KeyLocked m_keyLocked;
     StreamPresets m_streamPresets;
-    QVector<ClipboardItem> m_clipboard; // starts relative to the earliest clip
+    QVector<ClipboardItem> m_clipboard;        // starts relative to the earliest copied item
+    QVector<ClipboardCue> m_subtitleClipboard; // subtitle cues copied alone or alongside clips
     std::optional<Clip> m_gradeClipboard; // copyGrade: the source clip (only its grade is used)
     FrameRate m_clipboardRate; // frame rate the clipboards count in (clip times, keyframes)
     QSize m_clipboardSize; // resolution the clipboard's pixel values refer to (the timeline it was copied in)
     // The clipboard in the open timeline's pixels (positions, crops, title sizes scaled like scaleTimeline): copied
     // in a 16:9 edit and pasted into a 9:16 short
     QVector<ClipboardItem> clipboardHere() const;
+    QVector<ClipboardCue> clipboardCuesHere() const;
     // Another project opened or a new frame rate: what still fits of the clipboards (keepClipboardFitting)
     void keepClipboardFitting(bool otherProject);
     MediaInfo m_preview; // setPreviewSource: a file shown in the source viewer that is not in the Media Pool

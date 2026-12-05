@@ -274,6 +274,9 @@ void TimelineView::subtitleTrackMenu(const QPoint& pos, const QPoint& globalPos)
         Selection* sel = m_editor->selection();
         if (!sel->contains(id)) sel->set({id});
         connect(menu.addAction(T("Text bearbeiten")), &QAction::triggered, this, [this, id] { emit subtitleEditRequested(id); });
+        menu.addSeparator();
+        connect(menu.addAction(T("Ausschneiden")), &QAction::triggered, this, [this] { m_editor->cutSelection(); });
+        connect(menu.addAction(T("Kopieren")), &QAction::triggered, this, [this] { m_editor->copySelection(); });
         connect(menu.addAction(T("Löschen")), &QAction::triggered, this, [this] { m_editor->deleteSelection(); });
     } else {
         QAction* add = menu.addAction(T("Untertitel hier hinzufügen"));

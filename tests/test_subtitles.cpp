@@ -18,6 +18,7 @@
 #include "ui/timeline/TimelineView.h"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -905,18 +906,30 @@ void testSelectAllMixed()
     f.ed.selectAll();
     CHECK(f.sel.ids() == (QSet<int>{f.x, f.y, f.z, f.cueId(0, 0), f.cueId(0, 1)}));
 
-    // Copy/paste: the clipboard holds clips; the subtitles stay as they are
+    // Copy/paste: clips and subtitles go together, keeping relative timing (one undo step)
+    const int copySteps = undo->index();
     f.ed.copySelection();
+    CHECK_EQ(QApplication::clipboard()->text(), QString("a\nb"));
     f.ed.paste(300);
+    CHECK_EQ(undo->index(), copySteps + 1);
     CHECK_EQ(f.v1(), v1 + " 300-350 350-400 400-450");
-    CHECK_EQ(f.st(0), st1);
+    CHECK_EQ(f.st(0), st1 + " 310-340:a 360-390:b");
+    CHECK_EQ(f.st(1), st2); // locked track untouched
     undo->undo();
-    // Cut: likewise only the clips (Paste would not bring subtitles back)
+    CHECK(f.v1() == v1 && f.st(0) == st1);
+    // Cut: both clips and unlocked subtitles cut in one undo step, paste brings both back
     f.ed.selectAll();
+    const int cutSteps = undo->index();
     f.ed.cutSelection();
-    CHECK(f.v1().isEmpty() && f.st(0) == st1);
+    CHECK_EQ(undo->index(), cutSteps + 1);
+    CHECK(f.v1().isEmpty() && f.st(0).isEmpty() && f.st(1) == st2);
+    f.ed.paste(100);
+    CHECK_EQ(undo->index(), cutSteps + 2);
+    CHECK_EQ(f.v1(), QString("100-150 150-200 200-250"));
+    CHECK_EQ(f.st(0), QString("110-140:a 160-190:b"));
     undo->undo();
-    CHECK_EQ(f.v1(), v1);
+    undo->undo();
+    CHECK(f.v1() == v1 && f.st(0) == st1);
 
     // Delete: everything selected in one undo step, the locked track stays
     int steps = undo->index();
@@ -1160,6 +1173,157 @@ void testCueStyleOverride()
     CHECK_EQ(ProjectFile::toJson(ovLoaded, "/tmp/sub-ov.schneidi"), ovJson);
 }
 
+// Copy/cut/paste for subtitles: single, multiple, mixed with clips, words + style override kept, overwrite keeps
+// invariant (including splitting an existing cue), target track fallback (same -> selected -> first -> create ST1),
+// plain-text system clipboard (one line per cue), single undo step per cut/paste
+void testCopyCutPaste()
+{
+    Project p;
+    TimelineGuard guard_p{p};
+    Selection sel;
+    Editor ed(&p, &sel);
+    QUndoStack* undo = p.undoStack();
+
+    // 1. Single cue with words + style override -> copy & paste keeps words, style, new id; plain text on system clipboard
+    p.edit("seed", [&](Timeline& tl) {
+        SubtitleTrack t;
+        SubtitleCue c1;
+        c1.id = p.newClipId();
+        c1.start = 20;
+        c1.end = 50;
+        c1.text = "Hallo\nWelt";
+        c1.words = {{0, 15}, {15, 30}};
+        SubtitleStyleOverride ov;
+        ov.color = QColor(255, 100, 0);
+        ov.bold = true;
+        c1.style = ov;
+        SubtitleCue c2;
+        c2.id = p.newClipId();
+        c2.start = 80;
+        c2.end = 100;
+        c2.text = "Zweiter";
+        t.cues = {c1, c2};
+        tl.subtitles << t;
+    });
+    const int id1 = p.timeline().subtitles[0].cues[0].id;
+    const int id2 = p.timeline().subtitles[0].cues[1].id;
+    sel.set({id1});
+    ed.copySelection();
+    CHECK_EQ(QApplication::clipboard()->text(), QString("Hallo Welt")); // multiline collapsed to one line per cue
+    int steps = undo->index();
+    ed.paste(200);
+    CHECK_EQ(undo->index(), steps + 1);
+    CHECK_EQ(track(p, 0), QString("20-50:Hallo|Welt 80-100:Zweiter 200-230:Hallo|Welt"));
+    const SubtitleCue& pasted1 = p.timeline().subtitles[0].cues[2];
+    CHECK(pasted1.id != id1 && pasted1.id != id2 && pasted1.id > 0);
+    CHECK(pasted1.words == (QVector<CueWord>{{0, 15}, {15, 30}}));
+    CHECK(pasted1.style == p.timeline().subtitles[0].cues[0].style);
+    CHECK(sel.ids() == QSet<int>{pasted1.id});
+    undo->undo();
+    CHECK_EQ(track(p, 0), QString("20-50:Hallo|Welt 80-100:Zweiter"));
+
+    // 2. Multiple cues keep relative offsets; system clipboard has one line per cue in timeline order
+    sel.set({id2, id1});
+    ed.copySelection();
+    CHECK_EQ(QApplication::clipboard()->text(), QString("Hallo Welt\nZweiter"));
+    steps = undo->index();
+    ed.paste(300);
+    CHECK_EQ(undo->index(), steps + 1);
+    CHECK_EQ(track(p, 0), QString("20-50:Hallo|Welt 80-100:Zweiter 300-330:Hallo|Welt 360-380:Zweiter"));
+    undo->undo();
+
+    // 3. Overwrite invariant: pasting into the middle of a longer cue splits it cleanly with fresh ids
+    p.edit("long", [&](Timeline& tl) {
+        tl.subtitles[0].cues << SubtitleCue{p.newClipId(), 400, 500, "Langer Satz"};
+    });
+    sel.set({id2}); // length 20
+    ed.copySelection();
+    steps = undo->index();
+    ed.paste(430); // splits [400,500) into [400,430), [430,450), [450,500)
+    CHECK_EQ(undo->index(), steps + 1);
+    CHECK_EQ(track(p, 0), QString("20-50:Hallo|Welt 80-100:Zweiter 400-430:Langer Satz 430-450:Zweiter 450-500:Langer Satz"));
+    {
+        const auto& cs = p.timeline().subtitles[0].cues;
+        QSet<int> uniqueIds;
+        for (const SubtitleCue& c : cs) {
+            CHECK(c.id > 0);
+            uniqueIds.insert(c.id);
+        }
+        CHECK_EQ(uniqueIds.size(), cs.size());
+    }
+    undo->undo();
+    CHECK_EQ(track(p, 0), QString("20-50:Hallo|Welt 80-100:Zweiter 400-500:Langer Satz"));
+
+    // 4. Cut + Paste on subtitles alone (one undo step each)
+    sel.set({id1});
+    steps = undo->index();
+    ed.cutSelection();
+    CHECK_EQ(undo->index(), steps + 1);
+    CHECK_EQ(QApplication::clipboard()->text(), QString("Hallo Welt"));
+    CHECK_EQ(track(p, 0), QString("80-100:Zweiter 400-500:Langer Satz"));
+    ed.paste(10);
+    CHECK_EQ(undo->index(), steps + 2);
+    CHECK_EQ(track(p, 0), QString("10-40:Hallo|Welt 80-100:Zweiter 400-500:Langer Satz"));
+    undo->undo();
+    undo->undo();
+    CHECK_EQ(track(p, 0), QString("20-50:Hallo|Welt 80-100:Zweiter 400-500:Langer Satz"));
+
+    // 5. Target track resolution:
+    //    a) Same track when it still exists (ST2 -> ST2)
+    //    b) Deleted source track -> falls back to selected subtitle track (ST2), else first (ST1)
+    //    c) No subtitle tracks -> creates ST1 in the same single undo step
+    ed.addSubtitleTrack(); // ST2 (index 1)
+    ed.addSubtitleTrack(); // ST3 (index 2)
+    const int st3Cue = ed.addSubtitle(50, 2, "Auf ST3");
+    CHECK(st3Cue > 0);
+    sel.set({st3Cue});
+    ed.copySelection();
+    // Same track still exists -> pastes on ST3
+    ed.paste(200);
+    CHECK_EQ(track(p, 2), QString("50-125:Auf ST3 200-275:Auf ST3"));
+    // Delete ST3 -> select ST2 -> pastes on selected ST2
+    ed.removeSubtitleTrack(2);
+    sel.setSubtitleTrack(1);
+    ed.paste(300);
+    CHECK_EQ(track(p, 1), QString("300-375:Auf ST3"));
+    // Clear selection -> falls back to first track (ST1)
+    sel.clear();
+    ed.paste(600);
+    CHECK(track(p, 0).contains("600-675:Auf ST3"));
+    // Remove all subtitle tracks -> paste creates ST1 in one undo step
+    ed.removeSubtitleTrack(1);
+    ed.removeSubtitleTrack(0);
+    CHECK(p.timeline().subtitles.isEmpty());
+    steps = undo->index();
+    ed.paste(100);
+    CHECK_EQ(undo->index(), steps + 1);
+    CHECK_EQ(p.timeline().subtitles.size(), 1);
+    CHECK(p.timeline().subtitles[0].enabled);
+    CHECK_EQ(track(p, 0), QString("100-175:Auf ST3"));
+    undo->undo();
+    CHECK(p.timeline().subtitles.isEmpty());
+
+    // 6. Locked track is not pasted onto
+    ed.addSubtitleTrack();
+    ed.toggleSubtitleTrackLock(0);
+    steps = undo->index();
+    ed.paste(100);
+    CHECK_EQ(undo->index(), steps);
+    CHECK(p.timeline().subtitles[0].cues.isEmpty());
+    ed.toggleSubtitleTrackLock(0);
+
+    // 7. Clipboards snapshot preserves subtitle clipboard too
+    const auto savedCb = ed.clipboards();
+    p.edit("temp", [&](Timeline& tl) {
+        tl.subtitles[0].cues << SubtitleCue{p.newClipId(), 0, 10, "Temp"};
+    });
+    sel.set({p.timeline().subtitles[0].cues[0].id});
+    ed.copySelection();
+    ed.setClipboards(savedCb);
+    ed.paste(50);
+    CHECK(track(p, 0).contains("50-125:Auf ST3"));
+}
+
 int main(int argc, char** argv)
 {
     Check::initEnv();
@@ -1173,6 +1337,7 @@ int main(int argc, char** argv)
     testFrameRateChange();
     testStackedImport();
     testCueStyleOverride();
+    testCopyCutPaste();
     testSelectAllMixed();
     if (!Check::haveFfmpeg()) {
         Check::result();

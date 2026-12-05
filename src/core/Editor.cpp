@@ -19,7 +19,10 @@
 #include "core/TimelineOps.h"
 #include "core/TranscriptCut.h"
 
+#include <QClipboard>
+#include <QCoreApplication>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QHash>
 #include <QSet>
 #include <climits>
@@ -72,6 +75,7 @@ Editor::Editor(Project* project, Selection* selection, QObject* parent)
 
 struct Editor::Clipboards {
     QVector<ClipboardItem> clips;
+    QVector<ClipboardCue> cues;
     std::optional<Clip> grade;
     FrameRate rate;
     QSize size;
@@ -79,13 +83,15 @@ struct Editor::Clipboards {
 
 std::shared_ptr<const Editor::Clipboards> Editor::clipboards() const
 {
-    return std::make_shared<const Clipboards>(Clipboards{m_clipboard, m_gradeClipboard, m_clipboardRate, m_clipboardSize});
+    return std::make_shared<const Clipboards>(
+        Clipboards{m_clipboard, m_subtitleClipboard, m_gradeClipboard, m_clipboardRate, m_clipboardSize});
 }
 
 void Editor::setClipboards(const std::shared_ptr<const Clipboards>& c)
 {
     if (!c) return;
     m_clipboard = c->clips;
+    m_subtitleClipboard = c->cues;
     m_gradeClipboard = c->grade;
     m_clipboardRate = c->rate;
     m_clipboardSize = c->size;
@@ -96,6 +102,7 @@ void Editor::keepClipboardFitting(bool otherProject)
     // Clip times and keyframes count in frames of the rate they were copied at: another rate empties the clipboards
     if (m_project->format().rate != m_clipboardRate) {
         m_clipboard.clear();
+        m_subtitleClipboard.clear();
         m_gradeClipboard.reset();
         m_clipboardRate = m_project->format().rate;
         return;
@@ -1361,14 +1368,14 @@ void Editor::setTargetTracks(int video, int audio)
     emit targetTracksChanged();
 }
 
-void Editor::copySelection()
+void Editor::copyIds(const QSet<int>& selected)
 {
     // A transition to a clip that is not copied along does not belong to it (otherwise the copy fades out over black)
     Timeline tl = m_project->timeline();
     // The kill feed copies of the clips go along (after them: the clip stays the source of Paste Attributes), as
     // they go when the clips are cut or deleted
-    QVector<int> ids = m_selection->ids().values().toVector();
-    for (int id : followingCopies(clipIdsOf(m_selection->ids())))
+    QVector<int> ids = selected.values().toVector();
+    for (int id : followingCopies(clipIdsOf(selected)))
         if (!ids.contains(id)) ids << id;
     TimelineOps::detachTransitions(tl, clipIdsOf(QSet<int>(ids.begin(), ids.end())));
     QVector<ClipboardItem> items;
@@ -1383,11 +1390,47 @@ void Editor::copySelection()
             minStart = std::min(minStart, c->start);
         }
     }
-    if (items.isEmpty()) return;
+    QVector<ClipboardCue> cues;
+    for (int t = 0; t < tl.subtitles.size(); ++t)
+        for (const SubtitleCue& c : tl.subtitles[t].cues)
+            if (selected.contains(c.id)) {
+                cues << ClipboardCue{c, t};
+                minStart = std::min(minStart, c.start);
+            }
+    if (items.isEmpty() && cues.isEmpty()) return;
     for (auto& it : items) it.clip.start -= minStart;
+    for (auto& it : cues) {
+        it.cue.start -= minStart;
+        it.cue.end -= minStart;
+    }
     m_clipboard = items;
+    m_subtitleClipboard = cues;
     m_clipboardRate = m_project->format().rate;
     m_clipboardSize = m_project->timelineFormat().size();
+
+    // Put copied subtitle cue text on the system clipboard (one line per cue, in timeline order)
+    if (!cues.isEmpty() && qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
+        if (QClipboard* cb = QGuiApplication::clipboard()) {
+            QVector<ClipboardCue> ordered = cues;
+            std::stable_sort(ordered.begin(), ordered.end(),
+                             [](const ClipboardCue& a, const ClipboardCue& b) { return a.cue.start < b.cue.start; });
+            QStringList lines;
+            lines.reserve(ordered.size());
+            for (const ClipboardCue& it : ordered) {
+                QString line = it.cue.text;
+                line.replace(QLatin1String("\r\n"), QLatin1String(" "));
+                line.replace(QLatin1Char('\n'), QLatin1Char(' '));
+                line.replace(QLatin1Char('\r'), QLatin1Char(' '));
+                lines << line;
+            }
+            cb->setText(lines.join(QLatin1Char('\n')));
+        }
+    }
+}
+
+void Editor::copySelection()
+{
+    copyIds(m_selection->ids());
 }
 
 QVector<Editor::ClipboardItem> Editor::clipboardHere() const
@@ -1405,30 +1448,85 @@ QVector<Editor::ClipboardItem> Editor::clipboardHere() const
     return out;
 }
 
+QVector<Editor::ClipboardCue> Editor::clipboardCuesHere() const
+{
+    const QSize here = m_project->timelineFormat().size();
+    if (m_clipboardSize.isEmpty() || m_clipboardSize == here) return m_subtitleClipboard;
+    const double sx = double(here.width()) / m_clipboardSize.width();
+    const double sy = double(here.height()) / m_clipboardSize.height();
+    const double s =
+        double(std::min(here.width(), here.height())) / std::min(m_clipboardSize.width(), m_clipboardSize.height());
+    QVector<ClipboardCue> out = m_subtitleClipboard;
+    for (ClipboardCue& it : out) {
+        if (!it.cue.style) continue;
+        if (it.cue.style->posX) *it.cue.style->posX *= sx;
+        if (it.cue.style->posY) *it.cue.style->posY *= sy;
+        if (it.cue.style->size) *it.cue.style->size *= s;
+        if (it.cue.style->outlineWidth) *it.cue.style->outlineWidth *= s;
+        if (it.cue.style->boxPad) *it.cue.style->boxPad *= s;
+    }
+    return out;
+}
+
 void Editor::cutSelection()
 {
-    // Only delete what also goes to the clipboard (clips): selected subtitles/keyframes/transitions would
-    // otherwise be lost, and pasting would bring the old clipboard
-    const QVector<int> ids = withCopies(editable(clipIdsOf(m_selection->ids()))); // kill feed copies too (as copied)
-    if (ids.isEmpty()) return;
-    copySelection();
+    // Only delete what also goes to the clipboard (editable clips and unlocked subtitles)
+    const QVector<int> clipIds = withCopies(editable(clipIdsOf(m_selection->ids()))); // kill feed copies too (as copied)
+    const QVector<int> cueIds = selectedSubtitles();
+    if (clipIds.isEmpty() && cueIds.isEmpty()) return;
+    QSet<int> cutSet(clipIds.begin(), clipIds.end());
+    for (int id : cueIds) cutSet.insert(id);
+    copyIds(cutSet);
     m_project->edit(T("Ausschneiden"), [&](Timeline& tl) {
-        TimelineOps::detachTransitions(tl, ids);
-        for (int id : ids) TimelineOps::removeClip(tl, id);
+        if (!clipIds.isEmpty()) {
+            TimelineOps::detachTransitions(tl, clipIds);
+            for (int id : clipIds) TimelineOps::removeClip(tl, id);
+        }
+        if (!cueIds.isEmpty()) removeCues(tl, cueIds);
     });
     m_selection->clear();
 }
 
 void Editor::paste(int frame)
 {
-    if (m_clipboard.isEmpty()) return;
+    if (m_clipboard.isEmpty() && m_subtitleClipboard.isEmpty()) return;
+    frame = std::max(0, frame);
     // do not paste onto locked tracks
     QVector<ClipboardItem> items;
     for (const auto& it : clipboardHere())
         if (!isTrackLocked(it.ref)
             && (!it.clip.isNested() || m_project->canNest(it.clip.sequenceId, m_project->currentSequence())))
             items << it; // never a compound clip inside itself (loop)
-    if (items.isEmpty()) return;
+    // Subtitle cues: same track if it still exists, else selected subtitle track, else first subtitle track,
+    // else create ST1 (like adding a subtitle does). Never paste onto a locked subtitle track.
+    const Timeline& cur = m_project->timeline();
+    int fallbackSub = -1;
+    if (m_selection->subtitleTrack() >= 0 && m_selection->subtitleTrack() < cur.subtitles.size()) {
+        fallbackSub = m_selection->subtitleTrack();
+    } else {
+        for (int t = 0; t < cur.subtitles.size() && fallbackSub < 0; ++t)
+            for (const SubtitleCue& c : cur.subtitles[t].cues)
+                if (m_selection->contains(c.id)) {
+                    fallbackSub = t;
+                    break;
+                }
+        if (fallbackSub < 0 && !cur.subtitles.isEmpty()) fallbackSub = 0;
+    }
+    const bool createSubTrack = !m_subtitleClipboard.isEmpty() && cur.subtitles.isEmpty();
+    QVector<ClipboardCue> cues;
+    for (ClipboardCue it : clipboardCuesHere()) {
+        if (createSubTrack) {
+            it.track = 0;
+            cues << it;
+        } else {
+            const int target = (it.track >= 0 && it.track < cur.subtitles.size()) ? it.track : fallbackSub;
+            if (target >= 0 && target < cur.subtitles.size() && !cur.subtitles[target].locked) {
+                it.track = target;
+                cues << it;
+            }
+        }
+    }
+    if (items.isEmpty() && cues.isEmpty()) return;
     Project* p = m_project;
     // Clips copied in another project: their files come into this Media Pool (like an import, not part of the step),
     // so that lengths, speed changes, missing media and relink know them
@@ -1448,6 +1546,7 @@ void Editor::paste(int frame)
             hi = std::max(hi, it.clip.end());
         }
     }
+    for (const auto& it : cues) first = std::min(first, it.cue.start);
     if (lo != INT_MAX) {
         int at = frame + lo;
         // (nothing pasted before frame 0: a J-cut's sound before its picture)
@@ -1481,6 +1580,29 @@ void Editor::paste(int frame)
             pasted.insert(c.id);
         }
         Shapes::remapFollow(tl, idMap);
+        if (createSubTrack && tl.subtitles.isEmpty()) {
+            SubtitleTrack t;
+            t.style = Subtitles::defaultStyle(p->timelineFormat().size());
+            t.enabled = true;
+            tl.subtitles << t;
+        }
+        for (const auto& it : cues) {
+            SubtitleCue c = it.cue;
+            c.id = p->newClipId();
+            c.start += frame;
+            c.end += frame;
+            Subtitles::place(tl.subtitles[it.track], c);
+            pasted.insert(c.id);
+        }
+        if (!cues.isEmpty()) {
+            for (SubtitleTrack& t : tl.subtitles)
+                for (SubtitleCue& c : t.cues)
+                    if (c.id == 0) c.id = p->newClipId(); // right part of an existing cue split by overwrite
+            for (auto it = pasted.begin(); it != pasted.end();) {
+                if (!TimelineOps::findClip(tl, *it) && !Subtitles::find(tl, *it)) it = pasted.erase(it);
+                else ++it;
+            }
+        }
     });
     m_selection->set(pasted);
 }
