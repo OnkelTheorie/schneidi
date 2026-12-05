@@ -25,6 +25,8 @@ QString softwareCodec(const QString& format);
 // The encoder is built into this FFmpeg. SCHNEIDI_IGNORE_BUILTIN="libx264,libx265" pretends it is not (tests, trying
 // the extension path with a distribution FFmpeg that has x264).
 bool builtIn(const QString& codec);
+// Encoders an ffmpeg program lists (`ffmpeg -encoders`), cached per file and modification time once listing worked
+QStringList programEncoders(const QString& program);
 // x264/x265 through the extension (engine/Extensions, engine/ExternalEncoder): the extension's ffmpeg program when
 // `codec` is libx264/libx265, not built in, and that program lists it (asked once per program file). Empty = no.
 QString externalProgram(const QString& codec);
@@ -43,10 +45,17 @@ bool formatAvailable(const QString& format);
 // Encoder options of a software codec for a quality (crf as for x264: 18/22/28) where the codec has no "crf" of its
 // own (OpenH264, kvazaar); empty for the others (they take crf)
 QVector<QPair<QString, QString>> softwareOptions(const QString& codec, int crf, QSize size, double fps);
-// ffmpeg arguments for the video encoder of proxy files (short GOP, no B-frames, fast to decode): x264, else OpenH264.
-// size = the proxy's picture (OpenH264's bit rate grows with it), full = the original's size (proxy quality "full
-// resolution": a bit more quality, the point is the lighter codec)
-QStringList proxyVideoArguments(QSize size = QSize(960, 540), bool full = false);
+// ffmpeg arguments for the video encoder of proxy files (short GOP, no B-frames, fast to decode): a hardware H.264
+// encoder when `hardwareCodec` is given (h264_nvenc, h264_qsv, h264_vaapi, h264_amf), else x264 or OpenH264 in the
+// GPL-free build. size = the proxy's picture (OpenH264's bit rate grows with it), full = the original's size (proxy
+// quality "full resolution": a bit more quality, the point is the lighter codec)
+QStringList proxyVideoArguments(QSize size = QSize(960, 540), bool full = false, const QString& hardwareCodec = {});
+// First working hardware H.264 encoder for proxies (NVENC, Quick Sync, AMF on Windows, VAAPI on Linux), skipping any
+// encoder that failed a real proxy encode in this session. Reuses the session hardware probe; empty = use software.
+QString proxyHardwareEncoder();
+// Remember for this session that a hardware encoder failed while encoding a proxy (so subsequent proxies skip it)
+void markProxyHardwareBroken(const QString& codec);
+bool isProxyHardwareBroken(const QString& codec);
 bool isHardwareCodec(const QString& codec);
 VideoEncoder encoderOfCodec(const QString& codec); // Software for anything that is not a hardware codec
 

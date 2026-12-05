@@ -132,6 +132,8 @@ void MainWindow::applySettingsDialog(SettingsDialog& dlg)
     if (!m_autosaveDisabled && dlg.proxyImportRule() != ProxyManager::importRule())
         ProxyManager::setImportRule(dlg.proxyImportRule());
     if (!m_autosaveDisabled && dlg.proxyQuality() != ProxyManager::quality()) setProxyQuality(dlg.proxyQuality());
+    if (!m_autosaveDisabled && dlg.proxyEncoder() != ProxyManager::encoder())
+        ProxyManager::setEncoder(dlg.proxyEncoder());
     if (!m_autosaveDisabled && dlg.audioOutput() != Engine::audioOutput()) m_engine->setAudioOutput(dlg.audioOutput());
     if (!m_autosaveDisabled && dlg.audioInput() != Voiceover::Settings::load().input) {
         VoiceoverRecorder::setInput(dlg.audioInput());

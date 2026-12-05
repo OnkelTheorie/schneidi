@@ -6,6 +6,8 @@
 // of the original -> the project file does not need to know anything about proxies. Export always uses the originals.
 // A note next to each proxy (<hash>.json) names its original; cleaning up the folder: engine/ProxyCleanup.
 
+#include "engine/HdrTone.h"
+
 #include <QHash>
 #include <QObject>
 #include <QString>
@@ -38,6 +40,34 @@ public:
     // Existing proxies of the old quality stay on the disk (regenerate: generate() with withProxy(…, old size)).
     void setQuality(Quality q);
 
+    // Proxy encoder (Settings › General, "proxy/encoder", for all projects): Auto = hardware H.264 encoder when
+    // available (NVENC, Quick Sync, VAAPI, AMF), else software; Software = always x264 (or OpenH264 in GPL-free builds)
+    enum class Encoder { Auto, Software };
+    static Encoder encoder();
+    static void setEncoder(Encoder e);
+
+    // Pure inputs for assembling the ffmpeg proxy command (testable without a real file or GPU)
+    struct ProxySpec {
+        QString original;
+        QString output = QStringLiteral("-");
+        int maxSize = kMaxSize; // maxSizeOf(Quality)
+        int width = 1920, height = 1080;
+        int rateNum = 25, rateDen = 1;
+        int colorspace = 709;
+        HdrTone::Tone tone;
+        bool fullRange = false;
+        bool alpha = false;
+        QString decoder;           // reader decoder name ("libvpx-vp9" for VP9 alpha)
+        QString deinterlaceFilter; // e.g. "bwdif=mode=send_frame:parity=tff:deint=all", empty = progressive
+        double zeroOffset = 0;     // seconds to shift PTS so frame 0 = original frame 0
+        int threads = 0;           // 0 = ffmpeg's own choice
+        Encoder encoderMode = Encoder::Auto;
+        QString hardwareCodec; // available hardware H.264 encoder, empty = none
+        QString vaapiDevice;   // render device for h264_vaapi (e.g. "/dev/dri/renderD128")
+        bool hardwareBroken = false;
+    };
+    // Pure assembly of the ffmpeg command line for `spec`
+    static QStringList buildArguments(const ProxySpec& spec);
     // The ffmpeg call that makes the proxy of `original` (output "-"), for tests; empty when none can be made
     static QStringList proxyArguments(const QString& original, int maxSize);
     // Filters an ffmpeg program lists (`ffmpeg -filters`), kept per file and modification time once listing worked
@@ -113,16 +143,19 @@ signals:
 
 private:
     void startNext();
-    void launch(const QString& original, const QStringList& args, double durationUs, const QString& error);
+    void launch(const QString& original, const QStringList& args, const QString& hardwareCodec,
+                const QStringList& softwareArgs, double durationUs, const QString& error);
     void onOutput();
     void onFinished(int exitCode, bool crashed);
     void stopCurrent();
 
     bool m_enabled = true;
     QStringList m_queue;
-    QString m_current;      // original whose proxy is currently being created
-    QString m_currentPart;  // half-finished file (only renamed at the end)
-    int m_currentSize = 0;  // longer edge the current proxy is made at (maxSize() when it started)
+    QString m_current;               // original whose proxy is currently being created
+    QString m_currentPart;           // half-finished file (only renamed at the end)
+    QString m_currentHardwareCodec;  // non-empty when the running ffmpeg uses a hardware encoder
+    QStringList m_currentSoftwareArgs; // fallback ffmpeg arguments if the hardware run fails
+    int m_currentSize = 0;           // longer edge the current proxy is made at (maxSize() when it started)
     double m_durationUs = 0;
     int m_progress = 0;
     QString m_errorTail;    // last ffmpeg messages for the error display
