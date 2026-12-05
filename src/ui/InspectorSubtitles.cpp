@@ -42,6 +42,7 @@
 #include <QVBoxLayout>
 #include <cmath>
 #include "ui/InspectorDetail.h"
+#include "ui/CompactButton.h"
 #include "ui/ElidedLabel.h"
 
 using namespace InspectorDetail;
@@ -62,10 +63,42 @@ const SubtitleCue* Inspector::selectedCue(int* track) const
     return nullptr;
 }
 
-void Inspector::changeSubtitleStyle(const QString& text, const std::function<void(TitleStyle&)>& fn, const QString& mergeKey)
+QVector<int> Inspector::selectedCueIds(int* track) const
+{
+    QVector<int> out;
+    const Selection* sel = m_editor->selection();
+    if (sel->isEmpty() || !m_editor->clipIdsOf(sel->ids()).isEmpty()) return out;
+    const Timeline& tl = m_editor->project()->timeline();
+    for (int t = 0; t < tl.subtitles.size(); ++t)
+        for (const SubtitleCue& c : tl.subtitles[t].cues)
+            if (sel->contains(c.id)) {
+                if (track && out.isEmpty()) *track = t;
+                out << c.id;
+            }
+    return out;
+}
+
+int Inspector::selectedSubtitleTrack() const
 {
     int track = -1;
-    if (selectedCue(&track)) m_editor->setSubtitleStyle(track, text, fn, mergeKey);
+    if (selectedCue(&track)) return track;
+    const Selection* sel = m_editor->selection();
+    if (!sel->isEmpty()) return -1;
+    const int idx = sel->subtitleTrack();
+    const Timeline& tl = m_editor->project()->timeline();
+    return idx >= 0 && idx < tl.subtitles.size() ? idx : -1;
+}
+
+void Inspector::changeSubtitleStyle(const QString& text, const std::function<void(TitleStyle&)>& trackFn,
+                                    const std::function<void(SubtitleStyleOverride&)>& cueFn, const QString& mergeKey)
+{
+    const QVector<int> cues = selectedCueIds();
+    if (!cues.isEmpty()) {
+        m_editor->setSubtitleCueStyle(cues, text, cueFn, mergeKey);
+        return;
+    }
+    const int track = selectedSubtitleTrack();
+    if (track >= 0) m_editor->setSubtitleStyle(track, text, trackFn, mergeKey);
 }
 
 void Inspector::editSubtitle(int cueId)
@@ -84,7 +117,7 @@ void Inspector::buildSubtitlePage(QVBoxLayout* page)
     const TrackKind V = TrackKind::Video;
     auto cueNow = [this]() { return selectedCue(); };
 
-    // ---- Subtitle: text + times (type in timecode like DaVinci) ----
+    // ---- Subtitle: text + times (type in timecode like DaVinci); hidden when editing track style only ----
     Section cue = addSection(page, V, T("Untertitel"), {});
     m_subText = new QPlainTextEdit;
     m_subText->setFixedHeight(76);
@@ -94,8 +127,10 @@ void Inspector::buildSubtitlePage(QVBoxLayout* page)
         if (const SubtitleCue* c = selectedCue())
             m_editor->setSubtitleText(c->id, m_subText->toPlainText(), QString("subText:%1").arg(c->id));
     });
-    m_subRefreshers << [this, cueNow] {
+    m_subRefreshers << [this, cueNow, hdr = cue.header, body = cue.body] {
         const SubtitleCue* c = cueNow();
+        hdr->setVisible(c != nullptr);
+        body->setVisible(c != nullptr && !body->property("collapsed").toBool());
         if (c && m_subText->toPlainText() != c->text) {
             const QSignalBlocker b(m_subText);
             m_subText->setPlainText(c->text);
@@ -141,8 +176,8 @@ void Inspector::buildSubtitlePage(QVBoxLayout* page)
     auto* add = new QPushButton(T("Neuer Untertitel am Abspielkopf"));
     add->setFocusPolicy(Qt::NoFocus);
     connect(add, &QPushButton::clicked, this, [this] {
-        int track = -1;
-        if (!selectedCue(&track)) return;
+        const int track = selectedSubtitleTrack();
+        if (track < 0) return;
         if (const int id = m_editor->addSubtitle(m_playhead, track, QString())) editSubtitle(id);
     });
     cue.grid->addWidget(add, cue.rows++, 0, 1, 4, Qt::AlignLeft); // the whole row: long in some languages
@@ -150,13 +185,13 @@ void Inspector::buildSubtitlePage(QVBoxLayout* page)
     // ---- Word captions (shorts style): how the track shows its words ----
     Section wc = addSection(page, V, T("Wort-Untertitel"), {});
     auto captionsNow = [this]() -> std::optional<CaptionStyle> {
-        int track = -1;
-        if (!selectedCue(&track)) return std::nullopt;
+        const int track = selectedSubtitleTrack();
+        if (track < 0) return std::nullopt;
         return m_editor->project()->timeline().subtitles[track].captions;
     };
     auto changeCaptions = [this](const std::function<void(CaptionStyle&)>& fn, const QString& mergeKey = {}) {
-        int track = -1;
-        if (!selectedCue(&track)) return;
+        const int track = selectedSubtitleTrack();
+        if (track < 0) return;
         CaptionStyle c = m_editor->project()->timeline().subtitles[track].captions;
         fn(c);
         m_editor->setSubtitleCaptions(track, c, mergeKey);
@@ -235,28 +270,86 @@ void Inspector::buildSubtitlePage(QVBoxLayout* page)
     wc.grid->addWidget(upper, wc.rows++, 1);
     wc.grid->addWidget(shadow, wc.rows++, 1);
 
-    // ---- Track style (applies to all subtitles of the track) ----
+    // ---- Style: cue override when 1+ cues selected, track style when no cue selected ----
     Section st = addSection(page, V, T("Spurstil"), {});
-    st.headerLayout->addWidget(resetButton([this] {
+    QToolButton* trackReset = resetButton([this] {
         // a word caption track (karaoke/word) goes back to the caption style it was made with, not to plain lines
-        int track = -1;
-        if (!selectedCue(&track)) return;
+        const int track = selectedSubtitleTrack();
+        if (track < 0 || !selectedCueIds().isEmpty()) return;
         const QSize format = m_editor->project()->timelineFormat().size();
         const CaptionMode mode = m_editor->project()->timeline().subtitles[track].captions.mode;
         const TitleStyle def = mode == CaptionMode::Lines ? Subtitles::defaultStyle(format)
                                                            : Captions::defaultStyle(format, mode);
-        changeSubtitleStyle(T("Spurstil zurücksetzen"), [def](TitleStyle& t) { t = def; });
-    }));
+        m_editor->setSubtitleStyle(track, T("Spurstil zurücksetzen"), [def](TitleStyle& t) { t = def; });
+    });
+    st.headerLayout->addWidget(trackReset);
+
+    // Cue override bar: "Eigener Stil" indicator + "Auf Spurstil zurücksetzen" + quick switch to track style.
+    // ElidedLabel / CompactButton so none of these can widen the Inspector panel in any language or font size.
+    auto* cueStyleBar = new QWidget;
+    auto* cueBarLay = new QVBoxLayout(cueStyleBar);
+    cueBarLay->setContentsMargins(0, 0, 0, 4);
+    cueBarLay->setSpacing(4);
+    auto* overrideBadge = new ElidedLabel;
+    overrideBadge->setObjectName("cueOverrideBadge");
+    overrideBadge->setFullText(T("Eigener Stil"));
+    overrideBadge->setStyleSheet(QString("color: %1; font-weight: 600;").arg(Theme::primary.name()));
+    auto* resetCueBtn = new CompactButton;
+    resetCueBtn->setObjectName("resetCueStyleButton");
+    resetCueBtn->setText(T("Auf Spurstil zurücksetzen"));
+    resetCueBtn->setFocusPolicy(Qt::NoFocus);
+    connect(resetCueBtn, &QToolButton::clicked, this, [this] {
+        const QVector<int> ids = selectedCueIds();
+        if (!ids.isEmpty()) m_editor->resetSubtitleCueStyle(ids);
+    });
+    auto* editTrackBtn = new CompactButton;
+    editTrackBtn->setObjectName("editTrackStyleButton");
+    editTrackBtn->setText(T("Spurstil bearbeiten"));
+    editTrackBtn->setCompactText(T("Spurstil"));
+    editTrackBtn->setFocusPolicy(Qt::NoFocus);
+    connect(editTrackBtn, &QToolButton::clicked, this, [this] {
+        const int track = selectedSubtitleTrack();
+        if (track >= 0) m_editor->selection()->setSubtitleTrack(track);
+    });
+    cueBarLay->addWidget(overrideBadge);
+    cueBarLay->addWidget(resetCueBtn);
+    cueBarLay->addWidget(editTrackBtn);
+    st.grid->addWidget(cueStyleBar, st.rows++, 0, 1, 2);
+
+    m_subRefreshers << [this, toggle = st.toggle, trackReset, cueStyleBar, overrideBadge, resetCueBtn] {
+        const QVector<int> ids = selectedCueIds();
+        const bool cueMode = !ids.isEmpty();
+        toggle->setText(cueMode ? T("Stil") : T("Spurstil"));
+        trackReset->setVisible(!cueMode);
+        cueStyleBar->setVisible(cueMode);
+        if (!cueMode) return;
+        bool hasOverride = false;
+        const Timeline& tl = m_editor->project()->timeline();
+        for (int id : ids)
+            if (const SubtitleCue* c = Subtitles::find(tl, id); c && c->hasStyle()) {
+                hasOverride = true;
+                break;
+            }
+        overrideBadge->setVisible(hasOverride);
+        resetCueBtn->setVisible(hasOverride);
+        resetCueBtn->setEnabled(hasOverride);
+    };
+
     auto current = [this]() -> std::optional<TitleStyle> {
         int track = -1;
-        if (!selectedCue(&track)) return std::nullopt;
+        if (const SubtitleCue* c = selectedCue(&track))
+            return c->effectiveStyle(m_editor->project()->timeline().subtitles[track].style);
+        track = selectedSubtitleTrack();
+        if (track < 0) return std::nullopt;
         return m_editor->project()->timeline().subtitles[track].style;
     };
 
     auto* fontBox = new LazyFontBox; // the real QFontComboBox on the first showing (start time)
     connect(fontBox, &LazyFontBox::currentFontChanged, this, [this](const QFont& f) {
         const QString family = f.family();
-        changeSubtitleStyle(T("Schriftart"), [family](TitleStyle& t) { t.font = family; });
+        changeSubtitleStyle(
+            T("Schriftart"), [family](TitleStyle& t) { t.font = family; },
+            [family](SubtitleStyleOverride& ov) { ov.font = family; });
     });
     m_subRefreshers << [fontBox, current] {
         if (const auto t = current(); t && fontBox->currentFont().family() != t->fontFamily()) {
@@ -270,16 +363,25 @@ void Inspector::buildSubtitlePage(QVBoxLayout* page)
     // Slider + number field (dragging = one undo step)
     auto slider = [&](Section& s, const QString& key, const QString& label, double min, double max, double step,
                       int decimals, const std::function<double&(TitleStyle&)>& field,
-                      const std::function<void(TitleStyle&)>& also = {}) {
+                      const std::function<std::optional<double>&(SubtitleStyleOverride&)>& cueField,
+                      const std::function<void(TitleStyle&)>& also = {},
+                      const std::function<void(SubtitleStyleOverride&)>& alsoCue = {}) {
         auto* edit = new ScrubField(min, max, step, decimals);
         auto* sl = new QSlider(Qt::Horizontal);
         sl->setRange(0, kSliderSteps);
         sl->setFocusPolicy(Qt::NoFocus);
-        auto set = [this, key, label, field, also](double v) {
-            changeSubtitleStyle(label, [=](TitleStyle& t) {
-                field(t) = v;
-                if (also) also(t);
-            }, key);
+        auto set = [this, key, label, field, cueField, also, alsoCue](double v) {
+            changeSubtitleStyle(
+                label,
+                [=](TitleStyle& t) {
+                    field(t) = v;
+                    if (also) also(t);
+                },
+                [=](SubtitleStyleOverride& ov) {
+                    cueField(ov) = v;
+                    if (alsoCue) alsoCue(ov);
+                },
+                key);
         };
         edit->onChange = [sl, set, min, max](double v) {
             const QSignalBlocker b(sl);
@@ -311,20 +413,28 @@ void Inspector::buildSubtitlePage(QVBoxLayout* page)
     };
     // Color field (QColorDialog with opacity)
     auto color = [&](Section& s, const QString& label, const QString& text, const std::function<QColor&(TitleStyle&)>& field,
-                     const std::function<void(TitleStyle&)>& also = {}) {
+                     const std::function<std::optional<QColor>&(SubtitleStyleOverride&)>& cueField,
+                     const std::function<void(TitleStyle&)>& also = {},
+                     const std::function<void(SubtitleStyleOverride&)>& alsoCue = {}) {
         auto* swatch = new QToolButton;
         swatch->setFixedSize(46, 18);
         swatch->setFocusPolicy(Qt::NoFocus);
         swatch->setToolTip(T("%1 wählen").arg(text));
-        connect(swatch, &QToolButton::clicked, this, [this, text, field, also, current] {
+        connect(swatch, &QToolButton::clicked, this, [this, text, field, cueField, also, alsoCue, current] {
             auto t = current();
             if (!t) return;
             const QColor col = QColorDialog::getColor(field(*t), this, T("%1 wählen").arg(text), QColorDialog::ShowAlphaChannel);
             if (col.isValid())
-                changeSubtitleStyle(text, [&](TitleStyle& st) {
-                    field(st) = col;
-                    if (also) also(st);
-                });
+                changeSubtitleStyle(
+                    text,
+                    [&](TitleStyle& st) {
+                        field(st) = col;
+                        if (also) also(st);
+                    },
+                    [&](SubtitleStyleOverride& ov) {
+                        cueField(ov) = col;
+                        if (alsoCue) alsoCue(ov);
+                    });
         });
         m_subRefreshers << [swatch, field, current] {
             if (auto t = current())
@@ -335,8 +445,12 @@ void Inspector::buildSubtitlePage(QVBoxLayout* page)
         s.grid->addWidget(swatch, s.rows++, 1, Qt::AlignLeft);
     };
 
-    slider(st, "subSize", T("Größe"), 4, 300, 0.5, 1, [](TitleStyle& t) -> double& { return t.size; });
-    color(st, T("Farbe"), T("Textfarbe"), [](TitleStyle& t) -> QColor& { return t.color; });
+    slider(
+        st, "subSize", T("Größe"), 4, 300, 0.5, 1, [](TitleStyle& t) -> double& { return t.size; },
+        [](SubtitleStyleOverride& ov) -> std::optional<double>& { return ov.size; });
+    color(
+        st, T("Farbe"), T("Textfarbe"), [](TitleStyle& t) -> QColor& { return t.color; },
+        [](SubtitleStyleOverride& ov) -> std::optional<QColor>& { return ov.color; });
 
     auto* bold = toggleButton();
     bold->setText(T("F")); // first letter of "bold" in the UI language (B, G, N, Ж)
@@ -351,10 +465,14 @@ void Inspector::buildSubtitlePage(QVBoxLayout* page)
     itf.setItalic(true);
     italic->setFont(itf);
     connect(bold, &QToolButton::clicked, this, [this](bool on) {
-        changeSubtitleStyle(on ? T("Fett an") : T("Fett aus"), [on](TitleStyle& t) { t.bold = on; });
+        changeSubtitleStyle(
+            on ? T("Fett an") : T("Fett aus"), [on](TitleStyle& t) { t.bold = on; },
+            [on](SubtitleStyleOverride& ov) { ov.bold = on; });
     });
     connect(italic, &QToolButton::clicked, this, [this](bool on) {
-        changeSubtitleStyle(on ? T("Kursiv an") : T("Kursiv aus"), [on](TitleStyle& t) { t.italic = on; });
+        changeSubtitleStyle(
+            on ? T("Kursiv an") : T("Kursiv aus"), [on](TitleStyle& t) { t.italic = on; },
+            [on](SubtitleStyleOverride& ov) { ov.italic = on; });
     });
     auto* styleBox = new QHBoxLayout;
     styleBox->setContentsMargins(0, 0, 0, 0);
@@ -373,7 +491,9 @@ void Inspector::buildSubtitlePage(QVBoxLayout* page)
     }
     styleBox->addStretch(1);
     connect(alignGroup, &QButtonGroup::idClicked, this, [this](int id) {
-        changeSubtitleStyle(T("Ausrichtung"), [id](TitleStyle& t) { t.align = id; });
+        changeSubtitleStyle(
+            T("Ausrichtung"), [id](TitleStyle& t) { t.align = id; },
+            [id](SubtitleStyleOverride& ov) { ov.align = id; });
     });
     m_subRefreshers << [bold, italic, alignGroup, current] {
         if (auto t = current()) {
@@ -384,16 +504,23 @@ void Inspector::buildSubtitlePage(QVBoxLayout* page)
     };
     st.grid->addWidget(rowLabel(T("Stil")), st.rows, 0);
     st.grid->addLayout(styleBox, st.rows++, 1);
-    slider(st, "subPosX", T("Position X"), -2000, 2000, 1, 0, [](TitleStyle& t) -> double& { return t.posX; });
-    slider(st, "subPosY", T("Abstand unten"), 0, 2000, 1, 0, [](TitleStyle& t) -> double& { return t.posY; });
+    slider(
+        st, "subPosX", T("Position X"), -2000, 2000, 1, 0, [](TitleStyle& t) -> double& { return t.posX; },
+        [](SubtitleStyleOverride& ov) -> std::optional<double>& { return ov.posX; });
+    slider(
+        st, "subPosY", T("Abstand unten"), 0, 2000, 1, 0, [](TitleStyle& t) -> double& { return t.posY; },
+        [](SubtitleStyleOverride& ov) -> std::optional<double>& { return ov.posY; });
 
     // Outline / background: dot switches, changing a value switches on
-    auto dotSection = [&](const QString& title, const std::function<bool&(TitleStyle&)>& on) {
+    auto dotSection = [&](const QString& title, const std::function<bool&(TitleStyle&)>& on,
+                          const std::function<std::optional<bool>&(SubtitleStyleOverride&)>& cueOn) {
         Section s = addSection(page, V, title, {});
         QToolButton* dot = makeDot();
         s.headerLayout->insertWidget(0, dot);
-        connect(dot, &QToolButton::clicked, this, [this, title, on](bool enabled) {
-            changeSubtitleStyle((enabled ? T("%1 an") : T("%1 aus")).arg(title), [&](TitleStyle& t) { on(t) = enabled; });
+        connect(dot, &QToolButton::clicked, this, [this, title, on, cueOn](bool enabled) {
+            changeSubtitleStyle(
+                (enabled ? T("%1 an") : T("%1 aus")).arg(title), [&](TitleStyle& t) { on(t) = enabled; },
+                [&](SubtitleStyleOverride& ov) { cueOn(ov) = enabled; });
         });
         m_subRefreshers << [dot, on, current] {
             if (auto t = current()) {
@@ -404,17 +531,27 @@ void Inspector::buildSubtitlePage(QVBoxLayout* page)
         return s;
     };
     const auto outlineOn = [](TitleStyle& t) -> bool& { return t.outlineOn; };
-    Section ol = dotSection(T("Umrandung"), outlineOn);
-    color(ol, T("Farbe"), T("Umrandungsfarbe"), [](TitleStyle& t) -> QColor& { return t.outlineColor; },
-          [](TitleStyle& t) { t.outlineOn = true; });
-    slider(ol, "subOutline", T("Breite"), 0, 20, 0.1, 1, [](TitleStyle& t) -> double& { return t.outlineWidth; },
-           [](TitleStyle& t) { t.outlineOn = true; });
+    const auto cueOutlineOn = [](SubtitleStyleOverride& ov) -> std::optional<bool>& { return ov.outlineOn; };
+    Section ol = dotSection(T("Umrandung"), outlineOn, cueOutlineOn);
+    color(
+        ol, T("Farbe"), T("Umrandungsfarbe"), [](TitleStyle& t) -> QColor& { return t.outlineColor; },
+        [](SubtitleStyleOverride& ov) -> std::optional<QColor>& { return ov.outlineColor; },
+        [](TitleStyle& t) { t.outlineOn = true; }, [](SubtitleStyleOverride& ov) { ov.outlineOn = true; });
+    slider(
+        ol, "subOutline", T("Breite"), 0, 20, 0.1, 1, [](TitleStyle& t) -> double& { return t.outlineWidth; },
+        [](SubtitleStyleOverride& ov) -> std::optional<double>& { return ov.outlineWidth; },
+        [](TitleStyle& t) { t.outlineOn = true; }, [](SubtitleStyleOverride& ov) { ov.outlineOn = true; });
     const auto boxOn = [](TitleStyle& t) -> bool& { return t.boxOn; };
-    Section box = dotSection(T("Hintergrund"), boxOn);
-    color(box, T("Farbe"), T("Hintergrundfarbe"), [](TitleStyle& t) -> QColor& { return t.boxColor; },
-          [](TitleStyle& t) { t.boxOn = true; });
-    slider(box, "subBoxPad", T("Abstand"), 0, 100, 0.5, 1, [](TitleStyle& t) -> double& { return t.boxPad; },
-           [](TitleStyle& t) { t.boxOn = true; });
+    const auto cueBoxOn = [](SubtitleStyleOverride& ov) -> std::optional<bool>& { return ov.boxOn; };
+    Section box = dotSection(T("Hintergrund"), boxOn, cueBoxOn);
+    color(
+        box, T("Farbe"), T("Hintergrundfarbe"), [](TitleStyle& t) -> QColor& { return t.boxColor; },
+        [](SubtitleStyleOverride& ov) -> std::optional<QColor>& { return ov.boxColor; },
+        [](TitleStyle& t) { t.boxOn = true; }, [](SubtitleStyleOverride& ov) { ov.boxOn = true; });
+    slider(
+        box, "subBoxPad", T("Abstand"), 0, 100, 0.5, 1, [](TitleStyle& t) -> double& { return t.boxPad; },
+        [](SubtitleStyleOverride& ov) -> std::optional<double>& { return ov.boxPad; },
+        [](TitleStyle& t) { t.boxOn = true; }, [](SubtitleStyleOverride& ov) { ov.boxOn = true; });
     page->addStretch(1);
 }
 
@@ -422,17 +559,24 @@ bool Inspector::refreshSubtitle()
 {
     int track = -1;
     const SubtitleCue* c = selectedCue(&track);
-    if (!c) return false;
+    if (!c) track = selectedSubtitleTrack();
+    if (track < 0) return false;
     ensurePage(kSubtitlePage);
     showTabs({kSubtitlePage});
     m_tabs->button(kSubtitlePage)->setEnabled(true);
     m_content->setVisible(true);
     m_empty->setVisible(false);
-    const int count = m_editor->selection()->ids().size();
-    QString name = QString("ST%1 · %2").arg(track + 1).arg(c->text.section('\n', 0, 0).trimmed());
-    if (count > 1) name += QString("  (+%1)").arg(count - 1);
+    const SubtitleTrack& st = m_editor->project()->timeline().subtitles[track];
+    QString name;
+    if (c) {
+        const int count = m_editor->selection()->ids().size();
+        name = QString("ST%1 · %2").arg(track + 1).arg(c->text.section('\n', 0, 0).trimmed());
+        if (count > 1) name += QString("  (+%1)").arg(count - 1);
+    } else {
+        name = QString("ST%1 · %2").arg(track + 1).arg(subtitleTrackDisplayName(st, track));
+    }
     m_clipName->setFullText(name);
-    m_clipName->setToolTip(subtitleTrackDisplayName(m_editor->project()->timeline().subtitles[track], track));
+    m_clipName->setToolTip(subtitleTrackDisplayName(st, track));
     m_tabs->button(kSubtitlePage)->setChecked(true);
     m_pages->setCurrentIndex(kSubtitlePage);
     for (const auto& fn : m_subRefreshers) fn();

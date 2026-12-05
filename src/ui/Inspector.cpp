@@ -628,10 +628,12 @@ Inspector::Inspector(Editor* editor, QWidget* parent) : QWidget(parent), m_edito
         // with the last one's. Selected keyframes alone (setKeyframes, also on every frame of a curve point drag)
         // keep the series: the drag stays one step.
         const Selection* sel = m_editor->selection();
-        if (sel->ids() != m_shownIds || sel->transition() != m_shownTransition || sel->editPoint() != m_shownEditPoint) {
+        if (sel->ids() != m_shownIds || sel->transition() != m_shownTransition || sel->editPoint() != m_shownEditPoint
+            || sel->subtitleTrack() != m_shownSubtitleTrack) {
             m_shownIds = sel->ids();
             m_shownTransition = sel->transition();
             m_shownEditPoint = sel->editPoint();
+            m_shownSubtitleTrack = sel->subtitleTrack();
             m_editor->project()->closeMerge();
         }
         refresh();

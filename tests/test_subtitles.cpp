@@ -12,9 +12,11 @@
 #include "core/Selection.h"
 #include "core/Subtitles.h"
 #include "core/Timecode.h"
+#include "core/I18n.h"
 #include "engine/Exporter.h"
 #include "engine/ClipFormat.h"
 #include "engine/RenderQueue.h"
+#include "ui/Inspector.h"
 #include "ui/timeline/TimelineView.h"
 
 #include <QApplication>
@@ -29,9 +31,11 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QToolButton>
 #include <QUndoStack>
 #include <clocale>
 #include <cmath>
@@ -1324,6 +1328,99 @@ void testCopyCutPaste()
     CHECK(track(p, 0).contains("50-125:Auf ST3"));
 }
 
+// Inspector: with 1+ cues selected, style controls edit cue overrides ("Eigener Stil" + "Auf Spurstil zurücksetzen");
+// with no cue selected (track header clicked or "Spurstil bearbeiten"), style controls edit the track style.
+void testInspectorCueOverride()
+{
+    Project p;
+    TimelineGuard guard_p{p};
+    Selection sel;
+    Editor ed(&p, &sel);
+    const int id1 = ed.addSubtitle(0, -1, "Eins");
+    const int id2 = ed.addSubtitle(100, 0, "Zwei");
+    CHECK(id1 > 0 && id2 > 0);
+    CHECK(!p.timeline().subtitles[0].style.bold);
+
+    Inspector insp(&ed);
+    insp.show();
+    sel.set({id1});
+    QApplication::processEvents();
+
+    auto* badge = insp.findChild<QLabel*>("cueOverrideBadge");
+    auto* resetBtn = insp.findChild<QToolButton*>("resetCueStyleButton");
+    auto* trackBtn = insp.findChild<QToolButton*>("editTrackStyleButton");
+    if (!CHECK(badge && resetBtn && trackBtn)) return;
+    CHECK(!badge->isVisible());
+    CHECK(!resetBtn->isVisible());
+    CHECK(trackBtn->isVisible());
+
+    QToolButton* boldBtn = nullptr;
+    QToolButton* italicBtn = nullptr;
+    for (QToolButton* b : insp.findChildren<QToolButton*>()) {
+        if (b->toolTip() == T("Fett")) boldBtn = b;
+        if (b->toolTip() == T("Kursiv")) italicBtn = b;
+    }
+    if (!CHECK(boldBtn && italicBtn)) return;
+
+    // 1. Single cue selected -> clicking Bold overrides cue 1 only, track style stays unchanged
+    boldBtn->click();
+    QApplication::processEvents();
+    CHECK(!p.timeline().subtitles[0].style.bold);
+    CHECK(p.timeline().subtitles[0].cues[0].hasStyle());
+    CHECK(p.timeline().subtitles[0].cues[0].style->bold == true);
+    CHECK(!p.timeline().subtitles[0].cues[1].hasStyle());
+    CHECK(badge->isVisible());
+    CHECK(resetBtn->isVisible() && resetBtn->isEnabled());
+
+    // Reset button clears cue 1's override in one undo step
+    int steps = p.undoStack()->index();
+    resetBtn->click();
+    QApplication::processEvents();
+    CHECK_EQ(p.undoStack()->index(), steps + 1);
+    CHECK(!p.timeline().subtitles[0].cues[0].hasStyle());
+    CHECK(!badge->isVisible());
+    CHECK(!resetBtn->isVisible());
+
+    // 2. Multiple cues selected -> clicking Italic overrides both cues in one undo step, reset clears both
+    sel.set({id1, id2});
+    QApplication::processEvents();
+    steps = p.undoStack()->index();
+    italicBtn->click();
+    QApplication::processEvents();
+    CHECK_EQ(p.undoStack()->index(), steps + 1);
+    CHECK(!p.timeline().subtitles[0].style.italic);
+    CHECK(p.timeline().subtitles[0].cues[0].style && p.timeline().subtitles[0].cues[0].style->italic == true);
+    CHECK(p.timeline().subtitles[0].cues[1].style && p.timeline().subtitles[0].cues[1].style->italic == true);
+    CHECK(badge->isVisible());
+    resetBtn->click();
+    QApplication::processEvents();
+    CHECK(!p.timeline().subtitles[0].cues[0].hasStyle());
+    CHECK(!p.timeline().subtitles[0].cues[1].hasStyle());
+
+    // 3. Switch to track style mode ("Spurstil bearbeiten") -> no cues selected, controls edit track style
+    trackBtn->click();
+    QApplication::processEvents();
+    CHECK(sel.ids().isEmpty() && sel.subtitleTrack() == 0);
+    CHECK(!badge->isVisible());
+    CHECK(!resetBtn->isVisible());
+    CHECK(!trackBtn->isVisible());
+    boldBtn->click();
+    QApplication::processEvents();
+    CHECK(p.timeline().subtitles[0].style.bold);
+    CHECK(!p.timeline().subtitles[0].cues[0].hasStyle());
+    CHECK(!p.timeline().subtitles[0].cues[1].hasStyle());
+
+    // 4. Clicking the subtitle track header in TimelineView selects the subtitle track (no cue selected)
+    sel.set({id1});
+    TimelineView tv(&ed);
+    tv.resize(800, 300);
+    tv.show();
+    QApplication::processEvents();
+    mouse(tv, QEvent::MouseButtonPress, QPoint(20, 42), Qt::LeftButton);
+    mouse(tv, QEvent::MouseButtonRelease, QPoint(20, 42), Qt::NoButton);
+    CHECK(sel.ids().isEmpty() && sel.subtitleTrack() == 0);
+}
+
 int main(int argc, char** argv)
 {
     Check::initEnv();
@@ -1338,6 +1435,7 @@ int main(int argc, char** argv)
     testStackedImport();
     testCueStyleOverride();
     testCopyCutPaste();
+    testInspectorCueOverride();
     testSelectAllMixed();
     if (!Check::haveFfmpeg()) {
         Check::result();

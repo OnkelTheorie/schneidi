@@ -195,6 +195,7 @@ private:
     QHash<int, double> m_heightBeforeLine; // shape clip id -> its height before it became a line (back to it after)
     TransitionKey m_shownTransition;
     EditPoint m_shownEditPoint;
+    int m_shownSubtitleTrack = -1;
     QSize m_frameSize{1920, 1080};
     int m_playhead = 0;
     bool m_valuesOnly = false; // refresh() from setPlayhead: no geometry update (see refresh)
@@ -255,11 +256,14 @@ private:
     QComboBox* m_transEase = nullptr;          // wipe/push/whip/gradient wipe: speed curve
     ScrubField* m_transBlur = nullptr;         // whip: motion blur
     QVector<QWidget*> m_easeRows, m_whipRows;
-    // Tab "Untertitel": text/times of the entry and style of its track (like DaVinci Caption + Track Style)
+    // Tab "Untertitel": text/times of the entry and style of its cue override or track (like DaVinci Caption + Track Style)
     void buildSubtitlePage(QVBoxLayout* page);
-    bool refreshSubtitle(); // true = only subtitles selected and shown
+    bool refreshSubtitle(); // true = subtitles (cues or subtitle track) selected and shown
     const SubtitleCue* selectedCue(int* track = nullptr) const;
-    void changeSubtitleStyle(const QString& text, const std::function<void(TitleStyle&)>& fn, const QString& mergeKey = {});
+    QVector<int> selectedCueIds(int* track = nullptr) const;
+    int selectedSubtitleTrack() const;
+    void changeSubtitleStyle(const QString& text, const std::function<void(TitleStyle&)>& trackFn,
+                             const std::function<void(SubtitleStyleOverride&)>& cueFn, const QString& mergeKey = {});
     QPlainTextEdit* m_subText = nullptr;
     QVector<std::function<void()>> m_subRefreshers;
     // Change the style of the selected transition (mergeKey: dragging = one undo step)
