@@ -12,6 +12,7 @@
 #include "core/Captions.h"
 #include "core/ExportCheck.h"
 #include "core/Keyframes.h"
+#include "core/Project.h"
 #include "core/ProjectFile.h"
 #include "core/Stutter.h"
 #include "core/Subtitles.h"
@@ -631,6 +632,305 @@ int main(int argc, char** argv)
         if (CHECK_EQ(checks(issues), QStringList({"under_music"}))) CHECK(std::abs(issues[0].to - 100) <= 5);
     }
 
+    // --- Timeline fixes (ExportCheck::planFix / apply): still extend vs video ripple, gap ripple, locked track refused,
+    //     subtitle trimmed + removed (+ sub-range safety), music lowered (only active music tracks), combined undo step
+    {
+        // 1. Gaps: prefer RIPPLE for video clips (even with spare source handles, cut material never comes back);
+        //    extend ONLY when the clip before the gap is an unlinked still image
+        {
+            const ExportCheck::IsStill isStill = [](const QString& p) { return p.endsWith(".png"); };
+            Timeline tl;
+            tl.video.resize(1);
+            tl.audio.resize(1);
+            Clip v1 = clip(1, 0, 50, "/x/a.mp4");
+            v1.linkId = 1;
+            Clip v2 = clip(2, 60, 40, "/x/b.mp4");
+            v2.linkId = 2;
+            Clip a1 = clip(3, 0, 50, "/x/a.mp4");
+            a1.linkId = 1;
+            Clip a2 = clip(4, 60, 40, "/x/b.mp4");
+            a2.linkId = 2;
+            tl.video[0].clips << v1 << v2;
+            tl.audio[0].clips << a1 << a2;
+            const auto issues = ExportCheck::timeline(tl, 0, 100, f);
+            const auto fix = ExportCheck::planFix(issues, tl, 0, 100, isStill);
+            if (CHECK_EQ(fix.gaps.size(), 1)) {
+                CHECK(!fix.gaps[0].extend); // video clip ripples instead of extending
+                CHECK_EQ(fix.gaps[0].from, 50);
+                CHECK_EQ(fix.gaps[0].to, 60);
+            }
+            ExportCheck::apply(fix, tl);
+            CHECK_EQ(tl.video[0].clips[0].end(), 50);
+            CHECK_EQ(tl.video[0].clips[1].start, 50);
+            CHECK_EQ(tl.audio[0].clips[1].start, 50);
+            CHECK(!checks(ExportCheck::timeline(tl, 0, 90, f)).contains("black"));
+
+            // Unlinked still image before gap: extends to cover the gap
+            Timeline stillTl;
+            stillTl.video.resize(1);
+            stillTl.video[0].clips << clip(10, 0, 30, "/x/photo.png") << clip(11, 50, 40, "/x/b.mp4");
+            const auto stillIssues = ExportCheck::timeline(stillTl, 0, 90, f);
+            const auto stillFix = ExportCheck::planFix(stillIssues, stillTl, 0, 90, isStill);
+            if (CHECK_EQ(stillFix.gaps.size(), 1)) {
+                CHECK(stillFix.gaps[0].extend);
+                CHECK_EQ(stillFix.gaps[0].clip, 10);
+                CHECK_EQ(stillFix.gaps[0].to, 50);
+            }
+            ExportCheck::apply(stillFix, stillTl);
+            CHECK_EQ(stillTl.video[0].clips[0].end(), 50);
+            CHECK_EQ(stillTl.video[0].clips[1].start, 50);
+
+            // Still image linked to audio falls back to ripple (never extends linked audio)
+            Timeline linkedStill;
+            linkedStill.video.resize(1);
+            linkedStill.audio.resize(1);
+            Clip sv = clip(10, 0, 30, "/x/photo.png");
+            sv.linkId = 1;
+            Clip sa = clip(12, 0, 30, "/x/voice.wav");
+            sa.linkId = 1;
+            linkedStill.video[0].clips << sv << clip(11, 50, 40, "/x/b.mp4");
+            linkedStill.audio[0].clips << sa;
+            const auto linkedFix = ExportCheck::planFix(ExportCheck::timeline(linkedStill, 0, 90, f), linkedStill, 0, 90, isStill);
+            CHECK(linkedFix.gaps.size() == 1 && !linkedFix.gaps[0].extend);
+        }
+
+        // 2. Gap ripple: later clips + linked audio + subtitles + markers move left; marker inside empty gap lands on
+        //    cut point
+        {
+            Timeline tl;
+            tl.video.resize(1);
+            tl.audio.resize(1);
+            tl.subtitles.resize(1);
+            Clip v1 = clip(1, 0, 50, "/x/a.mp4");
+            v1.linkId = 1;
+            Clip v2 = clip(2, 60, 40, "/x/b.mp4");
+            v2.linkId = 2;
+            Clip a1 = clip(3, 0, 50, "/x/a.mp4");
+            a1.linkId = 1;
+            Clip a2 = clip(4, 60, 40, "/x/b.mp4");
+            a2.linkId = 2;
+            tl.video[0].clips << v1 << v2;
+            tl.audio[0].clips << a1 << a2;
+            tl.subtitles[0].cues << SubtitleCue{20, 70, 95, "Later"};
+            tl.markers << 55 << 80;
+            tl.markerNames.insert(80, "Part 2");
+            const auto issues = ExportCheck::timeline(tl, 0, 100, f);
+            const auto fix = ExportCheck::planFix(issues, tl, 0, 100);
+            if (CHECK_EQ(fix.gaps.size(), 1)) {
+                CHECK(!fix.gaps[0].extend);
+                CHECK_EQ(fix.gaps[0].from, 50);
+                CHECK_EQ(fix.gaps[0].to, 60);
+            }
+            ExportCheck::apply(fix, tl);
+            CHECK_EQ(tl.video[0].clips[1].start, 50);
+            CHECK_EQ(tl.audio[0].clips[1].start, 50);
+            CHECK_EQ(tl.subtitles[0].cues[0].start, 60);
+            CHECK_EQ(tl.subtitles[0].cues[0].end, 85);
+            CHECK_EQ(tl.markers, QVector<int>({50, 70}));
+            CHECK_EQ(tl.markerNames.value(70), QString("Part 2"));
+            CHECK(!checks(ExportCheck::timeline(tl, 0, 90, f)).contains("black"));
+        }
+
+        // 3. Locked tracks refused (like closeLeadGap): V1 locked (even for a still), A1 locked,
+        //    subtitle track locked, and disabled clip inside gap
+        {
+            const ExportCheck::IsStill isStill = [](const QString& p) { return p.endsWith(".png"); };
+            Timeline tl;
+            tl.video.resize(1);
+            tl.audio.resize(1);
+            tl.subtitles.resize(1);
+            Clip v1 = clip(1, 0, 50, "/x/a.mp4");
+            v1.linkId = 1;
+            Clip v2 = clip(2, 60, 40, "/x/b.mp4");
+            v2.linkId = 2;
+            Clip a1 = clip(3, 0, 50, "/x/a.mp4");
+            a1.linkId = 1;
+            Clip a2 = clip(4, 60, 40, "/x/b.mp4");
+            a2.linkId = 2;
+            tl.video[0].clips << v1 << v2;
+            tl.audio[0].clips << a1 << a2;
+            tl.subtitles[0].cues << SubtitleCue{20, 80, 120, "Past end"};
+            const auto issues = ExportCheck::timeline(tl, 0, 100, f);
+            // V1 locked -> no gap fix
+            tl.video[0].locked = true;
+            CHECK(ExportCheck::planFix(issues, tl, 0, 100, isStill).gaps.isEmpty());
+            tl.video[0].locked = false;
+            // Locked V1 also blocks still extend
+            Timeline lockedStill;
+            lockedStill.video.resize(1);
+            lockedStill.video[0].locked = true;
+            lockedStill.video[0].clips << clip(10, 0, 30, "/x/photo.png") << clip(11, 50, 40, "/x/b.mp4");
+            CHECK(ExportCheck::planFix(ExportCheck::timeline(lockedStill, 0, 90, f), lockedStill, 0, 90, isStill).gaps.isEmpty());
+            // A1 locked -> no ripple
+            tl.audio[0].locked = true;
+            CHECK(ExportCheck::planFix(issues, tl, 0, 100, isStill).gaps.isEmpty());
+            tl.audio[0].locked = false;
+            // Locked subtitle track -> no ripple gap fix AND no subtitle fix
+            tl.subtitles[0].locked = true;
+            const auto lockedSubFix = ExportCheck::planFix(issues, tl, 0, 100, isStill);
+            CHECK(lockedSubFix.gaps.isEmpty());
+            CHECK(lockedSubFix.subtitles.isEmpty());
+            // Disabled clip inside the gap -> not a gap to extend or ripple
+            Timeline dis;
+            dis.video.resize(1);
+            Clip off = clip(3, 50, 10, "/x/off.mp4");
+            off.enabled = false;
+            dis.video[0].clips << clip(1, 0, 50, "/x/photo.png") << off << clip(2, 60, 40, "/x/b.mp4");
+            CHECK(ExportCheck::planFix(ExportCheck::timeline(dis, 0, 100, f), dis, 0, 100, isStill).gaps.isEmpty());
+        }
+
+        // 4. Subtitles past end: cue running past timeline end is shortened, cue starting at/after timeline end is
+        //    detected & removed; sub-range check with a cue CROSSING `to` warns but offers NO subtitle fix (never cuts
+        //    the project's cue!); word caption cropped cleanly or removed when all words fall past end
+        {
+            Timeline tl;
+            tl.video.resize(1);
+            tl.video[0].clips << clip(1, 0, 200);
+            tl.subtitles.resize(1);
+            tl.subtitles[0].cues << SubtitleCue{10, 10, 80, "Fine"}
+                                 << SubtitleCue{14, 130, 165, "Crosses sub-range to"}
+                                 << SubtitleCue{11, 170, 230, "Overlaps end"}
+                                 << SubtitleCue{12, 200, 240, "At end"}
+                                 << SubtitleCue{13, 250, 290, "After end"};
+            // Sub-range [0, 150) where cue 14 crosses 150: timeline() warns subtitle_end (cut off in this export),
+            // but planFix() MUST NOT offer to shorten cue 14 (it belongs to the rest of the timeline!)
+            const auto subRangeIssues = ExportCheck::timeline(tl, 0, 150, f);
+            CHECK(checks(subRangeIssues).contains("subtitle_end"));
+            CHECK(ExportCheck::planFix(subRangeIssues, tl, 0, 150).subtitles.isEmpty());
+
+            const auto issues = ExportCheck::timeline(tl, 0, 200, f);
+            CHECK_EQ(int(std::count_if(issues.begin(), issues.end(),
+                                       [](const ExportCheck::Issue& i) { return i.check == "subtitle_end"; })), 3);
+            const auto fix = ExportCheck::planFix(issues, tl, 0, 200);
+            if (CHECK_EQ(fix.subtitles.size(), 3)) {
+                CHECK(!fix.subtitles[0].remove && fix.subtitles[0].cueId == 11 && fix.subtitles[0].newEnd == 200);
+                CHECK(fix.subtitles[1].remove && fix.subtitles[1].cueId == 12);
+                CHECK(fix.subtitles[2].remove && fix.subtitles[2].cueId == 13);
+            }
+            ExportCheck::apply(fix, tl);
+            if (CHECK_EQ(tl.subtitles[0].cues.size(), 3)) {
+                CHECK_EQ(tl.subtitles[0].cues[0].id, 10);
+                CHECK_EQ(tl.subtitles[0].cues[1].id, 14);
+                CHECK_EQ(tl.subtitles[0].cues[1].end, 165); // untouched
+                CHECK_EQ(tl.subtitles[0].cues[2].id, 11);
+                CHECK_EQ(tl.subtitles[0].cues[2].end, 200);
+            }
+            CHECK(!checks(ExportCheck::timeline(tl, 0, 200, f)).contains("subtitle_end"));
+
+            // Word captions: one keeps early words when cropped, one whose only word starts past `to` is removed
+            Timeline caps;
+            caps.video.resize(1);
+            caps.video[0].clips << clip(1, 0, 200);
+            caps.subtitles.resize(1);
+            caps.subtitles[0].captions.mode = CaptionMode::Karaoke;
+            caps.subtitles[0].cues << SubtitleCue{30, 170, 220, "hi bye", {CueWord{0, 15}, CueWord{35, 50}}}
+                                   << SubtitleCue{31, 195, 230, "late", {CueWord{10, 30}}};
+            const auto capIssues = ExportCheck::timeline(caps, 0, 200, f);
+            const auto capFix = ExportCheck::planFix(capIssues, caps, 0, 200);
+            if (CHECK_EQ(capFix.subtitles.size(), 2)) {
+                CHECK(!capFix.subtitles[0].remove && capFix.subtitles[0].newEnd == 200);
+                CHECK(capFix.subtitles[1].remove && capFix.subtitles[1].cueId == 31);
+            }
+            ExportCheck::apply(capFix, caps);
+            if (CHECK_EQ(caps.subtitles[0].cues.size(), 1)) {
+                CHECK_EQ(caps.subtitles[0].cues[0].text, QString("hi"));
+                CHECK_EQ(caps.subtitles[0].cues[0].end, 200);
+            }
+        }
+
+        // 5. Music lowered: computed dB from mix() (only the music track playing in the flagged stretch, NOT a second
+        //    quiet music track elsewhere) and fallback -6 dB when no number
+        {
+            Timeline tl;
+            tl.audio.resize(3);
+            tl.audio[0].clips << clip(1, 0, 500, "/x/game.mp4");
+            tl.audio[1].name = "Musik";
+            tl.audio[1].clips << clip(2, 0, 250, "/x/song1.mp3"); // plays 0..10 s (loud)
+            tl.audio[2].name = "Musik 2";
+            tl.audio[2].clips << clip(3, 250, 250, "/x/song2.mp3"); // plays 10..20 s (quiet/background)
+            const size_t blocks = 197;
+            std::vector<double> music1(blocks, 0.0), music2(blocks, 0.0), loud(blocks);
+            for (size_t k = 0; k < blocks; ++k) {
+                loud[k] = power(k % 5 == 0 ? -16 : -30);
+                if (k < 98) music1[k] = power(-10);
+                else music2[k] = power(-32);
+            }
+            const auto issues = ExportCheck::mix(tl, {{0, false, loud}, {1, true, music1}, {2, true, music2}}, 0, f);
+            CHECK_EQ(checks(issues), QStringList({"music_loud"}));
+            CHECK(issues[0].dropDb == 20.0);
+            CHECK_EQ(issues[0].tracks, QVector<int>({1})); // ONLY A2, NOT A3!
+            CHECK(!issues[0].message.contains("A3"));
+            const auto fix = ExportCheck::planFix(issues, tl, 0, 500);
+            if (CHECK_EQ(fix.music.size(), 1)) {
+                CHECK_EQ(fix.music[0].track, 1);
+                CHECK(std::abs(fix.music[0].volumeDb + 20.0) < 1e-9);
+                CHECK(std::abs(fix.music[0].change + 20.0) < 1e-9);
+            }
+            ExportCheck::apply(fix, tl);
+            CHECK(std::abs(tl.audio[1].volumeDb + 20.0) < 1e-9);
+            CHECK(std::abs(tl.audio[2].volumeDb) < 1e-9); // A3 untouched!
+            CHECK(tl.audio[1].volumeAuto.isEmpty()); // plain fader change, no ducking automation
+
+            // Fallback -6 dB when an issue carries no computed dropDb
+            tl.audio[1].volumeDb = -2.0;
+            tl.audio.resize(2);
+            const QVector<ExportCheck::Issue> noNum{{ExportCheck::Severity::Warning, "under_music", "music loud"}};
+            const auto fb = ExportCheck::planFix(noNum, tl, 0, 250);
+            if (CHECK_EQ(fb.music.size(), 1)) {
+                CHECK_EQ(fb.music[0].track, 1);
+                CHECK(std::abs(fb.music[0].change + 6.0) < 1e-9);
+                CHECK(std::abs(fb.music[0].volumeDb + 8.0) < 1e-9);
+            }
+        }
+
+        // 6. Combined undo step via Project::edit: gap ripple + subtitle trim & remove + music + master sound
+        {
+            Project proj;
+            ProjectData d;
+            TimelineOps::ensureTracks(d.timeline, TrackKind::Video, 1);
+            TimelineOps::ensureTracks(d.timeline, TrackKind::Audio, 2);
+            d.timeline.subtitles.resize(1);
+            Clip v1 = clip(1, 0, 50, "/x/a.mp4");
+            v1.linkId = 1;
+            Clip v2 = clip(2, 60, 140, "/x/b.mp4");
+            v2.linkId = 2;
+            Clip a1 = clip(3, 0, 50, "/x/a.mp4");
+            a1.linkId = 1;
+            Clip a2 = clip(4, 60, 140, "/x/b.mp4");
+            a2.linkId = 2;
+            d.timeline.video[0].clips << v1 << v2;
+            d.timeline.audio[0].clips << a1 << a2;
+            d.timeline.audio[1].name = "Musik";
+            d.timeline.audio[1].clips << clip(5, 60, 140, "/x/song.mp3");
+            d.timeline.subtitles[0].cues << SubtitleCue{10, 170, 230, "Trim me"}
+                                         << SubtitleCue{11, 210, 250, "Drop me"};
+            d.lastClipId = 11;
+            proj.load(d);
+            const Timeline before = proj.timeline();
+            QVector<ExportCheck::Issue> all = ExportCheck::timeline(before, 0, 200, f);
+            all += ExportCheck::sound(std::vector<float>(200, lin(-12)), 0, -20.0, -0.5, f);
+            all << ExportCheck::Issue{ExportCheck::Severity::Warning, "music_loud", "music", 60, 200, 0, {}, -1, {1}, 8.0};
+            const ExportCheck::Fix fix = ExportCheck::planFix(all, before, 0, 200, {}, -20.0);
+            CHECK(fix.gaps.size() == 1 && !fix.gaps[0].extend);
+            CHECK_EQ(fix.subtitles.size(), 2);
+            CHECK(fix.music.size() == 1 && fix.music[0].track == 1);
+            CHECK(fix.sound.limiter && fix.sound.level);
+            const int stepsBefore = proj.undoStack()->count();
+            proj.edit("Check fix all", [&](Timeline& tl) { ExportCheck::apply(fix, tl); });
+            CHECK_EQ(proj.undoStack()->count(), stepsBefore + 1);
+            const Timeline& after = proj.timeline();
+            CHECK_EQ(after.video[0].clips[1].start, 50); // rippled left by 10
+            CHECK_EQ(after.audio[1].clips[0].start, 50);
+            CHECK_EQ(after.subtitles[0].cues.size(), 1);
+            CHECK_EQ(after.subtitles[0].cues[0].start, 160); // trimmed to 200, then rippled -10 -> [160, 190)
+            CHECK_EQ(after.subtitles[0].cues[0].end, 190);
+            CHECK(std::abs(after.audio[1].volumeDb + 8.0) < 1e-9);
+            CHECK(after.masterLimiter && std::abs(after.masterVolumeDb - 6.0) < 1e-9);
+            proj.undoStack()->undo();
+            CHECK(proj.timeline() == before);
+        }
+    }
+
     // --- The command on a project and on its render
     if (!Check::haveFfmpeg()) return Check::result();
     Check::initEngine();
@@ -682,21 +982,27 @@ int main(int argc, char** argv)
     r = run("check", {{"source", project}, {"target_lufs", lufs}, {"from", "2s"}, {"to", "3.9s"}});
     CHECK(checksOf(r).isEmpty());
     CHECK(!r.contains("fix"));
-    // Too quiet: `fix` has the ops for `edit` (on a copy); applied, the loudness meets the target
+    // Too quiet + 1-frame gap at 100..101 (no spare frames -> ripple): `fix` has ops for BOTH; applied in one edit,
+    // loudness meets the target AND the gap + audio hole disappear
     {
         const QString copy = dir.filePath("fix.schneidi");
         QFile::copy(project, copy);
         r = run("check", {{"source", copy}});
         const QJsonObject fix = r["fix"].toObject();
         const QJsonArray ops = fix["ops"].toArray();
-        // The level by measuring after the limiter (mixer target_lufs), not by the plain difference (06: +12 dB with
-        // the limiter on gave -19.6 instead of -14)
-        if (CHECK_EQ(ops.size(), 1)) {
-            const QJsonObject mixer = ops[0].toObject();
+        // Gap ripple first (gap:true matches App closeGapRipple), then loudness measured after the limiter
+        if (CHECK_EQ(ops.size(), 2)) {
+            const QJsonObject gap = ops[0].toObject();
+            CHECK_EQ(gap["op"].toString(), QString("delete_range"));
+            CHECK_EQ(gap["from"].toInt(), 100);
+            CHECK_EQ(gap["to"].toInt(), 101);
+            CHECK(gap["gap"].toBool());
+            const QJsonObject mixer = ops[1].toObject();
             CHECK_EQ(mixer["op"].toString(), QString("mixer"));
             CHECK_EQ(mixer["track"].toString(), QString("master"));
             CHECK(mixer["target_lufs"].toDouble() == -14 && mixer["limiter"].toBool() && !mixer.contains("volume_db"));
         }
+        CHECK(fix["what"].toString().contains("close gap"));
         CHECK(fix["what"].toString().contains("master to -14.0 LUFS"));
         CHECK_EQ(r["sound"].toObject()["target_by"].toString(), QString("default"));
         // With a timeline named, the ops start by choosing it
@@ -704,10 +1010,12 @@ int main(int argc, char** argv)
         const QString name = info["timelines"].toArray().at(0).toObject()["name"].toString();
         const QJsonObject named = run("check", {{"source", copy}, {"timeline", name}})["fix"].toObject();
         const QJsonArray namedOps = named["ops"].toArray();
-        if (CHECK_EQ(namedOps.size(), 2)) CHECK_EQ(namedOps[0].toObject()["op"].toString(), QString("timeline"));
+        if (CHECK_EQ(namedOps.size(), 3)) CHECK_EQ(namedOps[0].toObject()["op"].toString(), QString("timeline"));
         run("edit", {{"project", copy}, {"ops", QString::fromUtf8(QJsonDocument(ops).toJson())}});
         r = run("check", {{"source", copy}});
         CHECK(!checksOf(r).contains("loudness"));
+        CHECK(!checksOf(r).contains("black"));
+        CHECK(!checksOf(r).contains("audio_hole"));
         CHECK(!r.contains("fix"));
         CHECK(std::abs(r["sound"].toObject()["integrated_lufs"].toDouble() + 14) <= 0.3);
         // A conversation (voice tracks by name) is judged against the spoken-word norm -16; `for` podcast says so too
@@ -719,6 +1027,104 @@ int main(int argc, char** argv)
         CHECK_EQ(r["sound"].toObject()["target_lufs"].toDouble(), -23.0);
         CHECK(checksOf(r).contains("loudness"));
         CHECK(run("check", {{"source", copy}, {"for", "radio"}}).contains("failed"));
+    }
+
+    // CLI fix JSON for all new timeline findings: still extend (trim), video gap ripple (delete_range gap:true with
+    // marker inside the empty gap landing on the cut point, matching App closeGapRipple), subtitles (trimmed + removed,
+    // plus sub-range check NOT offering subtitle fix), and music lowered + master loudness, applied in one `edit`
+    {
+        const QString cliFix = dir.filePath("clifix.schneidi");
+        const QString speech = Check::makeMedia(
+            dir.filePath("speech.mp4"),
+            {"-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=6", "-f", "lavfi", "-i",
+             "aevalsrc='0.4*sin(2*PI*700*t)*lt(mod(t\\,1)\\,0.08)+0.004*sin(2*PI*200*t)':d=6:s=48000", "-c:v", "libx264",
+             "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"});
+        const QString bgm = Check::makeMedia(dir.filePath("bgm.wav"), {"-f", "lavfi", "-i", "sine=frequency=300:duration=6"});
+        const QString photo = dir.filePath("card.png");
+        QImage card(320, 180, QImage::Format_RGB32);
+        card.fill(Qt::darkBlue);
+        card.save(photo);
+        if (CHECK(!speech.isEmpty() && !bgm.isEmpty())) {
+            run("new", {{"project", cliFix}, {"width", 320}, {"height", 180}, {"fps", 25},
+                        {"media", QJsonArray{speech, bgm, photo}}});
+            // Still at 0..1 s -> gap 1..1.4 s (still extends to 1.4 s); speech clip at 1.4..7.4 s; music on A2 louder
+            // than A1 (-25 dB); subtitle 1 crosses 5 s (for sub-range test), subtitle 2 runs past 7.4 s, subtitle 3
+            // starts after 7.4 s
+            run("edit", {{"project", cliFix},
+                         {"ops", QString(R"([{"op":"place","media":"%3","at":0,"duration":"1s"},
+                                            {"op":"place","media":"%1","at":"1.4s","in":0,"out":"6s"},
+                                            {"op":"place","media":"%2","at":"1.4s","track":"A2"},
+                                            {"op":"track","track":"A2","name":"Musik"},
+                                            {"op":"mixer","track":"A1","volume_db":-25},
+                                            {"op":"subtitles","cues":[{"from":"4.2s","to":"5.5s","text":"Mid"},
+                                                                      {"from":"6.0s","to":"8.2s","text":"Long"},
+                                                                      {"from":"8.5s","to":"9.5s","text":"Past"}]}])")
+                                     .arg(speech, bgm, photo)}});
+            // Sub-range check to 5s: "Mid" crosses 5s -> subtitle_end warning, but NO subtitle op in fix!
+            {
+                const QJsonObject sub = run("check", {{"source", cliFix}, {"sound", false}, {"to", "5s"}});
+                CHECK(checksOf(sub).contains("subtitle_end"));
+                for (const QJsonValue& op : sub["fix"].toObject()["ops"].toArray()) {
+                    CHECK(op["op"].toString() != "subtitle");
+                    CHECK(op["op"].toString() != "delete");
+                }
+            }
+            r = run("check", {{"source", cliFix}});
+            const QStringList found = checksOf(r);
+            CHECK(found.contains("black"));
+            CHECK(found.contains("subtitle_end"));
+            CHECK(found.contains("under_music"));
+            const QJsonObject fix = r["fix"].toObject();
+            CHECK(!fix.isEmpty());
+            const QString what = fix["what"].toString();
+            CHECK(what.contains("extend still clip"));
+            CHECK(what.contains("shorten 1 subtitle"));
+            CHECK(what.contains("remove 1 subtitle"));
+            CHECK(what.contains("lower music A2"));
+            QStringList opNames;
+            for (const QJsonValue& v : fix["ops"].toArray()) opNames << v["op"].toString();
+            CHECK(opNames.contains("trim"));
+            CHECK(opNames.contains("subtitle"));
+            CHECK(opNames.contains("delete"));
+            CHECK(opNames.contains("mixer"));
+            QStringList fixesList;
+            for (const QJsonValue& v : fix["fixes"].toArray()) fixesList << v.toString();
+            CHECK(fixesList.contains("black") && fixesList.contains("subtitle_end") && fixesList.contains("under_music"));
+            // Apply all ops in one edit, then re-check: gap, subtitles past end, and music balance are all gone
+            const QJsonObject applied =
+                run("edit", {{"project", cliFix}, {"ops", QString::fromUtf8(QJsonDocument(fix["ops"].toArray()).toJson())}});
+            CHECK(!applied.contains("failed"));
+            r = run("check", {{"source", cliFix}});
+            const QStringList afterChecks = checksOf(r);
+            CHECK(!afterChecks.contains("black"));
+            CHECK(!afterChecks.contains("subtitle_end"));
+            CHECK(!afterChecks.contains("under_music"));
+            CHECK(!afterChecks.contains("music_loud"));
+
+            // CLI gap ripple parity with App closeGapRipple: marker inside an empty gap moves to the cut point (not
+            // deleted), and marker after the gap shifts left by the gap length
+            const QString gapProj = dir.filePath("cligap.schneidi");
+            run("new", {{"project", gapProj}, {"width", 320}, {"height", 180}, {"fps", 25}, {"media", QJsonArray{media}}});
+            run("edit", {{"project", gapProj},
+                         {"ops", QString(R"([{"op":"place","media":"%1","at":"4.4s"},
+                                            {"op":"place","media":"%1","at":0},
+                                            {"op":"marker","at":105},
+                                            {"op":"marker","at":130,"name":"After"}])")
+                                     .arg(media)}});
+            const QJsonObject gapCheck = run("check", {{"source", gapProj}, {"sound", false}});
+            const QJsonArray gapOps = gapCheck["fix"].toObject()["ops"].toArray();
+            if (CHECK_EQ(gapOps.size(), 1)) {
+                CHECK_EQ(gapOps[0].toObject()["op"].toString(), QString("delete_range"));
+                CHECK(gapOps[0].toObject()["gap"].toBool());
+            }
+            CHECK(!run("edit", {{"project", gapProj}, {"ops", QString::fromUtf8(QJsonDocument(gapOps).toJson())}})
+                       .contains("failed"));
+            ProjectData loaded;
+            if (CHECK(ProjectFile::load(gapProj, &loaded, nullptr))) {
+                CHECK_EQ(loaded.timeline.markers, QVector<int>({100, 120})); // 105 -> cut 100, 130 -> 120
+                CHECK_EQ(loaded.timeline.markerNames.value(120), QString("After"));
+            }
+        }
     }
 
     // The brand kit's outro without sound (a logo sting, 09): its silence at the end is intended; the same file

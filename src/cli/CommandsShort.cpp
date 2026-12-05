@@ -818,18 +818,19 @@ QJsonObject cmdShort(const QJsonObject& a, Context& ctx)
     Context finishCtx = step(0.4, 0.6);
     const bool burn = shortFinish(project, shortTimeline, finish, finishCtx, &done, &notes);
 
-    // 7. Check for the platform and apply its safe fixes (master limiter, fader to the loudness target)
+    // 7. Check for the platform and apply its safe fixes (gaps, subtitles past end, loud music, master limiter/level)
     const QString platformId = QString::fromLatin1(platform->alias);
     const QJsonObject check = run("check", {{"source", project}, {"timeline", shortTimeline}, {"for", platformId}},
                                   step(0.6, 0.7));
     QJsonObject checked;
+    QStringList solved{"encoder_quality"};
     if (const QJsonObject fix = check["fix"].toObject(); !fix.isEmpty()) {
         run("edit", {{"project", project}, {"ops", fix["ops"]}}, step(0.7, 0.7));
         checked["fixed"] = fix["what"];
         done << "check fixed: " + fix["what"].toString();
+        for (const QJsonValue& v : fix["fixes"].toArray()) solved << v.toString();
     }
     QJsonArray left; // what the fix does not solve, for the caller to look at
-    static const QStringList solved{"clipping", "true_peak", "loudness", "encoder_quality"};
     for (const QJsonValue& v : check["issues"].toArray())
         if (!solved.contains(v["check"].toString())) left << v;
     checked["issues"] = left;

@@ -1363,10 +1363,12 @@ QVector<OpDef> makeOps()
          "track that cannot follow, e.g. a clip lies across the cut) fails with OUT_OF_SYNC (also speed, trim with "
          "ripple, insert); a partner on a locked track stays on purpose (a note says how far apart).",
          opDelete, kClipKeys},
-        {"delete_range", "{op:'delete_range', from, to, ripple?:true} or {op:'delete_range', ranges:[[from,to] | {from,to},...]}",
+        {"delete_range", "{op:'delete_range', from, to, ripple?:true, gap?:false} or {op:'delete_range', ranges:[[from,to] | {from,to},...]}",
          "remove time ranges on all tracks; `ranges` are all timeline times before the cut, [from, to] pairs or "
          "{from, to, ...} objects as answers list them (the 'silence' ranges of `silence` on the project, words of "
-         "`transcribe` with words:true), applied together", {},
+         "`transcribe` with words:true), applied together",
+         "gap:true closes empty gaps on all tracks like the app's close-gap: refuses when any locked track has content "
+         "or anything lies inside a gap, and moves markers inside the empty gap to the cut point instead of deleting them.",
          [](Session& s, const QJsonObject& op) {
              QVector<QPair<int, int>> ranges;
              if (op.contains("ranges")) {
@@ -1385,6 +1387,14 @@ QVector<OpDef> makeOps()
              }
              for (const auto& r : ranges)
                  if (r.second <= r.first) fail("BAD_ARGUMENT", "'to' must be after 'from'");
+             if (op.value("gap").toBool()) {
+                 if (op.contains("ripple") && !op.value("ripple").toBool())
+                     fail("BAD_ARGUMENT", "delete_range with gap:true always ripples");
+                 QString why;
+                 if (!s.editor.closeGaps(ranges, &why))
+                     fail("FAILED", why.isEmpty() ? QStringLiteral("cannot close gap") : why);
+                 return;
+             }
              const bool ripple = op.value("ripple").toBool(true);
              s.editor.deleteRanges(ranges, ripple, ripple ? "Delete ranges with ripple" : "Delete ranges");
          }},
