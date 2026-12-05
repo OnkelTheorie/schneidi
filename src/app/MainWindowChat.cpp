@@ -5,12 +5,16 @@
 
 #include "app/AiChat.h"
 #include "app/AiChatPanel.h"
+#include "app/AiChatVoice.h"
 #include "app/AiKeys.h"
+#include "app/ExtensionsDialog.h"
 #include "app/McpClient.h"
 #include "app/ToolErrors.h"
+#include "app/VoiceoverRecorder.h"
 #include "core/I18n.h"
 #include "core/Relink.h"
 #include "core/Project.h"
+#include "engine/Extensions.h"
 #include "ui/FullScreenViewer.h"
 #include "ui/PreviewOutput.h"
 
@@ -18,12 +22,17 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMessageBox>
+#include <QPointer>
 #include <QSettings>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTimer>
 #include <QToolButton>
 #include <QUndoStack>
+#if defined(Q_OS_ANDROID) && QT_CONFIG(permissions)
+#include <QCoreApplication>
+#include <QPermission>
+#endif
 #include <algorithm>
 
 namespace {
@@ -51,6 +60,7 @@ MainWindow::~MainWindow()
     if (m_collectJob) m_collectJob->cancel = true; // a collect stops and removes its copies
     cancelSubtitleTranslate();
     cancelSubtitleDub(true);
+    if (m_chatPanel) m_chatPanel->cancelVoiceInput();
     delete std::exchange(m_ui, nullptr); // the UI's connections to the engine and the model end before the widgets go
     delete m_fullScreen; // a window without a parent (FullScreenViewer.h)
     delete m_output;     // its window has no parent either
@@ -80,6 +90,63 @@ void MainWindow::buildChat()
     m_chatPanel = new AiChatPanel(m_chat, m_chatSplit); // right in its splitter (placeChat orders it)
     m_chatPanel->setKeyHint([this](const QString& provider) { return chatKeyHint(provider); });
     m_chatPanel->setSender([this](const QString& text) { return sendChat(text); });
+    m_chatPanel->setVoiceOfferExtensions(Extensions::find("whisper") != nullptr);
+    {
+        QPointer<VoiceoverRecorder> rec(m_voiceover);
+        QPointer<MainWindow> win(this);
+        AiChatPanel::VoiceRecorder vr;
+        vr.start = [win, rec](const QString& wavPath, std::function<void()> onStarted,
+                              std::function<void(float)> onLevel, std::function<void(const QString&)> onFailed) {
+            if (!rec) {
+                if (onFailed) onFailed(T("Kein Eingabegerät verfügbar."));
+                return;
+            }
+#if defined(Q_OS_ANDROID) && QT_CONFIG(permissions)
+            const QMicrophonePermission mic;
+            if (qApp->checkPermission(mic) != Qt::PermissionStatus::Granted) {
+                if (!win) {
+                    if (onFailed) onFailed(T("Mikrofonzugriff verweigert – bitte in den Systemeinstellungen erlauben."));
+                    return;
+                }
+                qApp->requestPermission(mic, win.data(),
+                                        [rec, wavPath, onStarted = std::move(onStarted), onLevel = std::move(onLevel),
+                                         onFailed = std::move(onFailed)](const QPermission& p) mutable {
+                                            if (p.status() == Qt::PermissionStatus::Granted && rec)
+                                                rec->startClip(wavPath, std::move(onStarted), std::move(onLevel),
+                                                               std::move(onFailed));
+                                            else if (onFailed)
+                                                onFailed(T("Mikrofonzugriff verweigert – bitte in den Systemeinstellungen erlauben."));
+                                        });
+                return;
+            }
+#else
+            Q_UNUSED(win);
+#endif
+            rec->startClip(wavPath, std::move(onStarted), std::move(onLevel), std::move(onFailed));
+        };
+        vr.stop = [rec](std::function<void(bool, const QString&)> onStopped) {
+            if (rec) rec->stopClip(std::move(onStopped));
+            else if (onStopped) onStopped(false, T("Nichts aufgenommen."));
+        };
+        vr.cancel = [rec] {
+            if (rec) rec->cancelClip();
+        };
+        m_chatPanel->setVoiceRecorder(std::move(vr));
+
+        auto* voice = new AiChatVoice(m_chatPanel);
+        QPointer<AiChatVoice> v(voice);
+        AiChatPanel::VoiceTranscriber vt;
+        vt.available = [v](const QString& language, QString* missing) { return v && v->available(language, missing); };
+        vt.transcribe = [v](const QString& wavPath, const QString& language,
+                            std::function<void(bool, const QString&, const QString&)> onFinished) {
+            if (v) v->transcribe(wavPath, language, std::move(onFinished));
+            else if (onFinished) onFinished(false, {}, T("Spracherkennung fehlgeschlagen."));
+        };
+        vt.cancel = [v] {
+            if (v) v->cancel();
+        };
+        m_chatPanel->setVoiceTranscriber(std::move(vt));
+    }
     m_chatSplit->setChildrenCollapsible(false);
     connect(m_chatSplit, &QSplitter::splitterMoved, this, [this] {
         if (m_autosaveDisabled || m_chatPanel->isHidden()) return; // test runs leave the user's layout alone
@@ -91,6 +158,12 @@ void MainWindow::buildChat()
 void MainWindow::setupChat()
 {
     connect(m_chatPanel, &AiChatPanel::settingsRequested, this, [this] { settingsDialog(1); });
+    connect(m_chatPanel, &AiChatPanel::extensionsRequested, this, [this] {
+        ExtensionsDialog ext(this);
+        ext.exec();
+        if (m_chatPanel && !AiChatVoice::pickModel(I18n::installedLanguage()).isEmpty())
+            m_chatPanel->clearVoiceMessage();
+    });
     connect(m_chatPanel, &AiChatPanel::sideRequested, this, [this](bool left) {
         placeChat(left);
         if (!m_autosaveDisabled) QSettings().setValue("panels/aiChatSide", left ? "left" : "right");
@@ -140,6 +213,13 @@ void MainWindow::setAiChatOffline(bool on) { m_chat->setOffline(on); }
 void MainWindow::showAiChat(bool on)
 {
     if (m_chatToggle->isChecked() != on) m_chatToggle->setChecked(on); // shows/hides the panel, remembered
+}
+
+void MainWindow::toggleChatVoice()
+{
+    if (!m_chatPanel) return;
+    showAiChat(true);
+    if (!m_chatPanel->setupShown()) m_chatPanel->toggleVoiceInput();
 }
 
 void MainWindow::placeChat(bool left)

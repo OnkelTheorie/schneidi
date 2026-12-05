@@ -894,6 +894,7 @@ private:
     // AI chat (MainWindowChat.cpp)
     void buildChat();      // panel, chat and the splitter beside the pages (before the top bar)
     void setupChat();      // connections, after the actions
+    void toggleChatVoice(); // keybinding action "KI-Chat: Spracheingabe"
     void placeChat(bool left);
     void applyChatWidth();
     void updateChatPanel(); // setup page or chat, the provider line
