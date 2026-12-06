@@ -173,8 +173,10 @@ void opHookVariants(Session& s, const QJsonObject& op)
     // The strong moments: given (best first), else the markers
     QVector<int> strong;
     const QJsonValue at = op.value("at");
-    for (const QJsonValue& v : at.isArray() ? at.toArray() : at.isUndefined() ? QJsonArray{} : QJsonArray{at})
-        strong << timeOf(s, QJsonObject{{"at", v}}, "at");
+    const bool atArray = at.isArray();
+    const QJsonArray times = atArray ? at.toArray() : at.isUndefined() ? QJsonArray{} : QJsonArray{at};
+    for (int i = 0; i < times.size(); ++i)
+        strong << timeValue(s, times[i], atArray ? QString("at[%1]").arg(i) : QStringLiteral("at"));
     QString from = "at";
     if (strong.isEmpty()) {
         strong = s.project.timeline().markers;

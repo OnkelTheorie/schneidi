@@ -14,6 +14,7 @@
 #include <QHash>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSet>
 #include <QThreadPool>
 #include <algorithm>
 #include <cmath>
@@ -40,6 +41,7 @@ struct State {
     QHash<QString, int> results; // "codec WxH" -> 1 works, -1 fails
     QString vaapiDevice;         // render device chosen by the probe (empty = first one found)
     QHash<QString, QString> reasons; // codec -> driverHint() of its failed probe test
+    QSet<QString> proxyBroken;   // hardware codecs that failed a real proxy encode this session
 };
 
 State& state()
@@ -165,14 +167,22 @@ void runProbe()
     // the Deliver panel asks for it only after the probe, so not on the GUI thread
     externalProgram("libx264");
     State& st = state();
-    // NVENC and Quick Sync: both formats at once
+    // Ask the external ffmpeg program once which encoders it has (cached per file + mtime): skip test encodes for
+    // codecs it does not even list (e.g. AMF on Linux, VAAPI on Windows, or a stripped ffmpeg binary)
+    const QStringList listed = programEncoders(Bundle::tool("ffmpeg"));
+    const auto hasEncoder = [&listed](const QString& codec) { return listed.contains(codec); };
+    // NVENC and Quick Sync: both formats at once; on Windows also AMD AMF for H.264 proxies
     QVector<QString> codecs;
     for (VideoEncoder e : {VideoEncoder::Nvenc, VideoEncoder::Qsv})
         for (const char* format : {"h264", "h265"}) codecs << codecName(e, format);
+#ifdef Q_OS_WIN
+    codecs << QStringLiteral("h264_amf");
+#endif
     QVector<QStringList> args;
     // Quick Sync only where an Intel GPU can be there (its test spins at full CPU until the timeout without one)
     const bool qsv = mayHaveIntelGpu();
-    const auto test = [qsv](const QString& c, bool tenBit) {
+    const auto test = [qsv, &hasEncoder](const QString& c, bool tenBit) {
+        if (!hasEncoder(c)) return QStringList{};
         return !qsv && c.endsWith("_qsv") ? QStringList{} : argumentsFor(c, kProbeSize, 22, {}, tenBit);
     };
     for (const QString& c : codecs) args << test(c, false);
@@ -198,15 +208,20 @@ void runProbe()
     QString chosen;
     const QString h264 = codecName(VideoEncoder::Vaapi, "h264"), hevc = codecName(VideoEncoder::Vaapi, "h265");
     results[cacheKey(h264, kProbeSize)] = results[cacheKey(hevc, kProbeSize)] = results[cacheKey(hevc, kProbeSize, true)] = -1;
-    for (const QString& device : vaapiDevices()) {
-        const QVector<bool> v = runTests({argumentsFor(h264, kProbeSize, 22, device), argumentsFor(hevc, kProbeSize, 22, device),
-                                          argumentsFor(hevc, kProbeSize, 22, device, true)});
-        if (v[0] || v[1]) {
-            results[cacheKey(h264, kProbeSize)] = v[0] ? 1 : -1;
-            results[cacheKey(hevc, kProbeSize)] = v[1] ? 1 : -1;
-            results[cacheKey(hevc, kProbeSize, true)] = v[2] ? 1 : -1;
-            chosen = device;
-            break;
+    const bool hasVaapiH264 = hasEncoder(h264), hasVaapiHevc = hasEncoder(hevc);
+    if (hasVaapiH264 || hasVaapiHevc) {
+        for (const QString& device : vaapiDevices()) {
+            const QVector<bool> v = runTests(
+                {hasVaapiH264 ? argumentsFor(h264, kProbeSize, 22, device) : QStringList{},
+                 hasVaapiHevc ? argumentsFor(hevc, kProbeSize, 22, device) : QStringList{},
+                 hasVaapiHevc ? argumentsFor(hevc, kProbeSize, 22, device, true) : QStringList{}});
+            if (v[0] || v[1]) {
+                results[cacheKey(h264, kProbeSize)] = v[0] ? 1 : -1;
+                results[cacheKey(hevc, kProbeSize)] = v[1] ? 1 : -1;
+                results[cacheKey(hevc, kProbeSize, true)] = v[2] ? 1 : -1;
+                chosen = device;
+                break;
+            }
         }
     }
 
@@ -265,9 +280,11 @@ const struct {
     const char* replacement;
 } kFree[] = {{"libx264", "libopenh264"}, {"libx265", "libkvazaar"}, {"libsvtav1", "libaom-av1"}};
 
-// Encoders an ffmpeg program lists (`ffmpeg -encoders`), cached per file and modification time
+} // namespace
+
 QStringList programEncoders(const QString& program)
 {
+    if (program.isEmpty()) return {};
     static std::mutex mutex;
     static QHash<QString, QStringList> cache;
     const QFileInfo info(program);
@@ -279,23 +296,30 @@ QStringList programEncoders(const QString& program)
     QProcess p;
     p.start(program, {"-hide_banner", "-nostdin", "-encoders"});
     QStringList list;
-    if (p.waitForStarted(10000) && p.waitForFinished(20000) && p.exitStatus() == QProcess::NormalExit) {
+    // Cache only when listing succeeded: a failed or timed-out run (e.g. scanner holding the binary) is retried next time
+    if (p.waitForStarted(10000) && p.waitForFinished(20000) && p.exitStatus() == QProcess::NormalExit
+        && p.exitCode() == 0) {
         // " V....D libx264              libx264 H.264 / AVC …"
         for (const QByteArray& line : p.readAllStandardOutput().split('\n')) {
             const QList<QByteArray> words = line.simplified().split(' ');
-            if (words.size() >= 2 && words[0].size() == 6) list << QString::fromUtf8(words[1]);
+            if (words.size() >= 2 && words[0].size() == 6 && words[0] != "------" && words[1] != "=")
+                list << QString::fromUtf8(words[1]);
         }
-    } else if (p.state() != QProcess::NotRunning) {
-        p.kill(); // our own process
-        p.waitForFinished(2000);
+    } else {
+        if (p.state() != QProcess::NotRunning) {
+            p.kill(); // our own process
+            p.waitForFinished(2000);
+        }
+        return list;
     }
-    if (list.isEmpty()) qWarning("Encoder extension %s lists no encoders", qPrintable(program));
+    if (list.isEmpty()) {
+        qWarning("ffmpeg program %s lists no encoders", qPrintable(program));
+        return list;
+    }
     std::lock_guard lock(mutex);
     cache.insert(key, list);
     return list;
 }
-
-} // namespace
 
 bool builtIn(const QString& codec)
 {
@@ -392,16 +416,66 @@ QVector<QPair<QString, QString>> softwareOptions(const QString& codec, int crf, 
     return {};
 }
 
-QStringList proxyVideoArguments(QSize size, bool full)
+QStringList proxyVideoArguments(QSize size, bool full, const QString& hardwareCodec)
 {
+    const int crf = full ? 21 : 23;
+    const auto q = [](int v) { return QString::number(std::clamp(v, 1, 51)); };
+    if (hardwareCodec == "h264_nvenc")
+        return {"-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", q(crf + 4), "-b:v", "0"}; // +4: same size and SSIM as x264 at that crf (CS2 1080p60 -> 960, 05.12.)
+    if (hardwareCodec == "h264_qsv")
+        return {"-c:v", "h264_qsv", "-preset", "fast", "-global_quality", q(crf + 2), "-b:v", "0"};
+    if (hardwareCodec == "h264_vaapi")
+        return {"-c:v", "h264_vaapi", "-qp", q(crf + 2)};
+    if (hardwareCodec == "h264_amf")
+        return {"-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", q(crf + 2), "-qp_p", q(crf + 2)};
     if (builtIn("libx264"))
-        return {"-c:v", "libx264", "-preset", "veryfast", "-crf", full ? "21" : "23", "-tune", "fastdecode"};
+        return {"-c:v", "libx264", "-preset", "veryfast", "-crf", QString::number(crf), "-tune", "fastdecode"};
     // GPL-free build: OpenH264 at a bit rate that suits the proxy size: 6 Mbit/s at 960x540, growing with the pixels
     // (720p ~10, 1080p ~24, 4K ~95 at most 100), a quarter more at full resolution
     const double pixels = std::max(1.0, double(size.width()) * size.height());
     const double mbit = std::clamp(6.0 * pixels / (960.0 * 540.0) * (full ? 1.25 : 1.0), 6.0, 100.0);
     return {"-c:v", "libopenh264", "-rc_mode", "quality", "-b:v", QString("%1M").arg(int(std::lround(mbit))),
             "-allow_skip_frames", "0"};
+}
+
+QString proxyHardwareEncoder()
+{
+    ensureProbed();
+    State& st = state();
+    std::lock_guard lock(st.mutex);
+    const QStringList candidates{
+        QStringLiteral("h264_nvenc"),
+        QStringLiteral("h264_qsv"),
+#ifdef Q_OS_WIN
+        QStringLiteral("h264_amf"),
+#endif
+#ifdef Q_OS_LINUX
+        QStringLiteral("h264_vaapi"),
+#endif
+    };
+    for (const QString& codec : candidates) {
+        if (st.proxyBroken.contains(codec)) continue;
+        if (st.results.value(cacheKey(codec, kProbeSize), 0) <= 0) continue;
+        if (codec == "h264_vaapi" && st.vaapiDevice.isEmpty() && vaapiDevices().isEmpty()) continue;
+        return codec;
+    }
+    return {};
+}
+
+void markProxyHardwareBroken(const QString& codec)
+{
+    if (codec.isEmpty()) return;
+    State& st = state();
+    std::lock_guard lock(st.mutex);
+    st.proxyBroken.insert(codec);
+}
+
+bool isProxyHardwareBroken(const QString& codec)
+{
+    if (codec.isEmpty()) return false;
+    State& st = state();
+    std::lock_guard lock(st.mutex);
+    return st.proxyBroken.contains(codec);
 }
 
 VideoEncoder encoderOfCodec(const QString& codec)
@@ -414,7 +488,7 @@ VideoEncoder encoderOfCodec(const QString& codec)
 
 bool isHardwareCodec(const QString& codec)
 {
-    return encoderOfCodec(codec) != VideoEncoder::Software;
+    return encoderOfCodec(codec) != VideoEncoder::Software || codec.endsWith("_amf");
 }
 
 QString vaapiDevice()
@@ -430,6 +504,9 @@ QString vaapiDevice()
 QVector<QPair<QString, QString>> codecOptions(const QString& codec, int crf)
 {
     const auto q = [](int v) { return QString::number(std::clamp(v, 1, 51)); };
+    if (codec.endsWith("_amf"))
+        // Constant QP works across AMD Polaris/Vega/RDNA drivers in FFmpeg's AMF encoder
+        return {{"quality", "balanced"}, {"rc", "cqp"}, {"qp_i", q(crf + 2)}, {"qp_p", q(crf + 2)}};
     switch (encoderOfCodec(codec)) {
     case VideoEncoder::Nvenc:
         // Variable bit rate with a constant quality target (like CRF), no bit rate cap; p5 = slower, better quality
@@ -480,6 +557,7 @@ QVector<QPair<QString, QString>> softwareBitrateOptions(const QString& codec, in
 
 QString pixelFormat(const QString& codec, bool tenBit)
 {
+    if (codec.endsWith("_amf")) return tenBit ? "p010le" : "nv12";
     switch (encoderOfCodec(codec)) {
     case VideoEncoder::Vaapi: return "vaapi"; // the writer converts to NV12 (10 bit: P010) and uploads to the device
     case VideoEncoder::Qsv: return tenBit ? "p010le" : "nv12";
@@ -645,6 +723,7 @@ void resetForTests()
     st.results.clear();
     st.vaapiDevice.clear();
     st.reasons.clear();
+    st.proxyBroken.clear();
 }
 
 void fakeProbeForTests(const QStringList& working, const QString& nvencReason)
@@ -661,6 +740,7 @@ void fakeProbeForTests(const QStringList& working, const QString& nvencReason)
             if (QLatin1String(format) == QLatin1String("h265"))
                 st.results[cacheKey(codec, kProbeSize, true)] = working.contains(codec + ":10") ? 1 : -1;
         }
+    st.results[cacheKey("h264_amf", kProbeSize)] = working.contains("h264_amf") ? 1 : -1;
     st.probe = ProbeState::Done;
 }
 

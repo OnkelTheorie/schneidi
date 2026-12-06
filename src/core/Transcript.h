@@ -101,6 +101,10 @@ int dropRepeats(QVector<Word>& words, qsizetype first, qsizetype previous = -1, 
 // `cutsMs`: cuts between clips (ms of the transcribed sound, cutsMs below): no cue spans one, none lasts past it.
 QVector<SubtitleCue> toCues(const QVector<Word>& words, double fps, int maxChars = 42, int maxGapMs = 700, int offset = 0,
                             const QVector<qint64>& cutsMs = {});
+// Joins words [first, last] (or all words) into readable text: attaches standalone closing punctuation and omits
+// spaces between scripts that do not use word spaces (Chinese, Japanese, Thai).
+QString joinWords(const QVector<Word>& words, int first, int last);
+QString text(const QVector<Word>& words);
 
 // One cue per word (from its start to where it is spoken to, one CueWord; a word overlapping the next ends there),
 // timeline frames with `offset` added: the input of Subtitles::readable with the word times

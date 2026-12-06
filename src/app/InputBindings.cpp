@@ -32,8 +32,9 @@
 namespace {
 
 // Increase when defaults or the format change (3: two slots per action; 4: layout-neutral second keys, see
-// secondKeysAdded(); 5: the Kdenlive and Vegas sets group clips with their group keys, see applyJson)
-constexpr int kVersion = 5;
+// secondKeysAdded(); 5: the Kdenlive and Vegas sets group clips with their group keys, see applyJson; 6: the side
+// buttons go back/forward instead of splitting, see applyJson)
+constexpr int kVersion = 6;
 
 // Second keys new in version 4 (the same as their defaults in MainWindowActions): Shift+[ / Shift+] and Ctrl+\ need
 // AltGr on most non-US layouts. A file from before gets them where its second slot is empty and nothing else has the key
@@ -70,10 +71,11 @@ const QHash<QString, Qt::MouseButton>& mouseNames()
     return names;
 }
 
-// Default mouse buttons: action -> input
+// Default mouse buttons: action -> input. The side buttons go back and forward like in a browser (bins, folders,
+// compound clips); before version 6 the rear one split the clip at the playhead
 QHash<QString, QString> defaultMouse()
 {
-    return {{"split", "mouse:back"}};
+    return {{"nav_back", "mouse:back"}, {"nav_forward", "mouse:forward"}};
 }
 
 // Input string from the file: key in PortableText, "mouse:<name>" or empty
@@ -681,8 +683,7 @@ void InputBindings::applyJson(const QJsonObject& root, bool withWheel)
                 if (mouseNames().contains(it.key().toLower()) && !it.value().toString().isEmpty())
                     legacy["mouse:" + it.key().toLower()] = it.value().toString();
         } else {
-            const QHash<QString, QString> defaults = defaultMouse();
-            for (auto it = defaults.begin(); it != defaults.end(); ++it) legacy[it.value()] = it.key();
+            legacy["mouse:back"] = "split"; // the default back then
         }
         for (auto it = legacy.begin(); it != legacy.end(); ++it) {
             const QString& id = it.value();
@@ -693,6 +694,17 @@ void InputBindings::applyJson(const QJsonObject& root, bool withWheel)
             binds[free >= 0 ? free : kSlots - 1] = it.key();
             m_inputs[id] = binds;
         }
+    }
+    // Before version 6 the rear side button split (the default then, written into every file): a file keeps what it
+    // gives the side buttons, back/forward only get them where nothing in it uses either (a half pair confuses)
+    if (root.value("version").toInt() < 6 && !m_inputs.isEmpty()) { // (a v2 file may only have "mouse")
+        bool sideUsed = false;
+        for (auto it = m_inputs.begin(); it != m_inputs.end(); ++it)
+            if (it.key() != "nav_back" && it.key() != "nav_forward")
+                sideUsed |= it.value().contains("mouse:back") || it.value().contains("mouse:forward");
+        if (sideUsed)
+            for (const QString& id : {QStringLiteral("nav_back"), QStringLiteral("nav_forward")})
+                if (!m_inputs.contains(id)) m_inputs[id] = padded({});
     }
     rebuildMouse();
 }

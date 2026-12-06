@@ -36,6 +36,9 @@ the preset. `help` `render` lists the current set with the user's own presets.
   `chapters_text` is YouTube's list ("0:00 Intro") for the video description, `chapters` `"txt"` also writes it as
   `<name>.chapters.txt`, `chapters` false leaves them out. YouTube shows chapters only with at least 3, each at least
   10 s: `chapters_youtube` (and `check`) say which rule fails.
+- Sound to mix again later (or for someone doing the sound): `audio_tracks` `"separate"` writes the mix first (what
+  players play), then every audio track with clips as its own stream, named like the track, without master
+  fader/limiter (MP4/MOV/MKV/WebM, two or more audio tracks).
 - A version without a track (no voice-over, no music, no facecam): `mute_tracks` `["A2"]` (video tracks like `"V3"`
   are hidden) leaves it out of this render only; the project's mixer stays as it is - no mute, render, unmute.
 - Machine busy (the user plays a game, records, edits): `threads` 2. A render takes all processors by default and

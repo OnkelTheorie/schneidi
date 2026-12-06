@@ -700,17 +700,55 @@ void fitToCuts(QVector<Word>& words, const QVector<qint64>& cutsMs)
     for (Word& w : words) w.to = std::max(w.to, w.from);
 }
 
+namespace {
+bool isNoSpaceScript(QChar c)
+{
+    const ushort u = c.unicode();
+    // CJK Unified Ideographs, Hiragana, Katakana, CJK Symbols/Punctuation, Fullwidth Forms, Thai
+    return (u >= 0x3000 && u <= 0x30FF) || (u >= 0x3400 && u <= 0x9FFF) || (u >= 0xF900 && u <= 0xFAFF)
+           || (u >= 0xFF00 && u <= 0xFFEF) || (u >= 0x0E00 && u <= 0x0E7F);
+}
+bool isClosingPunct(const QString& s)
+{
+    if (s.isEmpty()) return false;
+    // Pure closing punctuation / standalone closing quotes only (never opening or symmetric quotes like ", ', “)
+    static const QString kClosing = QStringLiteral(".,;:!?…)]}”’»›");
+    return std::all_of(s.cbegin(), s.cend(), [](QChar c) { return kClosing.contains(c); });
+}
+} // namespace
+
+QString joinWords(const QVector<Word>& words, int first, int last)
+{
+    if (words.isEmpty()) return {};
+    const int a = std::max(0, first);
+    const int b = std::min(int(words.size()) - 1, last);
+    QString out;
+    for (int k = a; k <= b; ++k) {
+        const QString w = words[k].text.trimmed();
+        if (w.isEmpty()) continue;
+        if (!out.isEmpty()) {
+            const bool noSpace = isClosingPunct(w) || (isNoSpaceScript(out.back()) && isNoSpaceScript(w.front()));
+            if (!noSpace) out += QLatin1Char(' ');
+        }
+        out += w;
+    }
+    return out;
+}
+
+QString text(const QVector<Word>& words)
+{
+    return words.isEmpty() ? QString() : joinWords(words, 0, int(words.size()) - 1);
+}
+
 QVector<SubtitleCue> toCues(const QVector<Word>& words, double fps, int maxChars, int maxGapMs, int offset,
                             const QVector<qint64>& cutsMs)
 {
     QVector<SubtitleCue> cues;
     const auto frame = [&](qint64 ms) { return offset + int(std::lround(ms / 1000.0 * fps)); };
     const auto add = [&](int a, int b) { // words [a, b] as one cue
-        QStringList text;
-        for (int k = a; k <= b; ++k) text << words[k].text;
         int s = frame(words[a].from), e = std::max(frame(spokenEnd(words[b])), s + 1);
         if (!cues.isEmpty()) s = std::max(s, cues.last().end);
-        cues << SubtitleCue{0, s, std::max(e, s + 1), text.join(' ')};
+        cues << SubtitleCue{0, s, std::max(e, s + 1), joinWords(words, a, b)};
     };
     const auto flush = [&](int a, int b) { // a phrase: split into even lines if too long
         if (a > b) return;

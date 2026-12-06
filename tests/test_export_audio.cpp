@@ -25,6 +25,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFileInfo>
+#include <QJsonObject>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -43,10 +44,10 @@ constexpr int kFrames = 150; // timeline length (6 s at 25 fps)
 QString g_src;
 
 // Interleaved float samples of a file (channels/rate as given, no conversion when the file already has them)
-std::vector<float> decode(const QString& path, int channels = 2, int rate = kRate)
+std::vector<float> decode(const QString& path, int channels = 2, int rate = kRate, int stream = 0)
 {
     QProcess p;
-    p.start("ffmpeg", {"-v", "error", "-nostdin", "-i", path, "-map", "0:a:0", "-f", "f32le", "-ac",
+    p.start("ffmpeg", {"-v", "error", "-nostdin", "-i", path, "-map", QString("0:a:%1").arg(stream), "-f", "f32le", "-ac",
                        QString::number(channels), "-ar", QString::number(rate), "-"});
     p.waitForFinished(60000);
     const QByteArray d = p.readAllStandardOutput();
@@ -190,6 +191,85 @@ ExportSettings settings(const QString& path, const QString& format, int bits = 2
     j.settings.audioBits = bits;
     j.settings.encoder = VideoEncoder::Software;
     return RenderQueue::exportSettings(j, kFmt);
+}
+
+// Separate audio tracks: the mix first (with the master), then each track on its own - without master fader and
+// limiter, a muted track too - sample for sample (ProRes + 24-bit PCM in MOV); titles and the default stream
+void checkSeparate(const QString& dir)
+{
+    // The setting: off by default, saved only when on, only for containers with several sound streams
+    RenderSettings rs;
+    rs.format = "h264";
+    CHECK(!rs.separateAudio && !rs.toJson().contains("separateAudio"));
+    rs.separateAudio = true;
+    CHECK(RenderSettings::fromJson(rs.toJson()) == rs);
+    CHECK(rs != RenderSettings::fromJson(QJsonObject{{"format", "h264"}}));
+    CHECK(rs.canSeparateAudio() && rs.canSeparateAudio("/x/a.mkv") && !rs.canSeparateAudio("/x/a.avi"));
+    RenderJob job;
+    job.path = "/x/a.mp4";
+    job.settings = rs;
+    CHECK(RenderQueue::exportSettings(job, kFmt).separateAudioTracks);
+    job.path = "/x/a.avi";
+    CHECK(!RenderQueue::exportSettings(job, kFmt).separateAudioTracks);
+    rs.format = "wav";
+    CHECK(!rs.canSeparateAudio());
+    rs.format = "gif";
+    CHECK(!rs.canSeparateAudio());
+
+    Timeline tl = timeline();
+    tl.masterVolumeDb = -3.0;
+    tl.audio[1].muted = true; // out of the mix, still a stream of its own
+    tl.audio[1].name = "Musik";
+    const FrameRate fps = kFmt.rate;
+    const int64_t total = frameStart(tl, fps, kFrames);
+    ExportSettings s = settings(dir + "/stems.mov", "proresproxy", 24);
+    s.separateAudioTracks = true;
+    if (!run(tl, s)) return;
+    QProcess p;
+    p.start("ffprobe", {"-v", "error", "-select_streams", "a", "-show_entries", "stream=index:stream_tags=title,handler_name:stream_disposition=default",
+                        "-of", "csv=p=0", s.path});
+    p.waitForFinished(30000);
+    const QStringList lines = QString::fromUtf8(p.readAllStandardOutput()).trimmed().split('\n');
+    std::printf("  Ströme: %s\n", qPrintable(lines.join(" | ")));
+    if (!CHECK_EQ(lines.size(), 3)) return;
+    CHECK(lines[0].contains("Mischung") && lines[0].contains(",1"));
+    CHECK(lines[1].contains("Audio 1") && lines[1].contains(",0"));
+    CHECK(lines[2].contains("Musik"));
+    same("Getrennt: Mischung", decode(s.path, 2, kRate, 0), mix(tl, fps, kRate, 0, total), 24);
+    for (int i = 0; i < 2; ++i) {
+        Timeline one = tl;
+        one.video.clear();
+        for (int j = 0; j < one.audio.size(); ++j) one.audio[j].solo = j == i;
+        one.audio[i].muted = false;
+        one.masterVolumeDb = 0;
+        same(i == 0 ? "Getrennt: Audio 1" : "Getrennt: Musik", decode(s.path, 2, kRate, i + 1),
+             mix(one, fps, kRate, 0, total), 24);
+    }
+    // H.264 + AAC in MP4 (encoder delay, fixed frames): three streams, each as long as the picture
+    ExportSettings mp4 = settings(dir + "/stems.mp4", "h264");
+    mp4.separateAudioTracks = true;
+    if (run(tl, mp4)) {
+        const double video = probeDuration(mp4.path, "v:0");
+        for (const char* st : {"a:0", "a:1", "a:2"}) {
+            const double d = probeDuration(mp4.path, st);
+            std::printf("  MP4 %s: %.3f s (Bild %.3f s)\n", st, d, video);
+            CHECK(std::abs(d - video) < 0.05);
+        }
+        CHECK(decode(mp4.path, 2, kRate, 2).size() > size_t(kRate)); // the muted track has its sound there
+    }
+    // A container with one sound stream: only the mix, a note says why; a single track: no extra stream
+    ExportSettings wav = settings(dir + "/stems.wav", "wav", 24);
+    wav.separateAudioTracks = true;
+    if (run(tl, wav)) same("WAV: nur Mischung", decode(wav.path), mix(tl, fps, kRate, 0, total), 24);
+    Timeline single = tl;
+    single.audio.removeLast();
+    ExportSettings mov1 = settings(dir + "/single.mov", "proresproxy", 24);
+    mov1.separateAudioTracks = true;
+    if (run(single, mov1)) {
+        p.start("ffprobe", {"-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", mov1.path});
+        p.waitForFinished(30000);
+        CHECK_EQ(QString::fromUtf8(p.readAllStandardOutput()).trimmed().split('\n').size(), 1);
+    }
 }
 
 void checkGenerated(const QString& dir)
@@ -340,6 +420,8 @@ int main(int argc, char** argv)
     if (!CHECK(!g_src.isEmpty())) return Check::result();
     std::printf("Erzeugte Quelle:\n");
     checkGenerated(tmp.path());
+    std::printf("Tonspuren getrennt:\n");
+    checkSeparate(tmp.path());
 
     const QString refDir = Check::audioReference();
     if (refDir.isEmpty() || !QFileInfo::exists(refDir + "/manifest.json")) {

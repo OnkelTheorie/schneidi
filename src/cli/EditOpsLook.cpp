@@ -51,10 +51,15 @@ constexpr NamedParam kNamed[] = {
     {"crop_left", AnimParam::CropLeft},
     {"crop_right", AnimParam::CropRight},   {"crop_top", AnimParam::CropTop},
     {"crop_bottom", AnimParam::CropBottom}, {"opacity", AnimParam::Opacity},
-    {"title_size", AnimParam::TitleSize},   {"title_x", AnimParam::TitlePosX},
-    {"title_y", AnimParam::TitlePosY},      {"title_color", AnimParam::TitleColor},
-    {"volume", AnimParam::Volume},          {"pan", AnimParam::Pan},
-    {"shape_width", AnimParam::ShapeWidth}, {"shape_height", AnimParam::ShapeHeight},
+    {"title_size", AnimParam::TitleSize},       {"title_x", AnimParam::TitlePosX},
+    {"title_y", AnimParam::TitlePosY},          {"title_color", AnimParam::TitleColor},
+    {"title_outline_width", AnimParam::TitleOutlineWidth},
+    {"title_outline_color", AnimParam::TitleOutlineColor},
+    {"title_box_padding", AnimParam::TitleBoxPad},
+    {"title_box_color", AnimParam::TitleBoxColor},
+    {"fit_blur", AnimParam::FillBlur},          {"fit_dim", AnimParam::FillDim},
+    {"volume", AnimParam::Volume},              {"pan", AnimParam::Pan},
+    {"shape_width", AnimParam::ShapeWidth},     {"shape_height", AnimParam::ShapeHeight},
     {"shape_rotation", AnimParam::ShapeRotation}, {"shape_reveal", AnimParam::ShapeReveal},
 };
 
@@ -107,6 +112,10 @@ QVector<int> withGrade(Session& s, const QVector<int>& ids)
 
 // ---------- color ----------
 
+const QStringList kWheelKeys{"y", "r", "g", "b"};
+const QStringList kCurveKeys{"y", "r", "g", "b", "hue_hue", "hue_sat", "lum_sat"};
+const QStringList kKeyframeKeys{"at", "value", "ease", "remove", "move_to"};
+
 // lift/gamma/gain/offset: a number (master) or {y, r, g, b}
 void wheel(const QJsonObject& op, const char* name, const AnimParam params[4], QVector<QPair<AnimParam, double>>* out)
 {
@@ -119,9 +128,9 @@ void wheel(const QJsonObject& op, const char* name, const AnimParam params[4], Q
     if (v.isDouble()) return add(0, v);
     if (!v.isObject()) fail("BAD_ARGUMENT", QString("'%1' must be a number (master) or {y, r, g, b}").arg(name));
     const QJsonObject o = v.toObject();
+    checkObjectKeys(o, kWheelKeys, QString::fromLatin1(name), {}, true);
     for (auto it = o.begin(); it != o.end(); ++it) {
         const int i = int(std::find(std::begin(channels), std::end(channels), it.key().toLower()) - std::begin(channels));
-        if (i >= 4) fail("BAD_ARGUMENT", QString("'%1' has y, r, g and b, not '%2'").arg(name, it.key()));
         add(i, it.value());
     }
 }
@@ -194,7 +203,9 @@ void opColor(Session& s, const QJsonObject& op)
         for (auto it = curves.begin(); it != curves.end(); ++it) {
             GradeCurves::Kind kind;
             if (!GradeCurves::fromCliName(it.key(), &kind))
-                fail("BAD_ARGUMENT", "unknown curve '" + it.key() + "' (y, r, g, b, hue_hue, hue_sat, lum_sat)");
+                fail("BAD_ARGUMENT", QString("curves: unknown curve '%1' (%2keys: %3%4)")
+                                         .arg(it.key(), unknownKeyHint(it.key(), kCurveKeys), kCurveKeys.join(", "),
+                                              opDetailsSuffix()));
             QVector<QPointF> points;
             if (!it.value().isNull() && !it.value().isArray())
                 fail("BAD_ARGUMENT", "curve " + it.key() + " is a list of [x, y] points (0..1), [] = straight");
@@ -672,6 +683,8 @@ void opTransform(Session& s, const QJsonObject& op)
     s.editor.modifyClips(ids, "Transform", [&](Clip& c) {
         if (reset) {
             for (const auto& [name, p] : fields) Keys::clear(c, p);
+            Keys::clear(c, P::FillBlur);
+            Keys::clear(c, P::FillDim);
             c.transform = ClipTransform{};
         }
         for (const auto& [p, v] : values) {
@@ -683,8 +696,14 @@ void opTransform(Session& s, const QJsonObject& op)
             if (op.contains(name)) c.transform.*member = op.value(name).toBool();
         if (!c.isTitle()) {
             if (fill) c.transform.fill = *fill;
-            if (fillBlur) c.transform.fillBlur = *fillBlur;
-            if (fillDim) c.transform.fillDim = *fillDim;
+            if (fillBlur) {
+                if (hasAt) Keys::setValue(c, P::FillBlur, localFrame(c, at), *fillBlur);
+                else setBase(c, P::FillBlur, *fillBlur);
+            }
+            if (fillDim) {
+                if (hasAt) Keys::setValue(c, P::FillDim, localFrame(c, at), *fillDim);
+                else setBase(c, P::FillDim, *fillDim);
+            }
         }
     });
 }
@@ -737,13 +756,6 @@ KeyEase parseEase(const QJsonValue& v)
 
 void opKeyframe(Session& s, const QJsonObject& op)
 {
-    // A key this op does not know was dropped without a word ("time" in keys): the op ran and nothing moved. The
-    // op's own keys are checked by applyOp
-    const auto checkKeys = [](const QJsonObject& o, const QStringList& known, const char* where) {
-        for (auto it = o.begin(); it != o.end(); ++it)
-            if (!known.contains(it.key()))
-                fail("BAD_ARGUMENT", QString("keyframe: unknown key '%1' %2(keys: %3)").arg(it.key(), where, known.join(", ")));
-    };
     if (!op.contains("param")) fail("BAD_ARGUMENT", "keyframe: missing 'param' (zoom, x, y, opacity, … see `help edit --op keyframe`)");
     const QVector<AnimParam> params = parseParams(op.value("param").toString());
     const AnimParam p = params.first(); // value checks: the parameters of "zoom" share their range
@@ -765,7 +777,8 @@ void opKeyframe(Session& s, const QJsonObject& op)
     }
     // Several keyframes at once: keys:[{at, value, ease?}, …]; one: at, value?, ease?, remove?
     QJsonArray keys = op.value("keys").toArray();
-    if (keys.isEmpty()) {
+    const bool fromList = !keys.isEmpty();
+    if (!fromList) {
         QJsonObject one{{"at", op.value("at")}};
         for (const char* k : {"value", "ease", "remove", "move_to"})
             if (op.contains(k)) one[k] = op.value(k);
@@ -779,15 +792,18 @@ void opKeyframe(Session& s, const QJsonObject& op)
         std::optional<int> moveTo; // timeline frame the keyframe at `at` moves to
     };
     QVector<Key> list;
-    for (const QJsonValue& v : keys) {
-        const QJsonObject k = v.toObject();
-        checkKeys(k, {"at", "value", "ease", "remove", "move_to"}, "in keys ");
-        Key key{timeOf(s, k, "at"), {}, {}, k.value("remove").toBool(), {}};
+    for (int i = 0; i < keys.size(); ++i) {
+        const QString where = fromList ? QString("keys[%1]").arg(i) : QStringLiteral("keyframe");
+        if (!keys[i].isObject()) fail("BAD_ARGUMENT", where + ": must be an object {at, value?, ease?, remove?, move_to?}");
+        const QJsonObject k = keys[i].toObject();
+        checkObjectKeys(k, kKeyframeKeys, where);
+        if (!k.contains("at")) fail("BAD_ARGUMENT", QString("%1: missing 'at'").arg(where));
+        Key key{timeValue(s, k.value("at"), fromList ? where + ".at" : QStringLiteral("at")), {}, {}, k.value("remove").toBool(), {}};
         if (k.contains("value")) key.value = paramValue(p, k.value("value"), "value");
         if (key.value && compLo < compHi) key.value = std::clamp(*key.value, compLo, compHi);
         if (k.contains("ease")) key.ease = parseEase(k.value("ease"));
         if (k.contains("move_to")) {
-            key.moveTo = timeOf(s, k, "move_to");
+            key.moveTo = timeValue(s, k.value("move_to"), fromList ? where + ".move_to" : QStringLiteral("move_to"));
             for (int id : ids) {
                 const Clip* c = TimelineOps::findClip(s.project.timeline(), id);
                 if (c && std::none_of(params.begin(), params.end(),
@@ -842,7 +858,14 @@ void opKeyframe(Session& s, const QJsonObject& op)
                 continue;
             }
             // Without a value: keyframe with the value the clip has there now (like clicking the diamond)
-            for (AnimParam q : params) Keys::setKey(c, q, t, k.value ? *k.value : Keys::valueAt(c, q, t));
+            for (AnimParam q : params) {
+                if (q == AnimParam::TitleColor) c.title.colorRef = 0;
+                if (q == AnimParam::TitleOutlineColor) c.title.outlineRef = 0;
+                if (q == AnimParam::TitleBoxColor) c.title.boxRef = 0;
+                if (q == AnimParam::TitleOutlineWidth || q == AnimParam::TitleOutlineColor) c.title.outlineOn = true;
+                if (q == AnimParam::TitleBoxPad || q == AnimParam::TitleBoxColor) c.title.boxOn = true;
+                Keys::setKey(c, q, t, k.value ? *k.value : Keys::valueAt(c, q, t));
+            }
             if (k.ease) Keys::setEase(c, {t}, *k.ease, params);
         }
     });
@@ -874,8 +897,10 @@ void opAccent(Session& s, const QJsonObject& op)
 
     QVector<int> frames;
     const QJsonValue at = op.value("at");
-    const QJsonArray times = at.isArray() ? at.toArray() : at.isUndefined() ? QJsonArray{} : QJsonArray{at};
-    for (const QJsonValue& v : times) frames << timeOf(s, QJsonObject{{"at", v}}, "at");
+    const bool atArray = at.isArray();
+    const QJsonArray times = atArray ? at.toArray() : at.isUndefined() ? QJsonArray{} : QJsonArray{at};
+    for (int i = 0; i < times.size(); ++i)
+        frames << timeValue(s, times[i], atArray ? QString("at[%1]").arg(i) : QStringLiteral("at"));
     if (op.value("markers").toBool()) frames += s.project.timeline().markers;
     std::sort(frames.begin(), frames.end());
     frames.erase(std::unique(frames.begin(), frames.end()), frames.end());
@@ -1166,7 +1191,8 @@ void addLookOps(QVector<OpDef>& ops)
                  "2/3 blue, wrapping) or the brightness (lum_sat): y 0.5 = unchanged; hue_sat/lum_sat y * 2 = "
                  "saturation factor (0 = gray), hue_hue (y - 0.5) * 360 = hue turn in degrees (HSV hue, brightness kept). Curves are not "
                  "animatable.",
-                 opColor, kClipKeys}
+                 opColor, kClipKeys,
+                 {{"lift", kWheelKeys}, {"gamma", kWheelKeys}, {"gain", kWheelKeys}, {"offset", kWheelKeys}, {"curves", kCurveKeys}}}
         << OpDef{"still", "{op:'still', clips?, add?, at?, label?, apply?, remove?}",
                  "Color page stills: keep a graded frame with its grade, apply that grade to other clips",
                  "add:true keeps the frame at `at` (timeline frame inside the first clip, default its start) as the "
@@ -1192,7 +1218,8 @@ void addLookOps(QVector<OpDef>& ops)
                  "range: skin tones); remove:true deletes it. Values that have keyframes get one at `at`; "
                  "keyframe:true/false sets/removes a keyframe of every qualifier value there; single values animate "
                  "with {op:'keyframe', param:'grade.q.hue'}. Look at the result with `frames`.",
-                 opQualifier, kClipKeys}
+                 opQualifier, kClipKeys,
+                 {{"lift", kWheelKeys}, {"gamma", kWheelKeys}, {"gain", kWheelKeys}, {"offset", kWheelKeys}}}
         << OpDef{"window", "{op:'window', clips, window?, add?, remove?, shape?, x?, y?, width?, height?, rotation?, "
                            "softness?, invert?, fill?, amount?, color?, lift?, gamma?, gain?, offset?, contrast?, pivot?, "
                            "saturation?, temperature?, tint?, exposure?, at?, keyframe?}",
@@ -1210,7 +1237,8 @@ void addLookOps(QVector<OpDef>& ops)
                  "The picture is the clip before transform/crop. Values that have keyframes get one at `at` (default "
                  "clip start); keyframe:true/false with `at` sets/removes a keyframe of every window value there. "
                  "Animate single values with {op:'keyframe', param:'grade.w1.x'}. remove:true deletes the window.",
-                 opWindow, kClipKeys}
+                 opWindow, kClipKeys,
+                 {{"lift", kWheelKeys}, {"gamma", kWheelKeys}, {"gain", kWheelKeys}, {"offset", kWheelKeys}}}
         << OpDef{"track_window", "{op:'track_window', clips, window, from?, to?}",
                  "the window follows the object under it (tracker, position only)",
                  "Tracks what is inside window `window` from `from` to `to` (timeline frames inside the clip, default "
@@ -1326,7 +1354,10 @@ void addLookOps(QVector<OpDef>& ops)
                  "to_sdr: true (default of every clip) maps an HDR source (`probe` says hdr:'HLG'/'PQ') to SDR BT.709 "
                  "in preview and export: tone mapped, BT.2020 colours into BT.709, so phone videos do not look pale. "
                  "false keeps the signal as it is (a LUT or grade made for the HDR signal). SDR files are never "
-                 "changed. `info` shows hdr_to_sdr:false on clips that keep it.",
+                 "changed. `info` shows hdr_to_sdr:false on clips that keep it. An HDR video out: every clip in "
+                 "the range false (all HLG or all PQ) and a 10-bit format (render format h265-10, av1-10, prores) "
+                 "- the file is tagged BT.2020 + PQ/HLG with the source's mastering display / MaxCLL; 8-bit formats "
+                 "stay SDR-tagged (a note says so). Titles on top keep their SDR values (white = the HDR peak).",
                  opHdr, kClipKeys}
         << OpDef{"keyframe", "{op:'keyframe', clips, param, at, value?, ease?, remove?, move_to?} or {op:'keyframe', "
                              "clips, param, keys:[{at, value?, ease?, remove?, move_to?}, …]} or {op:'keyframe', clips, "
@@ -1334,10 +1365,14 @@ void addLookOps(QVector<OpDef>& ops)
                  "animate a value",
                  "param: zoom (zoom_x and zoom_y together; `info` shows them as zoom while they match), zoom_x, "
                  "zoom_y, x, y, rotation, tilt_x, tilt_y, fov, crop_left, crop_right, crop_top, crop_bottom, opacity, "
-                 "title_size, title_x, title_y, title_color (\"#rrggbb\"; a shape: its fill), shape_width, shape_height, "
-                 "shape_rotation, shape_reveal (0..100, the stroke drawing itself), volume (dB, audio clips), pan (-100..100, "
-                 "audio clips) or an effect parameter \"<effect>.<key>\" (keys: `effects <id>`; grade values: "
-                 "grade.liftY, grade.gainR, grade.saturation, …). at = timeline frame inside the clip (its end counts as "
+                 "fit_blur (0..100, blurred background fill), fit_dim (0..100), title_size, title_x, title_y, "
+                 "title_color (\"#rrggbb\" or \"#aarrggbb\"; a shape: its fill), title_outline_width (pixels), "
+                 "title_outline_color (\"#rrggbb\" or \"#aarrggbb\"), title_box_padding (pixels), title_box_color "
+                 "(\"#rrggbb\" or \"#aarrggbb\"), shape_width, shape_height, shape_rotation, shape_reveal (0..100, "
+                 "the stroke drawing itself), volume (dB, audio clips), pan (-100..100, audio clips) or an effect "
+                 "parameter \"<effect>.<key>\" (keys: `effects <id>`; e.g. chromakey.distance, chromakey.softness, "
+                 "chromakey.spill, chromakey.spill_range, chromakey.spill_edge; grade values: grade.liftY, "
+                 "grade.gainR, grade.saturation, …). at = timeline frame inside the clip (its end counts as "
                  "its last frame; outside is an error - with several clips, ones no time falls in are left alone), or "
                  "{clip, offset} / {clip, source} (relative to the clip, stays right when clips move: "
                  "at:{clip:7, offset:\"2s\"} = 2 s after clip 7 starts). Without value "
@@ -1347,7 +1382,7 @@ void addLookOps(QVector<OpDef>& ops)
                  "pixels on the fitted picture). move_to = move the keyframe at `at` to this time inside the clip "
                  "(value, ease and curve handles stay; one already there is replaced). For a zoom punch, flash or "
                  "shake on a hit use op 'accent' (one op for many times).",
-                 opKeyframe, kClipKeys}
+                 opKeyframe, kClipKeys, {{"keys[]", kKeyframeKeys}}}
         << OpDef{"accent", "{op:'accent', at:[times]|markers:true, clips?, preset?, strength?, length?, punch?, flash?, "
                            "shake?}",
                  "zoom punch / flash / shake on hits (kills, beats, drops), written as keyframes",

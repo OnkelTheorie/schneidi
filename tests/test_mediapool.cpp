@@ -255,6 +255,23 @@ int main(int argc, char** argv)
         app.processEvents();
         CHECK_EQ(list->count(), 2); // a, b
         CHECK_EQ(tree->currentItem()->data(0, Qt::UserRole).toInt(), sub);
+        // Side buttons (nav_back / nav_forward): the bins shown before, like a browser; clicking a bin counts too
+        CHECK(pool.goBack());
+        CHECK_EQ(pool.currentBin(), 0);
+        CHECK(!pool.goBack());
+        CHECK(pool.goForward());
+        CHECK_EQ(pool.currentBin(), sub);
+        CHECK(!pool.goForward());
+        tree->setCurrentItem(tree->topLevelItem(0)); // the Master, by click
+        CHECK_EQ(pool.currentBin(), 0);
+        CHECK(pool.goBack());
+        CHECK_EQ(pool.currentBin(), sub);
+        CHECK_EQ(tree->currentItem()->data(0, Qt::UserRole).toInt(), sub);
+        CHECK(pool.goForward());
+        CHECK_EQ(pool.currentBin(), 0);
+        pool.setCurrentBin(sub);
+        CHECK(!pool.goForward()); // a new step drops the way forward
+        app.processEvents();
         p.moveMediaToBin({"/x/b.mp4"}, 0);
         app.processEvents();
         CHECK_EQ(list->count(), 1);

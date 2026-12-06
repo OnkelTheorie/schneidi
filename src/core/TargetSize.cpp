@@ -26,9 +26,9 @@ QSize scaledTo(QSize size, int shortSide)
     return {even(size.width() * f), even(size.height() * f)};
 }
 
-qint64 overheadBytes(double seconds, double fps, bool sound)
+qint64 overheadBytes(double seconds, double fps, bool sound, int streams = 1)
 {
-    const double packets = seconds * fps + (sound ? seconds * kAudioPacketsPerSecond : 0);
+    const double packets = seconds * fps + (sound ? seconds * kAudioPacketsPerSecond * streams : 0);
     return kFixedOverhead + qint64(std::ceil(packets * kBytesPerPacket));
 }
 
@@ -73,17 +73,19 @@ Plan plan(const Input& in)
     p.limitBytes = qint64(std::floor(in.maxMb * kBytesPerMb));
     p.seconds = in.seconds;
     const double aim = p.limitBytes * kAim;
-    p.overheadBytes = overheadBytes(in.seconds, in.fps, in.sound);
+    p.audioStreams = std::max(1, in.audioStreams);
+    const int streams = p.audioStreams;
+    p.overheadBytes = overheadBytes(in.seconds, in.fps, in.sound, streams);
     // Sound: as named, else 128 kbit/s and less when it would take more than a fifth of the size
     if (in.sound) {
         p.audioK = in.audioK > 0 ? in.audioK : kAudioDefaultK;
         if (!in.audioFixed) {
             p.audioK = std::min(p.audioK, kAudioDefaultK);
-            while (p.audioK > kAudioMinK && audioBytes(p.audioK, in.seconds) > aim * kAudioShare)
+            while (p.audioK > kAudioMinK && streams * audioBytes(p.audioK, in.seconds) > aim * kAudioShare)
                 p.audioK = p.audioK > 96 ? 96 : kAudioMinK;
         }
     }
-    const double videoBytes = aim - p.overheadBytes - audioBytes(p.audioK, in.seconds);
+    const double videoBytes = aim - p.overheadBytes - streams * audioBytes(p.audioK, in.seconds);
     // In double, bounded before it becomes an int: a tiny range with a huge limit gave a rate beyond int (UB) - more
     // than ~1 bit per pixel and frame at the full size buys nothing
     const double maxK = std::floor(kMaxBitsPerPixel / bitsPerPixel(1, in.size, in.fps));
@@ -94,7 +96,7 @@ Plan plan(const Input& in)
         const QSize small = scaledTo(in.size, 360);
         const double fpsWeight = in.fps * (in.fps > 31 ? 0.76 : 1.0);
         const double need = (p.floor * small.width() * small.height() * fpsWeight / 8 * in.seconds
-                             + (in.sound ? audioBytes(in.audioFixed ? p.audioK : kAudioMinK, in.seconds) : 0)
+                             + (in.sound ? streams * audioBytes(in.audioFixed ? p.audioK : kAudioMinK, in.seconds) : 0)
                              + p.overheadBytes)
                             / kAim / kBytesPerMb;
         p.error = QStringLiteral("max_mb %1 is too small for %2 s (%3 kbit/s left for the picture%4): a watchable %5p "
@@ -129,7 +131,7 @@ Plan plan(const Input& in)
 int retryVideoK(const Plan& plan, qint64 fileBytes)
 {
     // What is not video, as estimated; the video part as it came out, and as it may be
-    const double other = audioBytes(plan.audioK, plan.seconds) + plan.overheadBytes;
+    const double other = plan.audioStreams * audioBytes(plan.audioK, plan.seconds) + plan.overheadBytes;
     const double video = std::max(1.0, fileBytes - other);
     const double allowed = std::max(1.0, plan.limitBytes * 0.95 - other);
     const int k = int(std::floor(plan.videoK * std::min(allowed / video, 0.97)));

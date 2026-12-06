@@ -13,6 +13,7 @@
 #include "app/AiSettingsPage.h"
 #include "app/MainWindow.h"
 #include "app/SettingsDialog.h"
+#include "core/Voiceover.h"
 #include "app/TimelineSettingsPage.h"
 #include "core/EditDefaults.h"
 #include "app/Theme.h"
@@ -320,6 +321,25 @@ void testBackgroundThreads()
         auto* c2 = again.findChild<QComboBox*>("audio_output");
         if (CHECK(c2)) CHECK(c2->currentText().contains("gone-headset-123"));
         QSettings().remove("audio/output");
+    }
+    // Input device (voice-over): the same, beside the output; the stored one stays chosen while unplugged
+    {
+        Voiceover::Settings vs = Voiceover::Settings::load();
+        const QString was = vs.input;
+        vs.input.clear();
+        vs.save();
+        SettingsDialog dlg(AiSettings{});
+        auto* combo = dlg.findChild<QComboBox*>("audio_input");
+        if (CHECK(combo && combo->count() >= 1)) CHECK(combo->itemData(0).toString().isEmpty());
+        CHECK(dlg.audioInput().isEmpty());
+        vs.input = "gone-mic-123";
+        vs.save();
+        SettingsDialog again(AiSettings{});
+        CHECK_EQ(again.audioInput(), QString("gone-mic-123"));
+        if (auto* c2 = again.findChild<QComboBox*>("audio_input"); CHECK(c2))
+            CHECK(c2->currentText().contains("gone-mic-123"));
+        vs.input = was;
+        vs.save();
     }
     Background::setChosenThreads(100000);
     CHECK_EQ(Background::threads(6), QThread::idealThreadCount()); // at most the logical processors

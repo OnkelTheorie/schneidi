@@ -520,6 +520,7 @@ private:
     // A jump key (Home/End, edit points, markers, In/Out): playback after it as the user chose (PlayheadMove)
     void keyJump(int frame);
     void jumpTo(const QVector<int>& points, int direction);
+    void navigate(bool forward); // nav_back / nav_forward: the panel under the mouse goes back or forward
     void stepFrames(int frames);
     JklKeys* m_jkl = nullptr; // J/K/L with K held (buildActions)
     // Stop and go back to where playback last started (Space by choice, the action "stop_return"); paused: only back
@@ -893,6 +894,7 @@ private:
     // AI chat (MainWindowChat.cpp)
     void buildChat();      // panel, chat and the splitter beside the pages (before the top bar)
     void setupChat();      // connections, after the actions
+    void toggleChatVoice(); // keybinding action "KI-Chat: Spracheingabe"
     void placeChat(bool left);
     void applyChatWidth();
     void updateChatPanel(); // setup page or chat, the provider line

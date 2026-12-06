@@ -245,7 +245,9 @@ void scaleTimeline(Timeline& tl, QSize from, QSize to)
                     switch (it.key()) {
                     case AnimParam::PosX: case AnimParam::TitlePosX: f = sx; break;
                     case AnimParam::PosY: case AnimParam::TitlePosY: f = sy; break;
-                    case AnimParam::TitleSize: f = ts; break;
+                    case AnimParam::TitleSize:
+                    case AnimParam::TitleOutlineWidth:
+                    case AnimParam::TitleBoxPad: f = ts; break;
                     case AnimParam::ShapeWidth: case AnimParam::ShapeHeight: f = s; break;
                     default: continue;
                     }

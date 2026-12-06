@@ -3,6 +3,7 @@
 
 #include "core/Automation.h"
 #include "core/CompGraph.h"
+#include "core/I18n.h"
 #include "core/Keyframes.h"
 #include "core/Subtitles.h"
 
@@ -234,6 +235,73 @@ int rippleRoom(const Timeline& tl, int from, const QVector<TrackRef>& skip)
         }
     }
     return std::max(0, room); // subtitles do not limit: they are shortened (Subtitles::ripple)
+}
+
+bool canCloseGap(const Timeline& tl, TrackRef on, int from, int to, bool allUnlocked, QString* why)
+{
+    from = std::max(0, from);
+    if (to <= from || on.index < 0 || on.index >= tl.tracks(on.kind).size()) return false;
+    if (allUnlocked) {
+        for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+            for (int i = 0; i < tl.tracks(k).size(); ++i)
+                if (tl.tracks(k)[i].locked && !tl.tracks(k)[i].clips.isEmpty()) {
+                    if (why)
+                        *why = T("Die Spur %1 ist gesperrt – sie würde nicht mitrücken; entsperren, dann lässt sich "
+                                 "die Lücke schließen")
+                                   .arg(trackShortName({k, i}));
+                    return false;
+                }
+        for (const SubtitleTrack& st : tl.subtitles)
+            if (st.locked && !st.cues.isEmpty()) {
+                if (why) *why = T("Eine Untertitelspur ist gesperrt – sie würde nicht mitrücken; entsperren, dann geht es");
+                return false;
+            }
+    }
+    if (tl.tracks(on.kind)[on.index].locked) { // the others would move, this one not: out of sync
+        if (why) *why = T("Die Spur %1 ist gesperrt – entsperren, dann lässt sich die Lücke schließen").arg(trackShortName(on));
+        return false;
+    }
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio}) {
+        const QVector<Track>& tracks = tl.tracks(k);
+        for (int i = 0; i < tracks.size(); ++i) {
+            if (tracks[i].locked) continue;
+            for (const Clip& c : tracks[i].clips)
+                if (c.start < to && c.end() > from) {
+                    if (why)
+                        *why = T("Auf %1 liegt in der Lücke etwas – die Spur sperren, dann lässt sich die Lücke schließen")
+                                   .arg(trackShortName({k, i}));
+                    return false;
+                }
+        }
+    }
+    for (const SubtitleTrack& st : tl.subtitles) {
+        if (st.locked) continue;
+        for (const SubtitleCue& cue : st.cues)
+            if (cue.start < to && cue.end > from) {
+                if (why) *why = T("In der Lücke liegt ein Untertitel – die Untertitelspur sperren, dann geht es");
+                return false;
+            }
+    }
+    // A clip that moves up but is linked to one that stays (its sound on a locked track) would come apart from it
+    QSet<int> staying, moving;
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (const Track& t : tl.tracks(k))
+            for (const Clip& c : t.clips)
+                if (c.linkId) (!t.locked && c.start >= to ? moving : staying).insert(c.linkId);
+    if (staying.intersects(moving)) {
+        if (why) *why = T("Hinter der Lücke liegt ein Clip, dessen Ton (oder Bild) auf einer gesperrten Spur liegt – er würde "
+                          "auseinanderlaufen; die Spur entsperren");
+        return false;
+    }
+    return true;
+}
+
+void closeGapRipple(Timeline& tl, int from, int to)
+{
+    from = std::max(0, from);
+    if (to <= from) return;
+    // Markers in the empty gap mark a moment, not content: they land on the cut point
+    rippleTracks(tl, {{to, from - to}}, {}, nullptr, MarkerCut::MoveToCut);
 }
 
 void insertSubtitleGap(Timeline& tl, int frame, int length, const IdGen& newId)

@@ -766,49 +766,70 @@ void Editor::deleteRange(int from, int to, bool ripple)
 
 bool Editor::closeGap(TrackRef on, int from, int to, QString* why)
 {
-    const Timeline& now = m_project->timeline();
-    from = std::max(0, from);
-    if (to <= from || on.index < 0 || on.index >= now.tracks(on.kind).size()) return false;
-    if (now.tracks(on.kind)[on.index].locked) { // the others would move, this one not: out of sync
-        if (why) *why = T("Die Spur %1 ist gesperrt – entsperren, dann lässt sich die Lücke schließen").arg(trackShortName(on));
+    if (!TimelineOps::canCloseGap(m_project->timeline(), on, from, to, false, why)) return false;
+    m_project->edit(T("Lücke schließen"), [&](Timeline& tl) { TimelineOps::closeGapRipple(tl, from, to); });
+    return true;
+}
+
+bool Editor::closeGaps(const QVector<QPair<int, int>>& input, QString* why)
+{
+    const QVector<QPair<int, int>> ranges = TranscriptCut::mergeRanges(input);
+    if (ranges.isEmpty()) return false;
+    const Timeline& tl = m_project->timeline();
+    TrackRef on{TrackKind::Video, -1};
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (int i = 0; i < tl.tracks(k).size() && on.index < 0; ++i)
+            if (!tl.tracks(k)[i].locked) on = {k, i};
+    if (on.index < 0) {
+        if (why) *why = T("Alle Spuren sind gesperrt – eine entsperren, dann lässt sich die Lücke schließen");
         return false;
     }
-    for (TrackKind k : {TrackKind::Video, TrackKind::Audio}) {
-        const QVector<Track>& tracks = now.tracks(k);
-        for (int i = 0; i < tracks.size(); ++i) {
-            if (tracks[i].locked) continue;
-            for (const Clip& c : tracks[i].clips)
-                if (c.start < to && c.end() > from) {
+    for (const auto& [from, to] : ranges)
+        if (!TimelineOps::canCloseGap(tl, on, from, to, true, why)) return false;
+    m_project->edit(T("Lücke schließen"), [&](Timeline& t) {
+        for (auto r = ranges.crbegin(); r != ranges.crend(); ++r) TimelineOps::closeGapRipple(t, r->first, r->second);
+    });
+    return true;
+}
+
+int Editor::leadGap() const
+{
+    const Timeline& tl = m_project->timeline();
+    int first = -1;
+    const auto take = [&first](int at) { first = first < 0 ? at : std::min(first, at); };
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (const Track& t : tl.tracks(k))
+            if (!t.clips.isEmpty()) take(t.clips.front().start); // (sorted by start)
+    for (const SubtitleTrack& st : tl.subtitles)
+        if (!st.cues.isEmpty()) take(st.cues.front().start);
+    return std::max(0, first);
+}
+
+bool Editor::closeLeadGap(QString* why)
+{
+    const int lead = leadGap();
+    if (lead <= 0) return false;
+    const Timeline& tl = m_project->timeline();
+    TrackRef on{TrackKind::Video, -1}; // any unlocked track: closeGapRipple moves every unlocked one
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (int i = 0; i < tl.tracks(k).size() && on.index < 0; ++i)
+            if (!tl.tracks(k)[i].locked) on = {k, i};
+    if (on.index < 0) {
+        // Every video/audio track is locked: report a non-empty locked one first, else "all locked" (only subtitles)
+        for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+            for (int i = 0; i < tl.tracks(k).size(); ++i)
+                if (!tl.tracks(k)[i].clips.isEmpty()) {
                     if (why)
-                        *why = T("Auf %1 liegt in der Lücke etwas – die Spur sperren, dann lässt sich die Lücke schließen")
+                        *why = T("Die Spur %1 ist gesperrt – sie würde nicht mitrücken; entsperren, dann lässt sich "
+                                 "die Lücke schließen")
                                    .arg(trackShortName({k, i}));
                     return false;
                 }
-        }
-    }
-    for (const SubtitleTrack& st : now.subtitles) {
-        if (st.locked) continue;
-        for (const SubtitleCue& cue : st.cues)
-            if (cue.start < to && cue.end > from) {
-                if (why) *why = T("In der Lücke liegt ein Untertitel – die Untertitelspur sperren, dann geht es");
-                return false;
-            }
-    }
-    // A clip that moves up but is linked to one that stays (its sound on a locked track) would come apart from it
-    QSet<int> staying, moving;
-    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
-        for (const Track& t : now.tracks(k))
-            for (const Clip& c : t.clips)
-                if (c.linkId) (!t.locked && c.start >= to ? moving : staying).insert(c.linkId);
-    if (staying.intersects(moving)) {
-        if (why) *why = T("Hinter der Lücke liegt ein Clip, dessen Ton (oder Bild) auf einer gesperrten Spur liegt – er würde "
-                          "auseinanderlaufen; die Spur entsperren");
+        if (why) *why = T("Alle Spuren sind gesperrt – eine entsperren, dann lässt sich die Lücke schließen");
         return false;
     }
-    // Markers in the empty gap mark a moment, not content: they land on the cut point
-    m_project->edit(T("Lücke schließen"), [&](Timeline& tl) {
-        TimelineOps::rippleTracks(tl, {{to, from - to}}, {}, nullptr, TimelineOps::MarkerCut::MoveToCut);
-    });
+    if (!TimelineOps::canCloseGap(tl, on, 0, lead, true, why)) return false;
+    m_project->edit(T("Lücke schließen"), [&](Timeline& t) { TimelineOps::closeGapRipple(t, 0, lead); });
     return true;
 }
 
@@ -1474,10 +1495,21 @@ void Editor::setKeyframes(const QVector<int>& idsIn, const QVector<AnimParam>& p
             if (!c) continue;
             const int t = std::clamp(frame - c->start, 0, c->length() - 1);
             for (AnimParam p : params) {
-                if (on) Keys::setKey(*c, p, t, Keys::valueAt(*c, p, t));
-                else Keys::removeKey(*c, p, t);
-                // An animated text colour is a fixed one (Brand::resolve would end the animation)
-                if (on && p == AnimParam::TitleColor) c->title.colorRef = 0;
+                if (on) {
+                    if (QString fxId; Keys::effectParamOf(p, &fxId, nullptr) && fxId == QLatin1String("chromakey")) {
+                        if (!EffectRegistry::has(*c, fxId)) EffectRegistry::add(*c, fxId);
+                        if (EffectInstance* e = EffectRegistry::instance(*c, fxId)) e->enabled = true;
+                    }
+                    // An animated title colour is a fixed one (Brand::resolve would end the animation)
+                    if (p == AnimParam::TitleColor) c->title.colorRef = 0;
+                    if (p == AnimParam::TitleOutlineColor) c->title.outlineRef = 0;
+                    if (p == AnimParam::TitleBoxColor) c->title.boxRef = 0;
+                    if (p == AnimParam::TitleOutlineWidth || p == AnimParam::TitleOutlineColor) c->title.outlineOn = true;
+                    if (p == AnimParam::TitleBoxPad || p == AnimParam::TitleBoxColor) c->title.boxOn = true;
+                    Keys::setKey(*c, p, t, Keys::valueAt(*c, p, t));
+                } else {
+                    Keys::removeKey(*c, p, t);
+                }
             }
         }
     });

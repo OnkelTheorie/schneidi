@@ -120,6 +120,7 @@ schneidi_test(test_theme)
 schneidi_test(test_audio_streams)
 schneidi_test(test_export_threads)
 schneidi_test(test_export_formats)
+schneidi_test(test_export_hdr) # HDR passed through: PQ/HLG tags + mastering metadata in 10-bit exports
 schneidi_test(test_export_writer)
 # Own H.264 encoder s264 as the export format s264 (old id h264_own): containers, colour tags, level, key frames, bit rate mode, cancel
 schneidi_test(test_export_own_h264)
@@ -337,6 +338,7 @@ schneidi_test(test_autosave_restore) # restore after a crash: a broken backup sa
 schneidi_test(test_media_timing) # proxy frame k = original frame k, shorter sources keep later clips in place, frame positions
 schneidi_test(test_proxy_cleanup) # which proxy files cleaning up deletes, which stay, dry run
 schneidi_test(test_proxy_quality) # proxy size per quality level, changing it, cleanup, the viewer note
+schneidi_test(test_proxy_hw_encode) # proxy hardware encoder args (NVENC/QSV/VAAPI/AMF), setting, session fallback
 schneidi_test(test_memory_release) # picture pools and the heap given back while idle, never during playback
 schneidi_test(test_settings) # app settings (File › Settings…), AI page, indicator modes
 schneidi_test(test_update_check) # update hint against a local HTTP server
@@ -610,6 +612,11 @@ schneidi_test(test_speaker_cuts_app) # 0.27: "Nach Sprecher schneiden…": multi
 target_link_libraries(test_speaker_cuts_app PRIVATE schneidi_cli_lib)
 schneidi_test(test_caption_check) # 25.11.: short captions: voice streams heard in the played parts, model in the cache key, check rules
 target_link_libraries(test_caption_check PRIVATE schneidi_cli_lib)
+schneidi_test(test_edit_op_keys) # edit ops: nested-key validation with paths/hints, moreKeys docs, pass-through objects, help nested_keys
+target_link_libraries(test_edit_op_keys PRIVATE schneidi_cli_lib)
+schneidi_test(test_keyframes_border_key) # keyframes for border, background (title box + blur fill), and green screen (CPU/GPU, file, CLI, Inspector)
+target_link_libraries(test_keyframes_border_key PRIVATE schneidi_cli_lib)
+set_tests_properties(test_keyframes_border_key PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SCHNEIDI_AUDIO_DEVICE=null")
 
 # Every test_*.cpp without a schneidi_test() line above (CONFIGURE_DEPENDS: a new file is picked up by the next build)
 file(GLOB _schneidi_test_sources CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/test_*.cpp)

@@ -80,8 +80,12 @@ public:
     ProxyManager::ImportRule proxyImportRule() const;
     // Size of proxy media (ProxyManager::quality)
     ProxyManager::Quality proxyQuality() const;
+    // Video encoder for proxy media (ProxyManager::encoder)
+    ProxyManager::Encoder proxyEncoder() const;
     // Sound output device (Engine::audioOutput id, empty = system default)
     QString audioOutput() const;
+    // Voice-over input device (Voiceover::Settings::input, empty = system default)
+    QString audioInput() const;
     bool ownProjectFolder() const;
     QString projectFolder() const;
     // The stored choice (QSettings "project/ownFolder", "project/folder"); folder() = the default when none is stored
@@ -141,7 +145,9 @@ private:
     QComboBox* m_secondScreen = nullptr;
     QComboBox* m_proxyImport = nullptr;
     QComboBox* m_proxyQuality = nullptr;
+    QComboBox* m_proxyEncoder = nullptr;
     QComboBox* m_audioOutput = nullptr;
+    QComboBox* m_audioInput = nullptr;
     bool m_forIndex = false; // built for the command search or the AI: no sound outputs asked (constructor)
     QComboBox* m_viewerResolution = nullptr;
     QComboBox* m_monitorResolution = nullptr;

@@ -38,6 +38,7 @@ struct Input {
     bool sound = true;      // the file has sound
     int audioK = 0;         // the sound's bit rate asked for (kbit/s)
     bool audioFixed = false; // the caller named it (or the codec has a fixed one, AC-3): kept as it is
+    int audioStreams = 1;   // sound streams at audioK each (separate audio tracks: the mix + one per track)
     QString extension;      // container ("mp4", "webm", "mkv" …): overhead per packet
     QString videoCodec;     // FFmpeg encoder of the format ("libx264" …): the bits-per-pixel floor
 };
@@ -48,6 +49,7 @@ struct Plan {
     bool empty = false;     // !ok because there is nothing to render (empty range or size), not because it is too small
     int videoK = 0;         // video bit rate to aim at (kbit/s)
     int audioK = 0;         // sound bit rate (kbit/s), 0 = no sound
+    int audioStreams = 1;   // Input::audioStreams: the sound takes audioK times this
     QSize size;             // output size (scaled down or as given)
     bool scaled = false;    // smaller than Input::size
     double bitsPerPixel = 0; // of the video at that size (per frame, high frame rates weighted down like "web")

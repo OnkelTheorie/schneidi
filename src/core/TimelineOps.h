@@ -60,6 +60,13 @@ QString markerName(const Timeline& tl, int frame);
 // How far (frames to the left) the other tracks can move up from `from` without overwriting
 // (unlocked subtitle tracks count too)
 int rippleRoom(const Timeline& tl, int from, const QVector<TrackRef>& skip);
+// Can the empty gap [from, to) on track `on` be closed by rippling all unlocked tracks left (Editor::closeGap /
+// closeLeadGap, ExportCheck)? `allUnlocked` = also refuse when any locked track has clips or subtitles (it would stay
+// put while the rest moves). Refusal reason in *why (UI language) when given.
+bool canCloseGap(const Timeline& tl, TrackRef on, int from, int to, bool allUnlocked = false, QString* why = nullptr);
+// Closes the empty gap [from, to) by rippling all unlocked tracks, subtitles and annotations left (markers in the gap
+// land on the cut point). Caller checks canCloseGap() first.
+void closeGapRipple(Timeline& tl, int from, int to);
 // Insert on all unlocked subtitle tracks: split the entry across `frame`, the rest moves by `length`
 void insertSubtitleGap(Timeline& tl, int frame, int length, const IdGen& newId);
 

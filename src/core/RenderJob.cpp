@@ -292,6 +292,7 @@ QString RenderSettings::summary(QSize output, int sourceBitrateK, bool withLimit
     if (subtitles == VttFile) parts << T("Untertitel als WebVTT");
     if (embedSubtitles && canEmbedSubtitles()) parts << T("Untertitelspur in der Datei");
     if (chaptersFile) parts << T("Kapitel als Text");
+    if (separateAudio && canSeparateAudio()) parts << T("Tonspuren getrennt");
     return parts.join(QStringLiteral(" · "));
 }
 
@@ -312,6 +313,7 @@ QJsonObject RenderSettings::toJson() const
     if (embedSubtitles) o["embedSubtitles"] = true;
     if (!chapters) o["chapters"] = false;
     if (chaptersFile) o["chaptersFile"] = true;
+    if (separateAudio) o["separateAudio"] = true;
     o["encoder"] = videoEncoderId(encoder);
     if (!smartRender) o["smartRender"] = false;
     if (maxMb > 0) o["maxMb"] = maxMb;
@@ -349,6 +351,7 @@ RenderSettings RenderSettings::fromJson(const QJsonObject& o)
     s.embedSubtitles = o.value("embedSubtitles").toBool();
     s.chapters = o.value("chapters").toBool(true);
     s.chaptersFile = o.value("chaptersFile").toBool();
+    s.separateAudio = o.value("separateAudio").toBool();
     // Older files know only the software encoder: keep it, so nothing changes for them
     s.encoder = videoEncoderFromId(o.value("encoder").toString(), VideoEncoder::Software);
     s.smartRender = o.value("smartRender").toBool(true);
@@ -376,12 +379,26 @@ bool RenderSettings::canChapters(const QString& path) const
     return withChapters.contains(ext);
 }
 
+bool RenderSettings::takesSeparateAudio(const QString& extension)
+{
+    static const QStringList several{"mp4", "m4v", "mov", "mkv", "mka", "webm", "mxf", "nut"};
+    return several.contains(extension.toLower());
+}
+
+bool RenderSettings::canSeparateAudio(const QString& path) const
+{
+    const RenderFormatInfo& f = renderFormat(format);
+    if (!hasAudio() || (f.kind != RenderKind::Video && f.kind != RenderKind::Audio)) return false;
+    return takesSeparateAudio(path.isEmpty() ? QString(f.extension) : QFileInfo(path).suffix());
+}
+
 bool RenderSettings::operator==(const RenderSettings& o) const
 {
     const auto normSize = [](QSize s) { return s.isValid() && !s.isEmpty() ? s : QSize(); };
     return format == o.format && shortSide == o.shortSide && normSize(size) == normSize(o.size)
            && quality == o.quality && audioBitrateK == o.audioBitrateK && subtitles == o.subtitles
            && embedSubtitles == o.embedSubtitles && chapters == o.chapters && chaptersFile == o.chaptersFile
+           && separateAudio == o.separateAudio
            && audioBits == o.audioBits && audioChannels == o.audioChannels && audioFormat == o.audioFormat && encoder == o.encoder && smartRender == o.smartRender && maxMb == o.maxMb && maxFps == o.maxFps && rateNum == o.rateNum && (rateNum <= 0 || rateDen == o.rateDen);
 }
 

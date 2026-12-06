@@ -639,6 +639,7 @@ void MediaStorage::selectFolderInTree(const QString& dir)
 void MediaStorage::setFolder(const QString& dir)
 {
     const QString clean = dir.isEmpty() ? QString() : QDir::cleanPath(dir);
+    if (!m_folder.isEmpty()) m_nav.visit(m_folder, clean); // the start's folder is no step back
     if (!m_watcher->directories().isEmpty()) m_watcher->removePaths(m_watcher->directories());
     m_folder = clean;
     if (!clean.isEmpty() && QFileInfo(clean).isDir()) m_watcher->addPath(clean);
@@ -656,6 +657,27 @@ void MediaStorage::setFolder(const QString& dir)
         return;
     }
     rebuildFiles();
+}
+
+bool MediaStorage::goBack()
+{
+    return goStep(false);
+}
+
+bool MediaStorage::goForward()
+{
+    return goStep(true);
+}
+
+bool MediaStorage::goStep(bool forward)
+{
+    QString dir;
+    const auto exists = [](const QString& d) { return QFileInfo(d).isDir(); }; // removed meanwhile, drive gone
+    if (!(forward ? m_nav.forward(m_folder, &dir, exists) : m_nav.back(m_folder, &dir, exists))) return false;
+    m_nav.navigating = true;
+    setFolder(dir);
+    m_nav.navigating = false;
+    return true;
 }
 
 QStringList MediaStorage::mediaIn(const QString& dir) const

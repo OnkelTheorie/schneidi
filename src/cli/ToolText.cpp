@@ -125,7 +125,7 @@ const QHash<QString, Tool>& tools()
               {"to"},
               {"timeline"}},
              {"overwrite", "trust_custom_code", "size", "encoder", "speed", "audio_bitrate", "channels", "audio_codec",
-              "embed_subtitles", "chapters", "mute_tracks", "threads", "allow_missing", "review", "review_hits", "beats_track"}},
+              "embed_subtitles", "chapters", "audio_tracks", "mute_tracks", "threads", "allow_missing", "review", "review_hits", "beats_track"}},
             {"short",
              "A finished vertical short of recordings in one call: moments, reframe, captions, check, render, contact "
              "sheet.",
@@ -323,18 +323,22 @@ QStringList nearest(const QString& name, const QStringList& candidates, int max)
 {
     const QString a = name.toLower();
     const auto distance = [](const QString& x, const QString& y) {
-        QVector<int> row(y.size() + 1);
-        for (int j = 0; j <= y.size(); ++j) row[j] = j;
+        // Optimal string alignment (Damerau-Levenshtein): adjacent swaps ("form" -> "from", "nmae" -> "name") cost 1
+        QVector<int> prevPrev(y.size() + 1), prev(y.size() + 1), cur(y.size() + 1);
+        for (int j = 0; j <= y.size(); ++j) prev[j] = j;
         for (int i = 1; i <= x.size(); ++i) {
-            int diag = row[0];
-            row[0] = i;
+            cur[0] = i;
             for (int j = 1; j <= y.size(); ++j) {
-                const int up = row[j];
-                row[j] = std::min({row[j] + 1, row[j - 1] + 1, diag + (x[i - 1] == y[j - 1] ? 0 : 1)});
-                diag = up;
+                const int cost = x[i - 1] == y[j - 1] ? 0 : 1;
+                int d = std::min({prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost});
+                if (i > 1 && j > 1 && x[i - 1] == y[j - 2] && x[i - 2] == y[j - 1])
+                    d = std::min(d, prevPrev[j - 2] + 1);
+                cur[j] = d;
             }
+            std::swap(prevPrev, prev);
+            std::swap(prev, cur);
         }
-        return row[y.size()];
+        return prev[y.size()];
     };
     QVector<std::pair<int, QString>> close;
     for (const QString& c : candidates) {

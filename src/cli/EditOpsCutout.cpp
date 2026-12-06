@@ -68,7 +68,8 @@ void addCutoutOps(QVector<OpDef>& ops)
                  "person: nodes clip(1), text(2), merge(3) with bg 1 and fg 2, cutout(4) with src 1, merge(5) with bg "
                  "3 and fg 4, then "
                  R"({"op":"cutout_node","clip":4,"node":4}. )"
-                 "The notes say frames, cache and ms_per_frame.",
+                 "The notes say frames, cache and ms_per_frame. A single-element clips:[id] is also accepted as "
+                 "clip:id (with a note).",
                  opCutoutNode, QStringList{"clips"}};
 }
 

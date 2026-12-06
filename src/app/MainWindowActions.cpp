@@ -995,6 +995,10 @@ void MainWindow::buildActions()
     makeAction(workspace, "page_color", T("Seite Farbe"), QKeySequence("Shift+5"), [this] { showPage(Page::Color); });
     makeAction(workspace, "page_studio", T("Seite Studio"), QKeySequence("Shift+7"), [this] { showPage(Page::Studio); });
     makeAction(workspace, "page_deliver", T("Seite Export"), QKeySequence("Shift+8"), [this] { showPage(Page::Deliver); });
+    // The panel under the mouse (else the one with the focus) goes back/forward: bins, folders, compound clips.
+    // Default on the mouse side buttons (InputBindings::defaultMouse)
+    makeAction(workspace, "nav_back", T("Zurück (Bin, Ordner, Verschachtelung)"), QKeySequence(), [this] { navigate(false); });
+    makeAction(workspace, "nav_forward", T("Vor (Bin, Ordner)"), QKeySequence(), [this] { navigate(true); });
     // The same checkboxes as the right-click on the page bar
     QMenu* visiblePages = workspace->addMenu(T("Sichtbare Seiten"));
     visiblePages->setObjectName("visiblePagesMenu");
@@ -1088,6 +1092,7 @@ void MainWindow::buildActions()
         showAiChat(true);
         emit m_chatPanel->sideRequested(false);
     });
+    makeAction(panels, "ai_chat_voice", T("KI-Chat: Spracheingabe"), QKeySequence(), [this] { toggleChatVoice(); });
     panels->addSeparator();
     makeAction(panels, "layout_reset", T("Bereichsgrößen zurücksetzen"), QKeySequence(), [this] { resetSizes(); });
     // What AIs connected to the app did (also opens with a click on the AI indicator)

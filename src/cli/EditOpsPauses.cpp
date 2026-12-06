@@ -533,7 +533,10 @@ void opCutPauses(Session& s, const QJsonObject& op)
         const QJsonArray list = op.value("ranges").toArray();
         if (list.isEmpty() && !op.value("ranges").isArray())
             fail("BAD_ARGUMENT", "ranges: [[from, to], ...] or [{from, to}, ...] (timeline times)");
-        for (const QJsonValue& v : list) {
+        const QStringList passBack = kRangeExtraKeys + kPauseRangeExtraKeys;
+        for (int i = 0; i < list.size(); ++i) {
+            const QJsonValue& v = list[i];
+            if (v.isObject()) checkObjectKeys(v.toObject(), kRangeKeys, QString("ranges[%1]").arg(i), passBack);
             // A pair, or an entry of the list an earlier run answered ({n, from, to, ...})
             QJsonValue rf, rt;
             if (!rangeEnds(v, &rf, &rt))
@@ -642,6 +645,10 @@ void opCutPauses(Session& s, const QJsonObject& op)
 
 } // namespace
 
+// Extra read-only keys emitted by opCutPauses's note.ranges[] above beside from/to/kRangeExtraKeys
+// (shared by opCutPauses and delete_range so a dry_run/plan answer can be passed straight back)
+const QStringList kPauseRangeExtraKeys{"n", "kind", "length_s", "quiet_s", "tracks", "text", "before", "after", "turn"};
+
 QJsonObject preparePauses(const QJsonObject& editArgs, Context& ctx)
 {
     QJsonArray ops = editArgs.value("ops").isObject() ? QJsonArray{editArgs.value("ops")} : editArgs.value("ops").toArray();
@@ -698,7 +705,7 @@ void addPauseOps(QVector<OpDef>& ops)
                  "longest_s}] (two or more; a turn = at least 2 s of one speaker), turns?:[{from, to, speaker, speech}] (speech = frames heard, without the silence in it), "
                  "multicam?:{sequence, segments}, length_before_s, length_after_s}. To look first: "
                  "dry_run:true or plan:true.",
-                 opCutPauses, {"_pauses"}};
+                 opCutPauses, {"_pauses"}, {{"ranges[]", kRangeKeys}}};
 }
 
 } // namespace Cli::detail

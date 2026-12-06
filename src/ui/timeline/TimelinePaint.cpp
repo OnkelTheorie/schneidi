@@ -104,6 +104,15 @@ void TimelineView::paintEvent(QPaintEvent*)
     drawTrackDrop(p);
     drawRubber(p);
     drawRuler(p);
+    if (const int lead = leadGap()) { // empty start: hatched across the lanes (black in the video)
+        const int x0 = std::max(kHeaderW, int(std::lround(frameToX(0))));
+        const int x1 = int(std::lround(frameToX(lead)));
+        if (x1 > x0) {
+            QColor hatch = Theme::primary;
+            hatch.setAlpha(110);
+            p.fillRect(QRect(x0, kRulerH, x1 - x0, height() - kRulerH), QBrush(hatch, Qt::BDiagPattern));
+        }
+    }
     if (m_gap.on) // the picked gap: Delete closes it
         for (const Row& row : rows())
             if (row.ref == m_gap.ref) {

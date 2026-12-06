@@ -206,10 +206,15 @@ bool resolve(TitleStyle& s, const BrandKit& kit)
 bool resolve(Clip& clip, const BrandKit& kit)
 {
     bool changed = false;
-    if (kit.color(clip.title.colorRef) && Keys::animated(clip, AnimParam::TitleColor)) {
-        Keys::clear(clip, AnimParam::TitleColor);
-        changed = true;
-    }
+    auto clearIfBrand = [&](int ref, AnimParam p) {
+        if (kit.color(ref) && Keys::animated(clip, p)) {
+            Keys::clear(clip, p);
+            changed = true;
+        }
+    };
+    clearIfBrand(clip.title.colorRef, AnimParam::TitleColor);
+    clearIfBrand(clip.title.outlineRef, AnimParam::TitleOutlineColor);
+    clearIfBrand(clip.title.boxRef, AnimParam::TitleBoxColor);
     return resolve(clip.title, kit) || changed;
 }
 

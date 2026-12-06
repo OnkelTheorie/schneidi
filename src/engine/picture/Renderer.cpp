@@ -1205,7 +1205,14 @@ struct Renderer::Impl {
         if (m.scale != 1) size = std::max(1.0, size * m.scale);
         // An animated size scales the whole title: outline and box margin with it
         const double grow = st.size > 0 ? size / st.size : 1.0;
-        const double outlineWidth = st.outlineWidth * grow, boxPad = std::max(0.0, st.boxPad) * grow;
+        const double outlineWidth = std::max(0.0, Keys::valueAt(c, AnimParam::TitleOutlineWidth, t)) * grow;
+        const double boxPad = std::max(0.0, Keys::valueAt(c, AnimParam::TitleBoxPad, t)) * grow;
+        const QColor outlineColor = Keys::animated(c, AnimParam::TitleOutlineColor)
+                                        ? Keys::toColor(Keys::valueAt(c, AnimParam::TitleOutlineColor, t))
+                                        : st.outlineColor;
+        const QColor boxColor = Keys::animated(c, AnimParam::TitleBoxColor)
+                                    ? Keys::toColor(Keys::valueAt(c, AnimParam::TitleBoxColor, t))
+                                    : st.boxColor;
         QFont font(st.fontFamily());
         font.setPixelSize(std::max(1, int(std::lround(size))));
         font.setBold(st.bold);
@@ -1248,14 +1255,14 @@ struct Renderer::Impl {
             p.font = f;
             p.halign = st.align == 0 ? 0 : st.align == 2 ? 2 : 1;
             p.valign = 1;
-            p.fg = outlineLayer ? st.outlineColor
+            p.fg = outlineLayer ? outlineColor
                                 : (Keys::animated(c, AnimParam::TitleColor)
                                        ? Keys::toColor(Keys::valueAt(c, AnimParam::TitleColor, t))
                                        : st.color);
             const bool box = st.boxOn && (outlineLayer || !outline);
-            p.bg = box ? st.boxColor : QColor(Qt::transparent);
+            p.bg = box ? boxColor : QColor(Qt::transparent);
             p.pad = (st.boxOn ? boxPad : 0.0) * sy;
-            p.outlineColor = st.outlineColor;
+            p.outlineColor = outlineColor;
             p.outline = (outlineLayer ? 2 * outlineWidth : 0.0) * sy;
             p.room = (outline ? 2 * outlineWidth : 0.0) * sy;
             if (bounds) {
@@ -1309,7 +1316,13 @@ struct Renderer::Impl {
 
     std::shared_ptr<ScrollStrip> scrollStrip(const Clip& c, double t, const Ctx& ctx, double size)
     {
-        const TitleStyle& st = c.title;
+        TitleStyle st = c.title;
+        st.outlineWidth = std::max(0.0, Keys::valueAt(c, AnimParam::TitleOutlineWidth, t));
+        if (Keys::animated(c, AnimParam::TitleOutlineColor))
+            st.outlineColor = Keys::toColor(Keys::valueAt(c, AnimParam::TitleOutlineColor, t));
+        st.boxPad = std::max(0.0, Keys::valueAt(c, AnimParam::TitleBoxPad, t));
+        if (Keys::animated(c, AnimParam::TitleBoxColor))
+            st.boxColor = Keys::toColor(Keys::valueAt(c, AnimParam::TitleBoxColor, t));
         const QColor color = Keys::animated(c, AnimParam::TitleColor) ? Keys::toColor(Keys::valueAt(c, AnimParam::TitleColor, t))
                                                                       : st.color;
         // The keyframes of the position across the axis: the range they move the text by (a margin for a Bézier's
@@ -1588,10 +1601,13 @@ struct Renderer::Impl {
         p.font = f;
         p.halign = st.align == 0 ? 0 : st.align == 2 ? 2 : 1;
         p.valign = 1;
+        const QColor boxColor = Keys::animated(c, AnimParam::TitleBoxColor)
+                                    ? Keys::toColor(Keys::valueAt(c, AnimParam::TitleBoxColor, t))
+                                    : st.boxColor;
         p.pad = (st.boxOn ? boxPad : 0.0) * sy;
-        if (st.boxOn && st.boxColor.alpha() > 0) { // the box alone (letters in no colour)
+        if (st.boxOn && boxColor.alpha() > 0) { // the box alone (letters in no colour)
             Text::Params box = p;
-            box.bg = st.boxColor;
+            box.bg = boxColor;
             box.fg = Qt::transparent;
             Text::draw(layer.data(), layer.w, layer.h, box);
         }
@@ -1722,6 +1738,15 @@ struct Renderer::Impl {
                                                         : c.title.color;
     }
 
+    TitleStyle shapeTitleAt(const Clip& c, double t) const
+    {
+        TitleStyle st = c.title;
+        st.outlineWidth = std::max(0.0, Keys::valueAt(c, AnimParam::TitleOutlineWidth, t));
+        if (Keys::animated(c, AnimParam::TitleOutlineColor))
+            st.outlineColor = Keys::toColor(Keys::valueAt(c, AnimParam::TitleOutlineColor, t));
+        return st;
+    }
+
     // Shape title (core/Shapes.h, 0.22): fill, stroke and shadow; the picture below (blur, pixelate, spotlight) is
     // shapeBelow's. Same arguments as drawTitle
     void drawShape(Image& layer, const Clip& c, double t, const Ctx& ctx, QPoint shift, QRect* bounds,
@@ -1729,14 +1754,15 @@ struct Renderer::Impl {
     {
         double reveal = 1;
         Shapes::Outline o = shapeOutline(c, t, ctx, m, false, &reveal);
+        const TitleStyle st = shapeTitleAt(c, t);
         const double sx = ctx.W / ctx.PW, sy = ctx.H / ctx.PH;
         if (bounds) {
-            const QRectF r = Shapes::bounds(c.title, o);
+            const QRectF r = Shapes::bounds(st, o);
             *bounds = QRectF(r.x() * sx, r.y() * sy, r.width() * sx, r.height() * sy).toAlignedRect() & QRect(0, 0, ctx.W, ctx.H);
             return;
         }
         for (QPointF& q : o.points) q = QPointF(q.x() * sx, q.y() * sy);
-        ShapePaint::paint(layer.data(), layer.w, layer.h, shift, o, c.title, reveal, sy, 1.0, shapeFill(c, t));
+        ShapePaint::paint(layer.data(), layer.w, layer.h, shift, o, st, reveal, sy, 1.0, shapeFill(c, t));
     }
 
     // Drawing title (core/Drawing.h, 0.22): its strokes at clip frame t (title position, tracker, the part drawn so far
@@ -1825,7 +1851,7 @@ struct Renderer::Impl {
         const double sx = ctx.W / ctx.PW, sy = ctx.H / ctx.PH;
         for (QPointF& q : o.points) q = QPointF(q.x() * sx, q.y() * sy);
         ShapePaint::below(canvas.data(), canvas.w, canvas.h, o, c.title.shape, sy, k);
-        if (paint) ShapePaint::paint(canvas.data(), canvas.w, canvas.h, {}, o, c.title, reveal, sy, k, shapeFill(c, t));
+        if (paint) ShapePaint::paint(canvas.data(), canvas.w, canvas.h, {}, o, shapeTitleAt(c, t), reveal, sy, k, shapeFill(c, t));
     }
 
     // A shape at frame f that reads the picture below it: the card does not make that (the frame goes the CPU way)
@@ -1870,7 +1896,12 @@ struct Renderer::Impl {
             if (radius > 0) p.drawRoundedRect(r, radius, radius);
             else p.drawRect(r);
         };
-        if (st.boxOn) bar(out, st.boxColor);
+        if (st.boxOn) {
+            const QColor boxColor = Keys::animated(c, AnimParam::TitleBoxColor)
+                                        ? Keys::toColor(Keys::valueAt(c, AnimParam::TitleBoxColor, t))
+                                        : st.boxColor;
+            bar(out, boxColor);
+        }
         QRectF fill = out;
         fill.setWidth(out.width() * fraction);
         bar(fill, Keys::animated(c, AnimParam::TitleColor) ? Keys::toColor(Keys::valueAt(c, AnimParam::TitleColor, t))
@@ -2086,8 +2117,8 @@ struct Renderer::Impl {
         // took a part of the wrong width
         if (blurFill)
             bg = std::make_unique<BlurFill::Background>(BlurFill::makeBackground(
-                src.data(), src.w, src.h, fit.width() / fit.height(), shares, ctx.PW / ctx.PH, c.transform.fillBlur,
-                c.transform.fillDim));
+                src.data(), src.w, src.h, fit.width() / fit.height(), shares, ctx.PW / ctx.PH,
+                std::clamp(val(AnimParam::FillBlur), 0.0, 100.0), std::clamp(val(AnimParam::FillDim), 0.0, 100.0)));
         // The full-frame picture the source stands for (a title drawn at text size is a part of it)
         const int fullW = partial ? W : src.w, fullH = partial ? H : src.h;
         if (crop) {
@@ -2969,7 +3000,7 @@ struct Renderer::Impl {
             }
         }
         if ((transform || crop) && c.transform.hasBlurFill())
-            return blurFillOp(c, ctx, shares, fit.width() / fit.height(), op);
+            return blurFillOp(c, t, ctx, shares, fit.width() / fit.height(), op);
         KeepFrame kf;
         if (!c.keepRegion.isEmpty() && crop
             && keepFrame(op.m, op.crop, kKeepFrame * std::min(ctx.W, ctx.H), QSize(ctx.W, ctx.H), kf)) {
@@ -2992,7 +3023,7 @@ struct Renderer::Impl {
     // the picture over it, then opacity): the small background is made here from a shrunk copy of the picture (the
     // fill is blurred anyway; the full picture never needs converting) and scaled up on the card. op becomes a Group.
     // aspect: the picture's shape as shown (pixel aspect, Clip::pictureAspect)
-    bool blurFillOp(const Clip& c, const Ctx& ctx, const double shares[4], double aspect, GpuOp& op)
+    bool blurFillOp(const Clip& c, int t, const Ctx& ctx, const double shares[4], double aspect, GpuOp& op)
     {
         constexpr int kMost = 640; // longer side of the shrunk picture (the background is at most 640 x 360)
         Image small;
@@ -3011,8 +3042,10 @@ struct Renderer::Impl {
             if (!Video::toRgba(*op.picture, op.info, small.data(), small.w, small.h, true)) return false;
         }
         if (op.graded) ColorGrade::apply(small.data(), small.w, small.h, *ColorGrade::bake(op.grade, op.gradeLut.get()), 1);
-        const BlurFill::Background bg = BlurFill::makeBackground(small.data(), small.w, small.h, aspect, shares,
-                                                                 ctx.PW / ctx.PH, c.transform.fillBlur, c.transform.fillDim);
+        const BlurFill::Background bg = BlurFill::makeBackground(
+            small.data(), small.w, small.h, aspect, shares, ctx.PW / ctx.PH,
+            std::clamp(Keys::valueAt(c, AnimParam::FillBlur, t), 0.0, 100.0),
+            std::clamp(Keys::valueAt(c, AnimParam::FillDim, t), 0.0, 100.0));
         if (bg.width <= 0 || bg.height <= 0) return true; // just the picture
         // One pixel of edge repeated around it: scaled up, the frame's edge samples it as composite() clamps
         const int pw = bg.width + 2, ph = bg.height + 2;

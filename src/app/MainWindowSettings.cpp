@@ -20,9 +20,11 @@
 #include "app/UiScale.h"
 #include "ui/touch/Touch.h"
 #include "app/UpdateCheck.h"
+#include "app/VoiceoverRecorder.h"
 #include "engine/Engine.h"
 #include "core/I18n.h"
 #include "core/StartTemplates.h"
+#include "core/Voiceover.h"
 #include "engine/Background.h"
 #include "ui/DeliverPanel.h"
 #include "ui/RenderQueuePanel.h"
@@ -130,7 +132,13 @@ void MainWindow::applySettingsDialog(SettingsDialog& dlg)
     if (!m_autosaveDisabled && dlg.proxyImportRule() != ProxyManager::importRule())
         ProxyManager::setImportRule(dlg.proxyImportRule());
     if (!m_autosaveDisabled && dlg.proxyQuality() != ProxyManager::quality()) setProxyQuality(dlg.proxyQuality());
+    if (!m_autosaveDisabled && dlg.proxyEncoder() != ProxyManager::encoder())
+        ProxyManager::setEncoder(dlg.proxyEncoder());
     if (!m_autosaveDisabled && dlg.audioOutput() != Engine::audioOutput()) m_engine->setAudioOutput(dlg.audioOutput());
+    if (!m_autosaveDisabled && dlg.audioInput() != Voiceover::Settings::load().input) {
+        VoiceoverRecorder::setInput(dlg.audioInput());
+        if (m_voiceover) m_voiceover->inputChanged(); // the armed track's meter listens to the new one
+    }
     if (dlg.backgroundThreads() != Background::chosenThreads() && !m_autosaveDisabled)
         Background::setChosenThreads(dlg.backgroundThreads()); // takes effect with the next job
     // Interface size: after a restart (asked below, with the language's question when that changed too)

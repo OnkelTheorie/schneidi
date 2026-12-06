@@ -34,6 +34,7 @@ extern "C" {
 #include <libavutil/channel_layout.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
@@ -368,7 +369,8 @@ struct ExportWriter::Impl {
     // fetch thread -> encode thread
     struct Item {
         AVFrame* picture = nullptr;
-        std::vector<uint8_t> pcm; // interleaved, encoder sample type
+        // Per sound stream (the mix, then Own::stems): interleaved, encoder sample type
+        std::vector<std::vector<uint8_t>> pcm;
         bool end = false;
         // Smart render: first picture of an encoded piece (new encoder, starts with a key frame)
         bool restart = false;
@@ -399,17 +401,22 @@ struct ExportWriter::Impl {
     // encode thread only
     AVFormatContext* oc = nullptr;
     AVCodecContext* venc = nullptr;
-    AVCodecContext* aenc = nullptr;
     AVStream* vst = nullptr;
-    AVStream* ast = nullptr;
+    // The sound streams: the mix first, then one per tapped stem (Audio::Mixer::tapCount), all with the same encoder settings
+    struct SoundOut {
+        AVCodecContext* enc = nullptr;
+        AVStream* st = nullptr;
+        std::vector<uint8_t> fifo; // sound waiting for a full encoder frame (interleaved)
+        int64_t pts = 0;
+        int frameSize = 1024;
+    };
+    std::vector<SoundOut> sounds;
     std::vector<std::pair<AVStream*, AVCodecContext*>> textStreams; // Settings::subtitles, in their order
     AVPacket* packet = nullptr;
-    std::vector<uint8_t> fifo; // sound waiting for a full encoder frame (interleaved)
-    int64_t audioPts = 0;
-    int audioFrameSize = 1024;
     bool headerWritten = false;
     // x264/x265 of the extension (s.externalProgram): the program encodes into `externalFile`; the sound waits in
-    // `heldSound` (encoded packets, small) until the stream's parameters are known and the header is written
+    // `heldSound` (encoded packets, small; stream_index = the index in `sounds`) until the stream's parameters are
+    // known and the header is written
     std::unique_ptr<ExternalEncoder> external;
     QString externalFile;
     std::vector<AVPacket*> heldSound;
@@ -677,34 +684,9 @@ struct ExportWriter::Impl {
         return f;
     }
 
-    // Fetch thread: the mix of output frame i appended to pcm (interleaved, encoder sample type)
-    void soundOwn(int i, std::vector<uint8_t>& pcm)
+    // Pack planar float samples into interleaved encoder sample bytes, appending to pcm
+    void packPcm(const float* const* planes, int mixed, int count, std::vector<uint8_t>& pcm) const
     {
-        Audio::Mixer& mixer = *o.mixer;
-        int64_t a = 0, b = 0;
-        if (o.rate == o.timelineRate) {
-            a = mixer.frameStart(o.from + i);
-            b = mixer.frameStart(o.from + i + 1);
-        } else { // the mixer's rounding on the output's frame grid
-            const int64_t base = mixer.frameStart(o.from);
-            auto start = [&](int64_t k) {
-                const int64_t v = k * int64_t(mixer.rate()) * o.rate.den;
-                const int64_t num = 2 * v + o.rate.num, den = 2 * int64_t(o.rate.num);
-                return base + (num >= 0 ? num / den : -((-num + den - 1) / den));
-            };
-            a = start(i);
-            b = start(i + 1);
-        }
-        const int count = int(std::max<int64_t>(0, b - a));
-        if (count <= 0) return;
-        const int mixed = mixer.outputChannels();
-        mixPlanes.resize(size_t(mixed));
-        float* planes[Audio::Mixer::kMaxChannels];
-        for (int c = 0; c < mixed; ++c) {
-            mixPlanes[size_t(c)].resize(size_t(count));
-            planes[c] = mixPlanes[size_t(c)].data();
-        }
-        mixer.render(a, count, planes);
         const float* mixL = planes[0];
         const float* mixR = planes[std::min(1, mixed - 1)];
         const int channels = s.audioChannels;
@@ -741,6 +723,43 @@ struct ExportWriter::Impl {
                 }
                 }
             }
+    }
+
+    // Fetch thread: the sound of output frame i appended to pcm, one entry per stream: the mix, then each tapped stem
+    void soundOwn(int i, std::vector<std::vector<uint8_t>>& pcm)
+    {
+        Audio::Mixer& mixer = *o.mixer;
+        const int taps = mixer.tapCount();
+        pcm.resize(1 + size_t(taps));
+        int64_t a = 0, b = 0;
+        if (o.rate == o.timelineRate) {
+            a = mixer.frameStart(o.from + i);
+            b = mixer.frameStart(o.from + i + 1);
+        } else { // the mixer's rounding on the output's frame grid
+            const int64_t base = mixer.frameStart(o.from);
+            auto start = [&](int64_t k) {
+                const int64_t v = k * int64_t(mixer.rate()) * o.rate.den;
+                const int64_t num = 2 * v + o.rate.num, den = 2 * int64_t(o.rate.num);
+                return base + (num >= 0 ? num / den : -((-num + den - 1) / den));
+            };
+            a = start(i);
+            b = start(i + 1);
+        }
+        const int count = int(std::max<int64_t>(0, b - a));
+        if (count <= 0) return;
+        const int mixed = mixer.outputChannels();
+        mixPlanes.resize(size_t(mixed));
+        float* planes[Audio::Mixer::kMaxChannels];
+        for (int c = 0; c < mixed; ++c) {
+            mixPlanes[size_t(c)].resize(size_t(count));
+            planes[c] = mixPlanes[size_t(c)].data();
+        }
+        mixer.render(a, count, planes);
+        packPcm(planes, mixed, count, pcm[0]);
+        for (int k = 0; k < taps; ++k) {
+            mixer.pullTap(k, count, planes);
+            packPcm(planes, mixed, count, pcm[size_t(k) + 1]);
+        }
     }
 
     // Fetch thread: output frames [a, b) in order (picture and sound); restart marks a's picture as the
@@ -1145,7 +1164,7 @@ struct ExportWriter::Impl {
     }
 
     // Sound of output frame i (frames come in order) appended to pcm
-    bool nextSound(int i, std::vector<uint8_t>& pcm)
+    bool nextSound(int i, std::vector<std::vector<uint8_t>>& pcm)
     {
         if (i != soundNext) {
             fail(QStringLiteral("sound of frame %1 asked, %2 is next").arg(i).arg(soundNext));
@@ -1358,28 +1377,40 @@ struct ExportWriter::Impl {
                 avcodec_parameters_from_context(vst->codecpar, venc);
             }
         }
-        // Sound
+        // Sound: the mix, then the stems (named like their tracks; players play the mix, the default stream)
         if (!s.audioCodec.isEmpty()) {
             const AVCodec* acodec = avcodec_find_encoder_by_name(s.audioCodec.toUtf8().constData());
-            ast = acodec ? avformat_new_stream(oc, acodec) : nullptr;
-            aenc = acodec ? avcodec_alloc_context3(acodec) : nullptr;
-            if (!ast || !aenc) {
-                fail(QStringLiteral("audio encoder %1 not available").arg(s.audioCodec));
-                return false;
+            sounds.resize(1 + size_t(o.mixer ? o.mixer->tapCount() : 0));
+            for (size_t k = 0; k < sounds.size(); ++k) {
+                SoundOut& a = sounds[k];
+                a.st = acodec ? avformat_new_stream(oc, acodec) : nullptr;
+                a.enc = acodec ? avcodec_alloc_context3(acodec) : nullptr;
+                if (!a.st || !a.enc) {
+                    fail(QStringLiteral("audio encoder %1 not available").arg(s.audioCodec));
+                    return false;
+                }
+                a.enc->sample_fmt = sampleFmt;
+                a.enc->sample_rate = s.audioRate;
+                setEncoderLayout(a.enc, acodec, s.audioChannels);
+                a.enc->time_base = AVRational{1, s.audioRate};
+                a.st->time_base = a.enc->time_base;
+                if (s.audioBitrateK > 0) a.enc->bit_rate = int64_t(s.audioBitrateK) * 1000;
+                if (oc->oformat->flags & AVFMT_GLOBALHEADER) a.enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+                if ((r = avcodec_open2(a.enc, acodec, nullptr)) < 0) {
+                    fail(QStringLiteral("audio encoder %1 cannot be opened: %2").arg(s.audioCodec, avError(r)));
+                    return false;
+                }
+                avcodec_parameters_from_context(a.st->codecpar, a.enc);
+                a.frameSize = a.enc->frame_size > 0 ? a.enc->frame_size : 1024; // PCM takes any size
+                if (sounds.size() > 1) {
+                    const QString title = k == 0 ? s.mixName : s.stemNames.value(int(k) - 1);
+                    if (!title.isEmpty()) { // Matroska/WebM read "title", MP4/MOV the track's handler name
+                        av_dict_set(&a.st->metadata, "title", title.toUtf8().constData(), 0);
+                        av_dict_set(&a.st->metadata, "handler_name", title.toUtf8().constData(), 0);
+                    }
+                    a.st->disposition = k == 0 ? AV_DISPOSITION_DEFAULT : 0;
+                }
             }
-            aenc->sample_fmt = sampleFmt;
-            aenc->sample_rate = s.audioRate;
-            setEncoderLayout(acodec, s.audioChannels);
-            aenc->time_base = AVRational{1, s.audioRate};
-            ast->time_base = aenc->time_base;
-            if (s.audioBitrateK > 0) aenc->bit_rate = int64_t(s.audioBitrateK) * 1000;
-            if (oc->oformat->flags & AVFMT_GLOBALHEADER) aenc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-            if ((r = avcodec_open2(aenc, acodec, nullptr)) < 0) {
-                fail(QStringLiteral("audio encoder %1 cannot be opened: %2").arg(s.audioCodec, avError(r)));
-                return false;
-            }
-            avcodec_parameters_from_context(ast->codecpar, aenc);
-            audioFrameSize = aenc->frame_size > 0 ? aenc->frame_size : 1024; // PCM takes any size
         }
         if (!openTextStreams()) return false;
         return smart || external || own || writeHeader();
@@ -1407,7 +1438,7 @@ struct ExportWriter::Impl {
         // The colour tags exactly as an FFmpeg encoder gets them (newVideoEncoder): the VUI of the SPS and the stream's
         // parameters below say the same (AVColor* values are the H.273 codes the VUI carries)
         const AVColorSpace matrix = matrixOf(colorspace, height);
-        const AVColorTransferCharacteristic trc = transferOf(colorspace);
+        const AVColorTransferCharacteristic trc = transfer();
         const AVColorPrimaries primaries = primariesOf(colorspace, height);
         c.colourPrimaries = int(primaries);
         c.transferCharacteristics = int(trc);
@@ -1538,8 +1569,9 @@ struct ExportWriter::Impl {
         p.aspect = aspect;
         p.pixFmt = pixFmt;
         p.matrix = matrixOf(colorspace, height);
-        p.transfer = transferOf(colorspace);
+        p.transfer = transfer();
         p.primaries = primariesOf(colorspace, height);
+        p.x265Hdr = x265HdrParams(); // (x265 writes the HDR10 SEI from these, not from the stream tags)
         p.range = target.fullRange ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
         p.options = s.videoOptions;
         p.threads = s.threads;
@@ -1584,10 +1616,11 @@ struct ExportWriter::Impl {
         const auto soundUntil = [&](const AVPacket* video) { // held sound up to this video packet's time
             while (sound < heldSound.size()) {
                 AVPacket* a = heldSound[sound];
-                if (video && av_compare_ts(a->dts, aenc->time_base, video->dts, vst->time_base) > 0) break;
+                const SoundOut& out = sounds[size_t(a->stream_index)];
+                if (video && av_compare_ts(a->dts, out.enc->time_base, video->dts, vst->time_base) > 0) break;
                 ++sound;
-                av_packet_rescale_ts(a, aenc->time_base, ast->time_base); // the muxer may have changed the stream's
-                a->stream_index = ast->index;
+                av_packet_rescale_ts(a, out.enc->time_base, out.st->time_base); // the muxer may have changed the stream's
+                a->stream_index = out.st->index;
                 if (av_interleaved_write_frame(oc, a) < 0) return false;
             }
             return true;
@@ -1748,10 +1781,10 @@ struct ExportWriter::Impl {
 
     // Channel layout of the audio encoder: the mix's order (encoderLayout); the exporter has already downmixed what
     // the encoder cannot write with that mapping
-    void setEncoderLayout(const AVCodec* codec, int channels)
+    static void setEncoderLayout(AVCodecContext* enc, const AVCodec* codec, int channels)
     {
-        av_channel_layout_uninit(&aenc->ch_layout);
-        encoderLayout(codec, channels, &aenc->ch_layout);
+        av_channel_layout_uninit(&enc->ch_layout);
+        encoderLayout(codec, channels, &enc->ch_layout);
     }
 
     // Chapters into the container before its header (libavformat has no public call to add one: the array is filled
@@ -1790,8 +1823,71 @@ struct ExportWriter::Impl {
         return true;
     }
 
+    // The transfer tag: the colour standard's, or the HDR one the settings name (PQ/HLG passed through)
+    AVColorTransferCharacteristic transfer() const
+    {
+        return s.colorTransfer > 0 ? AVColorTransferCharacteristic(s.colorTransfer) : transferOf(colorspace);
+    }
+
+    // The same for x265 of the extension: its "master-display" / "max-cll" parameters (empty = none)
+    QString x265HdrParams() const
+    {
+        QStringList parts;
+        for (const auto& [type, data] : hdrFrameData()) {
+            if (type == AV_FRAME_DATA_MASTERING_DISPLAY_METADATA) {
+                AVMasteringDisplayMetadata m;
+                std::memcpy(&m, data.constData(), sizeof(m));
+                if (!m.has_primaries || !m.has_luminance) continue;
+                // Chromaticity in 0.00002, luminance in 0.0001 cd/m² (x265's units); G, B, R as HEVC orders them
+                const auto c = [](AVRational v) { return QString::number(std::llround(av_q2d(v) * 50000)); };
+                const auto l = [](AVRational v) { return QString::number(std::llround(av_q2d(v) * 10000)); };
+                parts << QString("master-display=G(%1,%2)B(%3,%4)R(%5,%6)WP(%7,%8)L(%9,%10)")
+                             .arg(c(m.display_primaries[1][0]), c(m.display_primaries[1][1]), c(m.display_primaries[2][0]),
+                                  c(m.display_primaries[2][1]), c(m.display_primaries[0][0]), c(m.display_primaries[0][1]),
+                                  c(m.white_point[0]), c(m.white_point[1]), l(m.max_luminance))
+                             .arg(l(m.min_luminance));
+            } else {
+                AVContentLightMetadata m;
+                std::memcpy(&m, data.constData(), sizeof(m));
+                parts << QString("max-cll=%1,%2").arg(m.MaxCLL).arg(m.MaxFALL);
+            }
+        }
+        return parts.join(':');
+    }
+
+    // HDR metadata of the settings as frame side data types (mastering display, content light)
+    std::vector<std::pair<AVFrameSideDataType, QByteArray>> hdrFrameData() const
+    {
+        std::vector<std::pair<AVFrameSideDataType, QByteArray>> out;
+        if (s.colorTransfer <= 0) return out;
+        if (s.masteringDisplay.size() == int(sizeof(AVMasteringDisplayMetadata)))
+            out.push_back({AV_FRAME_DATA_MASTERING_DISPLAY_METADATA, s.masteringDisplay});
+        if (s.contentLight.size() == int(sizeof(AVContentLightMetadata)))
+            out.push_back({AV_FRAME_DATA_CONTENT_LIGHT_LEVEL, s.contentLight});
+        return out;
+    }
+
+    // The same as the video stream's coded side data (MP4/MOV mdcv/clli boxes, Matroska colour metadata)
+    void addHdrStreamData()
+    {
+        if (!vst) return;
+        AVCodecParameters* par = vst->codecpar;
+        for (const auto& [type, data] : hdrFrameData()) {
+            const AVPacketSideDataType ptype = type == AV_FRAME_DATA_MASTERING_DISPLAY_METADATA
+                                                   ? AV_PKT_DATA_MASTERING_DISPLAY_METADATA
+                                                   : AV_PKT_DATA_CONTENT_LIGHT_LEVEL;
+            if (av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, ptype)) continue;
+            void* copy = av_memdup(data.constData(), size_t(data.size()));
+            if (copy && !av_packet_side_data_add(&par->coded_side_data, &par->nb_coded_side_data, ptype, copy,
+                                                 size_t(data.size()), 0))
+                av_free(copy);
+        }
+        if (s.colorTransfer > 0) par->color_trc = AVColorTransferCharacteristic(s.colorTransfer);
+    }
+
     bool writeHeader()
     {
+        addHdrStreamData();
         const QByteArray path = s.path.toUtf8();
         int r = 0;
         if (!(oc->oformat->flags & AVFMT_NOFILE) && (r = avio_open(&oc->pb, path.constData(), AVIO_FLAG_WRITE)) < 0) {
@@ -1849,7 +1945,13 @@ struct ExportWriter::Impl {
         const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(hwFrames ? inputFmt : pixFmt);
         if (!desc || !(desc->flags & AV_PIX_FMT_FLAG_RGB)) {
             venc->colorspace = matrixOf(colorspace, height);
-            venc->color_trc = transferOf(colorspace);
+            venc->color_trc = transfer();
+            // HDR (passed through): the mastering display and content light of the source, for the encoder's SEI
+            // (libx265 reads them here); the container gets them in writeHeader
+            for (const auto& [type, data] : hdrFrameData())
+                if (AVFrameSideData* sd = av_frame_side_data_new(&venc->decoded_side_data, &venc->nb_decoded_side_data,
+                                                                 type, size_t(data.size()), 0))
+                    std::memcpy(sd->data, data.constData(), size_t(data.size()));
             venc->color_primaries = primariesOf(colorspace, height);
             // Limited range (JPEG formats: full)
             venc->color_range = target.fullRange ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
@@ -1888,6 +1990,13 @@ struct ExportWriter::Impl {
     }
 
     // Packets the encoder has ready -> muxer; false = failed
+    int soundIndex(const AVCodecContext* c) const
+    {
+        for (size_t k = 0; k < sounds.size(); ++k)
+            if (sounds[k].enc == c) return int(k);
+        return 0;
+    }
+
     bool drain(AVCodecContext* c, AVStream* st, bool video)
     {
         for (;;) {
@@ -1908,6 +2017,7 @@ struct ExportWriter::Impl {
                     fail(QStringLiteral("out of memory"));
                     return false;
                 }
+                held->stream_index = soundIndex(c);
                 heldSound.push_back(held);
                 continue;
             }
@@ -1997,62 +2107,62 @@ struct ExportWriter::Impl {
     }
 
     // One encoder frame of sound from the start of the fifo (fewer samples only at the very end)
-    bool encodeSound(int samples)
+    bool encodeSound(SoundOut& a, int samples)
     {
         AVFrame* f = av_frame_alloc();
         if (!f) {
             fail(QStringLiteral("out of memory"));
             return false;
         }
-        f->format = aenc->sample_fmt;
+        f->format = a.enc->sample_fmt;
         f->nb_samples = samples;
-        f->sample_rate = aenc->sample_rate;
-        av_channel_layout_copy(&f->ch_layout, &aenc->ch_layout);
+        f->sample_rate = a.enc->sample_rate;
+        av_channel_layout_copy(&f->ch_layout, &a.enc->ch_layout);
         if (g_failSoundBuffer || av_frame_get_buffer(f, 0) < 0) {
             av_frame_free(&f);
             fail(QStringLiteral("out of memory"));
             return false;
         }
         const int channels = s.audioChannels;
-        const int available = int(fifo.size() / (size_t(channels) * sampleBytes));
+        const int available = int(a.fifo.size() / (size_t(channels) * sampleBytes));
         const int take = std::min(samples, available);
-        if (av_sample_fmt_is_planar(aenc->sample_fmt)) {
+        if (av_sample_fmt_is_planar(a.enc->sample_fmt)) {
             for (int ch = 0; ch < channels; ++ch) {
                 uint8_t* out = f->extended_data[ch];
-                const uint8_t* in = fifo.data() + size_t(ch) * sampleBytes;
+                const uint8_t* in = a.fifo.data() + size_t(ch) * sampleBytes;
                 for (int i = 0; i < take; ++i, out += sampleBytes, in += size_t(channels) * sampleBytes)
                     std::memcpy(out, in, sampleBytes);
                 std::memset(out, 0, size_t(samples - take) * sampleBytes);
             }
         } else {
-            std::memcpy(f->data[0], fifo.data(), size_t(take) * channels * sampleBytes);
+            std::memcpy(f->data[0], a.fifo.data(), size_t(take) * channels * sampleBytes);
             std::memset(f->data[0] + size_t(take) * channels * sampleBytes, 0, size_t(samples - take) * channels * sampleBytes);
         }
-        fifo.erase(fifo.begin(), fifo.begin() + ptrdiff_t(size_t(take) * channels * sampleBytes));
-        f->pts = audioPts;
-        audioPts += samples;
-        const int r = avcodec_send_frame(aenc, f);
+        a.fifo.erase(a.fifo.begin(), a.fifo.begin() + ptrdiff_t(size_t(take) * channels * sampleBytes));
+        f->pts = a.pts;
+        a.pts += samples;
+        const int r = avcodec_send_frame(a.enc, f);
         av_frame_free(&f);
         if (r < 0) {
             fail(QStringLiteral("audio encoding failed: %1").arg(avError(r)));
             return false;
         }
-        return drain(aenc, ast, false);
+        return drain(a.enc, a.st, false);
     }
 
-    bool flushSound()
+    bool flushSound(SoundOut& a)
     {
-        const size_t frameBytes = size_t(audioFrameSize) * s.audioChannels * sampleBytes;
-        while (fifo.size() >= frameBytes)
-            if (!encodeSound(audioFrameSize)) return false;
-        if (!fifo.empty()) {
-            const int rest = int(fifo.size() / (size_t(s.audioChannels) * sampleBytes));
+        const size_t frameBytes = size_t(a.frameSize) * s.audioChannels * sampleBytes;
+        while (a.fifo.size() >= frameBytes)
+            if (!encodeSound(a, a.frameSize)) return false;
+        if (!a.fifo.empty()) {
+            const int rest = int(a.fifo.size() / (size_t(s.audioChannels) * sampleBytes));
             // Codecs with a fixed frame size get the last frame filled with silence
-            const bool small = aenc->codec->capabilities & (AV_CODEC_CAP_SMALL_LAST_FRAME | AV_CODEC_CAP_VARIABLE_FRAME_SIZE);
-            if (!encodeSound(small || aenc->frame_size <= 0 ? rest : audioFrameSize)) return false;
+            const bool small = a.enc->codec->capabilities & (AV_CODEC_CAP_SMALL_LAST_FRAME | AV_CODEC_CAP_VARIABLE_FRAME_SIZE);
+            if (!encodeSound(a, small || a.enc->frame_size <= 0 ? rest : a.frameSize)) return false;
         }
-        if (avcodec_send_frame(aenc, nullptr) < 0) return true;
-        return drain(aenc, ast, false);
+        if (avcodec_send_frame(a.enc, nullptr) < 0) return true;
+        return drain(a.enc, a.st, false);
     }
 
     void encode()
@@ -2098,7 +2208,9 @@ struct ExportWriter::Impl {
                     fail(QStringLiteral("nothing to write"));
                     break;
                 }
-                if (aenc && !flushSound()) break;
+                bool flushed = true;
+                for (SoundOut& a : sounds) flushed = flushed && flushSound(a);
+                if (!flushed) break;
                 if (external && !finishExternal()) break;
                 if (ownEnc && !flushOwn()) break;
                 if (venc && avcodec_send_frame(venc, nullptr) >= 0 && !drain(venc, vst, true)) break;
@@ -2114,11 +2226,14 @@ struct ExportWriter::Impl {
                 state = State::Done;
                 return;
             }
-            if (aenc) {
-                fifo.insert(fifo.end(), item.pcm.begin(), item.pcm.end());
-                const size_t frameBytes = size_t(audioFrameSize) * s.audioChannels * sampleBytes;
+            if (!sounds.empty()) {
                 bool ok = true;
-                while (ok && fifo.size() >= frameBytes) ok = encodeSound(audioFrameSize);
+                for (size_t k = 0; k < sounds.size() && k < item.pcm.size() && ok; ++k) {
+                    SoundOut& a = sounds[k];
+                    a.fifo.insert(a.fifo.end(), item.pcm[k].begin(), item.pcm[k].end());
+                    const size_t frameBytes = size_t(a.frameSize) * s.audioChannels * sampleBytes;
+                    while (ok && a.fifo.size() >= frameBytes) ok = encodeSound(a, a.frameSize);
+                }
                 if (!ok) {
                     freeItem(item);
                     break;
@@ -2178,6 +2293,11 @@ struct ExportWriter::Impl {
                 fail(QStringLiteral("cannot upload the picture to the card"), true);
                 break;
             }
+            // HDR metadata on each picture too: hardware encoders (NVENC, VAAPI) read it there, not from the context
+            for (const auto& [type, data] : hdrFrameData())
+                if (!av_frame_get_side_data(item.picture, type))
+                    if (AVFrameSideData* sd = av_frame_new_side_data(item.picture, type, size_t(data.size())))
+                        std::memcpy(sd->data, data.constData(), size_t(data.size()));
             const int r = avcodec_send_frame(venc, item.picture);
             av_frame_free(&item.picture);
             if (r < 0) {
@@ -2242,7 +2362,8 @@ struct ExportWriter::Impl {
     void closeEncoders()
     {
         avcodec_free_context(&venc); // frees pictures still held by the encoder
-        avcodec_free_context(&aenc);
+        for (SoundOut& a : sounds) avcodec_free_context(&a.enc);
+        sounds.clear();
         for (auto& [st, enc] : textStreams) avcodec_free_context(&enc);
         textStreams.clear();
         av_buffer_unref(&hwFrames);

@@ -209,7 +209,10 @@ void checkFrameLimit(qint64 end, const QString& what)
 QString tc(int frames, const ProjectFormat& fmt) { return Timecode::format(frames, fmt.rate.timebase()); }
 double seconds(int frames, const ProjectFormat& fmt) { return std::round(frames / fmt.rate.fps() * 1000) / 1000; }
 
-// [from, to) as frames, seconds and timecode
+// [from, to) as frames, seconds and timecode; kRangeExtraKeys lists the read-only fields added beside from/to
+// (referenced by edit ops that accept silence/scenes/transcribe/highlights range objects back unchanged)
+const QStringList kRangeExtraKeys{"from_s", "to_s", "from_tc", "to_tc"};
+
 QJsonObject range(int from, int to, const ProjectFormat& fmt)
 {
     return {{"from", from}, {"to", to}, {"from_s", seconds(from, fmt)}, {"to_s", seconds(to, fmt)},
@@ -1395,6 +1398,11 @@ const QVector<Command>& commands()
                                   "chapter the range starts in, or 'Intro'). The answer's 'chapters' lists them "
                                   "(s, time, title), 'chapters_text' is the list for a video description and "
                                   "'chapters_youtube' says why YouTube would not show them (fewer than 3, one under 10 s)"},
+          {"audio_tracks", T::String, "\"separate\" = after the mix (the default stream players play) every audio "
+                                      "track with clips as a sound stream of its own, named like the track, with its "
+                                      "fader/pan/EQ/compressor but without master fader and limiter (its mute/solo do "
+                                      "not count there) - to mix again later or hand the sound on. MP4/MOV/MKV/WebM "
+                                      "only, at least two audio tracks with clips. Default \"mix\" (one stream)"},
           {"from", T::Time, "start of the range (default: timeline start)"},
           {"to", T::Time, "end of the range, exclusive (default: timeline end)"},
           {"timeline", T::String, "timeline to render (id or name; default: the open one)"},

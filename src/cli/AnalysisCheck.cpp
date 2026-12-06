@@ -353,27 +353,124 @@ QJsonObject issueJson(const ExportCheck::Issue& i, const ProjectFormat& f)
 }
 
 // The Deliver page's Fix button as ops for `edit`: the model applies them instead of judging the numbers itself
-// (a small one called a true peak of -0.1 dBTP "ok for H.264"). Empty when the sound needs no such fix. The level goes
-// to the target by measuring (mixer target_lufs, loudnessOps), not by the plain difference: the limiter takes part of
-// a raise on peaky sound.
-QJsonObject fixJson(const ExportCheck::SoundFix& fix, const QJsonValue& timeline, double targetLufs)
+// (a small one called a true peak of -0.1 dBTP "ok for H.264"). Empty when nothing can be fixed safely. The master
+// level goes to the target by measuring (mixer target_lufs, loudnessOps), not by the plain difference: the limiter
+// takes part of a raise on peaky sound, and any music fader reduction runs before it so it measures the new balance.
+QJsonObject fixJson(const ExportCheck::Fix& fix, const QVector<ExportCheck::Issue>& issues, const ProjectFormat& f,
+                    const QJsonValue& timeline, double targetLufs)
 {
     if (!fix.any()) return {};
     QStringList what;
-    if (fix.limiter) what << QString("master limiter on at %1 dBTP").arg(fix.ceiling, 0, 'f', 1);
-    if (fix.level)
+    QJsonArray ops;
+    if (!timeline.isUndefined() && !timeline.isNull()) ops << QJsonObject{{"op", "timeline"}, {"timeline", timeline}};
+
+    // 1. Subtitles first (before any gap ripple shifts frame positions)
+    QJsonArray removeIds;
+    QVector<const ExportCheck::SubtitleFix*> emittedSubs;
+    int trimmedSubs = 0;
+    for (const ExportCheck::SubtitleFix& sf : fix.subtitles) {
+        if (sf.cueId <= 0) continue; // CLI ops identify cues by id
+        emittedSubs << &sf;
+        if (sf.remove) {
+            removeIds << sf.cueId;
+        } else {
+            ops << QJsonObject{{"op", "subtitle"}, {"id", sf.cueId}, {"to", sf.newEnd}};
+            ++trimmedSubs;
+        }
+    }
+    if (!removeIds.isEmpty()) ops << QJsonObject{{"op", "delete"}, {"clips", removeIds}};
+
+    // 2. Gaps: `what` in timeline order, `ops` from right to left so earlier gap frames stay valid
+    for (const ExportCheck::GapFix& g : fix.gaps) {
+        what << (g.extend ? QString("extend still clip %1 to %2").arg(g.clip).arg(tc(g.to, f))
+                          : QString("close gap at %1 (ripple)").arg(tc(g.from, f)));
+    }
+    for (auto it = fix.gaps.crbegin(); it != fix.gaps.crend(); ++it) {
+        if (it->extend) ops << QJsonObject{{"op", "trim"}, {"clip", it->clip}, {"edge", "end"}, {"by", it->to - it->from}};
+        else ops << QJsonObject{{"op", "delete_range"}, {"from", it->from}, {"to", it->to}, {"gap", true}};
+    }
+    if (trimmedSubs > 0)
+        what << (trimmedSubs == 1 ? QStringLiteral("shorten 1 subtitle to the end")
+                                  : QString("shorten %1 subtitles to the end").arg(trimmedSubs));
+    if (!removeIds.isEmpty())
+        what << (removeIds.size() == 1 ? QStringLiteral("remove 1 subtitle past the end")
+                                       : QString("remove %1 subtitles past the end").arg(removeIds.size()));
+
+    // 3. Music track faders (before master target_lufs so loudness is measured with the new balance)
+    for (const ExportCheck::MusicFix& m : fix.music) {
+        const QString tr = trackShortName({TrackKind::Audio, m.track});
+        const QString db = std::abs(m.change - std::round(m.change)) < 0.05 ? QString::number(m.change, 'f', 0)
+                                                                            : QString::number(m.change, 'f', 1);
+        what << QString("lower music %1 by %2 dB (to %3 dB)").arg(tr, db, QString::number(m.volumeDb, 'f', 1));
+        ops << QJsonObject{{"op", "mixer"}, {"track", tr}, {"volume_db", m.volumeDb}};
+    }
+
+    // 4. Master limiter and loudness target
+    if (fix.sound.limiter) what << QString("master limiter on at %1 dBTP").arg(fix.sound.ceiling, 0, 'f', 1);
+    if (fix.sound.level) {
         what << QString("master to %1 LUFS (about %2%3 dB, measured after the limiter)")
                     .arg(targetLufs, 0, 'f', 1)
-                    .arg(fix.change > 0 ? "+" : "")
-                    .arg(fix.change, 0, 'f', 1);
-    QJsonArray ops;
-    if (fix.level) {
-        ops = loudnessOps(timeline, targetLufs, fix.limiter, fix.ceiling);
-    } else {
-        if (!timeline.isUndefined() && !timeline.isNull()) ops << QJsonObject{{"op", "timeline"}, {"timeline", timeline}};
-        ops << QJsonObject{{"op", "mixer"}, {"track", "master"}, {"limiter", true}, {"limiter_db", fix.ceiling}};
+                    .arg(fix.sound.change > 0 ? "+" : "")
+                    .arg(fix.sound.change, 0, 'f', 1);
+        for (const QJsonValue& op : loudnessOps(QJsonValue(), targetLufs, fix.sound.limiter, fix.sound.ceiling))
+            ops << op;
+    } else if (fix.sound.limiter) {
+        ops << QJsonObject{{"op", "mixer"}, {"track", "master"}, {"limiter", true}, {"limiter_db", fix.sound.ceiling}};
     }
-    return {{"what", what.join(", ")}, {"ops", ops}, {"how", "apply with `edit` (one undo step), then `check` again"}};
+
+    const int baseOps = (!timeline.isUndefined() && !timeline.isNull()) ? 1 : 0;
+    if (ops.size() <= baseOps || what.isEmpty()) return {};
+
+    // Which issue check ids the emitted ops really resolve completely (for `short` and callers)
+    QJsonArray solved;
+    const auto hasCheck = [&issues](const char* id) {
+        return std::any_of(issues.begin(), issues.end(), [id](const ExportCheck::Issue& i) { return i.check == id; });
+    };
+    if (!fix.gaps.isEmpty()) {
+        const bool allFixed = std::all_of(issues.begin(), issues.end(), [&fix](const ExportCheck::Issue& i) {
+            if (i.check != QLatin1String("black")) return true;
+            return std::any_of(fix.gaps.begin(), fix.gaps.end(),
+                               [&i](const ExportCheck::GapFix& g) { return g.from == i.from && g.to == i.to; });
+        });
+        if (allFixed) solved << QStringLiteral("black");
+    }
+    if (!emittedSubs.isEmpty()) {
+        const bool allFixed = std::all_of(issues.begin(), issues.end(), [&emittedSubs](const ExportCheck::Issue& i) {
+            if (i.check != QLatin1String("subtitle_end")) return true;
+            return std::any_of(emittedSubs.begin(), emittedSubs.end(), [&i](const ExportCheck::SubtitleFix* s) {
+                return i.clip > 0 ? s->cueId == i.clip : (s->from == i.from && s->to == i.to);
+            });
+        });
+        if (allFixed) solved << QStringLiteral("subtitle_end");
+    }
+    const auto musicSolved = [&](const char* checkId) {
+        bool any = false;
+        for (const ExportCheck::Issue& i : issues) {
+            if (i.check != QLatin1String(checkId)) continue;
+            any = true;
+            if (i.tracks.isEmpty()) return false;
+            const double want = i.dropDb > 0 ? i.dropDb : ExportCheck::kDefaultMusicDropDb;
+            for (int tr : i.tracks) {
+                const auto it = std::find_if(fix.music.begin(), fix.music.end(),
+                                             [tr](const ExportCheck::MusicFix& m) { return m.track == tr; });
+                if (it == fix.music.end() || -it->change + 0.1 < want) return false;
+            }
+        }
+        return any;
+    };
+    if (musicSolved("under_music")) solved << QStringLiteral("under_music");
+    if (musicSolved("music_loud")) solved << QStringLiteral("music_loud");
+    if (fix.sound.limiter) {
+        if (hasCheck("clipping")) solved << QStringLiteral("clipping");
+        if (hasCheck("true_peak")) solved << QStringLiteral("true_peak");
+    }
+    if (fix.sound.level && hasCheck("loudness")) solved << QStringLiteral("loudness");
+
+    QJsonObject out{{"what", what.join(", ")},
+                    {"ops", ops},
+                    {"how", "apply with `edit` (one undo step), then `check` again"}};
+    if (!solved.isEmpty()) out["fixes"] = solved;
+    return out;
 }
 
 // Spoken word: every heard audio track with clips carries a voice by its name (Stimme, Mikrofon, Discord …) or is
@@ -707,11 +804,17 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
                         heard.end());
             issues += heard;
             issues += ExportCheck::audioHoles(render, measured.peaks, from, f);
-            fix = fixJson(ExportCheck::soundFix(heard, loud->integrated, tl, opt), a["timeline"], opt.targetLufs);
             const auto picture = [&](const QString& p) { return media(p) && media(p)->hasVideo && !media(p)->isImage; };
             if (const auto balance = CheckMeasure::mix(f, render, from, soundTo, picture, opt, progress(0.55, 1)))
                 issues += *balance;
         }
+        const ExportCheck::IsStill isStill = [&s](const QString& path) {
+            const MediaInfo* m = s.project.mediaInfo(path);
+            return m && m->isImage;
+        };
+        const double integratedLufs = withSound ? measured.loudness.integrated : -200;
+        fix = fixJson(ExportCheck::planFix(issues, tl, from, to, isStill, integratedLufs, opt), issues, f,
+                      a["timeline"], opt.targetLufs);
         // Pace and story: from the timeline, the measured peaks and the transcripts (no decoding of their own)
         const ExportCheck::Pace pace = ExportCheck::pace(tl, from, to, f, opt);
         issues += ExportCheck::paceIssues(pace, from, to, f, opt);

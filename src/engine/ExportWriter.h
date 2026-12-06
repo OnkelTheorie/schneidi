@@ -28,8 +28,10 @@
 #include <QPair>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 #include <memory>
+#include <vector>
 
 namespace Picture {
 class Renderer;
@@ -50,6 +52,15 @@ public:
         QString sampleFormat;  // sample format of the audio encoder (FFmpeg name)
         int audioBitrateK = 0; // 0 = codec default
         int audioRate = 48000, audioChannels = 2;
+        // HDR passed through (Exporter: HDR sources shown as they are, a 10-bit format): the transfer tag
+        // (AVColorTransferCharacteristic: 16 PQ, 18 HLG; 0 = the colour standard's) and the source's mastering display
+        // and content light (raw AVMasteringDisplayMetadata / AVContentLightMetadata; empty = none), into the encoder's
+        // SEI and the container
+        int colorTransfer = 0;
+        QByteArray masteringDisplay, contentLight;
+        // Separate audio tracks (Audio::Mixer::Options::tapTracks): the stream titles - the mix's, then one per stem
+        QString mixName;
+        QStringList stemNames;
         bool fastStart = false; // MP4/MOV: index at the front ("movflags=+faststart")
         int threads = 0;        // encoder threads; 0 = FFmpeg decides
         int length = 0; // frames to write
@@ -98,7 +109,8 @@ public:
     // Picture engine and audio mixer
     struct Own {
         std::shared_ptr<Picture::Renderer> renderer; // nullptr = audio only
-        std::shared_ptr<Audio::Mixer> mixer;         // nullptr = no sound
+        // nullptr = no sound; tapped tracks (Mixer::tapCount() > 0) write one extra sound stream each after the mix
+        std::shared_ptr<Audio::Mixer> mixer;
         QSize size;              // output size (even)
         FrameRate rate;          // output frame rate
         FrameRate timelineRate;  // frame rate of the timeline (differs: frame rate conversion)

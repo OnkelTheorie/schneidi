@@ -37,6 +37,7 @@ public:
         AVColorTransferCharacteristic transfer = AVCOL_TRC_UNSPECIFIED;
         AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED;
         AVColorRange range = AVCOL_RANGE_UNSPECIFIED;
+        QString x265Hdr; // libx265: HDR10 parameters ("master-display=…:max-cll=…") joined into its x265-params
         // AVOptions of the encoder as the export writer gets them ("crf", "preset", "maxrate", "vprofile" …)
         QVector<QPair<QByteArray, QByteArray>> options;
         int threads = 0;  // 0 = the encoder decides

@@ -42,8 +42,8 @@ void fillInputMenu(QMenu* menu, const std::function<void()>& changed)
 {
     menu->clear();
     auto* group = new QActionGroup(menu);
-    const QString current = Voiceover::Settings::load().input;
     const QVector<VoiceoverRecorder::InputChoice> choices = VoiceoverRecorder::inputChoices();
+    const QString current = Voiceover::Settings::load().input; // after the choices: they may move an old Windows id
     for (int i = 0; i < choices.size(); ++i) {
         const VoiceoverRecorder::InputChoice& c = choices[i];
         QAction* a = menu->addAction(c.name);

@@ -286,6 +286,14 @@ public:
     // on all unlocked tracks, so they stay in sync. Refused (false, *why translated) when an unlocked track has
     // something inside that range - closing would cut it or move tracks apart (lock that track to close it anyway).
     bool closeGap(TrackRef on, int from, int to, QString* why = nullptr);
+    // Closes empty gaps [from, to) across all unlocked tracks in one undo step (refused like closeLeadGap if any locked
+    // track has content or anything lies inside a gap; markers inside the gap move to the cut point).
+    bool closeGaps(const QVector<QPair<int, int>>& ranges, QString* why = nullptr);
+    // Empty frames before the first clip or subtitle (0 = something starts at 0, or the timeline is empty): black at
+    // the start of the video. closeLeadGap moves everything up to 0 (one undo step); refused (false, *why) when a
+    // locked track has something - it would stay while the rest moves
+    int leadGap() const;
+    bool closeLeadGap(QString* why = nullptr);
     // The main track as phone editors keep it (magnetic): its clips back to back from frame 0 in `order` (clip ids;
     // empty = by their start), clips linked to them (the same linkId, on other tracks) move along (MainTrack::pack).
     // One undo step `text`; nothing when nothing moves, a refusal is told (notice). Returns whether something moved.

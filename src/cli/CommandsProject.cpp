@@ -1242,6 +1242,13 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         if (job.settings.embedSubtitles && !job.settings.canEmbedSubtitles())
             fail("BAD_ARGUMENT", "embed_subtitles needs a video file (not audio only, GIF or images)");
     }
+    if (a.contains("audio_tracks")) { // separate audio tracks: the mix, then each track as a stream of its own
+        const QString v = a["audio_tracks"].toString().trimmed().toLower();
+        if (v != "separate" && v != "mix") fail("BAD_ARGUMENT", "audio_tracks must be mix (one stream) or separate");
+        job.settings.separateAudio = v == "separate";
+        if (job.settings.separateAudio && !job.settings.canSeparateAudio(job.path))
+            fail("BAD_ARGUMENT", "audio_tracks separate needs an MP4, MOV, MKV or WebM file (several sound streams)");
+    }
     if (a.contains("chapters")) { // chapters from named markers: in the file (default), off, or also as a text list
         const QJsonValue v = a["chapters"];
         const QString c = v.isBool() ? (v.toBool() ? QStringLiteral("true") : QStringLiteral("false"))
@@ -1707,7 +1714,8 @@ QJsonObject cmdEffects(const QJsonObject& a, Context&)
         if (d.id == "grade")
             o["note"] = "the Color page grade (lift/gamma/gain/offset, LUT); windows (shape masks) via the `window` op";
         if (d.id == "chromakey")
-            o["note"] = "own keyer (chroma distance, soft edge, spill suppression); fixed stage after the grade";
+            o["note"] = "own keyer (chroma distance, soft edge, spill suppression); fixed stage after the grade; "
+                        "distance, softness, spill, spill_range and spill_edge take keyframes";
         if (d.id == Stabilizer::EffectId)
             o["note"] = "needs an analysis pass (background in the app, before encoding in `render`)";
         // Custom effects (0.19): what the code may use, and whether this machine renders them
@@ -1745,6 +1753,7 @@ QJsonObject cmdEffects(const QJsonObject& a, Context&)
                     po["max"] = p.max;
                 }
                 if (p.type == EffectParam::Choice) po["choices"] = QJsonArray::fromStringList(p.choices);
+                if (p.anim != AnimParam::Count) po["animatable"] = true;
                 if (p.analysis) po["analysis"] = true; // changing it means a new analysis pass
                 po["default"] = p.type == EffectParam::Color ? QJsonValue(p.defaultValue.value<QColor>().name())
                                                              : QJsonValue::fromVariant(p.defaultValue);

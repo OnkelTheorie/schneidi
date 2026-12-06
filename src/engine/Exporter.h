@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "engine/ExportHints.h"
+#include "engine/HdrTone.h"
 #include "core/Chapters.h"
 #include "core/ProjectFormat.h"
 #include "core/Subtitles.h"
@@ -71,6 +72,17 @@ struct ExportSettings {
     // the file, like the SRT). chapters() tells what was written.
     bool chapters = false;
     QString chaptersPath;
+    // Separate audio tracks: after the mix (the default stream, what players play) every audio track with clips as a
+    // stream of its own, named like the track, with its fader, pan, EQ, compressor and clip effects but without the
+    // master fader and limiter - to mix again later without rendering again. Its mute and solo do not count there.
+    // Only in containers that hold several sound streams (takesSeparateAudio) and with at least two such tracks.
+    bool separateAudioTracks = false;
+    // HDR passed through (hdrPassThrough: every file picture of the range is an HDR source shown as it is, "HDR als
+    // SDR" off): with a 10-bit format the file is tagged BT.2020 + PQ/HLG and gets the mastering display and content
+    // light metadata of hdrSource (one of those files); an 8-bit format stays tagged SDR and the note says so.
+    // Titles and graphics on top are written as they are drawn (SDR white = the HDR signal's peak).
+    HdrTone::Transfer hdr = HdrTone::Transfer::None;
+    QString hdrSource;
     int from = 0, to = -1; // range (frames, inclusive); to < 0 = until the end of the timeline
     int threads = 0;       // threads (logical processors) for rendering (images in parallel, decoder, encoder); 0 = all
     // Length of each media file in frames of the project rate (Project::media()), for the audio mixer: reversed
@@ -104,6 +116,17 @@ public:
     }
     // Is any export running right now? (render cache pauses meanwhile)
     static bool anyRunning();
+    // Separate audio tracks (ExportSettings::separateAudioTracks): does the file's container hold several sound
+    // streams (MP4, MOV, MKV/MKA, WebM, MXF, NUT)? And the audio tracks that get a stream (those with clips; fewer
+    // than two = none, the mix is that track)
+    static bool takesSeparateAudio(const QString& path);
+    // HDR to pass through: the transfer every media clip on the visible video tracks in [from, to) shows as it is
+    // (an HDR file - hdrOf names its transfer, "HLG"/"PQ", empty = SDR - with Clip::hdrToSdr off), all the same one;
+    // None when a clip is SDR, mapped to SDR, or the transfers differ. source: the first of those files
+    static HdrTone::Transfer hdrPassThrough(const Timeline& tl, int from, int to,
+                                            const std::function<QString(const QString& path)>& hdrOf,
+                                            QString* source = nullptr);
+    static QVector<int> separateAudioTracks(const Timeline& tl);
     // Threads for rendering (Deliver page, applies per machine, QSettings "render/cores" – key stays for old settings): 0 = all
     static int savedThreads();
     static void setSavedThreads(int threads);
@@ -295,6 +318,11 @@ private:
     bool m_convertRate = false;
     std::shared_ptr<Picture::Renderer> m_renderer;
     std::shared_ptr<Audio::Mixer> m_mixer;
+    QStringList m_stemNames; // separate audio tracks tapped on m_mixer
+    // HDR passed through (ExportSettings::hdr with a 10-bit format): the file's transfer tag (AVColorTransfer…, 0 =
+    // SDR) and the source's metadata (ExportWriter::Settings)
+    int m_hdrTransfer = 0;
+    QByteArray m_masteringDisplay, m_contentLight;
     QSize m_outSize;
     FrameRate m_outRate;
     int m_colorspace = 709;
