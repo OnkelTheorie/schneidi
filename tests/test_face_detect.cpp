@@ -14,6 +14,7 @@
 // - `index` of a synthetic clip: without the model no "faces"; with it measured anew (the key changed), faces 0 per
 //   shot, then cached
 #include "cli/Commands.h"
+#include "core/Zip.h"
 #include "engine/Extensions.h"
 #include "engine/FaceDetect.h"
 #include "engine/Inference.h"
@@ -21,13 +22,17 @@
 
 #include "check.h"
 
+#include <QCryptographicHash>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
 #include <QPainter>
 #include <QTemporaryDir>
+#include <QTimer>
+#include <QUrl>
 
 #include <array>
 #include <cmath>
@@ -105,6 +110,63 @@ void testDecode()
     CHECK(gb.size() == 12 && gb[0] == 128 && gb[1] == 128 && gb[2] == 128);
 }
 
+// A NuGet package has several libraries with the same name. Only the matching CPU build
+// and its notices may replace the installed copy, even if an ARM entry occurs first.
+void testRuntimeInstall(const QDir& tmp)
+{
+    const auto* runtime = Extensions::find("onnxruntime");
+    if (!runtime) return;
+#ifdef Q_OS_WIN
+    const QString prefix = "runtimes/win-x64/native/";
+    const QString library = "onnxruntime.dll", provider = "onnxruntime_providers_shared.dll";
+#else
+    const QString prefix = "runtimes/linux-x64/native/";
+    const QString library = "libonnxruntime.so", provider = "libonnxruntime_providers_shared.so";
+#endif
+    const auto source = [&](const QString& name) {
+        QFile f(tmp.filePath(name));
+        CHECK(f.open(QIODevice::WriteOnly));
+        CHECK_EQ(f.write(name.toUtf8()), name.size());
+        return f.fileName();
+    };
+    const QString native = source("native"), other = source("other");
+    QVector<Zip::Source> files{{"runtimes/win-arm64/native/" + library, other}, {prefix + library, native},
+                               {prefix + provider, native}, {"LICENSE", other}, {"ThirdPartyNotices.txt", other}};
+    const auto install = [&] {
+        const QString path = tmp.filePath(runtime->fileName);
+        if (!CHECK(Zip::write(path, files))) return false;
+        QFile archive(path);
+        if (!CHECK(archive.open(QIODevice::ReadOnly))) return false;
+        Extensions::Item item = *runtime;
+        item.url = QUrl::fromLocalFile(path).toString();
+        item.size = archive.size();
+        item.sha256 = QCryptographicHash::hash(archive.readAll(), QCryptographicHash::Sha256).toHex();
+        QEventLoop loop;
+        bool ok = false;
+        Extensions::Installer installer;
+        QObject::connect(&installer, &Extensions::Installer::finished, &loop, [&](bool success, const QString&) {
+            ok = success;
+            loop.quit();
+        });
+        if (!CHECK(installer.start(item, nullptr))) return false;
+        QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+        loop.exec();
+        return ok;
+    };
+    if (!CHECK(install())) return;
+    const QDir dir = QFileInfo(Extensions::onnxRuntimeLibrary()).dir();
+    for (const QString& name : {library, provider, QString("LICENSE"), QString("ThirdPartyNotices.txt")})
+        CHECK(QFileInfo(dir.filePath(name)).isFile());
+    files.removeLast(); // incomplete update: the previous library and licence must survive
+    files[1].file = other;
+    CHECK(!install());
+    QFile installed(dir.filePath(library));
+    if (CHECK(installed.open(QIODevice::ReadOnly))) CHECK_EQ(installed.readAll(), QByteArray("native"));
+    installed.close();
+    CHECK(QFileInfo(dir.filePath("ThirdPartyNotices.txt")).isFile());
+    CHECK(Extensions::remove(*runtime));
+}
+
 void testCatalog(const QDir& tmp)
 {
     const Extensions::Item* yunet = Extensions::find("faces");
@@ -128,17 +190,11 @@ void testCatalog(const QDir& tmp)
 #if (defined(Q_OS_WIN) || defined(Q_OS_LINUX)) && defined(Q_PROCESSOR_X86_64)
     if (CHECK(ort != nullptr)) {
         CHECK(ort->kind == Extensions::Kind::Runtime);
-        CHECK(ort->url.startsWith("https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/"));
+        CHECK(ort->url.startsWith("https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.1/"));
         CHECK(ort->url.endsWith("/" + ort->fileName));
-#ifdef Q_OS_WIN
-        CHECK_EQ(ort->fileName, QString("onnxruntime-win-x64-1.20.1.zip"));
-        CHECK_EQ(ort->sha256, QByteArray("78d447051e48bd2e1e778bba378bec4ece11191c9e538cf7b2c4a4565e8f5581"));
-        CHECK_EQ(ort->size, qint64(65585496));
-#else
-        CHECK_EQ(ort->fileName, QString("onnxruntime-linux-x64-1.20.1.tgz"));
-        CHECK_EQ(ort->sha256, QByteArray("67db4dc1561f1e3fd42e619575c82c601ef89849afc7ea85a003abbac1a1a105"));
-        CHECK_EQ(ort->size, qint64(6191581));
-#endif
+        CHECK_EQ(ort->fileName, QString("microsoft.ml.onnxruntime.1.20.1.nupkg"));
+        CHECK_EQ(ort->sha256, QByteArray("9c32108e9a1c78b090a95c2a219f244dd5f067d4caf68fb0f967103f3f20839c"));
+        CHECK_EQ(ort->size, qint64(108611147));
     }
 #endif
     // The face model brings the runtime (none installed in the test's own folders)
@@ -341,6 +397,7 @@ int main(int argc, char** argv)
     QDir(MediaIndex::cacheDir()).removeRecursively();
     testDecode();
     testCatalog(QDir(tmp.path()));
+    testRuntimeInstall(QDir(tmp.path()));
     if (Check::fails()) return Check::result();
 
     if (qEnvironmentVariableIsEmpty("SCHNEIDI_ONNXRUNTIME") && !QString(SCHNEIDI_TEST_ONNXRUNTIME).isEmpty())
