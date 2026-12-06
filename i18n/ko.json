@@ -4112,7 +4112,7 @@
  "Ziel:": "대상:",
  "Zoomen und schwenken (Ken Burns)": "줌과 팬 (켄 번즈 효과)",
  "Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.": "ZIP 파일로는 너무 커요 – 폴더로 수집하세요.",
- "Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.": "ZIP 파일에 넣기에는 파일이 너무 많아요(최대 65534개) – 폴더로 수집하세요.",
+ "Zu viele Dateien für eine ZIP-Datei (höchstens 65533) – bitte in einen Ordner sammeln.": "ZIP 파일에 넣기에는 파일이 너무 많아요(최대 65533개) – 폴더로 수집하세요.",
  "Übergang:": "트랜지션:",
  "%1:%2 min": "%1:%2분",
  "3D-Buchstaben können nicht rollen: erst 3D ausschalten": "3D 글자는 스크롤할 수 없어요: 먼저 3D를 끄세요",
@@ -4276,5 +4276,8 @@
  "Nichts gefunden.": "아무것도 찾지 못했어요.",
  "Rundgang": "투어",
  "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "입력해서 명령, 스위치, 설정을 찾아보세요 – 영어 또는 독일어로요.",
- "an": "켬"
+ "an": "켬",
+ " Die bisherigen Bilder bleiben zur Wiederherstellung in %1.": " 이전 이미지는 복구할 수 있도록 %1에 보관됩니다.",
+ "Export fehlgeschlagen: %1 ist ein Ordner.": "내보내기 실패: %1은(는) 폴더입니다.",
+ "Export fehlgeschlagen: Ein anderer Export schreibt gerade %1.": "내보내기 실패: 다른 내보내기 작업이 %1에 쓰고 있습니다."
 }

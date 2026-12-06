@@ -4112,7 +4112,7 @@
  "Ziel:": "対象：",
  "Zoomen und schwenken (Ken Burns)": "ズームとパン（ケン・バーンズ効果）",
  "Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.": "ZIP ファイルには大きすぎます – フォルダーに収集してください。",
- "Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.": "ZIP ファイルにはファイルが多すぎます（最大 65534 個） – フォルダーに収集してください。",
+ "Zu viele Dateien für eine ZIP-Datei (höchstens 65533) – bitte in einen Ordner sammeln.": "ZIP ファイルにはファイルが多すぎます（最大 65533 個） – フォルダーに収集してください。",
  "Übergang:": "トランジション：",
  "%1:%2 min": "%1:%2 分",
  "3D-Buchstaben können nicht rollen: erst 3D ausschalten": "3D 文字はスクロールできません：先に 3D をオフにしてください",
@@ -4276,5 +4276,8 @@
  "Nichts gefunden.": "何も見つかりませんでした。",
  "Rundgang": "ツアー",
  "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "入力してコマンド、スイッチ、設定を検索 – 英語またはドイツ語で。",
- "an": "オン"
+ "an": "オン",
+ " Die bisherigen Bilder bleiben zur Wiederherstellung in %1.": " 以前の画像は復元用に %1 に保存されています。",
+ "Export fehlgeschlagen: %1 ist ein Ordner.": "書き出しに失敗しました: %1 はフォルダーです。",
+ "Export fehlgeschlagen: Ein anderer Export schreibt gerade %1.": "書き出しに失敗しました: 別の書き出し処理が %1 に書き込んでいます。"
 }

@@ -1250,6 +1250,10 @@ void testLibrary()
     d.timeline.audio[0].clips[1].mediaPath = b;
     d.timeline.video[2].clips.clear();
     d.timeline.audio[1].clips.clear();
+    SubtitleTrack subtitle;
+    subtitle.style.look.texture = touch(tmp.filePath("texture.png"));
+    subtitle.cues << SubtitleCue{1000, 0, 25, "textured subtitle"};
+    d.timeline.subtitles << subtitle;
     TemplateLibrary::SaveOptions o;
     o.description = "Two clips and a hook";
     o.tags = {"test"};
@@ -1275,6 +1279,11 @@ void testLibrary()
     ProjectData loaded;
     CHECK(TemplateLibrary::load(*t, &loaded, &err));
     CHECK_EQ(int(loaded.media.size()), 2);
+    if (CHECK(!loaded.timeline.subtitles.isEmpty())) {
+        const QString texture = loaded.timeline.subtitles[0].style.look.texture;
+        CHECK_EQ(texture, folder.absoluteFilePath("media/texture.png"));
+        CHECK(QFileInfo::exists(texture)); // the staging directory was renamed when the template was saved
+    }
     for (const MediaInfo& m : loaded.media) CHECK(m.path.startsWith(folder.absoluteFilePath("media/")));
     CHECK_EQ(TimelineOps::findClip(loaded.timeline, 2)->mediaPath, folder.absoluteFilePath("media/clip-2.mp4"));
     CHECK_EQ(QFileInfo(TimelineOps::findClip(loaded.timeline, 2)->mediaPath).size(), 4);
@@ -1288,6 +1297,12 @@ void testLibrary()
     ProjectData fromZip;
     if (u) CHECK(TemplateLibrary::load(*u, &fromZip, &err));
     CHECK(TimelineOps::findClip(fromZip.timeline, 1)->mediaPath.startsWith(QDir(moved).absolutePath()));
+
+    if (CHECK(!fromZip.timeline.subtitles.isEmpty())) {
+        const QString texture = fromZip.timeline.subtitles[0].style.look.texture;
+        CHECK_EQ(texture, QDir(moved).filePath("media/texture.png"));
+        CHECK(QFileInfo(texture).isFile());
+    }
 
     // Listed, found by id, name or path; start templates do not see the folder
     CHECK_EQ(int(TemplateLibrary::own().size()), 1);

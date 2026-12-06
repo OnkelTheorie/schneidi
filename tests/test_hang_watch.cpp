@@ -71,7 +71,13 @@ void hangIsReported()
     // a stack with several frames, and the GUI thread's own (its sleep), not the watcher's
     CHECK(r[0].contains("GUI thread call stack:"));
     CHECK(r[0].count('\n') >= 4);
+#ifdef Q_OS_WIN
+    // The Windows report records modules and offsets without loading debug symbols.
+    CHECK(r[0].contains("ntdll.dll+", Qt::CaseInsensitive));
+    CHECK(r[0].contains("exe+0x"));
+#else
     CHECK(r[0].contains("sleep"));
+#endif
 #endif
     HangWatch::uninstall();
 }

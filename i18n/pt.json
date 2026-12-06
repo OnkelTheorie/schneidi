@@ -4112,7 +4112,7 @@
  "Ziel:": "Destino:",
  "Zoomen und schwenken (Ken Burns)": "Zoom e panorâmica (Ken Burns)",
  "Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.": "Grande demais para um arquivo ZIP – reúna em uma pasta.",
- "Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.": "Arquivos demais para um arquivo ZIP (no máximo 65534) – reúna em uma pasta.",
+ "Zu viele Dateien für eine ZIP-Datei (höchstens 65533) – bitte in einen Ordner sammeln.": "Arquivos demais para um arquivo ZIP (no máximo 65533) – reúna em uma pasta.",
  "Übergang:": "Transição:",
  "%1:%2 min": "%1:%2 min",
  "3D-Buchstaben können nicht rollen: erst 3D ausschalten": "Letras 3D não podem rolar: desligue o 3D primeiro",
@@ -4276,5 +4276,8 @@
  "Nichts gefunden.": "Nada encontrado.",
  "Rundgang": "Tour",
  "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "Digite para encontrar comandos, chaves e configurações – em alemão ou inglês.",
- "an": "ligado"
+ "an": "ligado",
+ " Die bisherigen Bilder bleiben zur Wiederherstellung in %1.": " As imagens anteriores são mantidas em %1 para recuperação.",
+ "Export fehlgeschlagen: %1 ist ein Ordner.": "Falha na exportação: %1 é uma pasta.",
+ "Export fehlgeschlagen: Ein anderer Export schreibt gerade %1.": "Falha na exportação: outra exportação está gravando em %1."
 }

@@ -769,12 +769,23 @@ QJsonObject runPlan(const QJsonObject& a)
     for (int n = 1; n <= adds.size(); ++n)
         for (const QJsonValue& v : adds[n - 1].toArray()) madeBy.insert(v.toInt(), n);
     for (int k = 0; k < chosen.size(); ++k)
-        for (int id : clipRefs(all[chosen[k] - 1].toObject()))
-            if (const int by = madeBy.value(id); by && !chosen.contains(by))
+        for (int id : clipRefs(all[chosen[k] - 1].toObject())) {
+            const int by = madeBy.value(id);
+            if (by && !chosen.contains(by))
                 fail("BAD_ARGUMENT", QString("step %1 works on clip %2 that step %3 makes: run step %3 too (or not %1)")
                                          .arg(chosen[k])
                                          .arg(id)
                                          .arg(by));
+            // Keeping the creating step alone is insufficient: skipping an earlier creator
+            // changes the ids allocated by it. Refuse this ambiguous partial plan instead of
+            // silently applying the later operation to a different clip. Replanning just the
+            // selected operations gives them a fresh, consistent set of ids.
+            for (int earlier = 1; earlier < by; ++earlier)
+                if (!chosen.contains(earlier) && !adds[earlier - 1].toArray().isEmpty())
+                    fail("BAD_ARGUMENT", QString("step %1 works on clip %2 created by step %3, but skipping step %4 "
+                                                 "can change its id: include step %4 or make a new plan for the selected steps")
+                                             .arg(chosen[k]).arg(id).arg(by).arg(earlier));
+        }
     if (const int seq = plan["timeline"].toInt(); s.project.sequence(seq)) s.selectTimeline(seq);
     QJsonObject o = applyEdit(s, ops, a, dry, nullptr, chosen);
     if (dry) {

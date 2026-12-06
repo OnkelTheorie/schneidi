@@ -323,6 +323,21 @@ void testRender(const QString& dir)
     const double d = diff(render(two, 3), render(two, 3, [&](const Clip& cl) { return cl.id == z.id ? alphaFile : QString(); }));
     CHECK(d < 2.5) || std::printf("       Alpha: Abweichung %.2f\n", d);
 
+    Clip varying = baseClip();
+    varying.in = 0;
+    varying.out = 9;
+    varying.mediaPath = Check::makeMedia(dir + "/keyed.mkv",
+        {"-f", "lavfi", "-i", "color=red:s=640x360:r=25:d=0.4", "-vf",
+         "drawbox=color=lime:t=fill:enable='eq(n,2)'", "-c:v", "ffv1"});
+    EffectRegistry::add(varying, "chromakey");
+    const QString keyed = dir + "/keyed.mov";
+    if (CHECK(!varying.mediaPath.isEmpty()) && CHECK(RenderCache::render(varying, kFmt, keyed, &error))) {
+        for (int pos : {0, 2, 5, 9}) {
+            const QImage img = grab(keyed, pos);
+            if (CHECK(!img.isNull())) CHECK_EQ(img.pixelColor(320, 180).alpha(), pos == 2 ? 0 : 255);
+        }
+    }
+
     // Cancel: no (half) file
     std::atomic<bool> cancel{true};
     const QString cancelled = dir + "/cancelled.mov";

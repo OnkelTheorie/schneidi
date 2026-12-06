@@ -612,6 +612,27 @@ void testProjectFile()
     CHECK(ProjectFile::fromJson(ProjectFile::toJson(back, "/x/p.schneidi"), "/x/p.schneidi", &again, &err));
     CHECK_EQ(ProjectFile::toJson(again, "/x/p.schneidi"), ProjectFile::toJson(back, "/x/p.schneidi"));
 
+    // Subtitle textures travel with the project folder, like a title clip's texture.
+    {
+        QTemporaryDir tmp;
+        const QString old = tmp.filePath("old"), moved = tmp.filePath("moved");
+        CHECK(QDir().mkpath(old));
+        QFile texture(old + "/texture.png");
+        CHECK(texture.open(QIODevice::WriteOnly));
+        texture.write("texture");
+        texture.close();
+        ProjectData textured = d;
+        textured.timeline.subtitles[0].style.look.texture = texture.fileName();
+        CHECK(ProjectFile::save(textured, old + "/p.schneidi", &err));
+        CHECK(QDir().rename(old, moved));
+        ProjectData loaded;
+        CHECK(ProjectFile::load(moved + "/p.schneidi", &loaded, &err));
+        if (CHECK(!loaded.timeline.subtitles.isEmpty())) {
+            CHECK_EQ(loaded.timeline.subtitles[0].style.look.texture, moved + "/texture.png");
+            CHECK(QFileInfo::exists(loaded.timeline.subtitles[0].style.look.texture));
+        }
+    }
+
     // Format change converts the track style too; default style follows the format
     Timeline tl = d.timeline;
     scaleTimeline(tl, {1920, 1080}, {3840, 2160});

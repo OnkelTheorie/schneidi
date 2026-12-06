@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/BrandKit.h"
+#include "core/PathKey.h"
 
 #include "core/AppPaths.h"
 #include "core/Keyframes.h"
@@ -66,12 +67,16 @@ void putPath(QJsonObject& o, const char* key, const QString& path, const QDir* b
 
 // The absolute path if the file is there, else the relative one against the base if that one is, else the absolute
 // one (stays missing until the user picks another file)
-QString getPath(const QJsonObject& o, const char* key, const QDir* base)
+QString getPath(const QJsonObject& o, const char* key, const QDir* base, bool preferBundledFiles)
 {
     const QString abs = portable(o.value(key).toString());
     if (abs.isEmpty() || !base) return abs;
-    if (absoluteAnyOs(abs) && QFileInfo::exists(abs)) return abs;
     const QString rel = o.value(QString(key) + "Rel").toString();
+    if (preferBundledFiles) {
+        const QString bundled = PathKey::bundledFile(*base, rel, abs);
+        if (bundled != abs) return bundled;
+    }
+    if (absoluteAnyOs(abs) && QFileInfo::exists(abs)) return abs;
     if (!rel.isEmpty()) {
         const QString candidate = QDir::cleanPath(base->absoluteFilePath(rel));
         if (QFileInfo::exists(candidate)) return candidate;
@@ -100,16 +105,16 @@ QJsonObject toJson(const BrandKit& kit0, const QDir* base)
     return o;
 }
 
-BrandKit fromJson(const QJsonObject& o, const QDir* base)
+BrandKit fromJson(const QJsonObject& o, const QDir* base, bool preferBundledFiles)
 {
     BrandKit k;
-    k.logo = getPath(o, "logo", base);
+    k.logo = getPath(o, "logo", base, preferBundledFiles);
     k.logoCorner = o.value("logoCorner").toInt(k.logoCorner);
     k.logoSize = o.value("logoSize").toDouble(k.logoSize);
     for (const QJsonValue& v : o.value("colors").toArray()) k.colors << QColor(v.toString());
     for (const QJsonValue& v : o.value("fonts").toArray()) k.fonts << v.toString();
-    k.intro = getPath(o, "intro", base);
-    k.outro = getPath(o, "outro", base);
+    k.intro = getPath(o, "intro", base, preferBundledFiles);
+    k.outro = getPath(o, "outro", base, preferBundledFiles);
     return k.clamped();
 }
 

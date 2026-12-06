@@ -38,7 +38,7 @@ namespace {
 
 bool near(double a, double b, double tol) { return std::abs(a - b) <= tol; }
 
-// Stand-in model: "person" = pixels redder than green (the figure), as two-channel logits like PP-HumanSeg
+// Stand-in model: "person" = pixels redder than green (the figure), as two-channel logits
 PersonMatte::Segmenter standIn()
 {
     PersonMatte::Segmenter s;
@@ -105,6 +105,16 @@ void testPostprocess()
     Inference::Tensor nhwc{{1, 1, 3, 2}, {0, 10, 10, 0, 0, 0}};
     a = PersonMatte::alpha(nhwc, &w, &h);
     CHECK(w == 3 && h == 1 && a == (std::vector<uint8_t>{255, 0, 128}));
+    // PP-HumanSeg already outputs Softmax probabilities: certain foreground/background must stay 255/0.
+    Inference::Tensor twoProb{{1, 2, 1, 5}, {1, 0.75f, 0.5f, 0.25f, 0, /*fg*/ 0, 0.25f, 0.5f, 0.75f, 1}};
+    a = PersonMatte::alpha(twoProb, &w, &h);
+    CHECK(w == 5 && h == 1 && a == (std::vector<uint8_t>{0, 64, 128, 191, 255}));
+    Inference::Tensor nhwcProb{{1, 1, 5, 2}, {1, 0, 0.75f, 0.25f, 0.5f, 0.5f, 0.25f, 0.75f, 0, 1}};
+    a = PersonMatte::alpha(nhwcProb, &w, &h);
+    CHECK(w == 5 && h == 1 && a == (std::vector<uint8_t>{0, 64, 128, 191, 255}));
+    // Values in 0..1 alone are insufficient: unnormalized pairs still use Softmax.
+    Inference::Tensor smallLogits{{1, 2, 1, 3}, {0.2f, 0.2f, 0.2f, 0.4f, 0.4f, 0.4f}};
+    CHECK(PersonMatte::alpha(smallLogits, &w, &h) == (std::vector<uint8_t>{140, 140, 140}));
     // One channel as probability: unchanged
     Inference::Tensor prob{{1, 1, 1, 3}, {0, 0.5f, 1}};
     CHECK(PersonMatte::alpha(prob, &w, &h) == (std::vector<uint8_t>{0, 128, 255}));

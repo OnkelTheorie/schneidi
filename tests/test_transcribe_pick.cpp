@@ -88,8 +88,9 @@ int fakeWhisper(int argc, char** argv)
     const int pitch = seconds > 0 ? int(std::lround(crossings / 2.0 / seconds / 100)) * 100 : 0;
     std::fprintf(stderr, "whisper_print_progress_callback: progress =  50%%\n");
     QJsonArray segments{QJsonObject{{"text", QString(" f%1").arg(pitch)}, {"offsets", QJsonObject{{"from", 100}, {"to", 900}}}}};
-    // FAKE_WHISPER_TEXT: these words instead, one segment each (as -ml 1), spread evenly over the sounding part
-    if (const QStringList words = qEnvironmentVariable("FAKE_WHISPER_TEXT").split(' ', Qt::SkipEmptyParts);
+    // Keep the mock transcript independent of the Windows environment's active code page.
+    const auto text = QString::fromUtf8(QByteArray::fromBase64(qgetenv("FAKE_WHISPER_TEXT_BASE64")));
+    if (const QStringList words = text.split(' ', Qt::SkipEmptyParts);
         !words.isEmpty() && last > first) {
         segments = {};
         const double from = first / 16.0, step = (last - first) / 16.0 / words.size();
@@ -455,7 +456,7 @@ int main(int argc, char** argv)
         const QString text = QString::fromUtf8(
             "Heute zeige ich euch, wie man in fünf Minuten einen richtig guten Kaffee kocht, ohne teure Maschine. "
             "Zuerst braucht ihr frisch gemahlene Bohnen und heißes Wasser, aber nicht kochend.");
-        qputenv("FAKE_WHISPER_TEXT", text.toUtf8());
+        qputenv("FAKE_WHISPER_TEXT_BASE64", text.toUtf8().toBase64());
         // Syllable-like pulses (0.25 s sound, 0.1 s quiet): a steady tone would be the noise floor, its words "silent"
         const QString talk = Check::makeMedia(
             dir.filePath("talk.mkv"),
@@ -562,7 +563,7 @@ int main(int argc, char** argv)
         CHECK_EQ(QSettings().value("transcribe/length").toString(), QString("normal"));
         CHECK(normalCues.size() < autoCues.size());
         QSettings().remove("transcribe/length");
-        qunsetenv("FAKE_WHISPER_TEXT");
+        qunsetenv("FAKE_WHISPER_TEXT_BASE64");
     }
     {
         // Progress while whisper says nothing: estimated from the time against the expected run time, rising,

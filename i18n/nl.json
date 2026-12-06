@@ -4112,7 +4112,7 @@
  "Ziel:": "Doel:",
  "Zoomen und schwenken (Ken Burns)": "Zoomen en pannen (Ken Burns)",
  "Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.": "Te groot voor een ZIP-bestand – verzamel in een map.",
- "Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.": "Te veel bestanden voor een ZIP-bestand (hoogstens 65534) – verzamel in een map.",
+ "Zu viele Dateien für eine ZIP-Datei (höchstens 65533) – bitte in einen Ordner sammeln.": "Te veel bestanden voor een ZIP-bestand (hoogstens 65533) – verzamel in een map.",
  "Übergang:": "Overgang:",
  "%1:%2 min": "%1:%2 min",
  "3D-Buchstaben können nicht rollen: erst 3D ausschalten": "3D-letters kunnen niet rollen: zet eerst 3D uit",
@@ -4276,5 +4276,8 @@
  "Nichts gefunden.": "Niets gevonden.",
  "Rundgang": "Rondleiding",
  "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "Typ om opdrachten, schakelaars en instellingen te vinden – in het Duits of Engels.",
- "an": "aan"
+ "an": "aan",
+ " Die bisherigen Bilder bleiben zur Wiederherstellung in %1.": " De vorige afbeeldingen worden voor herstel bewaard in %1.",
+ "Export fehlgeschlagen: %1 ist ein Ordner.": "Exporteren mislukt: %1 is een map.",
+ "Export fehlgeschlagen: Ein anderer Export schreibt gerade %1.": "Exporteren mislukt: een andere export schrijft momenteel naar %1."
 }

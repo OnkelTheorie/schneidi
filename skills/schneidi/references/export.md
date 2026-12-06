@@ -51,7 +51,7 @@ carry over (titles, effects, color). `import` with a timeline file brings a cut 
 
 ## Hand the project to someone / move it
 `collect` copies the project with every file it uses (media, LUTs, title pictures, brand kit) into a new folder
-(`out`; `zip:true` or a `.zip` name: one ZIP, at most 4 GiB and 65534 files, holding one folder named like the ZIP)
+(`out`; `zip:true` or a `.zip` name: one ZIP, at most 4 GiB and 65533 files, holding one folder named like the ZIP)
 that opens on another computer, Windows too. It never
 overwrites (the answer's `out` is where it went), `dry_run` tells the size first; `unreadable` lists files it left
 out, `fonts` the fonts to install there. `all:true` takes unused Media Pool items along.

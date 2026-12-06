@@ -36,8 +36,8 @@ constexpr const char* kSettingKey = "playback/renderCache";
 constexpr const char* kLimitKey = "playback/renderCacheLimit";
 constexpr int kIdleMs = 1500; // this long a rest after a change before rendering
 // Increase when the way of rendering changes (codec, color space …) -> old cache files no longer fit
-// rc2 (0.15): windows and stabilization on letterboxed clips, premultiplied blur
-constexpr const char* kVersion = "rc2";
+// rc3: keep transparency even when it first appears partway through the clip.
+constexpr const char* kVersion = "rc3";
 // Cropped clips render differently since project format 3 (crop measured on the fitted picture, letterbox bars stay
 // transparent): only their cache files are stale
 constexpr const char* kCropVersion = "crop2";
@@ -519,13 +519,9 @@ bool RenderCache::render(const Clip& clip, const ProjectFormat& format, const QS
         ownFrame = renderer.render(i);
         return ownFrame.isNull() || ownFrame.width() != w || ownFrame.height() != h ? nullptr : ownFrame.bits();
     };
-    // Transparent? Cropping/opacity/transform for sure, otherwise samples (other aspect ratio, green screen …)
+    // Known transparency starts in 4444. Otherwise keep the smaller 422 encoding
+    // as long as every frame is opaque.
     bool alpha = Keys::hasCrop(c) || Keys::hasOpacity(c) || Keys::hasTransform(c);
-    for (int pos : {0, len / 2, len - 1}) {
-        if (alpha) break;
-        const uint8_t* d = frameAt(std::max(0, pos));
-        alpha = d && hasAlpha(d, w, h);
-    }
 
     QString ffmpeg = Bundle::tool("ffmpeg");
     if (!QFileInfo(ffmpeg).isAbsolute()) return fail(T("ffmpeg wurde nicht gefunden. Bitte ffmpeg installieren."));
@@ -540,16 +536,11 @@ bool RenderCache::render(const Clip& clip, const ProjectFormat& format, const QS
         // setparams: otherwise no color tag ends up in the file and a reader takes it (below 720 lines) for BT.601
         "-vf", "scale=out_color_matrix=bt709:out_range=tv,"
                "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv",
-        "-c:v", "prores_ks", "-profile:v", alpha ? "4" : "1",
-        "-pix_fmt", alpha ? "yuva444p10le" : "yuv422p10le",
-        "-an", "-f", "mov", part};
+        "-c:v", "prores_ks"};
 
     QProcess proc;
     proc.setStandardOutputFile(QProcess::nullDevice());
     Background::lowerProcess(proc); // preview and operation take precedence
-    proc.start(ffmpeg, args);
-    if (!proc.waitForStarted(10000)) return fail(T("Render-Cache: ffmpeg ließ sich nicht starten."));
-
     auto abort = [&] {
         proc.kill();
         proc.waitForFinished(3000);
@@ -557,13 +548,27 @@ bool RenderCache::render(const Clip& clip, const ProjectFormat& format, const QS
         return false;
     };
     const qint64 frameBytes = qint64(w) * h * 4;
-    for (int i = 0; i < len; ++i) {
+    for (int i = 0; i < len;) {
         while (paused && paused() && !cancelled()) QThread::msleep(100);
         if (cancelled()) return abort();
         const uint8_t* d = frameAt(i);
         if (!d) {
             abort();
             return fail(T("Render-Cache: Bild %1 ließ sich nicht rendern.").arg(i));
+        }
+        if (!alpha && hasAlpha(d, w, h)) {
+            alpha = true;
+            if (i > 0) {
+                abort();
+                if (proc.state() != QProcess::NotRunning) return false;
+                i = 0;
+                continue;
+            }
+        }
+        if (i == 0) {
+            proc.start(ffmpeg, args + QStringList{"-profile:v", alpha ? "4" : "1",
+                       "-pix_fmt", alpha ? "yuva444p10le" : "yuv422p10le", "-an", "-f", "mov", part});
+            if (!proc.waitForStarted(10000)) return fail(T("Render-Cache: ffmpeg ließ sich nicht starten."));
         }
         if (proc.write(reinterpret_cast<const char*>(d), frameBytes) != frameBytes) {
             const QString msg = QString::fromUtf8(proc.readAllStandardError()).trimmed();
@@ -573,7 +578,8 @@ bool RenderCache::render(const Clip& clip, const ProjectFormat& format, const QS
         // Keep the buffer small (a few images), otherwise memory grows with slow encoding
         while (proc.bytesToWrite() > 2 * frameBytes && proc.state() == QProcess::Running)
             proc.waitForBytesWritten(1000);
-        if (progress) *progress = int(qint64(i + 1) * 1000 / len);
+        ++i;
+        if (progress) *progress = std::max(progress->load(), int(qint64(i) * 1000 / len));
     }
     while (proc.bytesToWrite() > 0 && proc.state() == QProcess::Running) proc.waitForBytesWritten(1000);
     proc.closeWriteChannel();

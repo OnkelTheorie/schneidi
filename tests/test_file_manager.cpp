@@ -63,7 +63,20 @@ int main(int argc, char** argv)
 
     // Show in the file manager: no file manager answers -> its folder opens (before: nothing happened)
     opened.urls.clear();
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    static QStringList command;
+    FileManager::revealWithLauncher(file, [](const QString& program, const QStringList& args) {
+        command = QStringList{program} + args;
+        return false;
+    });
+#ifdef Q_OS_WIN
+    CHECK_EQ(command, QStringList({"explorer.exe", "/select," + QDir::toNativeSeparators(file)}));
+#else
+    CHECK_EQ(command, QStringList({"open", "-R", file}));
+#endif
+#else
     FileManager::reveal(file);
+#endif
     if (CHECK(waitFor(opened, 1)))
         CHECK_EQ(QFileInfo(opened.urls.first().toLocalFile()).canonicalFilePath(), QFileInfo(tmp.path()).canonicalFilePath());
 

@@ -600,6 +600,12 @@ int main(int argc, char** argv)
         for (QLabel* l : plain.findChildren<QLabel*>()) CHECK(!l->text().startsWith("Nur die Stimme"));
     }
 
+    // Exercise the first-run download choices even on a developer machine with whisper-cli on PATH.
+    QTemporaryDir emptyBin;
+    if (!CHECK(emptyBin.isValid())) return Check::result();
+    const QByteArray systemPath = qgetenv("PATH");
+    qputenv("PATH", QFile::encodeName(emptyBin.path()));
+
     // Own whisper models: a ggml file anywhere, checked by its header; listed after the catalog, a gone one marked
     {
         QTemporaryDir dir;
@@ -746,6 +752,7 @@ int main(int argc, char** argv)
         CHECK(Extensions::parseList("large", &unknown).value(0) == Extensions::find("whisper-model-large"));
         CHECK_EQ(Extensions::find("whisper-model-large")->sha256.size(), 64);
     }
+    qputenv("PATH", systemPath);
     testPieces();
     return Check::result();
 }

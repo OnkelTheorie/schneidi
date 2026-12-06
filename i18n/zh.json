@@ -4112,7 +4112,7 @@
  "Ziel:": "目标:",
  "Zoomen und schwenken (Ken Burns)": "缩放与平移(肯·伯恩斯效果)",
  "Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.": "对 ZIP 文件来说太大 – 请收集到文件夹。",
- "Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.": "对 ZIP 文件来说文件太多(最多 65534 个) – 请收集到文件夹。",
+ "Zu viele Dateien für eine ZIP-Datei (höchstens 65533) – bitte in einen Ordner sammeln.": "对 ZIP 文件来说文件太多(最多 65533 个) – 请收集到文件夹。",
  "Übergang:": "转场:",
  "%1:%2 min": "%1:%2 分",
  "3D-Buchstaben können nicht rollen: erst 3D ausschalten": "3D 文字无法滚动:请先关闭 3D",
@@ -4276,5 +4276,8 @@
  "Nichts gefunden.": "未找到任何内容。",
  "Rundgang": "导览",
  "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "输入以查找命令、开关和设置 – 可用英语或德语。",
- "an": "开"
+ "an": "开",
+ " Die bisherigen Bilder bleiben zur Wiederherstellung in %1.": " 先前的图像保留在 %1 中，以便恢复。",
+ "Export fehlgeschlagen: %1 ist ein Ordner.": "导出失败：%1 是文件夹。",
+ "Export fehlgeschlagen: Ein anderer Export schreibt gerade %1.": "导出失败：另一个导出任务正在写入 %1。"
 }

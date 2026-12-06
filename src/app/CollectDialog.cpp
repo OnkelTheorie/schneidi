@@ -175,7 +175,7 @@ void CollectDialog::refresh()
     }
     if (QString code; options().zip && !ProjectCollect::fitsZip(plan.bytes, plan.items.size(), &code)) {
         lines << (code == QLatin1String("TOO_MANY_FILES")
-                      ? T("Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.")
+                      ? T("Zu viele Dateien für eine ZIP-Datei (höchstens 65533) – bitte in einen Ordner sammeln.")
                       : T("Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln."));
         ok = false;
     }

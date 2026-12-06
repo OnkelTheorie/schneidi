@@ -517,6 +517,24 @@ int main(int argc, char** argv)
         // Inf, NaN and 128-bit integers in metadata
         const Seq big = read(otioSample("big_int.otio"), Format::Otio);
         CHECK(itemAt(big.video, 0, 0));
+        // The metadata compatibility pass must not rewrite JSON string contents (including escaped quotes/slashes).
+        for (const QString& name : {QString("Result: NaN, title"), QString("ID: 1234567890123456789, shot"),
+                                    QString("quoted \"value: Infinity,\" and \\ [NaN,] end")}) {
+            Seq named = seq;
+            named.name = name;
+            try {
+                CHECK_EQ(read(write(named, Format::Otio), Format::Otio).name, name);
+            } catch (const Error&) {
+                CHECK(false && "valid string changed by OTIO metadata normalization");
+            }
+        }
+        try {
+            const Seq mixed = readOtio(R"({"OTIO_SCHEMA":"Timeline.1","name":"Result: NaN, \"quoted: NaN,\" and \\ end",
+                "metadata":{"value":NaN,"values":[Infinity,-Inf,12345678901234567890123]},"tracks":{"children":[]}})");
+            CHECK_EQ(mixed.name, QString(R"(Result: NaN, "quoted: NaN," and \ end)"));
+        } catch (const Error&) {
+            CHECK(false && "OTIO metadata tokens and quoted strings must coexist");
+        }
         // Dissolves at the edges of a track
         const Seq t = read(otioSample("transition_test.otio"), Format::Otio);
         CHECK(!t.video.isEmpty() && t.video[0].transitions.size() == 3);

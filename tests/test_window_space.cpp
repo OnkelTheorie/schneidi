@@ -56,9 +56,14 @@ void testBottomRow(Engine& engine, const QString& lang, const QString& font)
     if (!CHECK(bar && text)) return;
     // One line high: a page button's text plus its padding and mark, not two lines and a status bar below
     const int line = bar->fontMetrics().height();
+    int tallestLine = line;
+    for (const auto* button : bar->findChildren<QToolButton*>()) {
+        if (button->isVisible())
+            tallestLine = std::max(tallestLine, button->fontMetrics().size(Qt::TextSingleLine, button->text()).height());
+    }
     // One line high, a comfortable click target (about 34-40 px with the normal font), not two lines and a status bar
-    Check::report(bar->height() <= line + 26, "page bar one compact line", __FILE__, __LINE__,
-                  QString("%1: %2 px for a %3 px line").arg(where).arg(bar->height()).arg(line));
+    Check::report(bar->height() <= tallestLine + 26, "page bar one compact line", __FILE__, __LINE__,
+                  QString("%1: %2 px for a %3 px line").arg(where).arg(bar->height()).arg(tallestLine));
     Check::report(bar->height() >= std::max(34, line + 14), "page bar tall enough to click", __FILE__, __LINE__,
                   QString("%1: %2 px for a %3 px line").arg(where).arg(bar->height()).arg(line));
     CHECK(w.statusBar()->isHidden());

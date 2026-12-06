@@ -168,9 +168,10 @@ int main(int argc, char** argv)
 
     // 3. A fast burst: 60 requests 1 ms apart across 1-3 s, the last one far away at 10 s
     const qsizetype burstFrom = sp.size();
+    const auto burstStart = std::chrono::steady_clock::now();
     for (int i = 0; i < 60; ++i) {
         player->scrub((1.0 + i * 2.0 / 60) * kRate);
-        sleepMs(1);
+        std::this_thread::sleep_until(burstStart + std::chrono::milliseconds(i + 1));
     }
     player->scrub(10.0 * kRate);
     const qsizetype burstTo = settle(sp, 400);

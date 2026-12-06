@@ -32,7 +32,12 @@ int fakeWhisper(int argc, char** argv)
         const QString a = QString::fromLocal8Bit(argv[i]);
         if (a == "-of") out = QString::fromLocal8Bit(argv[i + 1]);
         if (a == "-f") input = QString::fromLocal8Bit(argv[i + 1]);
-        if (a == "-m") model = QFileInfo(QString::fromLocal8Bit(argv[i + 1])).fileName();
+        if (a == "-m") {
+            // Windows can pass an 8.3 alias. Read the mock model's identity from the file itself.
+            QFile file(QString::fromLocal8Bit(argv[i + 1]));
+            if (!file.open(QIODevice::ReadOnly)) return 2;
+            model = QString::fromUtf8(file.readAll());
+        }
         if (a == "-l") language = QString::fromLocal8Bit(argv[i + 1]);
     }
     if (out.isEmpty()) return 0; // a language detection pass: nothing to write
@@ -72,6 +77,7 @@ QStringList takeLog(const QString& log)
     QFile l(log);
     QStringList lines;
     if (l.open(QIODevice::ReadOnly)) lines = QString::fromUtf8(l.readAll()).split('\n', Qt::SkipEmptyParts);
+    l.close();
     QFile::remove(log);
     return lines;
 }
@@ -122,7 +128,7 @@ int main(int argc, char** argv)
         QDir().mkpath(models);
         for (const char* name : {"ggml-large-v3-q5_0.bin", "ggml-small-q5_1.bin"}) {
             QFile m(QDir(models).filePath(name));
-            if (m.open(QIODevice::WriteOnly)) m.write("model");
+            if (CHECK(m.open(QIODevice::WriteOnly))) CHECK(m.write(name) > 0);
         }
     }
     CHECK_EQ(QFileInfo(Extensions::whisperModelPath()).fileName(), QString("ggml-large-v3-q5_0.bin"));

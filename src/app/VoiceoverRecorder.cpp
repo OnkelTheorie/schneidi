@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "app/VoiceoverRecorder.h"
+#include "engine/audio/CaptureWav.h"
 
 #include "core/Editor.h"
 #include "core/I18n.h"
@@ -382,7 +383,12 @@ QString VoiceoverRecorder::runningTake()
     QSettings settings;
     const QString path = settings.value(kRunningKey).toString();
     settings.remove(kRunningKey); // offered once
-    return !path.isEmpty() && QFileInfo(path).size() > 44 ? path : QString(); // more than a header: sound in it
+    QFile file(path);
+    if (path.isEmpty() || !file.open(QIODevice::ReadOnly)) return {};
+    const QByteArray first = file.read(16);
+    // Takes interrupted before the RF64 update have no reserved ds64 chunk.
+    const bool reserved = first.mid(12) == "JUNK" || first.mid(12) == "ds64";
+    return file.size() > (reserved ? Audio::CaptureWav::headerBytes : 44) ? path : QString();
 }
 
 void VoiceoverRecorder::setMeterShown(bool shown)

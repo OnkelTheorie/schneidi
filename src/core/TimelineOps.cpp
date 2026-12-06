@@ -989,9 +989,10 @@ int clampTrackDelta(const Timeline& tl, const QVector<int>& clipIds, TrackKind a
 
 void shiftFine(Clip& c, int fine)
 {
-    const int total = std::max(0, c.start * 100 + c.subframe + fine);
-    c.start = total / 100;
-    c.subframe = total % 100;
+    const qint64 total = std::clamp(qint64(c.start) * 100 + c.subframe + fine,
+                                    qint64(0), qint64(INT_MAX) * 100 + 99);
+    c.start = int(total / 100);
+    c.subframe = int(total % 100);
 }
 
 void moveClips(Timeline& tl, const QVector<int>& clipIds, int deltaFrames,

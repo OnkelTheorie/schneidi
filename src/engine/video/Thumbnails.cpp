@@ -7,6 +7,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 }
 
@@ -137,11 +138,14 @@ struct Source {
             // the stream's own size, not the frame's: a lowres decode (MPEG-2, MJPEG) shrinks it below the HD line
             default: space = int64_t(st->codecpar->width) * st->codecpar->height > 750000 ? SWS_CS_ITU709 : SWS_CS_ITU601; break;
             }
+            // High-bit RGB may go through YUV inside swscale: both sides must use its default
+            // matrix, as Video::toRgba does, or HD thumbnails get a colour cast.
+            const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(AVPixelFormat(f->format));
+            if (desc && (desc->flags & AV_PIX_FMT_FLAG_RGB)) space = SWS_CS_DEFAULT;
             const bool full = f->color_range == AVCOL_RANGE_JPEG;
             int* inv = nullptr;
             int* table = nullptr;
             int srcRange = 0, dstRange = 0, brightness = 0, contrast = 0, saturation = 0;
-            // Only YUV sources have a matrix (the call fails harmlessly for RGB ones)
             if (sws_getColorspaceDetails(sws, &inv, &srcRange, &table, &dstRange, &brightness, &contrast, &saturation) >= 0)
                 sws_setColorspaceDetails(sws, sws_getCoefficients(space), full ? 1 : 0, table, 1, brightness, contrast,
                                          saturation);

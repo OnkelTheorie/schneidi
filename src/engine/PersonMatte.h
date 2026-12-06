@@ -7,7 +7,8 @@
 // The catalog's model is PP-HumanSeg 2023mar of opencv_zoo (Apache-2.0): one RGB picture 1 x 3 x 192 x 192, squashed
 // to that size (no padding, as the zoo's demo does), values (v / 255 - 0.5) / 0.5; out 1 x 2 x 192 x 192 (background,
 // person). Other portrait models fit as well: the input size and layout (NCHW or NHWC) are read from the model, the
-// output may be one channel (a probability 0..1, or logits -> sigmoid) or two (softmax, channel 1 = person).
+// output may be one channel (a probability 0..1, or logits -> sigmoid) or two (normalized probabilities as in
+// PP-HumanSeg, otherwise logits -> softmax, channel 1 = person).
 //
 // input() and alpha() are pure (tests); a Segmenter is a model function plus its input spec, so tests hand in a
 // stand-in function instead of a model file.
@@ -34,7 +35,8 @@ struct Spec {
 Inference::Tensor input(const QImage& img, const Spec& spec);
 
 // The model's answer as a person plane 0..255 (row by row, *w x *h = the tensor's own size): one channel = a
-// probability (all values in 0..1) or logits (sigmoid), two channels = softmax with channel 1 = person. Layout NCHW
+// probability (all values in 0..1) or logits (sigmoid), two channels = normalized probabilities (pairs sum to 1)
+// or logits (softmax), with channel 1 = person. Layout NCHW
 // or NHWC (1 x H x W x C with C <= 2). Empty + *error for another shape.
 std::vector<uint8_t> alpha(const Inference::Tensor& out, int* w, int* h, QString* error = nullptr);
 
@@ -44,7 +46,7 @@ using Model = std::function<std::optional<Inference::Tensor>(const Inference::Te
 struct Segmenter {
     Spec spec;
     Model run;
-    QString way; // what made it, as a cache key part ("ppseg|<path>|<size>|<mtime>", a stand-in's own name)
+    QString way; // what made it, as a cache key part ("ppseg2|<path>|<size>|<mtime>", a stand-in's own name)
 };
 
 // The person plane of one picture (spec-sized, see alpha); empty + *error when the model fails
