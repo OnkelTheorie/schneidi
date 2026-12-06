@@ -199,6 +199,30 @@ void testCompoundMixer(const QString& path)
             CHECK_EQ(parent.clips.size(), 2);
         }
     }
+    {
+        // A soloed track between the selected ones but without a selected clip: empty inside, so no solo there
+        // (it would mute the other inner tracks even after the solo is lifted outside)
+        Project p;
+        Selection selection;
+        Editor editor(&p, &selection);
+        p.addMedia(media(path, 25, false, true));
+        editor.addMediaAt({path}, 50);
+        editor.addMediaAt({path}, 0, 1);
+        editor.addMediaAt({path}, 50, 2);
+        p.edit("solo", [](Timeline& tl) { tl.audio[1].solo = true; });
+        const auto before = p.timeline();
+        if (!CHECK(before.audio.size() >= 3 && before.audio[0].clips.size() == 1 && before.audio[2].clips.size() == 1))
+            return;
+        selection.set({before.audio[0].clips[0].id, before.audio[2].clips[0].id});
+        const int id = editor.createCompoundClip("solo");
+        if (!CHECK(p.sequence(id))) return;
+        const Timeline& inner = p.sequence(id)->timeline;
+        if (CHECK(inner.audio.size() >= 3)) {
+            CHECK(inner.audio[1].clips.isEmpty());
+            CHECK(!inner.audio[1].solo);
+        }
+        CHECK(p.timeline().audio[1].solo); // the parent's own solo stays
+    }
 }
 
 void testCompound()

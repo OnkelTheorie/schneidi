@@ -171,6 +171,8 @@ int Editor::createCompound(const QString& name, bool comp)
                         x.start -= from;
                         t.clips << x;
                     }
+                    // A soloed track left empty inside would mute every other inner track for good
+                    if (t.clips.isEmpty()) t.solo = false;
                 }
                 dst << t;
             }
