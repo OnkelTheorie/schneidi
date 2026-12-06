@@ -387,10 +387,10 @@ void Editor::moveClipsFine(const QVector<int>& idsIn, int fine, TrackKind kind, 
     for (TrackRef ref : TimelineOps::tracksOf(cur, ids))
         if (isTrackLocked({ref.kind, ref.index + dt})) return;
     // Not before frame 0 with one delta for all (see moveClips)
-    int earliest = INT_MAX;
+    qint64 earliest = qint64(INT_MAX) * 100 + 99;
     for (int id : ids)
-        if (const Clip* c = TimelineOps::findClip(cur, id)) earliest = std::min(earliest, c->start * 100 + c->subframe);
-    if (earliest != INT_MAX) fine = std::max(fine, -earliest);
+        if (const Clip* c = TimelineOps::findClip(cur, id)) earliest = std::min(earliest, qint64(c->start) * 100 + c->subframe);
+    fine = int(std::max(qint64(fine), -earliest));
     if (fine == 0 && dt == 0) return;
     // Target per clip; whole frames via moveClips (overwriting as usual), then the fine position.
     // The carry into whole frames differs between clips of different subframes, so each clip

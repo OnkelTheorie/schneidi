@@ -23,7 +23,7 @@
 
 #include <clocale>
 #include <cstdio>
-#include <ctime>
+#include "process_cpu.h"
 
 namespace {
 
@@ -46,10 +46,11 @@ Activity idleFor(Engine& engine, int ms)
     int shown = 0;
     const auto c = QObject::connect(&engine, &Engine::frameReady, [&shown](const QImage&) { ++shown; });
     const int rendered = engine.pictureStats().rendered;
-    const std::clock_t cpu = std::clock();
+    const double cpu = Check::cpuSeconds();
+    CHECK(cpu > 0);
     settle(ms);
     Activity a;
-    a.cpuMs = double(std::clock() - cpu) * 1000.0 / CLOCKS_PER_SEC;
+    a.cpuMs = (Check::cpuSeconds() - cpu) * 1000.0;
     a.rendered = engine.pictureStats().rendered - rendered;
     a.shown = shown;
     QObject::disconnect(c);

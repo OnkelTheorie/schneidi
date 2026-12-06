@@ -188,6 +188,12 @@ Engine::Engine(QObject* parent)
     }, Qt::QueuedConnection);
     connect(this, &Engine::loopWrapDue, this, &Engine::loopBack, Qt::QueuedConnection);
 
+    connect(m_proxies, &ProxyManager::releaseProxyFile, this, [this](const QString& path) {
+        if (m_renderer) m_renderer->releaseFile(path);
+        if (m_sourceRenderer) m_sourceRenderer->releaseFile(path);
+        for (const auto& renderer : m_gridRenderers) renderer->releaseFile(path);
+    });
+
     // A media file overwritten under its name. Seen by a renderer (any thread), which asks for the file's proxy right
     // after: the old content's proxy must not be read again (a proxy of the new content cannot exist yet). The rest -
     // render cache, frames kept for stepping back, the still shown - on the UI thread.

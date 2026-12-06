@@ -68,7 +68,7 @@ struct Result {
 // A path that does not exist yet: `path`, else "<base>-2<.suffix>", "-3" … (a folder: no suffix)
 QString freeName(const QString& path, bool folder);
 // Do `files` files of `bytes` bytes together fit into one ZIP (no ZIP64: below 4 GiB with room for the headers, at
-// most 65535 entries with the project)? false: code "TOO_BIG" or "TOO_MANY_FILES", why (English) says so
+// most 65534 entries with the project)? false: code "TOO_BIG" or "TOO_MANY_FILES", why (English) says so
 bool fitsZip(qint64 bytes, qint64 files, QString* code = nullptr, QString* why = nullptr);
 // The folder a collected ZIP holds (named like the ZIP, portable): "Trip (collected).zip" -> "Trip (collected)"
 QString zipFolderName(const QString& zipPath);
@@ -94,7 +94,7 @@ Target target(const QString& out, bool zip);
 // progress(done bytes, total bytes) is called from the calling thread. code: "CANCELED", "WRITE_FAILED" (cannot
 // write there, the disk full), "READ_FAILED" (ZIP: a file broke off while being packed - a drive gone; a folder
 // reports such a file in `unreadable` instead), "TOO_BIG" (ZIP: 4 GiB, a folder has no limit), "TOO_MANY_FILES"
-// (ZIP: 65534 files), "BAD_ARGUMENT" (no out)
+// (ZIP: 65533 files), "BAD_ARGUMENT" (no out)
 bool collect(const ProjectData& d, const QString& name, const QString& out, const Options& o, Result* result,
              QString* error = nullptr, QString* code = nullptr,
              const std::function<bool(qint64 done, qint64 total)>& progress = {});

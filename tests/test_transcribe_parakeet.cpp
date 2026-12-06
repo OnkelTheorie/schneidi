@@ -46,7 +46,9 @@ int fakeVad(const QStringList& args)
 // Language detection (-dl) says FAKE_LANG (default de); a transcription writes one word per file
 int fakeWhisper(const QStringList& args)
 {
-    logArgs("WHISPER", args);
+    QFile model(args.value(args.indexOf("-m") + 1));
+    if (!model.open(QIODevice::ReadOnly)) return 4;
+    logArgs("WHISPER", args + QStringList{QString::fromUtf8(model.readAll())});
     if (args.contains("-dl")) {
         std::fprintf(stderr, "whisper_full_with_state: auto-detected language: %s (p = 0.97)\n",
                      qPrintable(qEnvironmentVariable("FAKE_LANG", "de")));
@@ -212,14 +214,17 @@ int main(int argc, char** argv)
                                "sine=frequency=440:duration=8", media});
     const QString model = dir.filePath("ggml-parakeet-tdt-0.6b-v3-q8_0.bin"), large = dir.filePath("ggml-large-v3-q5_0.bin");
     touch(model, "model");
-    touch(large, "model");
+    touch(large, "mock-large");
     const Extensions::Item* vadItem = Extensions::find("whisper-vad");
     if (!CHECK(vadItem != nullptr)) return Check::result();
     touch(QDir(Extensions::rootDir()).filePath("whisper/models/" + vadItem->fileName), "vad");
 
     // No parakeet-cli: a clear error before anything runs
     {
+        const QByteArray path = qgetenv("PATH");
+        qputenv("PATH", QFile::encodeName(dir.filePath("bin")));
         const Outcome o = transcribe(media, model, large, "de");
+        qputenv("PATH", path);
         CHECK(!o.ok);
         CHECK(o.error.contains("parakeet-cli"));
     }
@@ -266,7 +271,7 @@ int main(int argc, char** argv)
         CHECK(o.ok);
         CHECK_EQ(o.runs.size(), 3);
         CHECK(o.runs.value(1).startsWith("WHISPER") && o.runs.value(1).contains("-dl"));
-        CHECK(o.runs.value(1).contains("ggml-large-v3-q5_0.bin")); // no smaller whisper model installed
+        CHECK(o.runs.value(1).endsWith("mock-large")); // no smaller whisper model installed
         CHECK(o.runs.value(2).startsWith("PARAKEET"));
         CHECK_EQ(o.language, QString("de"));
         CHECK_EQ(o.used, QString("ggml-parakeet-tdt-0.6b-v3-q8_0.bin"));

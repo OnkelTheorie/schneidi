@@ -87,6 +87,8 @@
 #include <QInputDialog>
 #include <QStandardPaths>
 #include <QStatusBar>
+#include <QUuid>
+#include <limits>
 #include "app/TourManager.h"
 #include <QTimer>
 
@@ -108,18 +110,20 @@ QString autosaveFile(int slot)
 QString MainWindow::autosavePath()
 {
     if (m_autosaveSlot == 0) {
-        autosaveDir().mkpath(".");
+        if (!autosaveDir().mkpath(".")) return {};
         // occupy the first free slot; a crashed instance leaves an orphaned lock, which QLockFile detects
-        for (int slot = 1; slot <= 9 && m_autosaveSlot == 0; ++slot) {
+        for (int slot = 1; slot < std::numeric_limits<int>::max() && m_autosaveSlot == 0; ++slot) {
             auto lock = std::make_unique<QLockFile>(autosaveLockPath(slot));
             if (lock->tryLock(0)) {
                 m_autosaveSlot = slot;
                 m_autosaveLock = std::move(lock);
+            } else if (lock->error() != QLockFile::LockFailedError) {
+                qWarning("Cannot reserve an autosave slot in %s", qPrintable(autosaveDir().path()));
+                return {}; // never write into a slot whose lock we do not own
             }
         }
-        if (m_autosaveSlot == 0) m_autosaveSlot = 10; // all taken: own slot without lock
     }
-    return autosaveFile(m_autosaveSlot);
+    return m_autosaveSlot ? autosaveFile(m_autosaveSlot) : QString();
 }
 
 bool MainWindow::adoptOrphanedAutosave()
@@ -127,8 +131,16 @@ bool MainWindow::adoptOrphanedAutosave()
     // Each window writes into its own slot: the backup of a window that crashed while another one had slot 1 lies in
     // a later slot, which a single window never looks into. A slot whose lock is free (no running window) and that
     // holds a backup becomes this window's slot, so restoring, later backups and removing it all go there.
-    autosavePath(); // own slot first: a slot other windows already hold stays theirs
-    for (int slot = 1; slot <= 9; ++slot) {
+    if (autosavePath().isEmpty()) return false; // a slot other windows already hold stays theirs
+    QList<int> candidates;
+    for (const QFileInfo& file : autosaveDir().entryInfoList({QString("autosave*.%1").arg(ProjectFile::Extension)}, QDir::Files)) {
+        const QString base = file.completeBaseName();
+        bool ok = false;
+        const int slot = base == "autosave" ? 1 : base.startsWith("autosave-") ? base.mid(9).toInt(&ok) : 0;
+        if ((base == "autosave" || ok) && slot > 0) candidates << slot;
+    }
+    std::sort(candidates.begin(), candidates.end());
+    for (int slot : candidates) {
         if (slot == m_autosaveSlot || !QFileInfo::exists(autosaveFile(slot))) continue;
         auto lock = std::make_unique<QLockFile>(autosaveLockPath(slot));
         if (!lock->tryLock(0)) continue; // a running window's
@@ -662,11 +674,12 @@ bool MainWindow::saveTo(const QString& path)
 void MainWindow::autosave()
 {
     if (!m_project->isModified() || m_tourSaved.active) return; // a tour's practice project: the user's backup stays
+    const QString path = autosavePath();
+    if (path.isEmpty()) return;
     ProjectData data = m_project->data();
     data.playhead = m_timeline->view()->playhead();
     data.views = savedViews();
-    QDir().mkpath(QFileInfo(autosavePath()).absolutePath());
-    if (const QString path = autosavePath(); ProjectFile::save(data, path, nullptr))
+    if (ProjectFile::save(data, path, nullptr))
         QSettings().setValue(autosaveKey(), m_projectPath); // where the backup belongs
 }
 
@@ -684,7 +697,9 @@ void MainWindow::removeAutosave()
 {
     if (m_autosaveDisabled) return; // test run: do not touch the user's real backup
 
-    QFile::remove(autosavePath());
+    const QString path = autosavePath();
+    if (path.isEmpty()) return;
+    QFile::remove(path);
     QSettings().remove(autosaveKey());
 }
 
@@ -705,6 +720,7 @@ bool MainWindow::restoresWithoutAsking()
 bool MainWindow::offerAutosaveRestore()
 {
     if (m_autosaveDisabled) return false;
+    if (autosavePath().isEmpty()) return false;
     if (!QFileInfo::exists(autosavePath()) && !adoptOrphanedAutosave()) return false;
     const QString original = QSettings().value(autosaveKey()).toString();
     const QString name = original.isEmpty() ? T("Unbenannt") : QFileInfo(original).fileName();
@@ -736,13 +752,14 @@ bool MainWindow::offerAutosaveRestore()
         // Broken (cut off by a crash while writing, a full disk): moved aside, never offered again; kept, not deleted
         // - the user may want to look into it
         const QFileInfo fi(autosavePath());
-        const QString aside = fi.dir().filePath(QString("%1-broken-%2.%3")
+        const QString aside = fi.dir().filePath(QString("%1-broken-%2-%3.%4")
                                                     .arg(fi.completeBaseName(),
                                                          QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss"),
+                                                         QUuid::createUuid().toString(QUuid::WithoutBraces),
                                                          ProjectFile::Extension));
         const bool moved = QFile::rename(fi.filePath(), aside);
-        if (!moved) QFile::remove(fi.filePath());
-        QSettings().remove(autosaveKey());
+        // A failed move (permissions, I/O error) is no reason to delete the only remaining backup.
+        if (moved) QSettings().remove(autosaveKey());
         QString text = T("Die automatische Sicherung konnte nicht geladen werden:\n%1").arg(error);
         if (moved) text += "\n\n" + T("Sie liegt jetzt unter %1 und wird nicht mehr angeboten.").arg(QDir::toNativeSeparators(aside));
         QMessageBox::warning(this, T("Wiederherstellen"), text);

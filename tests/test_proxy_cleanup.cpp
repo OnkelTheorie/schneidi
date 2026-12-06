@@ -20,6 +20,7 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QLabel>
 #include <QMessageBox>
@@ -30,6 +31,9 @@
 #include <QTreeWidget>
 #include <functional>
 #include <utility>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace {
 
@@ -364,6 +368,26 @@ int main(int argc, char** argv)
         CHECK(find(ProxyCleanup::plan({open}), p));
         // Deleting a clip's proxy in the Media Pool takes its note along
         ProxyManager pm;
+#ifdef Q_OS_WIN
+        // A reader outside the engine can outlive the retry. Keep the note and report the failure.
+        const HANDLE reader = CreateFileW(reinterpret_cast<LPCWSTR>(p.utf16()), GENERIC_READ, FILE_SHARE_READ,
+                                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (CHECK(reader != INVALID_HANDLE_VALUE)) {
+            QEventLoop loop;
+            bool failed = false;
+            QObject::connect(&pm, &ProxyManager::failed, &loop, [&](const QString& path, const QString& why) {
+                failed = path == unused && !why.isEmpty();
+                loop.quit();
+            });
+            pm.remove({unused});
+            QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+            loop.exec();
+            CHECK(failed);
+            CHECK(QFileInfo::exists(p));
+            CHECK(QFileInfo::exists(ProxyCleanup::notePath(p)));
+            CloseHandle(reader);
+        }
+#endif
         pm.remove({unused});
         CHECK(!QFileInfo::exists(p));
         CHECK(!QFileInfo::exists(ProxyCleanup::notePath(p)));

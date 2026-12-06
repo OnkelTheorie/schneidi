@@ -29,6 +29,7 @@ extern "C" {
 #include <QSettings>
 #include <QStandardPaths>
 #include <QThread>
+#include <QTimer>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -616,8 +617,36 @@ void ProxyManager::remove(const QStringList& originals)
     cancel(originals);
     for (const QString& p : originals) {
         const QString proxy = proxyPath(p);
-        QFile::remove(ProxyCleanup::notePath(proxy));
-        if (QFile::remove(proxy)) emit proxyChanged(p);
+        const QString note = ProxyCleanup::notePath(proxy);
+        if (QFile::remove(proxy)) {
+            QFile::remove(note);
+            emit proxyChanged(p);
+            continue;
+        }
+        const QFileInfo locked(proxy);
+        if (!locked.exists()) {
+            QFile::remove(note);
+            continue;
+        }
+        // On Windows a decoder may still be opening or drawing the first frame. Release idle
+        // readers now, then give in-flight frames time to finish without blocking the UI.
+        const auto modified = locked.lastModified();
+        const auto size = locked.size();
+        const auto created = locked.birthTime();
+        emit releaseProxyFile(proxy);
+        QTimer::singleShot(300, this, [this, p, proxy, note, modified, size, created] {
+            const QFileInfo current(proxy);
+            if (!current.exists() || current.birthTime() != created || current.lastModified() != modified
+                || current.size() != size) return;
+            emit releaseProxyFile(proxy);
+            QFile file(proxy);
+            if (!file.remove() && file.exists()) {
+                emit failed(p, file.errorString());
+                return;
+            }
+            QFile::remove(note);
+            emit proxyChanged(p);
+        });
     }
 }
 

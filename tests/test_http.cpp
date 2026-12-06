@@ -116,6 +116,40 @@ void testRequestParts()
     CHECK(!Serve::loopbackName("example.com") && !Serve::loopbackName("") && !Serve::loopbackName("192.168.1.1"));
 }
 
+void testHeadSize()
+{
+    const QByteArray prefix = "GET / HTTP/1.1\r\nX-Pad: ";
+    const QByteArray head = prefix + QByteArray(Http::Connection::kMaxHead - prefix.size() - 4, 'x') + "\r\n\r\n";
+    // At the limit: accepted, even when a second request is already in the buffer.
+    Client exact(false);
+    exact.send(head + "GET /next HTTP/1.1\r\n\r\n");
+    CHECK_EQ(exact.requests, 2);
+    CHECK_EQ(exact.answers("200"), qsizetype(2));
+
+    const QByteArray tooLarge = prefix + QByteArray(Http::Connection::kMaxHead, 'x') + "\r\n\r\n";
+    // Complete and split delivery must enforce the same bound before dispatching.
+    Client complete(false);
+    complete.socket->feed(tooLarge);
+    CHECK_EQ(complete.heads, 0);
+    CHECK_EQ(complete.requests, 0);
+    CHECK(complete.socket->out.startsWith("HTTP/1.1 431"));
+
+    Client split(false);
+    split.socket->feed(tooLarge.left(100));
+    CHECK_EQ(split.heads, 0);
+    split.socket->feed(tooLarge.mid(100));
+    CHECK_EQ(split.heads, 0);
+    CHECK_EQ(split.requests, 0);
+    CHECK(split.socket->out.startsWith("HTTP/1.1 431"));
+
+    // A large body is not part of the head limit.
+    Client body(false);
+    const QByteArray payload(Http::Connection::kMaxHead + 1, 'x');
+    body.send("POST / HTTP/1.1\r\nContent-Length: " + QByteArray::number(payload.size()) + "\r\n\r\n" + payload);
+    CHECK_EQ(body.requests, 1);
+    CHECK_EQ(body.bodies, QByteArrayList{payload});
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -125,5 +159,6 @@ int main(int argc, char** argv)
     Check::initApp("http");
     testPipelining();
     testRequestParts();
+    testHeadSize();
     return Check::result();
 }

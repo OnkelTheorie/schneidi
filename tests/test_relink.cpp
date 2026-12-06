@@ -33,6 +33,7 @@
 #include <QTimer>
 #include <QUndoStack>
 #include <QtEndian>
+#include <algorithm>
 #include <clocale>
 #include <functional>
 
@@ -191,6 +192,16 @@ void testMatching(const QTemporaryDir& tmp)
     missing[0].fileSize = missing[1].fileSize = 0;
     CHECK(Relink::match(missing, cards, Mode::Near, {}).isEmpty());
     CHECK(Relink::match(missing, cards, Mode::Folder, {}).isEmpty());
+    // Two old recordings compete for one equally good candidate: neither may take it, in either order. The first
+    // ambiguous recording must still count as competition when the second one is considered.
+    for (const Mode mode : {Mode::Near, Mode::Folder})
+        for (const qint64 size : {qint64(0), qint64(100)}) {
+            QVector<MediaInfo> same{missingVideo("/karte/camA/C0001.MP4", size),
+                                    missingVideo("/karte/camB/C0001.MP4", size)};
+            CHECK(Relink::match(same, {{root + "/card/C0001.MP4", 100}}, mode, {}).isEmpty());
+            std::reverse(same.begin(), same.end());
+            CHECK(Relink::match(same, {{root + "/card/C0001.MP4", 100}}, mode, {}).isEmpty());
+        }
     // ... a folder name at the end that matches still decides (as before)
     const QVector<Found> named{{root + "/neu/camA/C0001.MP4", 1}, {root + "/neu/camB/C0001.MP4", 2}};
     moved = Relink::match(missing, named, Mode::Near, {});

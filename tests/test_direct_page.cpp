@@ -68,6 +68,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QToolButton>
@@ -842,7 +844,13 @@ void testWish(Engine& engine, const QString& a, const QString& b)
     // The context: material, recipe, options and the suggestions as listed - within 2000 characters
     // (a third file whose name has a bracket and a control character: quoted, escaped, no raw "]" in the note)
     const QString dir = QFileInfo(a).absolutePath();
-    const QString odd = dir + QString("/c]d\x01.mp4");
+    // Both are removed from the note. Windows forbids control characters in file names.
+#ifdef Q_OS_WIN
+    const QChar invisible(0x200b);
+#else
+    const QChar invisible(1);
+#endif
+    const QString odd = dir + "/c]d" + invisible + ".mp4";
     {
         QFile f(odd);
         CHECK(f.open(QIODevice::WriteOnly));
@@ -852,11 +860,12 @@ void testWish(Engine& engine, const QString& a, const QString& b)
     page->recipes()->setRecipe("short");
     const QString empty = page->wishContext();
     CHECK(empty.contains("`direct`"));
-    const QString folder = QString("folder \"%1\": ").arg(QDir::toNativeSeparators(dir));
+    const auto quotedDir = QJsonDocument(QJsonArray{QDir::toNativeSeparators(dir)}).toJson(QJsonDocument::Compact);
+    const QString folder = "folder " + QString::fromUtf8(quotedDir.mid(1, quotedDir.size() - 2)) + ": ";
     CHECK(empty.contains(folder + "f1=\"a.mp4\", f2=\"b.mp4\", f3=\"c\\u005dd.mp4\""));
     CHECK_EQ(int(empty.count(folder)), 1); // the folder once
     CHECK(!empty.contains(a));            // names, not every full path
-    CHECK(!empty.contains(']') && !empty.contains(QChar(1)));
+    CHECK(!empty.contains(']') && !empty.contains(invisible));
     CHECK(empty.contains("Recipe: \"short\""));
     CHECK(empty.contains("No suggestions yet"));
     CHECK(!empty.contains("plan:true"));

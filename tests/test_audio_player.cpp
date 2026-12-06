@@ -6,6 +6,7 @@
 // (position()) must say which sample the speaker is playing right now.
 
 #include "check.h"
+#include "timer_resolution.h"
 
 #include "core/Loudness.h"
 #include "engine/audio/Player.h"
@@ -60,12 +61,16 @@ struct Speaker {
         clock.start();
         thread = std::thread([this] {
             qint64 last = -1;
+            qint64 previousPoll = clock.nsecsElapsed();
             while (!stop) {
                 const qint64 size = QFileInfo(path).size();
+                const qint64 now = clock.nsecsElapsed();
                 if (size != last) {
-                    writes.emplace_back(size, clock.nsecsElapsed());
+                    // The write happened between these two polls.
+                    writes.emplace_back(size, previousPoll + (now - previousPoll) / 2);
                     last = size;
                 }
+                previousPoll = now;
                 std::this_thread::sleep_for(std::chrono::microseconds(200));
             }
         });
@@ -91,6 +96,7 @@ struct Speaker {
 
 int main(int argc, char** argv)
 {
+    [[maybe_unused]] Check::MillisecondTimerResolution timerResolution;
     Check::initEnv();
     QTemporaryDir tmp;
     Speaker speaker;

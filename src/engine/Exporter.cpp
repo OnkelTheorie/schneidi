@@ -7,6 +7,8 @@
 #include "core/I18n.h"
 #include "core/Keyframes.h"
 #include "core/MediaAspect.h"
+#include "core/ProjectFile.h"
+#include "core/ProjectRefs.h"
 #include "core/RenderJob.h"
 #include "core/SourceBitrate.h"
 #include "core/Subtitles.h"
@@ -33,11 +35,13 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QLockFile>
 #include <QRegularExpression>
 #include <QSet>
 #include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QUuid>
 #include <algorithm>
@@ -265,11 +269,29 @@ namespace {
 
 bool timelineReads(const Timeline& tl, const QString& path)
 {
-    for (const auto* tracks : {&tl.video, &tl.audio})
-        for (const Track& t : *tracks)
-            for (const Clip& c : t.clips)
-                if (!c.mediaPath.isEmpty() && Exporter::sameFile(c.mediaPath, path)) return true;
-    return false;
+    // The picture can also read a comp Media node, a title texture, a LUT or a wipe image. Keep the same list as
+    // saving/packaging projects; checking only Clip::mediaPath would allow the export to replace those sources.
+    ProjectData data;
+    data.timeline = tl;
+    bool found = false;
+    ProjectRefs::forEach(data, [&](QString& source, ProjectRefs::Kind) {
+        if (!found && Exporter::sameFile(source, path)) found = true;
+    });
+    return found;
+}
+
+// Every older frame the sequence commit may replace, including numbers beyond the new sequence's end.
+QStringList imageSequenceFrames(const QString& path)
+{
+    const QFileInfo target(path);
+    const QDir dir(imageSequenceDir(path));
+    const QRegularExpression frame(QString("^%1_\\d{5,}\\.%2$")
+                                       .arg(QRegularExpression::escape(target.completeBaseName()),
+                                            QRegularExpression::escape(target.suffix())));
+    QStringList files;
+    for (const QString& name : dir.entryList(QDir::Files))
+        if (frame.match(name).hasMatch()) files << dir.filePath(name);
+    return files;
 }
 
 } // namespace
@@ -521,7 +543,15 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
         if (error) *error = end <= 0 ? T("Die Timeline ist leer.") : T("Der In/Out-Bereich enthält nichts.");
         return false;
     }
-    if (const QString target = overwrittenSource(tl, s.path, s.subtitlePath); !target.isEmpty()) {
+    QString target = overwrittenSource(tl, s.path, s.subtitlePath);
+    if (target.isEmpty() && !s.chaptersPath.isEmpty() && readsFile(tl, s.chaptersPath)) target = s.chaptersPath;
+    if (target.isEmpty() && s.output == ExportSettings::Output::ImageSequence)
+        for (const QString& frame : imageSequenceFrames(s.path))
+            if (readsFile(tl, frame)) {
+                target = frame;
+                break;
+            }
+    if (!target.isEmpty()) {
         if (error) *error = T("%1 wird in der Timeline verwendet und kann nicht überschrieben werden.")
                                 .arg(QFileInfo(target).fileName());
         return false;
@@ -1445,19 +1475,62 @@ bool Exporter::commitOutput(QString* error)
 {
     bool ok = true;
     if (m_settings.output == ExportSettings::Output::ImageSequence) {
-        // Replace the frames of an older sequence of the same name (a shorter export would leave its higher numbers),
-        // nothing else in that folder
-        const QFileInfo target(m_target);
+        // Keep unrelated files in this folder. Stage the old frames before moving the new ones, so a failed move
+        // can put the old sequence back. Other schneidi exports to this sequence must not commit at the same time.
         const QDir dir(imageSequenceDir(m_target));
-        QDir().mkpath(dir.path());
-        const QRegularExpression frame(QString("^%1_\\d{5,}\\.%2$")
-                                           .arg(QRegularExpression::escape(target.completeBaseName()),
-                                                QRegularExpression::escape(target.suffix())));
-        for (const QString& old : dir.entryList(QDir::Files))
-            if (frame.match(old).hasMatch()) QFile::remove(dir.filePath(old));
+        QLockFile lock(dir.path() + ".schneidi-lock");
+        lock.setStaleLockTime(0); // a very long sequence can take more than the default 30 s to commit
+        if (!lock.tryLock(0)) {
+            if (error) *error = T("Export fehlgeschlagen: Ein anderer Export schreibt gerade %1.").arg(m_target);
+            return false;
+        }
+        const QStringList older = imageSequenceFrames(m_target);
+        if (!m_settings.replace && !older.isEmpty()) {
+            if (error) *error = T("Export fehlgeschlagen: %1 gibt es inzwischen (ein anderes Rendern?)").arg(older.first());
+            return false;
+        }
+        if (!QDir().mkpath(dir.path())) {
+            if (error) *error = T("Export fehlgeschlagen: %1").arg(m_target);
+            return false;
+        }
         const QDir part(m_part);
-        for (const QString& name : part.entryList(QDir::Files))
-            ok = QFile::rename(part.filePath(name), dir.filePath(name)) && ok;
+        const QStringList names = part.entryList(QDir::Files);
+        // A directory bearing a frame's name cannot be replaced. Refuse before touching any older frame.
+        for (const QString& name : names)
+            if (QFileInfo(dir.filePath(name)).isDir()) {
+                if (error) *error = T("Export fehlgeschlagen: %1 ist ein Ordner.").arg(dir.filePath(name));
+                return false;
+            }
+        QTemporaryDir saved(QFileInfo(m_part).dir().filePath(".schneidi-sequence-XXXXXX"));
+        if (!saved.isValid()) {
+            if (error) *error = T("Export fehlgeschlagen: %1").arg(saved.errorString());
+            return false;
+        }
+        QStringList movedOld, installed;
+        const auto restore = [&] {
+            bool restored = true;
+            for (const QString& name : installed)
+                if (!QFile::rename(dir.filePath(name), part.filePath(name))) restored = false;
+            for (const QString& name : movedOld)
+                if (!QFile::rename(saved.filePath(name), dir.filePath(name))) restored = false;
+            // A disk or an outside process may also prevent rollback. Never delete the only remaining old copy.
+            if (!restored) saved.setAutoRemove(false);
+            if (error) {
+                *error = T("Export fehlgeschlagen: %1").arg(m_target);
+                if (!restored) *error += T(" Die bisherigen Bilder bleiben zur Wiederherstellung in %1.").arg(saved.path());
+            }
+            return false;
+        };
+        for (const QString& old : older) {
+            const QString name = QFileInfo(old).fileName();
+            if (!QFile::rename(old, saved.filePath(name))) return restore();
+            movedOld << name;
+        }
+        for (const QString& name : names) {
+            // rename refuses an existing file even when one appeared after the checks above.
+            if (!QFile::rename(part.filePath(name), dir.filePath(name))) return restore();
+            installed << name;
+        }
     } else if (!m_settings.replace) {
         // Without replacing: QFile::rename never overwrites (atomic on Linux and Windows), so a file another
         // render finished under this name meanwhile stays as it is

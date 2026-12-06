@@ -31,15 +31,27 @@ void open(const QString& path)
     QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 }
 
-void reveal(const QString& path)
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+void revealWithLauncher(const QString& path, bool (*launch)(const QString&, const QStringList&))
 {
     const QString file = QFileInfo(path).absoluteFilePath();
 #if defined(Q_OS_WIN)
     // One argument "/select,<path>": Explorer reads it itself, no shell in between
-    if (!QProcess::startDetached("explorer.exe", {"/select," + QDir::toNativeSeparators(file)})) openFolder(file);
-#elif defined(Q_OS_MACOS)
-    if (!QProcess::startDetached("open", {"-R", file})) openFolder(file);
-#elif defined(SCHNEIDI_HAVE_DBUS)
+    if (!launch("explorer.exe", {"/select," + QDir::toNativeSeparators(file)})) openFolder(file);
+#else
+    if (!launch("open", {"-R", file})) openFolder(file);
+#endif
+}
+
+void reveal(const QString& path)
+{
+    revealWithLauncher(path, [](const QString& program, const QStringList& args) { return QProcess::startDetached(program, args); });
+}
+#else
+void reveal(const QString& path)
+{
+    const QString file = QFileInfo(path).absoluteFilePath();
+#ifdef SCHNEIDI_HAVE_DBUS
     // freedesktop file manager interface (Nautilus, Dolphin, Nemo, Thunar, Caja, PCManFM-Qt …). Without a session bus
     // (no desktop session) the call never answers, not even with an error: the folder at once.
     QDBusConnection bus = QDBusConnection::sessionBus();
@@ -59,5 +71,6 @@ void reveal(const QString& path)
     openFolder(file);
 #endif
 }
+#endif
 
 } // namespace FileManager

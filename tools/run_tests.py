@@ -21,8 +21,17 @@ def ctest(build, args):
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     sys.stdout.write(p.stdout)
     sys.stdout.flush()
-    return re.findall(r'\d+ - (\S+) \((?:Failed|Timeout|SEGFAULT|Subprocess aborted|Child aborted|Exception|Not Run)',
-                      p.stdout), p.stdout
+    # CTest also reports platform-specific statuses such as "Exit code 0xc0000409".
+    # Read only its failure section so that skipped tests never join the retries.
+    summary = p.stdout.rpartition('The following tests FAILED:')[2]
+    failed = re.findall(r'^\s*\d+ - (.+?) \(', summary, re.MULTILINE)
+    if p.returncode != 0 and not failed:
+        raise RuntimeError(f'ctest failed with exit code {p.returncode}; no test-failure summary was produced')
+    # Recent CTest versions omit ", 0 tests failed" on a clean run.
+    total = re.search(r'\b\d+% tests? passed(?:, (\d+) tests? failed)? out of (\d+)\b', p.stdout)
+    if (failed and not total) or (total and int(total.group(1) or 0) != len(failed)):
+        raise RuntimeError('ctest produced an incomplete test-failure summary')
+    return failed, int(total.group(2)) if total else 0
 
 
 def main():
@@ -37,12 +46,16 @@ def main():
         print('run_tests: only %.1f GB free on the disk of %s (need %g) - free space first' % (free, a.build, a.min_free_gb))
         return 2
     select = ['-R', a.R] if a.R else []
-    failed, _ = ctest(a.build, ['-j', str(a.j), '-LE', 'timing'] + select)
-    timing, _ = ctest(a.build, ['-L', 'timing'] + select)
+    failed, normal_count = ctest(a.build, ['-j', str(a.j), '-LE', 'timing'] + select)
+    timing, timing_count = ctest(a.build, ['-L', 'timing'] + select)
+    if normal_count + timing_count == 0:
+        raise RuntimeError('no tests were run; check the build directory and the -R selection')
     failed += timing
     flaky, real = [], []
     for name in failed:
-        again, _ = ctest(a.build, ['-R', '^' + re.escape(name) + '$'])
+        again, retry_count = ctest(a.build, ['-R', '^' + re.escape(name) + '$'])
+        if retry_count == 0:
+            raise RuntimeError(f'ctest did not run the retry of {name}')
         (real if again else flaky).append(name)
     print('\n==== run_tests: ' + ('all passed' if not failed else '%d failed in the first run' % len(failed)))
     if flaky:
@@ -52,4 +65,9 @@ def main():
     return 1 if real else 0
 
 
-sys.exit(main())
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError) as error:
+        print(f'run_tests: {error}', file=sys.stderr)
+        sys.exit(1)

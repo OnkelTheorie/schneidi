@@ -115,6 +115,8 @@ QVector<Found> find(const QVector<Root>& roots, const QSet<QString>& names, cons
             // No QDir::Hidden: hidden files and folders (.git, .cache, system folders on Windows) stay out
             const QFileInfoList entries = QDir(dir).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
             for (const QFileInfo& fi : entries) {
+                // Windows' hidden attribute does not cover dot-named files or directories.
+                if (fi.fileName().startsWith('.')) continue;
                 if (fi.isDir()) {
                     if (depth >= root.depth || fi.isSymLink()) continue; // a linked folder could lead back: loops
 #if defined(Q_OS_WIN) && QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
@@ -183,7 +185,7 @@ QHash<QString, QString> match(const QVector<MediaInfo>& missing, const QVector<F
             // match later
             const bool ambiguous = std::any_of(pairs.begin(), pairs.end(), [&](const Pair& o) {
                 return rank(o) == rank(pr) && !moved.contains(o.old) && !used.contains(o.now)
-                       && !offline.contains(o.old) && ((o.old == pr.old) != (o.now == pr.now));
+                       && ((o.old == pr.old) != (o.now == pr.now));
             });
             if (ambiguous) {
                 offline.insert(pr.old);

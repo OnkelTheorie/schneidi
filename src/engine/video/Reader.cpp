@@ -247,6 +247,11 @@ AVPixelFormat turnedFormat(AVPixelFormat fmt, int quarters)
     if (!desc || (desc->flags & AV_PIX_FMT_FLAG_HWACCEL)) return AV_PIX_FMT_NONE;
     if ((desc->flags & AV_PIX_FMT_FLAG_BITSTREAM) && (desc->nb_components != 1 || 8 % desc->comp[0].step != 0))
         return AV_PIX_FMT_NONE; // packed bits other than 1-bit black and white: rare
+    // Packed subsampled YUV shares chroma between pixels (YUYV, UYVY, Y210, ...). Reversing whole
+    // pixel-sized words for 180 degrees swaps U and V; use the RGBA fallback for these layouts.
+    if (desc->nb_components >= 3 && !(desc->flags & (AV_PIX_FMT_FLAG_PLANAR | AV_PIX_FMT_FLAG_RGB))
+        && (desc->log2_chroma_w || desc->log2_chroma_h))
+        return AV_PIX_FMT_NONE;
     if (quarters % 2 == 0 || desc->log2_chroma_w == desc->log2_chroma_h) return fmt;
     for (const AVPixFmtDescriptor* c = av_pix_fmt_desc_next(nullptr); c; c = av_pix_fmt_desc_next(c)) {
         if (c->log2_chroma_w || c->log2_chroma_h || c->flags != desc->flags || c->nb_components != desc->nb_components)

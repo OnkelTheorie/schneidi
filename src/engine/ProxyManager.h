@@ -133,6 +133,7 @@ public:
     void hdrFound(const QString& original) { emit proxyChanged(original); }
 
 signals:
+    void releaseProxyFile(const QString& path); // close cached decoders before retrying a blocked removal
     void progress(const QString& original, int percent);
     // Proxy created, deleted or generation finished/canceled -> refresh display/preview
     void proxyChanged(const QString& original);

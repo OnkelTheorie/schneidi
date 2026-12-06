@@ -28,14 +28,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 }
-#ifdef Q_OS_WIN
-#ifndef NOMINMAX
-#define NOMINMAX // std::min/std::max
-#endif
-#include <windows.h>
-#else
-#include <sys/resource.h>
-#endif
+#include "process_cpu.h"
 
 namespace {
 
@@ -436,20 +429,6 @@ void testMemoryRender(const QString& dir)
     CHECK(!low);
 }
 
-// CPU time of the process (all threads) in s; 0 = unknown
-double cpuSeconds()
-{
-#ifdef Q_OS_WIN
-    FILETIME created, exited, kernel, user;
-    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 0;
-    auto s = [](const FILETIME& f) { return (double(f.dwHighDateTime) * 4294967296.0 + f.dwLowDateTime) / 1e7; };
-    return s(kernel) + s(user);
-#else
-    rusage u{};
-    getrusage(RUSAGE_SELF, &u);
-    return u.ru_utime.tv_sec + u.ru_stime.tv_sec + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6;
-#endif
-}
 double g_cpuLoad = 0; // last render(): CPU time / run time = average number of processors busy
 
 // Renders and returns the duration in ms (-1 = failed)
@@ -470,12 +449,12 @@ qint64 render(const Timeline& tl, const QString& path, int threads)
     });
     QElapsedTimer t;
     t.start();
-    const double cpu0 = cpuSeconds();
+    const double cpu0 = Check::cpuSeconds();
     QString error;
     if (!CHECK(ex.start(tl, s, &error))) return -1;
     QTimer::singleShot(900000, &loop, &QEventLoop::quit);
     loop.exec();
-    g_cpuLoad = (cpuSeconds() - cpu0) * 1000.0 / std::max<qint64>(1, t.elapsed());
+    g_cpuLoad = (Check::cpuSeconds() - cpu0) * 1000.0 / std::max<qint64>(1, t.elapsed());
     return CHECK(ok) ? t.elapsed() : -1;
 }
 

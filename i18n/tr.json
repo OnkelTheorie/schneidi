@@ -4112,7 +4112,7 @@
  "Ziel:": "Hedef:",
  "Zoomen und schwenken (Ken Burns)": "Yakınlaştır ve kaydır (Ken Burns)",
  "Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.": "ZIP dosyası için çok büyük – lütfen bir klasöre topla.",
- "Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.": "ZIP dosyası için çok fazla dosya (en fazla 65534) – lütfen bir klasöre topla.",
+ "Zu viele Dateien für eine ZIP-Datei (höchstens 65533) – bitte in einen Ordner sammeln.": "ZIP dosyası için çok fazla dosya (en fazla 65533) – lütfen bir klasöre topla.",
  "Übergang:": "Geçiş:",
  "%1:%2 min": "%1:%2 dk",
  "3D-Buchstaben können nicht rollen: erst 3D ausschalten": "3D harfler kayamaz: önce 3D'yi kapat",
@@ -4276,5 +4276,8 @@
  "Nichts gefunden.": "Hiçbir şey bulunamadı.",
  "Rundgang": "Tur",
  "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "Komutları, anahtarları ve ayarları bulmak için yaz – Almanca ya da İngilizce.",
- "an": "açık"
+ "an": "açık",
+ " Die bisherigen Bilder bleiben zur Wiederherstellung in %1.": " Önceki görüntüler kurtarma için %1 içinde tutulur.",
+ "Export fehlgeschlagen: %1 ist ein Ordner.": "Dışa aktarma başarısız: %1 bir klasör.",
+ "Export fehlgeschlagen: Ein anderer Export schreibt gerade %1.": "Dışa aktarma başarısız: başka bir dışa aktarma işlemi şu anda %1 dosyasına yazıyor."
 }
