@@ -280,14 +280,16 @@ S264_DEV(double, gRefApart, devEnv("H264_REFAPART") ? std::atof(devEnv("H264_REF
 // the further picture's vector is longer by that ratio); H264_REFAPARTSCALED=0: from the vector itself (before
 // 07.12.2026). Measured 07.12.2026 alone (BD-rate PSNR-Y / SSIM-Y against x264 medium, CRF 19-28, 300 pictures of
 // 1080p): camera -0.27 / -0.16 points, six game/animation clips +0.07 ... +0.17 / -0.07 ... +0.17 (noise level);
-// with the reference B picture below (whose distance is half the first picture's) it decides: camera +0.62 / +3.26
+// with the reference B picture below (1.5 times the first picture's distance) it decides: camera +0.62 / +3.26
 // unscaled -> +0.30 / +3.07 % scaled.
 S264_DEV(bool, gRefApartScaled, !devEnv("H264_REFAPARTSCALED") || std::atoi(devEnv("H264_REFAPARTSCALED")) != 0);
 // P pictures after a run with a reference B picture (B pyramid) keep it as one more reference picture, after the
 // I and P pictures (Encoder::encode: list modification, it is marked unused only after this picture). It is in
-// the decoder's buffer anyway, so the buffer and the level stay; it lies at half the distance of the P picture
-// before, so it predicts noise and motion better (x264 medium's P pictures take it for about half their
-// macroblocks on camera footage). The cheap search tries it like a further reference picture (16x16 only).
+// the decoder's buffer anyway, so the buffer and the level stay. It lies between the two P pictures before (in
+// I0 P4 Bref2 B1 B3 P8, P8 sees it at distance 6 against P4's 4): a third picture to predict noise and motion from
+// for no buffer at all (x264 medium's P pictures use it as well). The cheap search tries it like a further
+// reference picture (16x16 only), its start vector scaled by the true distances. EncoderConfig::refs = 1 thus
+// gives such P pictures two active references, 2 three.
 // H264_PBREF=0: not (the stream before 07.12.2026). Measured 07.12.2026 (BD-rate PSNR-Y / SSIM-Y against x264
 // medium, CRF 19-28, 300 pictures of 1080p, with the scaled charge): camera +2.88 / +5.10 -> +0.30 / +3.07 %,
 // cs2a -5.92 / -2.71 -> -8.46 / -4.50, cs2b -6.89 / -3.88 -> -7.48 / -4.27, cs2n -3.06 / +1.38 -> -6.03 / -0.61,
@@ -3484,8 +3486,8 @@ void FrameCoder::sliceHeader(BitWriter& bw, int s) const
             bw.ue(uint32_t(activeRefs_ - 1)); // num_ref_idx_l0_active_minus1
         bw.flag(!listMod_.empty()); // ref_pic_list_modification_flag_l0
         for (int v : listMod_) {
-            bw.ue(v >= 0 ? 0 : 1);              // modification_of_pic_nums_idc: subtract / add
-            bw.ue(uint32_t(v >= 0 ? v : -v - 1)); // abs_diff_pic_num_minus1
+            bw.ue(0);           // modification_of_pic_nums_idc: subtract
+            bw.ue(uint32_t(v)); // abs_diff_pic_num_minus1
         }
         if (!listMod_.empty())
             bw.ue(3);
@@ -4606,17 +4608,17 @@ FrameCoder* Encoder::startFrame(LookaheadFrame& frame)
             // buffer and would lead list 0. The list is put in the order of refs_ and the B
             // picture marked unused, so the buffer holds the I and P pictures again.
             // gPBRef: the reference B picture stays a reference of this P picture, after the I and P
-            // pictures (it is marked unused only after this picture is decoded).
-            if (!idr && gPBRef)
-                fc.refs_.push_back(bRefPic_);
+            // pictures (it is marked unused only after this picture is decoded). It needs no entry of its
+            // own: moving the I and P pictures to the front shifts it, the newest picture, right behind them.
             if (!idr) {
                 int pred = frameNum;
                 for (const auto& r : fc.refs_) {
-                    // pred - picNum - 1 (subtract, >= 0) or -(picNum - pred - 1) - 1 (add, < 0)
-                    fc.listMod_.push_back(r->frameNum < pred ? pred - r->frameNum - 1 : -(r->frameNum - pred - 1) - 1);
+                    fc.listMod_.push_back(pred - r->frameNum - 1);
                     pred = r->frameNum;
                 }
                 fc.mmcoDiff_ = frameNum - bRefFrameNum_ - 1;
+                if (gPBRef)
+                    fc.refs_.push_back(bRefPic_);
             }
             refSpare_.push_back(std::move(bRefPic_));
             bRefPic_.reset();

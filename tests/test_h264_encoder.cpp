@@ -153,6 +153,7 @@ struct StreamInfo {
 std::function<const EncodeHints*(int)> gHints;
 Encoder::HintStats gHintStats;
 int64_t gQpDeltaWraps = 0; // Encoder::qpDeltaWraps() of the last roundTrip
+int gWeightedPictures = 0; // Encoder::weightedPictures() of the last roundTrip
 
 bool roundTrip(const EncoderConfig& cfg, int frames, size_t* bytesOut = nullptr, int keyframeAt = -1,
                const ChunkPlan* plan = nullptr, StreamInfo* info = nullptr)
@@ -292,6 +293,7 @@ bool roundTrip(const EncoderConfig& cfg, int frames, size_t* bytesOut = nullptr,
     receive();
     gHintStats = encPtr->hintStats();
     gQpDeltaWraps = encPtr->qpDeltaWraps();
+    gWeightedPictures = encPtr->weightedPictures();
     ok = ok && decoded == size_t(frames);
     av_frame_free(&frame);
     av_packet_free(&pkt);
@@ -1199,32 +1201,39 @@ void testFastPan()
 }
 
 // P pictures after a B pyramid's run keep its reference B picture as one more reference picture (since 07.12.2026):
-// it follows the I and P pictures in list 0, which takes a list modification that adds to the picture number (the
-// B picture was coded after them) and a weight table entry without weights. Every picture decodes bit-exactly with
-// one to three reference pictures, on a slow pan with noise and on a fade (weighted prediction), and the stream is
-// the same with any thread count.
+// moving the I and P pictures to the front of list 0 leaves it right behind them, and the weight table has an entry
+// without weights for it. Every picture decodes bit-exactly with one to three and with 14 reference pictures (the
+// most the pyramid allows), past the wrap of frame_num, on a slow pan with noise and on a fade (weighted prediction
+// used), with an IDR picture right after a pyramid's run, and the stream is the same with any thread count.
 void testPyramidBRef()
 {
     gSynthKind = 3;
     gSynthPanX = 3;
     gSynthPanY = 1;
     for (const int fade : {0, 12})
-        for (const int refs : {1, 2, 3}) {
-            gFadeFrames = fade;
-            EncoderConfig c = config(320, 192, IntraMode::Auto, 60, 1);
-            c.bframes = 3;
-            c.bPyramid = true;
-            c.bAdaptive = false;
-            c.sceneCut = false;
-            c.refs = refs;
-            StreamInfo one, three;
-            CHECK(roundTrip(c, 26, nullptr, -1, nullptr, &one));
-            c.threads = 3;
-            CHECK(roundTrip(c, 26, nullptr, -1, nullptr, &three));
-            CHECK(one.hash == three.hash);
-            CHECK(one.types.find('P') != std::string::npos);
-            CHECK(one.minPsnrY >= 25.0);
-        }
+        for (const int refs : {1, 2, 3, 14})
+            for (const int key : {-1, 20}) { // 20: the P picture after the run 17-19 (reference B picture 18)
+                if (fade && key >= 0)
+                    continue;
+                gFadeFrames = fade;
+                EncoderConfig c = config(320, 192, IntraMode::Auto, 250, 1);
+                c.bframes = 3;
+                c.bPyramid = true;
+                c.bAdaptive = false;
+                c.sceneCut = false;
+                c.refs = refs;
+                StreamInfo one, three;
+                CHECK(roundTrip(c, 48, nullptr, key, nullptr, &one)); // 48 pictures: frame_num (4 bits up to 4 references) wraps
+                if (fade)
+                    CHECK(gWeightedPictures > 0);
+                c.threads = 3;
+                CHECK(roundTrip(c, 48, nullptr, key, nullptr, &three));
+                CHECK(one.hash == three.hash);
+                CHECK(one.types.find('P') != std::string::npos);
+                if (key >= 0)
+                    CHECK(std::count(one.types.begin(), one.types.end(), 'I') == 2);
+                CHECK(one.minPsnrY >= 25.0);
+            }
     gFadeFrames = 0;
     gSynthKind = 0;
     gSynthPanX = gSynthPanY = 0;
