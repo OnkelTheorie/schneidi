@@ -219,6 +219,20 @@ S264_DEV(double, gBRd, devEnv("H264_BRD") ? std::atof(devEnv("H264_BRD")) : 0.0)
 S264_DEV(double, gBSharpEnv, devEnv("H264_BSHARP") ? std::atof(devEnv("H264_BSHARP")) : -1.0);
 S264_DEV(double, gBSharpEst, devEnv("H264_BSHARPEST") ? std::atof(devEnv("H264_BSHARPEST")) : 1.0);
 S264_DEV(double, gBSharpKeep, devEnv("H264_BSHARPKEEP") ? std::atof(devEnv("H264_BSHARPKEEP")) : 0.85);
+// Intra 8x8 blocks quantised with the trellis (CABAC, effort > 0), as the inter blocks always were, with gI8TrellisLambda
+// times the mode decision's lambda (encodeLuma8); before 07.12.2026 a plain deadzone of 1/3. Not the psy candidate's
+// finer rounding (tIntraFine). H264_I8TRELLIS=0: off, H264_I8TRELLISL overrides the factor. Measured 07.12.2026 (BD-rate
+// PSNR-Y / SSIM-Y against x264 medium, CRF 19-28, 300 pictures of 1080p): before -> factor 0.7 (1.0 / 0.75 / 0.85):
+//   camera otc +0.30 / +3.07 -> -2.41 / -3.81 % (-2.75 / -3.97, -2.68 / -4.07, -2.67 / -4.02)
+//   cs2a -8.46 / -4.50 -> -9.23 / -5.03, cs2b -7.48 / -4.28 -> -8.16 / -4.41 (factor 1.0: -3.48, 0.85: -4.05),
+//   cs2n -6.03 / -0.61 -> -6.68 / -1.11, hl3 -11.23 / -4.95 -> -11.70 / -5.13, bbb -0.24 / -0.92 -> -0.67 / -1.24,
+//   actb -5.76 / -1.61 -> -6.44 / -1.91
+// 0.7 is the factor where every clip gains in both; the B pictures' texture pulsing (sharpness step, CRF 22) stays
+// (otc 0.0401 -> 0.0398, cs2a 0.0071 -> 0.0070, bbb 0.0450 -> 0.0449). The synthetic fast pan (testFastPan) reacts
+// chaotically to the factor (P pictures 5534 / 6489 / 8411 / 7870 / 5748 / 6907 / 6319 bytes at 0.6 ... 1.0, 6941
+// without): which macroblocks of its first P picture go intra decides how well the next ones find the pan.
+S264_DEV(bool, gI8Trellis, !devEnv("H264_I8TRELLIS") || std::atoi(devEnv("H264_I8TRELLIS")) != 0);
+S264_DEV(double, gI8TrellisLambda, devEnv("H264_I8TRELLISL") ? std::atof(devEnv("H264_I8TRELLISL")) : 0.7);
 S264_DEV(bool, gBSharpLong, devEnv("H264_BSHARPLONG") && std::atoi(devEnv("H264_BSHARPLONG")) != 0);
 // B_8x8: the sub-pel level of the four 8x8 searches per list (motionSearch: 1 half-pel, 2 quarter-pel as the other
 // searches; H264_B8SUBPEL). Half-pel on purpose: measured 25.11.2026 with 2, BD-rate against x264 medium (PSNR-Y / SSIM-Y /
@@ -6764,6 +6778,23 @@ int median3(int a, int b, int c) { return std::max(std::min(a, b), std::min(std:
 
 // Intra 8x8 (High profile, CABAC only): four 8x8 blocks, each with its own prediction direction
 // from filtered neighbour samples and an 8x8 transform.
+// Pixel error per level unit of an 8x8 coefficient, by QP and scan position (the trellis' scale; computed once).
+static const std::array<std::array<double, 64>, 52>& scale8Table()
+{
+    static const auto t = [] {
+        std::array<std::array<double, 64>, 52> t{};
+        const Basis8& B = basis8();
+        for (int q = 0; q < 52; ++q)
+            for (int s = 0; s < 64; ++s) {
+                const int r = kZigzag8[s];
+                t[size_t(q)][size_t(s)] = kDequantV8[q % 6][posClass8(r)] * std::pow(2.0, q / 6 - 2) *
+                                          std::sqrt(B.norm[r >> 3] * B.norm[r & 7]) / 64.0;
+            }
+        return t;
+    }();
+    return t;
+}
+
 bool FrameCoder::encodeLuma8(MbOut& o, int mbx, int mby, const ChromaMb& ch, int bound, int* satdOut)
 {
     const int qp = mbQp_[size_t(mby) * mbW_ + mbx];
@@ -6861,7 +6892,22 @@ bool FrameCoder::encodeLuma8(MbOut& o, int mbx, int mby, const ChromaMb& ch, int
         for (int y = 0; y < 8; ++y)
             for (int x = 0; x < 8; ++x)
                 res[y * 8 + x] = int(srcY_[size_t(py + y) * padW_ + px + x]) - int(pred[y * 8 + x]);
-        quantize8x8(res, qp, tIntraFine ? gPsyIntraRound : 1.0 / 3.0, levels);
+        const CabacEncoder* live = cabacByTop_[size_t(rowKey_[size_t(mby)])];
+        if (gI8Trellis && live && cfg_.effort > 0 && !tIntraFine) {
+            // Trellis quantisation with CABAC costs, as the inter macroblocks' 8x8 blocks (planInterLuma)
+            double xs[64];
+            quantize8x8Scan(res, qp, xs);
+            int scanLv[64];
+            uint64_t nz = 0;
+            const double lambdaRd = gI8TrellisLambda * 0.85 * std::pow(2.0, (qp - 12) / 3.0);
+            cabacTrellis(*live, 5, xs, scale8Table()[size_t(qp)].data(), 64, lambdaRd, 0, scanLv, nullptr, &nz);
+            std::fill(levels, levels + 64, 0);
+            for (uint64_t m = nz; m; m &= m - 1) {
+                const int s = std::countr_zero(m);
+                levels[kZigzag8[s]] = std::clamp(scanLv[s], -kMaxLevel, kMaxLevel);
+            }
+        } else
+            quantize8x8(res, qp, tIntraFine ? gPsyIntraRound : 1.0 / 3.0, levels);
         int count = 0;
         for (int k = 0; k < 64; ++k) {
             count += levels[k] != 0;
@@ -7706,18 +7752,7 @@ void FrameCoder::planInterLuma(int mbx, int mby, const uint8_t* lp, int qp, doub
             else
                 quantize8x8Scan(res, qp, xs);
             if (trellisPath) {
-                // Pixel error per level unit, by QP and scan position (computed once).
-                static const auto kScale8 = [] {
-                    std::array<std::array<double, 64>, 52> t{};
-                    const Basis8& B = basis8();
-                    for (int q = 0; q < 52; ++q)
-                        for (int s = 0; s < 64; ++s) {
-                            const int r = kZigzag8[s];
-                            t[size_t(q)][size_t(s)] = kDequantV8[q % 6][posClass8(r)] * std::pow(2.0, q / 6 - 2) *
-                                                      std::sqrt(B.norm[r >> 3] * B.norm[r & 7]) / 64.0;
-                        }
-                    return t;
-                }();
+                const auto& kScale8 = scale8Table();
                 int scanLv[64];
                 double energy = 0;
                 uint64_t nz = 0;
