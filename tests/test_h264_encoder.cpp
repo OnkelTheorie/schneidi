@@ -1198,6 +1198,38 @@ void testFastPan()
     gSynthPanX = gSynthPanY = 0;
 }
 
+// P pictures after a B pyramid's run keep its reference B picture as one more reference picture (since 07.12.2026):
+// it follows the I and P pictures in list 0, which takes a list modification that adds to the picture number (the
+// B picture was coded after them) and a weight table entry without weights. Every picture decodes bit-exactly with
+// one to three reference pictures, on a slow pan with noise and on a fade (weighted prediction), and the stream is
+// the same with any thread count.
+void testPyramidBRef()
+{
+    gSynthKind = 3;
+    gSynthPanX = 3;
+    gSynthPanY = 1;
+    for (const int fade : {0, 12})
+        for (const int refs : {1, 2, 3}) {
+            gFadeFrames = fade;
+            EncoderConfig c = config(320, 192, IntraMode::Auto, 60, 1);
+            c.bframes = 3;
+            c.bPyramid = true;
+            c.bAdaptive = false;
+            c.sceneCut = false;
+            c.refs = refs;
+            StreamInfo one, three;
+            CHECK(roundTrip(c, 26, nullptr, -1, nullptr, &one));
+            c.threads = 3;
+            CHECK(roundTrip(c, 26, nullptr, -1, nullptr, &three));
+            CHECK(one.hash == three.hash);
+            CHECK(one.types.find('P') != std::string::npos);
+            CHECK(one.minPsnrY >= 25.0);
+        }
+    gFadeFrames = 0;
+    gSynthKind = 0;
+    gSynthPanX = gSynthPanY = 0;
+}
+
 // Settings the stream cannot carry are refused with std::invalid_argument instead of being coded: an odd side came
 // out one sample larger (the crop counts in pairs), 1x1 read past its chroma, a QP outside 0..51 read past the
 // deblocking tables, more than 16 reference pictures made an SPS no decoder opens. The limits themselves still code.
@@ -1565,6 +1597,11 @@ int main()
     if (std::getenv("H264_TEST_PAN")) { // only the fast pan (debugging)
         gCabac = true;
         testFastPan();
+        return Check::result();
+    }
+    if (std::getenv("H264_TEST_PBREF")) { // only the reference B picture of P pictures (debugging)
+        gCabac = true;
+        testPyramidBRef();
         return Check::result();
     }
     // The cases below run the encoder's build for every CPU: the failure injection (ThreadErrors.h) and other
@@ -2624,5 +2661,6 @@ int main()
     testHints();
     gCabac = true;
     testFastPan();
+    testPyramidBRef();
     return Check::result();
 }
