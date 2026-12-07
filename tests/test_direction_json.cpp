@@ -206,5 +206,41 @@ int main(int argc, char** argv)
         const QJsonObject help = run("help", {{"command", "edit"}});
         CHECK(!QJsonDocument(help).toJson().contains("_direction"));
     }
+    // ---- Switching automation write mode (Touch <-> Latch) leaves planBase unchanged (pending plans stay valid)
+    {
+        const QString path = dir.filePath("plan-write-mode.schneidi");
+        run("new", {{"project", path}});
+        // Plan made under default Touch stays valid after saving with Latch
+        const QJsonObject plannedTouch = run("edit", {{"project", path}, {"plan", true},
+                                                      {"ops", QJsonArray{QJsonObject{{"op", "add_track"}, {"kind", "video"}}}}});
+        const QString idTouch = plannedTouch["plan"]["id"].toString();
+        CHECK(!idTouch.isEmpty());
+        ProjectData d;
+        QString error;
+        CHECK(ProjectFile::load(path, &d, &error));
+        d.automationWriteMode = AutoWriteMode::Latch;
+        CHECK(ProjectFile::save(d, path, &error));
+        // Plan made under Latch also stays valid after switching back to Touch
+        const QJsonObject plannedLatch = run("edit", {{"project", path}, {"plan", true},
+                                                      {"ops", QJsonArray{QJsonObject{{"op", "add_track"}, {"kind", "audio"}}}}});
+        const QString idLatch = plannedLatch["plan"]["id"].toString();
+        CHECK(!idLatch.isEmpty());
+        const QJsonObject ranTouch = run("edit", {{"project", path}, {"plan_id", idTouch}, {"run", "all"}});
+        CHECK(!ranTouch.contains("error"));
+        CHECK(ProjectFile::load(path, &d, &error));
+        d.automationWriteMode = AutoWriteMode::Touch;
+        CHECK(ProjectFile::save(d, path, &error));
+        // Make a fresh plan under Latch and run it under Touch (the previous edit changed the timeline)
+        d.automationWriteMode = AutoWriteMode::Latch;
+        CHECK(ProjectFile::save(d, path, &error));
+        const QJsonObject plannedLatch2 = run("edit", {{"project", path}, {"plan", true},
+                                                       {"ops", QJsonArray{QJsonObject{{"op", "add_track"}, {"kind", "audio"}}}}});
+        const QString idLatch2 = plannedLatch2["plan"]["id"].toString();
+        CHECK(!idLatch2.isEmpty());
+        d.automationWriteMode = AutoWriteMode::Touch;
+        CHECK(ProjectFile::save(d, path, &error));
+        const QJsonObject ranLatch = run("edit", {{"project", path}, {"plan_id", idLatch2}, {"run", "all"}});
+        CHECK(!ranLatch.contains("error"));
+    }
     return Check::result();
 }

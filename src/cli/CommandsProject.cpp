@@ -520,6 +520,7 @@ QByteArray planBase(const Session& s, const QString& path)
     d.currentSequence = -1; // every timeline in "sequences"
     d.timeline = emptyTimeline();
     d.direction = {}; // the Direct page's last session: UI state, an open plan stays valid
+    d.automationWriteMode = AutoWriteMode::Touch; // Studio write mode preference: UI state, no part of the edit
     // Not the path either: a plan made while the project was never saved runs once it is saved under a name
     // (media paths are absolute in the file; relative ones against a fixed folder)
     Q_UNUSED(path);
