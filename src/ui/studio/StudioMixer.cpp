@@ -990,6 +990,7 @@ StudioMixer::StudioMixer(Editor* editor, Engine* engine, QWidget* parent)
     m_timer = new QTimer(this);
     m_timer->setInterval(30);
     connect(m_timer, &QTimer::timeout, this, &StudioMixer::tick);
+    m_writer.setMode(m_writeMode);
     m_clock.start(); // the timer runs while the mixer shows (showEvent)
     sync();
     refreshLoudnessSettings();
@@ -1081,11 +1082,12 @@ int StudioMixer::timelinePosition() const
     return m_lastTimelinePos;
 }
 
-void StudioMixer::setWriteMode(bool on)
+void StudioMixer::setWriteMode(AutoWriteMode mode)
 {
-    if (on == m_writeMode) return;
-    m_writeMode = on;
-    if (!on) m_writer.endPass(timelinePosition());
+    if (mode == m_writeMode) return;
+    if (m_writer.inPass()) m_writer.endPass(timelinePosition());
+    m_writeMode = mode;
+    m_writer.setMode(mode);
 }
 
 void StudioMixer::fitHeight()
@@ -1125,7 +1127,7 @@ void StudioMixer::rebuild(int count)
         s->fader->setChannels(m_channels);
         s->fader->onChange = [this, i, s](double db) {
             // Write mode while playing: the move is recorded into the automation (AutomationWriter)
-            if (m_writeMode && playing()) {
+            if (writing() && playing()) {
                 s->setVolume(db);
                 m_writer.move(i, AutoTarget::Volume, timelinePosition(), db);
                 return;
@@ -1137,7 +1139,7 @@ void StudioMixer::rebuild(int count)
             m_editor->setTrackVolume(i, fader, QString("studio-vol-%1").arg(i));
         };
         s->pan->onChange = [this, i, s](double v) {
-            if (m_writeMode && playing()) {
+            if (writing() && playing()) {
                 s->setPan(v);
                 m_writer.move(i, AutoTarget::Pan, timelinePosition(), v);
                 return;

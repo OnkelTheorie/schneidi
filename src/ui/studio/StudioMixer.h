@@ -58,10 +58,13 @@ public:
     // The EQ (eq) or compressor window of a track, as a click on its picture opens it (one per track and kind)
     QDialog* openEditor(int track, bool eq);
 
-    // Write mode ("Schreiben", touch): while playing, moving a fader or pan knob writes into the track's automation,
-    // on release it glides back to the curve; a whole pass (until playback stops) is one undo step. Off by default.
-    void setWriteMode(bool on);
-    bool writeMode() const { return m_writeMode; }
+    // Write mode ("Schreiben", Off / Touch / Latch): while playing, moving a fader or pan knob writes into the track's
+    // automation. Touch glides back on release; Latch holds the last value until playback stops or jumps. A whole pass
+    // is one undo step. Off by default.
+    void setWriteMode(AutoWriteMode mode);
+    void setWriteMode(bool on) { setWriteMode(on ? AutoWriteMode::Touch : AutoWriteMode::Off); }
+    AutoWriteMode writeMode() const { return m_writeMode; }
+    bool writing() const { return m_writeMode != AutoWriteMode::Off; }
     AutomationWriter& writer() { return m_writer; }
 
     // The loudness target and true-peak limit (settings audio/loudnessTarget, audio/truePeakLimit) read again: on
@@ -100,7 +103,7 @@ private:
     QElapsedTimer m_clock, m_lastLevels;
     int m_channels = 2; // until the first levels tell the mix's count
     double m_loudnessTarget = -14.0, m_truePeakLimit = -1.0; // refreshLoudnessSettings()
-    bool m_writeMode = false;
+    AutoWriteMode m_writeMode = AutoWriteMode::Off;
     AutomationWriter m_writer;
     bool playing() const; // the timeline plays (not a file previewed in Source mode)
     // The timeline's playhead; in Source mode (a file previewed) the last one the timeline had

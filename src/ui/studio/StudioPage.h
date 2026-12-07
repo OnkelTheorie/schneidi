@@ -54,5 +54,6 @@ private:
     QToolButton* m_select;
     QToolButton* m_points;
     QToolButton* m_pen;
+    QComboBox* m_writeMode;
     QComboBox* m_smoothing;
 };

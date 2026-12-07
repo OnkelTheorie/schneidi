@@ -406,23 +406,45 @@ void testWindow(Engine& engine, const QString& audioFile)
     }
 
     // Pan mode (track mode): the pen draws the pan automation (top right, bottom left), one undo step; the mixer's
-    // pan shows the automated pan at the playhead. Write mode is a toggle, off by default.
+    // pan shows the automated pan at the playhead. Write mode selector: Aus / Touch / Latch, off by default.
     auto* autoPan = page->findChild<QToolButton*>("studio_auto_pan");
     auto* autoVolume = page->findChild<QToolButton*>("studio_auto_volume");
-    auto* write = page->findChild<QToolButton*>("studio_write");
+    auto* write = page->findChild<QComboBox*>("studio_write");
     if (CHECK(autoPan && autoVolume && write)) {
         CHECK(autoVolume->isChecked() && autoPan->isEnabled() && tracks->autoTarget() == AutoTarget::Volume);
-        CHECK(!write->isChecked() && !page->mixer()->writeMode());
-        write->click();
-        CHECK(page->mixer()->writeMode());
-        write->click();
-        CHECK(!page->mixer()->writeMode());
+        CHECK_EQ(write->count(), 3);
+        CHECK_EQ(write->itemText(0), T("Aus"));
+        CHECK_EQ(write->itemText(1), QString("Touch"));
+        CHECK_EQ(write->itemText(2), QString("Latch"));
+        CHECK(write->toolTip().contains("Touch") && write->toolTip().contains("Latch"));
+        CHECK_EQ(write->currentIndex(), 0);
+        CHECK(page->mixer()->writeMode() == AutoWriteMode::Off && !page->mixer()->writing());
+        CHECK(project->automationWriteMode() == AutoWriteMode::Off);
+        write->setCurrentIndex(1); // Touch
+        CHECK(page->mixer()->writeMode() == AutoWriteMode::Touch && page->mixer()->writing());
+        CHECK(page->mixer()->writer().mode() == AutoWriteMode::Touch);
+        CHECK(project->automationWriteMode() == AutoWriteMode::Touch);
+        write->setCurrentIndex(2); // Latch
+        CHECK(page->mixer()->writeMode() == AutoWriteMode::Latch && page->mixer()->writing());
+        CHECK(page->mixer()->writer().mode() == AutoWriteMode::Latch);
+        CHECK(project->automationWriteMode() == AutoWriteMode::Latch);
+        write->setCurrentIndex(0); // Aus
+        CHECK(page->mixer()->writeMode() == AutoWriteMode::Off && !page->mixer()->writing());
+        CHECK(project->automationWriteMode() == AutoWriteMode::Off);
+        // Changing project's mode (e.g. loading a project with Latch saved) syncs the selector and mixer
+        project->setAutomationWriteMode(AutoWriteMode::Latch);
+        CHECK_EQ(write->currentIndex(), 2);
+        CHECK(page->mixer()->writeMode() == AutoWriteMode::Latch);
+        project->setAutomationWriteMode(AutoWriteMode::Off);
+        CHECK_EQ(write->currentIndex(), 0);
+        CHECK(page->mixer()->writeMode() == AutoWriteMode::Off);
         // A write pass ends when the page is hidden (its timer stops, tick() cannot see playback stop) and when write
-        // mode is switched off: open touches are released, the pass is one closed undo step
+        // mode is switched off: open touches/latches finish, the pass is one closed undo step
         AutomationWriter& writer = page->mixer()->writer();
-        for (int pass = 0; pass < 2; ++pass) {
+        for (int pass = 0; pass < 3; ++pass) {
+            if (pass == 2) engine.seek(35); // deterministic stop position for Latch check
             const int before = undo->index();
-            write->click();
+            write->setCurrentIndex(pass == 2 ? 2 : 1); // Touch for passes 0 & 1, Latch for pass 2
             for (int f = 10; f <= 30; ++f) writer.move(0, AutoTarget::Volume, f, -3 - f * 0.1);
             CHECK(writer.inPass() && writer.touching(0, AutoTarget::Volume));
             if (pass == 0) {
@@ -430,12 +452,21 @@ void testWindow(Engine& engine, const QString& audioFile)
                 page->mixer()->hide();
                 CHECK(!writer.inPass() && !writer.touching());
                 page->mixer()->show();
-                write->click();
-            } else {
-                write->click();
+                write->setCurrentIndex(0);
+            } else if (pass == 1) {
+                write->setCurrentIndex(0);
                 CHECK(!writer.inPass() && !writer.touching());
+            } else {
+                // Latch: releasing holds the value until switched off (no glide back)
+                writer.release(0, AutoTarget::Volume, 35);
+                CHECK(writer.inPass() && writer.touching(0, AutoTarget::Volume) && writer.latched(0, AutoTarget::Volume));
+                write->setCurrentIndex(0);
+                CHECK(!writer.inPass() && !writer.touching() && !writer.latched());
+                const Track& a1 = project->timeline().audio[0];
+                CHECK(std::abs(Automation::levelAt(a1, 35) - (-6.0)) < 0.15);
+                CHECK(std::abs(Automation::levelAt(a1, 36) - a1.volumeDb) < 0.05);
             }
-            CHECK(!page->mixer()->writeMode());
+            CHECK(page->mixer()->writeMode() == AutoWriteMode::Off);
             CHECK_EQ(undo->index(), before + 1);
             CHECK_EQ(undo->undoText(), QString("Automation schreiben"));
             undo->undo();
