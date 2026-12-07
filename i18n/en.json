@@ -2778,7 +2778,7 @@
  "Schrei ({s} s)": "a scream ({s} s)",
  "Schreiben": "Write",
  "Schreiben fehlgeschlagen: %1": "Writing failed: %1",
- "Schreibmodus: beim Abspielen schreiben Fader und Pan-Regler die Automation ihrer Spur. Aus: Fader verschiebt die ganze Kurve; Touch: beim Loslassen gleitet der Wert zur alten Kurve zurück; Latch: hält den letzten Wert bis Stopp oder Sprung. Ein Durchlauf = ein Schritt zum Rückgängigmachen": "Write mode: while playing, faders and pan controls write their track's automation. None: fader trims the whole curve; Touch: on release the value glides back to the old curve; Latch: holds the last value until stop or jump. One pass = one undo step",
+ "Schreibmodus: beim Abspielen schreiben Fader und Pan-Regler die Automation ihrer Spur. Touch: beim Loslassen gleitet der Wert zur alten Kurve zurück; Latch: hält den letzten Wert bis Stopp oder Sprung. Ein Durchlauf = ein Schritt zum Rückgängigmachen": "Write mode: while playing, faders and pan controls write their track's automation. Touch: on release the value glides back to the old curve; Latch: holds the last value until stop or jump. One pass = one undo step",
  "Schrift 1 (Überschrift)": "Font 1 (heading)",
  "Schrift 2 (Fließtext)": "Font 2 (body)",
  "Schrift verkleinert": "font made smaller",

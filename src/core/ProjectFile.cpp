@@ -1273,8 +1273,7 @@ QByteArray toJson(const ProjectData& data, const QString& projectPath)
         root["stills"] = stills;
     }
     if (!data.direction.isEmpty()) root["direction"] = data.direction; // optional, 0.25; older versions ignore it
-    if (data.automationWriteMode == AutoWriteMode::Touch) root["automationWriteMode"] = QStringLiteral("touch");
-    else if (data.automationWriteMode == AutoWriteMode::Latch) root["automationWriteMode"] = QStringLiteral("latch");
+    if (data.automationWriteMode == AutoWriteMode::Latch) root["automationWriteMode"] = QStringLiteral("latch");
     // Watch folders (optional, absent in old files; older versions ignore them): folder also relative to the project
     // like media, so a project moved together with its recording folder keeps watching it
     if (!data.watchFolders.isEmpty()) {
@@ -1684,12 +1683,9 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
         d.importPresets = StreamPresets::fromJson(root.value("importPresets").toObject());
     if (root.value("brand").isObject()) d.brand = Brand::fromJson(root.value("brand").toObject(), &projectDir, preferBundledFiles);
     d.direction = root.value("direction").toObject(); // absent: none
-    if (const QString mode = root.value("automationWriteMode").toString(); mode == QLatin1String("touch"))
-        d.automationWriteMode = AutoWriteMode::Touch;
-    else if (mode == QLatin1String("latch"))
-        d.automationWriteMode = AutoWriteMode::Latch;
-    else
-        d.automationWriteMode = AutoWriteMode::Off;
+    d.automationWriteMode = root.value("automationWriteMode").toString() == QLatin1String("latch")
+                                ? AutoWriteMode::Latch
+                                : AutoWriteMode::Touch;
     for (const QJsonValue& v : root.value("stills").toArray()) {
         const QJsonObject o = v.toObject();
         GradeStill st;

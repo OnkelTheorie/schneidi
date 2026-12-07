@@ -58,13 +58,16 @@ public:
     // The EQ (eq) or compressor window of a track, as a click on its picture opens it (one per track and kind)
     QDialog* openEditor(int track, bool eq);
 
-    // Write mode ("Schreiben", Off / Touch / Latch): while playing, moving a fader or pan knob writes into the track's
-    // automation. Touch glides back on release; Latch holds the last value until playback stops or jumps. A whole pass
-    // is one undo step. Off by default.
+    // Write mode ("Schreiben"): arming (setWriteEnabled) is session-only and always off when a project loads; the mode
+    // (writeKind: Touch or Latch) is saved on the project when Latch. Touch glides back on release; Latch holds the
+    // last value until playback stops or jumps. A whole pass is one undo step.
+    void setWriteEnabled(bool on);
+    void setWriteKind(AutoWriteMode kind);
     void setWriteMode(AutoWriteMode mode);
-    void setWriteMode(bool on) { setWriteMode(on ? AutoWriteMode::Touch : AutoWriteMode::Off); }
-    AutoWriteMode writeMode() const { return m_writeMode; }
-    bool writing() const { return m_writeMode != AutoWriteMode::Off; }
+    void setWriteMode(bool on) { setWriteEnabled(on); }
+    AutoWriteMode writeMode() const { return m_writeOn ? m_writeKind : AutoWriteMode::Off; }
+    AutoWriteMode writeKind() const { return m_writeKind; }
+    bool writing() const { return m_writeOn; }
     AutomationWriter& writer() { return m_writer; }
 
     // The loudness target and true-peak limit (settings audio/loudnessTarget, audio/truePeakLimit) read again: on
@@ -103,7 +106,8 @@ private:
     QElapsedTimer m_clock, m_lastLevels;
     int m_channels = 2; // until the first levels tell the mix's count
     double m_loudnessTarget = -14.0, m_truePeakLimit = -1.0; // refreshLoudnessSettings()
-    AutoWriteMode m_writeMode = AutoWriteMode::Off;
+    bool m_writeOn = false;
+    AutoWriteMode m_writeKind = AutoWriteMode::Touch;
     AutomationWriter m_writer;
     bool playing() const; // the timeline plays (not a file previewed in Source mode)
     // The timeline's playhead; in Source mode (a file previewed) the last one the timeline had

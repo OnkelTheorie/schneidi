@@ -990,7 +990,8 @@ StudioMixer::StudioMixer(Editor* editor, Engine* engine, QWidget* parent)
     m_timer = new QTimer(this);
     m_timer->setInterval(30);
     connect(m_timer, &QTimer::timeout, this, &StudioMixer::tick);
-    m_writer.setMode(m_writeMode);
+    connect(m_project, &Project::loaded, this, [this] { setWriteEnabled(false); });
+    m_writer.setMode(writeMode());
     m_clock.start(); // the timer runs while the mixer shows (showEvent)
     sync();
     refreshLoudnessSettings();
@@ -1082,12 +1083,31 @@ int StudioMixer::timelinePosition() const
     return m_lastTimelinePos;
 }
 
+void StudioMixer::setWriteEnabled(bool on)
+{
+    if (on == m_writeOn) return;
+    if (!on && m_writer.inPass()) m_writer.endPass(timelinePosition());
+    m_writeOn = on;
+    m_writer.setMode(writeMode());
+}
+
+void StudioMixer::setWriteKind(AutoWriteMode kind)
+{
+    if (kind != AutoWriteMode::Latch) kind = AutoWriteMode::Touch;
+    if (kind == m_writeKind) return;
+    if (m_writer.inPass()) m_writer.endPass(timelinePosition());
+    m_writeKind = kind;
+    m_writer.setMode(writeMode());
+}
+
 void StudioMixer::setWriteMode(AutoWriteMode mode)
 {
-    if (mode == m_writeMode) return;
-    if (m_writer.inPass()) m_writer.endPass(timelinePosition());
-    m_writeMode = mode;
-    m_writer.setMode(mode);
+    if (mode == AutoWriteMode::Off) {
+        setWriteEnabled(false);
+        return;
+    }
+    setWriteKind(mode);
+    setWriteEnabled(true);
 }
 
 void StudioMixer::fitHeight()
