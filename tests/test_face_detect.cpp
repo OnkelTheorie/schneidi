@@ -133,14 +133,16 @@ void testRuntimeInstall(const QDir& tmp)
     QVector<Zip::Source> files{{"runtimes/win-arm64/native/" + library, other}, {prefix + library, native},
                                {prefix + provider, native}, {"LICENSE", other}, {"ThirdPartyNotices.txt", other}};
     const auto install = [&] {
-        const QString path = tmp.filePath(runtime->fileName);
+        const QString path = tmp.filePath(runtime->fallback.fileName);
         if (!CHECK(Zip::write(path, files))) return false;
         QFile archive(path);
         if (!CHECK(archive.open(QIODevice::ReadOnly))) return false;
         Extensions::Item item = *runtime;
         item.url = QUrl::fromLocalFile(path).toString();
+        item.fileName = runtime->fallback.fileName;
         item.size = archive.size();
         item.sha256 = QCryptographicHash::hash(archive.readAll(), QCryptographicHash::Sha256).toHex();
+        item.fallback = {};
         QEventLoop loop;
         bool ok = false;
         Extensions::Installer installer;
@@ -187,14 +189,33 @@ void testCatalog(const QDir& tmp)
         CHECK(Extensions::parseList("faces") == QVector<const Extensions::Item*>{yunet});
     }
     const Extensions::Item* ort = Extensions::find("onnxruntime");
-#if (defined(Q_OS_WIN) || defined(Q_OS_LINUX)) && defined(Q_PROCESSOR_X86_64)
+#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
     if (CHECK(ort != nullptr)) {
         CHECK(ort->kind == Extensions::Kind::Runtime);
-        CHECK(ort->url.startsWith("https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.1/"));
+        CHECK(ort->url.startsWith("https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/"));
         CHECK(ort->url.endsWith("/" + ort->fileName));
-        CHECK_EQ(ort->fileName, QString("microsoft.ml.onnxruntime.1.20.1.nupkg"));
-        CHECK_EQ(ort->sha256, QByteArray("9c32108e9a1c78b090a95c2a219f244dd5f067d4caf68fb0f967103f3f20839c"));
-        CHECK_EQ(ort->size, qint64(108611147));
+        CHECK_EQ(ort->fileName, QString("onnxruntime-win-x64-1.20.1.zip"));
+        CHECK_EQ(ort->sha256, QByteArray("78d447051e48bd2e1e778bba378bec4ece11191c9e538cf7b2c4a4565e8f5581"));
+        CHECK_EQ(ort->size, qint64(65585496));
+    }
+#elif defined(Q_OS_LINUX) && defined(Q_PROCESSOR_X86_64)
+    if (CHECK(ort != nullptr)) {
+        CHECK(ort->kind == Extensions::Kind::Runtime);
+        CHECK(ort->url.startsWith("https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/"));
+        CHECK(ort->url.endsWith("/" + ort->fileName));
+        CHECK_EQ(ort->fileName, QString("onnxruntime-linux-x64-1.20.1.tgz"));
+        CHECK_EQ(ort->sha256, QByteArray("67db4dc1561f1e3fd42e619575c82c601ef89849afc7ea85a003abbac1a1a105"));
+        CHECK_EQ(ort->size, qint64(6191581));
+    }
+#endif
+#if (defined(Q_OS_WIN) || defined(Q_OS_LINUX)) && defined(Q_PROCESSOR_X86_64)
+    if (ort) {
+        CHECK(ort->fallback.url.startsWith("https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.1/"));
+        CHECK(ort->fallback.url.endsWith("/" + ort->fallback.fileName));
+        CHECK_EQ(ort->fallback.fileName, QString("microsoft.ml.onnxruntime.1.20.1.nupkg"));
+        CHECK_EQ(ort->fallback.sha256,
+                 QByteArray("9c32108e9a1c78b090a95c2a219f244dd5f067d4caf68fb0f967103f3f20839c"));
+        CHECK_EQ(ort->fallback.size, qint64(108611147));
     }
 #endif
     // The face model brings the runtime (none installed in the test's own folders)
@@ -202,9 +223,13 @@ void testCatalog(const QDir& tmp)
         const auto deps = Extensions::withDependencies({yunet});
         CHECK(deps.size() == 2 && deps[0] == ort && deps[1] == yunet);
     }
-    // Every entry with a second download has it pinned too
-    for (const Extensions::Item& i : Extensions::catalog())
+    // Every entry with a second download or fallback has it pinned too
+    for (const Extensions::Item& i : Extensions::catalog()) {
         if (!i.configUrl.isEmpty()) CHECK(i.configUrl.startsWith("https://") && i.configSha256.size() == 64 && i.configSize > 0);
+        if (!i.fallback.url.isEmpty())
+            CHECK(i.fallback.url.startsWith("https://") && i.fallback.sha256.size() == 64 && i.fallback.size > 0
+                  && !i.fallback.fileName.isEmpty());
+    }
 
     // Installed = model and licence in the extension's folder
     qunsetenv("SCHNEIDI_YUNET");

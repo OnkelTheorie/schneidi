@@ -59,8 +59,10 @@ constexpr const char* kFfmpegName = "ffmpeg";
 constexpr const char* kPiperName = "piper";
 constexpr const char* kOnnxRuntimeName = "libonnxruntime.so";
 #endif
-// Microsoft's CPU package contains multiple platforms. Only the native libraries for this build are installed.
-constexpr const char* kOnnxRelease = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.1/";
+// ONNX Runtime 1.20.1 (CPU build): GitHub release archive first (6 MB Linux, 66 MB Windows); Microsoft's multi-platform
+// NuGet package (108 MB) as automatic fallback if GitHub is unreachable or fails.
+constexpr const char* kOnnxRelease = "https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/";
+constexpr const char* kOnnxNuget = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.1/";
 // YuNet in opencv/opencv_zoo, one commit: the model is a Git LFS file (media.githubusercontent.com), its licence not
 constexpr const char* kOpencvZoo = "https://media.githubusercontent.com/media/opencv/opencv_zoo/"
                                    "48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/";
@@ -181,12 +183,23 @@ QVector<Item> makeCatalog()
                      "4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e", 668757119,
                      "ggml-parakeet-tdt-0.6b-v3-q8_0.bin"};
 
-#if (defined(Q_OS_WIN) || defined(Q_OS_LINUX)) && defined(Q_PROCESSOR_X86_64)
-    const QString archive = "microsoft.ml.onnxruntime.1.20.1.nupkg";
-    list << Item{"onnxruntime", Kind::Runtime, N_("ONNX Runtime (lokale KI-Modelle)"),
-                 N_("rechnet kleine KI-Modelle offline auf dem Prozessor (für Gesichter und Ton-Ereignisse)"),
-                 QString(kOnnxRelease) + archive, "9c32108e9a1c78b090a95c2a219f244dd5f067d4caf68fb0f967103f3f20839c",
-                 108611147, archive};
+    // ONNX Runtime 1.20.1 (microsoft/onnxruntime, MIT), the CPU build: GitHub release archive first (holds
+    // onnxruntime-<os>-x64-1.20.1/lib/ with the library, and LICENSE/ThirdPartyNotices.txt beside lib/), falling back
+    // automatically to Microsoft's NuGet package if GitHub is unreachable or fails.
+    const Item::Fallback onnxNuget{QString(kOnnxNuget) + "microsoft.ml.onnxruntime.1.20.1.nupkg",
+                                   "9c32108e9a1c78b090a95c2a219f244dd5f067d4caf68fb0f967103f3f20839c", 108611147,
+                                   "microsoft.ml.onnxruntime.1.20.1.nupkg"};
+    const auto onnx = [&](const char* archive, const char* sha, qint64 size) {
+        Item item{"onnxruntime", Kind::Runtime, N_("ONNX Runtime (lokale KI-Modelle)"),
+                  N_("rechnet kleine KI-Modelle offline auf dem Prozessor (für Gesichter und Ton-Ereignisse)"),
+                  QString(kOnnxRelease) + archive, sha, size, archive};
+        item.fallback = onnxNuget;
+        list << item;
+    };
+#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
+    onnx("onnxruntime-win-x64-1.20.1.zip", "78d447051e48bd2e1e778bba378bec4ece11191c9e538cf7b2c4a4565e8f5581", 65585496);
+#elif defined(Q_OS_LINUX) && defined(Q_PROCESSOR_X86_64)
+    onnx("onnxruntime-linux-x64-1.20.1.tgz", "67db4dc1561f1e3fd42e619575c82c601ef89849afc7ea85a003abbac1a1a105", 6191581);
 #endif
     // YuNet 2023mar (opencv/opencv_zoo, MIT, Copyright (c) 2020 Shiqi Yu), pinned to one revision of the zoo; its
     // licence text of the same revision is the second download and lies beside the model as LICENSE. Offered on every
@@ -203,7 +216,8 @@ QVector<Item> makeCatalog()
     // URL pinned to a release/revision, size in bytes and SHA-256 of exactly that file, licence read by a human.
     const auto pending = [&](const Item& item) {
         if (!item.url.isEmpty() && !item.sha256.isEmpty() && item.size > 0
-            && (item.configUrl.isEmpty() || (!item.configSha256.isEmpty() && item.configSize > 0)))
+            && (item.configUrl.isEmpty() || (!item.configSha256.isEmpty() && item.configSize > 0))
+            && (item.fallback.url.isEmpty() || item.fallback.isValid()))
             list << item;
     };
     // YAMNet (Google, Apache-2.0) as ONNX: waveform float32 [N] at 16 kHz -> scores [frames, 521] (or fixed windows
@@ -770,28 +784,56 @@ bool Installer::start(const Item& item, QString* error)
     m_item = item;
     m_cancelled = false;
     m_part = 0;
+    m_usingFallback = false;
+    m_firstError.clear();
     dropVoicePart();
     return startPart(error);
 }
 
+QString Installer::activeUrl() const
+{
+    if (m_part != 0) return m_item.configUrl;
+    return m_usingFallback ? m_item.fallback.url : m_item.url;
+}
+
+QByteArray Installer::activeSha256() const
+{
+    if (m_part != 0) return m_item.configSha256;
+    return m_usingFallback ? m_item.fallback.sha256 : m_item.sha256;
+}
+
+qint64 Installer::activeSize() const
+{
+    if (m_part != 0) return m_item.configSize;
+    return m_usingFallback ? m_item.fallback.size : m_item.size;
+}
+
+QString Installer::activeFileName() const
+{
+    if (m_part != 0) return !m_item.configName.isEmpty() ? m_item.configName : m_item.fileName + ".json";
+    return m_usingFallback && !m_item.fallback.fileName.isEmpty() ? m_item.fallback.fileName : m_item.fileName;
+}
+
+QString Installer::combinedError(const QString& fallbackError) const
+{
+    return T("Beide Quellen sind fehlgeschlagen:\n• %1: %2\n• %3: %4")
+        .arg(m_item.url, m_firstError, m_item.fallback.url, fallbackError);
+}
+
 bool Installer::startPart(QString* error)
 {
-    const Item& item = m_item;
-    const QString dir = downloadDir(item);
+    const QString dir = downloadDir(m_item);
     if (!QDir().mkpath(dir)) {
         if (error) *error = "cannot create " + dir;
         return false;
     }
-    const QString name = m_part == 0                   ? item.fileName
-                         : !item.configName.isEmpty() ? item.configName
-                                                      : item.fileName + ".json";
-    m_file = std::make_unique<QFile>(QDir(dir).filePath(name + ".part"));
+    m_file = std::make_unique<QFile>(QDir(dir).filePath(activeFileName() + ".part"));
     if (!m_file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         if (error) *error = m_file->errorString();
         return false;
     }
     m_hash = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha256);
-    QNetworkRequest request{QUrl(m_part == 0 ? item.url : item.configUrl)};
+    QNetworkRequest request{QUrl(activeUrl())};
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setHeader(QNetworkRequest::UserAgentHeader, "schneidi");
     m_reply = m_net->get(request);
@@ -804,7 +846,7 @@ bool Installer::startPart(QString* error)
         }
     });
     connect(m_reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
-        if (m_part == 0) emit progress(received, total > 0 ? total : m_item.size);
+        if (m_part == 0) emit progress(received, total > 0 ? total : activeSize());
     });
     connect(m_reply, &QNetworkReply::finished, this, &Installer::onFinished);
     return true;
@@ -823,9 +865,8 @@ void Installer::dropVoicePart()
     m_voicePart.clear();
 }
 
-void Installer::fail(const QString& message)
+void Installer::cleanupTransfer()
 {
-    dropVoicePart();
     if (m_reply) {
         QNetworkReply* r = m_reply;
         m_reply = nullptr;
@@ -838,32 +879,56 @@ void Installer::fail(const QString& message)
         m_file->remove();
         m_file.reset();
     }
+}
+
+void Installer::fail(const QString& message)
+{
+    dropVoicePart();
+    cleanupTransfer();
     emit finished(false, message);
+}
+
+void Installer::retryOrFail(const QString& why)
+{
+    cleanupTransfer();
+    if (!m_usingFallback && m_part == 0 && !m_item.fallback.url.isEmpty()) {
+        m_firstError = why;
+        m_usingFallback = true;
+        qWarning("Extensions: %s primary failed (%s: %s), trying fallback (%s)", qPrintable(m_item.id),
+                 qPrintable(m_item.url), qPrintable(why), qPrintable(m_item.fallback.url));
+        QString startError;
+        if (startPart(&startError)) {
+            emit progress(0, activeSize());
+            return;
+        }
+        dropVoicePart();
+        emit finished(false, combinedError(startError));
+        return;
+    }
+    dropVoicePart();
+    emit finished(false, m_part == 0 && m_usingFallback ? combinedError(why) : why);
 }
 
 void Installer::onFinished()
 {
     if (!m_reply) return;
     QNetworkReply* r = m_reply;
+    if (m_cancelled) return fail(T("Abgebrochen"));
+    if (r->error() != QNetworkReply::NoError)
+        return retryOrFail(T("Download fehlgeschlagen: %1").arg(r->errorString()));
     if (r->bytesAvailable()) {
         const QByteArray rest = r->readAll();
         m_hash->addData(rest);
-        m_file->write(rest);
+        if (m_file->write(rest) != rest.size())
+            return fail(T("Schreiben fehlgeschlagen: %1").arg(m_file->errorString()));
     }
-    if (m_cancelled) return fail(T("Abgebrochen"));
-    if (r->error() != QNetworkReply::NoError) return fail(T("Download fehlgeschlagen: %1").arg(r->errorString()));
     m_reply = nullptr;
     r->deleteLater();
     m_file->close();
-    const qint64 size = m_part == 0 ? m_item.size : m_item.configSize;
-    const QByteArray sha = m_part == 0 ? m_item.sha256 : m_item.configSha256;
-    if (m_file->size() != size || m_hash->result().toHex() != sha) {
-        m_file->remove();
-        m_file.reset();
-        dropVoicePart();
-        emit finished(false, T("Die heruntergeladene Datei ist beschädigt oder unerwartet (Prüfsumme falsch)."));
-        return;
-    }
+    const qint64 size = activeSize();
+    const QByteArray sha = activeSha256();
+    if (m_file->size() != size || m_hash->result().toHex() != sha)
+        return retryOrFail(T("Die heruntergeladene Datei ist beschädigt oder unerwartet (Prüfsumme falsch)."));
     const QString part = m_file->fileName();
     m_file.reset();
     QString error;
@@ -871,9 +936,11 @@ void Installer::onFinished()
         || m_item.kind == Kind::Runtime) {
         error = unpack(part);
         QFile::remove(part);
+        if (!error.isEmpty()) return retryOrFail(error);
     } else if (m_item.kind == Kind::SoundPack) {
         error = installSoundPack(part, soundPackDir(m_item));
         QFile::remove(part);
+        if (!error.isEmpty()) return retryOrFail(error);
     } else if (!m_item.configUrl.isEmpty() && m_part == 0) {
         // A voice (an audio model, the face model): first its config (class list, licence) too (the model alone is
         // no use; installedPath wants both), then both in place
@@ -897,8 +964,13 @@ void Installer::onFinished()
         if (!error.isEmpty()) QFile::remove(part);
         else if (!QFile::rename(part, target)) error = T("Datei konnte nicht abgelegt werden: %1").arg(target);
     }
-    if (!error.isEmpty()) emit finished(false, error);
-    else emit finished(true, {});
+    if (!error.isEmpty()) {
+        emit finished(false, error);
+    } else {
+        qInfo("Extensions: installed %s from %s (%s)", qPrintable(m_item.id), m_usingFallback ? "fallback" : "primary",
+              qPrintable(m_usingFallback ? m_item.fallback.url : m_item.url));
+        emit finished(true, {});
+    }
 }
 
 QStringList installedSoundPacks()
@@ -958,26 +1030,36 @@ QString installSoundPack(const QString& archive, const QString& target)
     return {};
 }
 
-// NuGet archives are ZIPs, including on Linux where GNU tar cannot read them.
-static QString unpackRuntime(const QString& archive, const QString& staging)
+// Extracts ONNX Runtime from a ZIP archive (.nupkg on Linux/Windows, or the GitHub .zip on Windows) in-process so we
+// never depend on external tar for ZIPs and never write the ~300 MB .pdb or other platforms' binaries to disk.
+static QString unpackRuntimeZip(const QString& archive, const QString& staging, const QString& archiveName)
 {
+    const bool nuget = archiveName.endsWith(".nupkg", Qt::CaseInsensitive);
 #ifdef Q_OS_WIN
-    const QString prefix = "runtimes/win-x64/native/";
+    const QString nugetPrefix = "runtimes/win-x64/native/";
     const QString provider = "onnxruntime_providers_shared.dll";
 #else
-    const QString prefix = "runtimes/linux-x64/native/";
+    const QString nugetPrefix = "runtimes/linux-x64/native/";
     const QString provider = "libonnxruntime_providers_shared.so";
 #endif
-    const QStringList files{prefix + kOnnxRuntimeName, prefix + provider, "LICENSE", "ThirdPartyNotices.txt"};
+    const QString rootPrefix = nuget ? QString() : QFileInfo(archiveName).completeBaseName() + '/';
+    const QString libPrefix = nuget ? nugetPrefix : rootPrefix + "lib/";
+    const QStringList files{libPrefix + kOnnxRuntimeName, libPrefix + provider, rootPrefix + "LICENSE",
+                            rootPrefix + "ThirdPartyNotices.txt"};
     QString error;
-    if (!Zip::extract(archive, staging, {}, &error, 256ULL << 20, files))
+    // The Windows GitHub ZIP contains an ~300 MB .pdb (not extracted, but Zip::extract sums all entry sizes)
+    const quint64 maxTotal = nuget ? (256ULL << 20) : (1ULL << 30);
+    if (!Zip::extract(archive, staging, {}, &error, maxTotal, files))
         return T("Entpacken fehlgeschlagen: %1").arg(error);
     const QDir dir(staging);
     for (const QString& name : files) {
         const QFileInfo file(dir.filePath(name));
         if (!file.isFile()) return T("Im Archiv fehlt %1.").arg(name);
-        if (!name.startsWith(prefix) && !QFile::rename(file.filePath(), dir.filePath(prefix + name)))
-            return T("Datei konnte nicht abgelegt werden: %1").arg(name);
+        if (!name.startsWith(libPrefix)) {
+            const QString base = file.fileName();
+            if (!QFile::rename(file.filePath(), dir.filePath(libPrefix + base)))
+                return T("Datei konnte nicht abgelegt werden: %1").arg(base);
+        }
     }
     return {};
 }
@@ -987,14 +1069,17 @@ QString Installer::unpack(const QString& archive)
     // Unpack next to the old version, then swap: a failed update keeps the working one
     const bool encoder = m_item.kind == Kind::Encoder, piper = m_item.kind == Kind::Speech;
     const bool onnx = m_item.kind == Kind::Runtime;
+    const QString archiveName = activeFileName();
+    const bool zipRuntime =
+        onnx && (archiveName.endsWith(".nupkg", Qt::CaseInsensitive) || archiveName.endsWith(".zip", Qt::CaseInsensitive));
     const QDir dir(encoder ? encoderDir() : piper ? piperDir() : onnx ? onnxDir() : whisperDir());
     const QString target = encoder ? encoderTree() : piper ? piperBin() : onnx ? onnxLib() : binDir();
     const char* program = encoder ? kFfmpegName : piper ? kPiperName : onnx ? kOnnxRuntimeName : kProgramName;
     const QString staging = dir.filePath("bin.new");
     QDir(staging).removeRecursively();
     if (!dir.mkdir("bin.new")) return T("Datei konnte nicht abgelegt werden: %1").arg(staging);
-    if (onnx) {
-        if (const QString error = unpackRuntime(archive, staging); !error.isEmpty()) {
+    if (zipRuntime) {
+        if (const QString error = unpackRuntimeZip(archive, staging, archiveName); !error.isEmpty()) {
             QDir(staging).removeRecursively();
             return error;
         }
@@ -1018,6 +1103,24 @@ QString Installer::unpack(const QString& archive)
     }
     QString keep = QFileInfo(programPath).absolutePath();
     if (encoder && QFileInfo(keep).fileName() == "bin") keep = QFileInfo(keep).absolutePath();
+    if (onnx && !zipRuntime) {
+        // ONNX Runtime GitHub tarball keeps only lib/: its licence and notices (beside lib/ in the archive) are
+        // required and copied into it, debug symbols and import libraries removed
+        const QDir from = QFileInfo(keep).dir(), to(keep);
+        for (const QString& name : {QString("LICENSE"), QString("ThirdPartyNotices.txt")}) {
+            if (!QFileInfo(to.filePath(name)).isFile()) {
+                if (!QFileInfo(from.filePath(name)).isFile()) {
+                    QDir(staging).removeRecursively();
+                    return T("Im Archiv fehlt %1.").arg(name);
+                }
+                if (!QFile::copy(from.filePath(name), to.filePath(name))) {
+                    QDir(staging).removeRecursively();
+                    return T("Datei konnte nicht abgelegt werden: %1").arg(name);
+                }
+            }
+        }
+        for (const QString& name : to.entryList({"*.pdb", "*.lib"}, QDir::Files)) QFile::remove(to.filePath(name));
+    }
     QString aside;
     if (!moveAside(target, &aside)) {
         QDir(staging).removeRecursively();

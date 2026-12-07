@@ -548,6 +548,7 @@
  "Bei „Mittel“ und „Klein“ wird alles neu kodiert: kopierte Stellen behielten die Bitrate der Originaldatei.": "With “Medium” and “Small” everything is encoded: copied parts would keep the bit rate of the original file.",
  "Bei „Neues Projekt“ jedes Mal nach der Vorlage fragen": "Ask for the template on every “New Project”",
  "Beide behalten": "Keep both",
+ "Beide Quellen sind fehlgeschlagen:\n• %1: %2\n• %3: %4": "Both sources failed:\n• %1: %2\n• %3: %4",
  "Beige": "Beige",
  "Beim Abspielen mitscrollen": "Follow during playback",
  "Beim Import erzeugen": "Generate on import",
