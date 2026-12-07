@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Word captions (core/Captions): word times and the spoken word at a frame, pop-in values, line breaks, cues from
-// transcript words (also on beats), word times through split/ripple/trim and through clip trims and speed
-// (TranscriptCut), WebVTT, project file, the CLI op 'captions', the karaoke highlight in a rendered frame and
-// subtitle text streams in exported MP4/MKV/WebM (read back with libavformat).
+// Word captions (core/Captions): word times and the spoken word at a frame, pop-in values, line breaks, remap /
+// lostAllWords / maxStartDelta / minEndDelta, cues from transcript words (also on beats), word times through
+// split/ripple/trim and through clip trims and speed (TranscriptCut), WebVTT, project file, the CLI op 'captions',
+// the karaoke highlight in a rendered frame and subtitle text streams in exported MP4/MKV/WebM (read back with
+// libavformat).
 
 #include "render_check.h"
 #include "timeline_guard.h"
@@ -35,6 +36,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
+#include <climits>
 #include <clocale>
 
 extern "C" {
@@ -76,6 +78,113 @@ void testTiming()
     // Text edited (other word count) or an SRT cue without times: shared by length (+1 for the space)
     CHECK_EQ(wordsOf(cue(0, 10, "aa bb", {{0, 5}, {5, 6}, {6, 9}})), QString("0-10:aa@0-5 bb@5-10"));
     CHECK_EQ(wordsOf(cue(0, 12, "a\nbbbb")), QString("0-12:a@0-3 bbbb@3-12"));
+}
+
+void testRemapAndLimits()
+{
+    // lostAllWords: true only when non-empty text becomes empty/whitespace
+    const SubtitleCue full = cue(100, 150, "a bb ccc", {{5, 10}, {15, 25}, {30, 40}});
+    CHECK(!Captions::lostAllWords(full, cue(100, 150, "ccc")));
+    CHECK(Captions::lostAllWords(full, cue(100, 150, "")));
+    CHECK(Captions::lostAllWords(full, cue(100, 150, "   \n\t ")));
+    CHECK(!Captions::lostAllWords(cue(100, 150, "   "), cue(100, 150, "")));
+
+    // Replacing text with a different word count loses own word times -> falls back to even length-weighted timing
+    SubtitleCue edited = full;
+    edited.text = "completely replaced text here";
+    CHECK(!Captions::timed(edited));
+    CHECK_EQ(Captions::maxStartDelta(edited), INT_MAX);
+    CHECK_EQ(Captions::minEndDelta(edited), INT_MIN);
+    const QVector<CueWord> fallback = Captions::timing(edited);
+    if (CHECK_EQ(fallback.size(), 4)) {
+        CHECK_EQ(fallback.first().from, 0);
+        for (int i = 0; i < fallback.size(); ++i) CHECK(fallback[i].to > fallback[i].from);
+        for (int i = 1; i < fallback.size(); ++i) CHECK_EQ(fallback[i].from, fallback[i - 1].to);
+    }
+
+    // maxStartDelta / minEndDelta on a word-timed cue: exact boundary keeps 1 word (1 frame), 1 frame further loses all
+    CHECK_EQ(Captions::maxStartDelta(full), 30);
+    CHECK_EQ(Captions::minEndDelta(full), 5 + 1 - 50); // -44
+    {
+        SubtitleCue keepStart = full;
+        Captions::crop(keepStart, full.start + Captions::maxStartDelta(full), full.end);
+        CHECK(!Captions::lostAllWords(full, keepStart));
+        CHECK_EQ(wordsOf(keepStart), QString("130-150:ccc@0-10"));
+
+        SubtitleCue dropStart = full;
+        Captions::crop(dropStart, full.start + Captions::maxStartDelta(full) + 1, full.end);
+        CHECK(Captions::lostAllWords(full, dropStart));
+        CHECK(dropStart.words.isEmpty());
+
+        SubtitleCue keepEnd = full;
+        Captions::crop(keepEnd, full.start, full.end + Captions::minEndDelta(full));
+        CHECK(!Captions::lostAllWords(full, keepEnd));
+        CHECK_EQ(wordsOf(keepEnd), QString("100-106:a@5-6"));
+
+        SubtitleCue dropEnd = full;
+        Captions::crop(dropEnd, full.start, full.end + Captions::minEndDelta(full) - 1);
+        CHECK(Captions::lostAllWords(full, dropEnd));
+        CHECK(dropEnd.words.isEmpty());
+    }
+    // Plain cue without own word times: no word-loss limit (INT_MAX / INT_MIN)
+    const SubtitleCue plain = cue(100, 150, "plain subtitle");
+    CHECK_EQ(Captions::maxStartDelta(plain), INT_MAX);
+    CHECK_EQ(Captions::minEndDelta(plain), INT_MIN);
+
+    // remap: collapses a deleted stretch [112, 128), drops a word wholly inside it, shrinks a word crossing it,
+    // shifts a word after it, and clamps a word running past newEnd
+    {
+        SubtitleCue c = cue(100, 160, "one two three four", {{0, 10}, {14, 24}, {26, 36}, {45, 70}});
+        auto ripple = [](int f) { return f < 112 ? f : std::max(112, f - 16); };
+        Captions::remap(c, ripple, 100, 140);
+        // one: [100,110) -> [0,10); two: [114,124) -> [112,112) dropped; three: [126,136) -> [112,120) -> [12,20);
+        // four: [145,170) -> [129,154) clamped to 140 -> [29,40)
+        CHECK_EQ(c.text, QString("one three four"));
+        CHECK_EQ(wordsOf(c), QString("100-140:one@0-10 three@12-20 four@29-40"));
+    }
+    // remap keeping all words preserves original line breaks/whitespace
+    {
+        SubtitleCue c = cue(10, 40, "line1\nline2", {{0, 10}, {12, 25}});
+        Captions::remap(c, [](int f) { return f + 5; }, 15, 45);
+        CHECK_EQ(c.text, QString("line1\nline2"));
+        CHECK_EQ(wordsOf(c), QString("15-45:line1@0-10 line2@12-25"));
+    }
+    // remap on a plain cue updates start/end and keeps text untouched
+    {
+        SubtitleCue c = cue(10, 40, "plain text");
+        Captions::remap(c, [](int f) { return f + 100; }, 110, 130);
+        CHECK_EQ(c.start, 110);
+        CHECK_EQ(c.end, 130);
+        CHECK_EQ(c.text, QString("plain text"));
+        CHECK(c.words.isEmpty());
+    }
+
+    // Editor clamping: shortening a plain cue below 1 frame clamps to 1 frame; a word-timed cue stops at its first/last word
+    {
+        Project p;
+        TimelineGuard guard_p{p};
+        Selection sel;
+        Editor ed(&p, &sel);
+        const int plainTrack = ed.addCaptions({cue(100, 110, "plain")}, "Plain", CaptionStyle{});
+        const int plainId = p.timeline().subtitles[plainTrack].cues[0].id;
+        ed.trimSubtitle(plainId, TimelineOps::Edge::Start, 50);
+        CHECK_EQ(p.timeline().subtitles[plainTrack].cues[0].start, 109);
+        CHECK_EQ(p.timeline().subtitles[plainTrack].cues[0].end, 110);
+        p.undoStack()->undo();
+        ed.trimSubtitle(plainId, TimelineOps::Edge::End, -50);
+        CHECK_EQ(p.timeline().subtitles[plainTrack].cues[0].start, 100);
+        CHECK_EQ(p.timeline().subtitles[plainTrack].cues[0].end, 101);
+
+        const int track = ed.addCaptions({full}, "Words", CaptionStyle{CaptionMode::Karaoke});
+        const int capId = p.timeline().subtitles[track].cues[0].id;
+        ed.trimSubtitle(capId, TimelineOps::Edge::End, -49);
+        CHECK_EQ(p.timeline().subtitles[track].cues[0].end, 106); // clamped by minEndDelta (-44), not 101
+        CHECK_EQ(wordsOf(p.timeline().subtitles[track].cues[0]), QString("100-106:a@5-6"));
+        p.undoStack()->undo();
+        ed.trimSubtitle(capId, TimelineOps::Edge::Start, 49);
+        CHECK_EQ(p.timeline().subtitles[track].cues[0].start, 130); // clamped by maxStartDelta (+30)
+        CHECK_EQ(wordsOf(p.timeline().subtitles[track].cues[0]), QString("130-150:ccc@0-10"));
+    }
 }
 
 void testPop()
@@ -1330,6 +1439,7 @@ int main(int argc, char** argv)
     Check::initApp("captions");
     std::setlocale(LC_NUMERIC, "C");
     testTiming();
+    testRemapAndLimits();
     testPop();
     testLines();
     testFromWords();
