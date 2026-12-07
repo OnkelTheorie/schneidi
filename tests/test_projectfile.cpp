@@ -1120,6 +1120,43 @@ int main(int argc, char** argv)
                 CHECK_EQ(p.timeline().video[0].clips[0].freezeFrame, 0);
             CHECK(stable(json));
         }
+        // Automation write mode: default (Off) is omitted so old projects stay unchanged; Touch and Latch round-trip
+        // through ProjectFile and Project without bumping the format version; unknown values fall back to Off
+        {
+            const QString path = tmp.filePath("write-mode.schneidi");
+            QString err;
+            Project p;
+            CHECK(p.automationWriteMode() == AutoWriteMode::Off);
+            const QByteArray offJson = ProjectFile::toJson(p.data(), path);
+            const QJsonObject offObj = QJsonDocument::fromJson(offJson).object();
+            CHECK(!offObj.contains("automationWriteMode"));
+            const int baseVersion = offObj.value("version").toInt();
+
+            for (const auto& [mode, expected] :
+                 {std::pair{AutoWriteMode::Touch, QStringLiteral("touch")},
+                  std::pair{AutoWriteMode::Latch, QStringLiteral("latch")}}) {
+                p.setAutomationWriteMode(mode);
+                CHECK(p.automationWriteMode() == mode);
+                const QByteArray json = ProjectFile::toJson(p.data(), path);
+                const QJsonObject obj = QJsonDocument::fromJson(json).object();
+                CHECK_EQ(obj.value("automationWriteMode").toString(), expected);
+                CHECK_EQ(obj.value("version").toInt(), baseVersion);
+                ProjectData loaded;
+                CHECK(ProjectFile::fromJson(json, path, &loaded, &err));
+                CHECK(loaded.automationWriteMode == mode);
+                Project p2;
+                p2.load(loaded);
+                CHECK(p2.automationWriteMode() == mode);
+                CHECK(ProjectFile::toJson(p2.data(), path) == json);
+            }
+            // Back to default Off: key omitted again
+            p.setAutomationWriteMode(AutoWriteMode::Off);
+            CHECK(!QJsonDocument::fromJson(ProjectFile::toJson(p.data(), path)).object().contains("automationWriteMode"));
+            // Unknown value in a hand-edited or newer file falls back to Off
+            ProjectData bad;
+            CHECK(ProjectFile::fromJson(R"({"app":"schneidi","automationWriteMode":"future"})", path, &bad, &err));
+            CHECK(bad.automationWriteMode == AutoWriteMode::Off);
+        }
     }
     return Check::result();
 }

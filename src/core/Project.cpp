@@ -331,6 +331,7 @@ ProjectData Project::data() const
     d.brand = m_brand;
     d.stills = m_stills;
     d.direction = m_direction;
+    d.automationWriteMode = m_automationWriteMode;
     d.templateInfo = m_templateInfo;
     d.watchFolders = m_watchFolders;
     d.watchLog = m_watchLog;
@@ -431,6 +432,7 @@ void Project::load(const ProjectData& d)
     m_brand = d.brand;
     m_stills = d.stills;
     m_direction = d.direction;
+    m_automationWriteMode = d.automationWriteMode;
     m_missingAt = d.missingAt;
     m_views = d.views;
     m_playhead = d.playhead;
@@ -463,6 +465,7 @@ void Project::load(const ProjectData& d)
     emit brandChanged();
     emit stillsChanged();
     emit watchFoldersChanged();
+    emit automationWriteModeChanged();
     emit loaded();
 }
 
@@ -1355,6 +1358,14 @@ void Project::setDirection(const QJsonObject& session)
 {
     if (session == m_direction) return;
     m_direction = session;
+    markModified();
+}
+
+void Project::setAutomationWriteMode(AutoWriteMode mode)
+{
+    if (mode == m_automationWriteMode) return;
+    m_automationWriteMode = mode;
+    emit automationWriteModeChanged();
     markModified();
 }
 

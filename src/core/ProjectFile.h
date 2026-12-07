@@ -75,6 +75,8 @@ struct ProjectData {
     QHash<QString, QString> missingAt;
     // Saved searches of the Media Pool (optional, 0.27; at the end: tests build ProjectData by aggregate init)
     QVector<SmartBin> smartBins;
+    // Live automation write mode on the Studio page (optional; Off = default, omitted when saved)
+    AutoWriteMode automationWriteMode = AutoWriteMode::Off;
 };
 
 namespace ProjectFile {
