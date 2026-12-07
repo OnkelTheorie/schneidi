@@ -289,6 +289,13 @@ void TimelineView::subtitleTrackMenu(const QPoint& pos, const QPoint& globalPos)
         QAction* add = menu.addAction(T("Untertitel hier hinzufügen"));
         add->setEnabled(!m_editor->isSubtitleTrackLocked(row->index));
         connect(add, &QAction::triggered, this, [this, frame, index = row->index] { m_editor->addSubtitle(frame, index); });
+        // Paste at the clicked time (the cues' tracks as with Ctrl+V; this track when theirs is gone)
+        QAction* paste = menu.addAction(T("Einfügen"));
+        paste->setEnabled(m_editor->hasCopiedCues() && !m_editor->isSubtitleTrackLocked(row->index));
+        connect(paste, &QAction::triggered, this, [this, frame, index = row->index] {
+            m_editor->selection()->setSubtitleTrack(index);
+            m_editor->paste(frame);
+        });
     }
     menu.exec(globalPos);
 }

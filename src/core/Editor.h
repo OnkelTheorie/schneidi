@@ -656,6 +656,7 @@ public:
     void copySelection();
     void cutSelection();
     void paste(int frame);
+    bool hasCopiedCues() const { return !m_subtitleClipboard.isEmpty(); }
 
     // Paste Attributes (Alt+V) like DaVinci "Paste Attributes": transfers the chosen properties (with their
     // keyframes, timing stays) from the copied clip to the selected clips, one undo step. Video attributes
