@@ -1337,6 +1337,17 @@ void testCopyCutPaste()
     CHECK(p.timeline().subtitles[0].cues.isEmpty());
     ed.toggleSubtitleTrackLock(0);
 
+    // 6b. Only a locked track to paste on: says so instead of doing nothing silently
+    {
+        ed.toggleSubtitleTrackLock(0);
+        QString said;
+        auto conn = QObject::connect(&ed, &Editor::notice, [&](const QString& t) { said = t; });
+        ed.paste(100);
+        QObject::disconnect(conn);
+        CHECK(said.contains("gesperrt"));
+        ed.toggleSubtitleTrackLock(0);
+    }
+
     // 7. Clipboards snapshot preserves subtitle clipboard too
     const auto savedCb = ed.clipboards();
     p.edit("temp", [&](Timeline& tl) {
@@ -1409,10 +1420,23 @@ void testSelectedTrackFollows()
     ed.addSubtitleTrack();
     ed.addSubtitle(0, 1, "Drei");
     sel.setSubtitleTrack(1);
-    undo->undo(); // the cue
+    undo->undo(); // the cue: the track is still there and stays selected
+    CHECK_EQ(sel.subtitleTrack(), 1);
     undo->undo(); // the track
     CHECK_EQ(p.timeline().subtitles.size(), 1);
     CHECK_EQ(sel.subtitleTrack(), -1);
+    // Renaming the selected track keeps it selected
+    sel.setSubtitleTrack(0);
+    ed.renameSubtitleTrack(0, "EN");
+    CHECK_EQ(sel.subtitleTrack(), 0);
+    // Two empty tracks behind a removed one: the selected one is followed, not its empty neighbour
+    ed.addSubtitleTrack(); // index 1, empty
+    ed.addSubtitleTrack(); // index 2, empty
+    sel.setSubtitleTrack(1);
+    ed.removeSubtitleTrack(0);
+    CHECK_EQ(sel.subtitleTrack(), 0);
+    undo->undo();
+    CHECK_EQ(sel.subtitleTrack(), 1);
 }
 
 // A cue style field set back to the track's value is no override any more: "Eigener Stil" goes away and the cue

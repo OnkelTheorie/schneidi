@@ -928,7 +928,14 @@ inline TitleStyle subtitleBaseStyle()
     return s;
 }
 
+// An identity for one session (not saved) that equality ignores: copies of a timeline (undo snapshots) keep it
+struct RuntimeId {
+    int value = 0;
+    bool operator==(const RuntimeId&) const { return true; }
+};
+
 struct SubtitleTrack {
+    RuntimeId uid;         // Project::stampTrackIds: the same track over undo/redo, renames, empty tracks
     QString name;          // empty = default "Untertitel 1"
     bool enabled = true;   // visible in the viewer/when burning in; like DaVinci only one track at a time
     bool locked = false;

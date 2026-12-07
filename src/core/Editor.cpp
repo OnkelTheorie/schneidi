@@ -82,41 +82,24 @@ void Editor::rememberSelectedTrack()
 {
     const int i = m_selection->subtitleTrack();
     const Timeline& tl = m_project->timeline();
-    m_selTrackCues.clear();
-    m_selTrackName.clear();
-    if (i < 0 || i >= tl.subtitles.size()) return;
-    for (const SubtitleCue& c : tl.subtitles[i].cues) m_selTrackCues.insert(c.id);
-    m_selTrackName = tl.subtitles[i].name;
+    m_selTrackUid = i >= 0 && i < tl.subtitles.size() ? tl.subtitles[i].uid.value : 0;
 }
 
 // The Selection keeps a bare index: after undo/redo of removing another track (or any change of the tracks) it would
-// point at a different track and the Inspector would edit that one's style. Same track: a cue id in common (ids are
-// unique), an empty one: the same name, once only. Gone: nothing selected.
+// point at a different track and the Inspector would edit that one's style. The track's uid finds it again; gone:
+// nothing selected.
 void Editor::followSelectedTrack()
 {
     const int i = m_selection->subtitleTrack();
     if (i < 0) return;
     const Timeline& tl = m_project->timeline();
-    const auto same = [&](const SubtitleTrack& t) {
-        if (t.name != m_selTrackName) return false;
-        if (m_selTrackCues.isEmpty()) return t.cues.isEmpty();
-        return std::any_of(t.cues.begin(), t.cues.end(), [&](const SubtitleCue& c) { return m_selTrackCues.contains(c.id); });
-    };
-    if (i < tl.subtitles.size() && same(tl.subtitles[i])) {
-        rememberSelectedTrack(); // cues added/removed meanwhile
-        return;
-    }
-    int found = -1;
+    if (i < tl.subtitles.size() && tl.subtitles[i].uid.value == m_selTrackUid) return;
     for (int t = 0; t < tl.subtitles.size(); ++t)
-        if (same(tl.subtitles[t])) {
-            if (found >= 0) { // ambiguous (two empty tracks of one name)
-                found = -1;
-                break;
-            }
-            found = t;
+        if (tl.subtitles[t].uid.value == m_selTrackUid) {
+            m_selection->setSubtitleTrack(t);
+            return;
         }
-    if (found >= 0) m_selection->setSubtitleTrack(found);
-    else m_selection->clear();
+    m_selection->clear();
 }
 
 struct Editor::Clipboards {
@@ -1589,7 +1572,10 @@ void Editor::paste(int frame)
         if (it.track < existing && cur.subtitles[it.track].locked) continue; // never onto a locked track
         cues << it;
     }
-    if (items.isEmpty() && cues.isEmpty()) return;
+    if (items.isEmpty() && cues.isEmpty()) {
+        if (!copied.isEmpty()) tell(T("Nichts eingefügt: die Untertitelspur ist gesperrt."), true);
+        return;
+    }
     Project* p = m_project;
     // Clips copied in another project: their files come into this Media Pool (like an import, not part of the step),
     // so that lengths, speed changes, missing media and relink know them

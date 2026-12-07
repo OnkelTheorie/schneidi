@@ -4307,5 +4307,6 @@
  "Mikrofonzugriff verweigert – bitte in den Systemeinstellungen erlauben.": "Microphone access denied – please allow it in system settings.",
  "Auf Spurstil zurücksetzen": "Reset to track style",
  "Eigener Stil": "Own style",
- "Spurstil bearbeiten": "Edit track style"
+ "Spurstil bearbeiten": "Edit track style",
+ "Nichts eingefügt: die Untertitelspur ist gesperrt.": "Nothing pasted: the subtitle track is locked."
 }

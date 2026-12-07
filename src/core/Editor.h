@@ -958,9 +958,8 @@ private:
 
     Project* m_project;
     Selection* m_selection;
-    // The selected subtitle track (by index in Selection) is found again after undo/redo by these: its cue ids and name
-    QSet<int> m_selTrackCues;
-    QString m_selTrackName;
+    // The selected subtitle track (by index in Selection) is found again after undo/redo by its uid
+    int m_selTrackUid = 0; // SubtitleTrack::uid of the selected subtitle track
     void rememberSelectedTrack();
     void followSelectedTrack();
     bool m_linkedSelection = true;
