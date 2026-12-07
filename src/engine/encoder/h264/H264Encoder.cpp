@@ -6804,6 +6804,11 @@ bool FrameCoder::encodeLuma8(MbOut& o, int mbx, int mby, const ChromaMb& ch, int
     int satdSum = 0; // chosen modes: SATD + lambda * mode bits
     if (satdOut)
         *satdOut = -1; // aborted until the end
+    // Trellis for the 8x8 blocks (below): contexts, lambda and the level bits stay the same over the macroblock
+    const CabacEncoder* live = cabacByTop_[size_t(rowKey_[size_t(mby)])];
+    const bool trellis8 = gI8Trellis && live && cfg_.effort > 0 && !tIntraFine;
+    const double lambdaRd = gI8TrellisLambda * 0.85 * std::pow(2.0, (qp - 12) / 3.0);
+    TrellisLevelBits levelTable;
     for (int b8 = 0; b8 < 4; ++b8) {
         const int ox = (b8 & 1) * 8, oy = (b8 >> 1) * 8;
         const int px = mbx * 16 + ox, py = mby * 16 + oy;
@@ -6892,15 +6897,14 @@ bool FrameCoder::encodeLuma8(MbOut& o, int mbx, int mby, const ChromaMb& ch, int
         for (int y = 0; y < 8; ++y)
             for (int x = 0; x < 8; ++x)
                 res[y * 8 + x] = int(srcY_[size_t(py + y) * padW_ + px + x]) - int(pred[y * 8 + x]);
-        const CabacEncoder* live = cabacByTop_[size_t(rowKey_[size_t(mby)])];
-        if (gI8Trellis && live && cfg_.effort > 0 && !tIntraFine) {
+        if (trellis8) {
             // Trellis quantisation with CABAC costs, as the inter macroblocks' 8x8 blocks (planInterLuma)
             double xs[64];
             quantize8x8Scan(res, qp, xs);
             int scanLv[64];
             uint64_t nz = 0;
-            const double lambdaRd = gI8TrellisLambda * 0.85 * std::pow(2.0, (qp - 12) / 3.0);
-            cabacTrellis(*live, 5, xs, scale8Table()[size_t(qp)].data(), 64, lambdaRd, 0, scanLv, nullptr, &nz);
+            cabacTrellis(*live, 5, xs, scale8Table()[size_t(qp)].data(), 64, lambdaRd, 0, scanLv, nullptr, &nz, -1.0,
+                         0, nullptr, &levelTable);
             std::fill(levels, levels + 64, 0);
             for (uint64_t m = nz; m; m &= m - 1) {
                 const int s = std::countr_zero(m);
