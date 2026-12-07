@@ -624,6 +624,7 @@ void ProxyManager::remove(const QStringList& originals)
             emit proxyChanged(p);
             continue;
         }
+        if (m_removing.contains(p)) continue; // its retry is already waiting
         const QFileInfo locked(proxy);
         if (!locked.exists()) {
             QFile::remove(note);

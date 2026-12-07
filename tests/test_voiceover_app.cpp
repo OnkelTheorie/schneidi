@@ -118,6 +118,10 @@ int main(int argc, char** argv)
         CHECK(offered("new-sound.wav", reserved + QByteArray(30, '\x01')));
         CHECK(!offered("new-empty.wav", reserved));
         CHECK(!offered("new-cut.wav", reserved.left(60))); // > 44 but within the 80-byte header: nothing recorded
+        const QByteArray rf64 = Audio::CaptureWav::header(48000, 1, 1ULL << 32); // promoted above 4 GB: ds64
+        CHECK(rf64.startsWith("RF64"));
+        CHECK(offered("big-sound.wav", rf64 + QByteArray(30, '\x01')));
+        CHECK(!offered("big-cut.wav", rf64.left(60)));
         CHECK(offered("old-sound.wav", old44 + QByteArray(30, '\x01')));
         CHECK(!offered("old-empty.wav", old44));
         CHECK(VoiceoverRecorder::runningTake().isEmpty()); // nothing pending
