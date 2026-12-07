@@ -110,10 +110,19 @@ StudioPage::StudioPage(Editor* editor, Engine* engine, MediaCache* cache, QWidge
     fit->setToolTip(T("Das ganze Projekt in die Breite einpassen"));
     newGroup();
     barLay->addWidget(fit);
-    // Write mode (touch): playing, a moved fader or pan knob writes the track's automation
-    auto* write = tool(T("Schreiben"), "studio_write",
-                       T("Schreibmodus: beim Abspielen schreiben Fader und Pan-Regler die Automation ihrer Spur; beim "
-                         "Loslassen gleitet der Wert zur Kurve zurück. Ein Durchlauf = ein Schritt zum Rückgängigmachen"));
+    newGroup();
+    // Write switch (session-only, always off on load) + Touch / Latch mode selector (saved on project when Latch)
+    const QString writeTip = T("Schreibmodus: beim Abspielen schreiben Fader und Pan-Regler die Automation ihrer Spur. "
+                               "Touch: beim Loslassen gleitet der Wert zur alten Kurve zurück; Latch: hält den letzten "
+                               "Wert bis Stopp oder Sprung. Ein Durchlauf = ein Schritt zum Rückgängigmachen");
+    m_write = tool(T("Schreiben"), "studio_write", writeTip);
+    m_writeMode = new QComboBox;
+    m_writeMode->setObjectName("studio_write_mode");
+    m_writeMode->setFocusPolicy(Qt::NoFocus);
+    m_writeMode->setToolTip(writeTip);
+    m_writeMode->addItem(QStringLiteral("Touch"), int(AutoWriteMode::Touch));
+    m_writeMode->addItem(QStringLiteral("Latch"), int(AutoWriteMode::Latch));
+    barLay->addWidget(m_writeMode);
     newGroup(); // what the pen/points write (tool() adds to the group begun last)
     // What the pen writes: the track's automation (a curve over the timeline's time, also between clips; it stays
     // when clips move) or the volume keyframes of the clips under the stroke (they move with their clip)
@@ -220,7 +229,27 @@ StudioPage::StudioPage(Editor* editor, Engine* engine, MediaCache* cache, QWidge
 
     // The right column: the viewer comes on top (index 0) when the page shows, then the loudness and the mixer
     m_mixer = new StudioMixer(editor, engine);
-    connect(write, &QToolButton::toggled, m_mixer, &StudioMixer::setWriteMode); // off by default
+    const auto syncWriteKind = [this] {
+        const AutoWriteMode kind = m_editor->project()->automationWriteMode();
+        const int idx = m_writeMode->findData(int(kind));
+        if (idx >= 0 && m_writeMode->currentIndex() != idx) {
+            const QSignalBlocker block(m_writeMode);
+            m_writeMode->setCurrentIndex(idx);
+        }
+        m_mixer->setWriteKind(kind);
+    };
+    syncWriteKind(); // m_write stays unchecked (off by default, never armed by loading a project)
+    connect(m_write, &QToolButton::toggled, m_mixer, &StudioMixer::setWriteEnabled);
+    connect(m_writeMode, &QComboBox::currentIndexChanged, this, [this](int i) {
+        const auto kind = AutoWriteMode(m_writeMode->itemData(i).toInt());
+        m_mixer->setWriteKind(kind);
+        m_editor->project()->setAutomationWriteMode(kind);
+    });
+    connect(m_editor->project(), &Project::automationWriteModeChanged, this, syncWriteKind);
+    connect(m_editor->project(), &Project::loaded, this, [this, syncWriteKind] {
+        m_write->setChecked(false); // loading a project never leaves writing armed
+        syncWriteKind();
+    });
     connect(m_tools, &StudioTools::loudnessTargetChanged, m_mixer, &StudioMixer::refreshLoudnessSettings);
     m_sideBox = new QWidget;
     m_sideBox->setObjectName("studio_side");

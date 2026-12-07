@@ -290,6 +290,11 @@ public:
     // timeline views); unchanged = nothing
     const QJsonObject& direction() const { return m_direction; }
     void setDirection(const QJsonObject& session);
+    // Preferred live automation write mode on the Studio page (Touch or Latch; Touch by default, omitted when saved).
+    // Arming "Schreiben" itself is session-only and never saved. No undo step; marks modified only when the saved mode
+    // actually changes.
+    AutoWriteMode automationWriteMode() const { return m_automationWriteMode; }
+    void setAutomationWriteMode(AutoWriteMode mode);
     // A content template's description (core/TemplateLibrary.h); kept from load() to data(), so opening and saving a
     // template keeps its name/description. No undo, no change signal (set by load / TemplateLibrary::save)
     const std::optional<TemplateInfo>& templateInfo() const { return m_templateInfo; }
@@ -342,6 +347,7 @@ signals:
     void brandChanged();         // own brand kit set/removed, or another project loaded
     void stillsChanged();        // Color page stills changed, or another project loaded
     void watchFoldersChanged(); // the list of watch folders (also after load())
+    void automationWriteModeChanged(); // Studio write mode changed, or another project loaded
     void undoStackChanged(); // undoStack() is another one now (setHistoryAside)
     void magneticGapKept(const QString& why); // the magnetic main track could not close a gap (see setMagneticMain)
     // Clip groups a ripple moved part of that could not follow (onto another clip, before frame 0, a locked track):
@@ -371,6 +377,7 @@ private:
     std::optional<BrandKit> m_brand;
     QVector<GradeStill> m_stills;
     QJsonObject m_direction;
+    AutoWriteMode m_automationWriteMode = AutoWriteMode::Touch;
     QHash<QString, QString> m_missingAt; // ProjectData::missingAt, carried from load to save
     // How the timelines were shown when the file was read (zoom, scroll, playhead): carried to the next save, so a
     // CLI/MCP edit of a closed project does not reset them (the app saves its own instead)

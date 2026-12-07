@@ -1120,6 +1120,58 @@ int main(int argc, char** argv)
                 CHECK_EQ(p.timeline().video[0].clips[0].freezeFrame, 0);
             CHECK(stable(json));
         }
+        // Automation write mode: default (Touch) is omitted so old projects stay unchanged; only Latch is written
+        // (without bumping format version) and round-trips through ProjectFile and Project; unknown values and Off
+        // fall back to Touch. Switching mode marks modified only when the saved mode actually changes (no undo step).
+        {
+            const QString path = tmp.filePath("write-mode.schneidi");
+            QString err;
+            Project p;
+            p.reset();
+            CHECK(!p.isModified());
+            CHECK(p.automationWriteMode() == AutoWriteMode::Touch);
+            const QByteArray touchJson = ProjectFile::toJson(p.data(), path);
+            const QJsonObject touchObj = QJsonDocument::fromJson(touchJson).object();
+            CHECK(!touchObj.contains("automationWriteMode"));
+            const int baseVersion = touchObj.value("version").toInt();
+
+            // Setting the already-active default does not mark the project modified
+            p.setAutomationWriteMode(AutoWriteMode::Touch);
+            CHECK(!p.isModified());
+            // Setting Off normalizes to Touch (writing on/off is session-only, never saved)
+            p.setAutomationWriteMode(AutoWriteMode::Off);
+            CHECK(p.automationWriteMode() == AutoWriteMode::Touch);
+            CHECK(!p.isModified());
+
+            // Switching to Latch marks modified (no undo step) and saves "latch" without bumping version
+            const int undoBefore = p.undoStack()->count();
+            p.setAutomationWriteMode(AutoWriteMode::Latch);
+            CHECK(p.automationWriteMode() == AutoWriteMode::Latch);
+            CHECK(p.isModified());
+            CHECK_EQ(p.undoStack()->count(), undoBefore);
+            const QByteArray latchJson = ProjectFile::toJson(p.data(), path);
+            const QJsonObject latchObj = QJsonDocument::fromJson(latchJson).object();
+            CHECK_EQ(latchObj.value("automationWriteMode").toString(), QString("latch"));
+            CHECK_EQ(latchObj.value("version").toInt(), baseVersion);
+            ProjectData loaded;
+            CHECK(ProjectFile::fromJson(latchJson, path, &loaded, &err));
+            CHECK(loaded.automationWriteMode == AutoWriteMode::Latch);
+            Project p2;
+            p2.load(loaded);
+            CHECK(!p2.isModified());
+            CHECK(p2.automationWriteMode() == AutoWriteMode::Latch);
+            CHECK(ProjectFile::toJson(p2.data(), path) == latchJson);
+
+            // Back to default Touch: key omitted again
+            p.setAutomationWriteMode(AutoWriteMode::Touch);
+            CHECK(!QJsonDocument::fromJson(ProjectFile::toJson(p.data(), path)).object().contains("automationWriteMode"));
+            // Old file without the key and unknown value both load as Touch
+            ProjectData oldFile, bad;
+            CHECK(ProjectFile::fromJson(R"({"app":"schneidi"})", path, &oldFile, &err));
+            CHECK(oldFile.automationWriteMode == AutoWriteMode::Touch);
+            CHECK(ProjectFile::fromJson(R"({"app":"schneidi","automationWriteMode":"future"})", path, &bad, &err));
+            CHECK(bad.automationWriteMode == AutoWriteMode::Touch);
+        }
     }
     return Check::result();
 }

@@ -766,6 +766,9 @@ struct AutoPoint {
 using AutoCurve = QVector<AutoPoint>; // sorted by frame, each frame at most once; empty = no automation
 // Which automation curve of a track (Track::volumeAuto / Track::panAuto)
 enum class AutoTarget { Volume, Pan };
+// Live automation write mode on the Studio page (core/Automation.h, core/AutomationWriter.h):
+// Off = read/trim, Touch = glides back on release, Latch = holds last value until playback stops or jumps
+enum class AutoWriteMode { Off, Touch, Latch };
 
 struct Track {
     TrackKind kind = TrackKind::Video;

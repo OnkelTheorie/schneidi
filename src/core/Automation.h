@@ -68,12 +68,13 @@ void retimeTrack(Track& t, const std::function<int(int)>& f);
 QJsonArray toJson(const AutoCurve& curve);
 AutoCurve fromJson(const QJsonArray& a, AutoTarget target = AutoTarget::Volume);
 
-// Write mode (Studio page, "touch"): while playing, a moved fader or pan knob records what it heard; on release the
-// recording replaces the curve where it was touched and glides back to the old curve over kGlideBack frames.
-// One Touch per drag. Values are what is heard (fader + curve, knob + curve), frames timeline frames.
+// Write mode (Studio page, "touch" / "latch"): while playing, a moved fader or pan knob records what it heard.
+// In Touch mode, releasing glides back to the old curve over glideBackFrames; in Latch mode, releasing holds the last
+// written value until playback stops or jumps, where the old curve continues on the next frame without gliding back.
+// One Touch per active run. Values are what is heard (fader + curve, knob + curve), frames timeline frames.
 struct Touch {
     AutoTarget target = AutoTarget::Volume;
-    AutoCurve original;  // the curve before the touch (what it glides back to)
+    AutoCurve original;  // the curve before the touch (what it glides back to / restores after)
     double baseValue = 0; // the fader / knob the curve sits on
     int start = -1;       // first frame touched (-1 = nothing recorded yet)
     QVector<QPair<int, double>> heard; // one value per frame recorded (frames rising; the last one at a frame wins)
@@ -84,16 +85,21 @@ inline constexpr double kWriteStepPan = 1.0;
 inline constexpr double kWriteKeysPerSecond = 30;
 // Frames the value takes on release to get back to the old curve
 int glideBackFrames(double fps);
-// Starts a touch of track `t`'s curve
+// Starts a touch/latch run of track `t`'s curve
 Touch beginTouch(const Track& t, AutoTarget target);
 // Records what is heard at `frame` (playing). A frame before the last one (a jump back, a loop) is ignored.
 void record(Touch& touch, int frame, double heard);
-// The curve while touching (live): the old curve up to the touch, the thinned recording, from the last recorded frame
-// on the last value holds (the mixer runs ahead of the playhead: it must hear the fader's value, not the old curve)
+// The curve while touching or latched (live): the old curve up to the touch, the thinned recording, from the last
+// recorded frame on the last value holds (the mixer runs ahead of the playhead: it must hear the fader's value, not
+// the old curve)
 AutoCurve touchingCurve(const Touch& touch, double fps);
-// The curve on release at `frame`: the old curve outside, the thinned recording up to the release, then a glide back
-// to the old curve over glideBackFrames
+// The curve on release in Touch mode at `frame`: the old curve outside, the thinned recording up to the release, then
+// a glide back to the old curve over glideBackFrames
 AutoCurve releasedCurve(const Touch& touch, int frame, double fps);
+// The curve when a Latch run ends (playback stop or playhead jump) at `frame`: the old curve before the run, the
+// thinned recording held up to `frame`, and the old curve unchanged from `frame + 1` on (no glide back; Audio::Mixer
+// ramps gains linearly across each frame, so there is no click)
+AutoCurve latchedCurve(const Touch& touch, int frame, double fps);
 // The recording thinned (keys at most every 1/kWriteKeysPerSecond s, only where the value changes by a step)
 AutoCurve thinned(const Touch& touch, double fps);
 

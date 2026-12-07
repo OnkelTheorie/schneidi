@@ -990,6 +990,8 @@ StudioMixer::StudioMixer(Editor* editor, Engine* engine, QWidget* parent)
     m_timer = new QTimer(this);
     m_timer->setInterval(30);
     connect(m_timer, &QTimer::timeout, this, &StudioMixer::tick);
+    connect(m_project, &Project::loaded, this, [this] { setWriteEnabled(false); });
+    m_writer.setMode(writeMode());
     m_clock.start(); // the timer runs while the mixer shows (showEvent)
     sync();
     refreshLoudnessSettings();
@@ -1081,11 +1083,31 @@ int StudioMixer::timelinePosition() const
     return m_lastTimelinePos;
 }
 
-void StudioMixer::setWriteMode(bool on)
+void StudioMixer::setWriteEnabled(bool on)
 {
-    if (on == m_writeMode) return;
-    m_writeMode = on;
-    if (!on) m_writer.endPass(timelinePosition());
+    if (on == m_writeOn) return;
+    if (!on && m_writer.inPass()) m_writer.endPass(timelinePosition());
+    m_writeOn = on;
+    m_writer.setMode(writeMode());
+}
+
+void StudioMixer::setWriteKind(AutoWriteMode kind)
+{
+    if (kind != AutoWriteMode::Latch) kind = AutoWriteMode::Touch;
+    if (kind == m_writeKind) return;
+    if (m_writer.inPass()) m_writer.endPass(timelinePosition());
+    m_writeKind = kind;
+    m_writer.setMode(writeMode());
+}
+
+void StudioMixer::setWriteMode(AutoWriteMode mode)
+{
+    if (mode == AutoWriteMode::Off) {
+        setWriteEnabled(false);
+        return;
+    }
+    setWriteKind(mode);
+    setWriteEnabled(true);
 }
 
 void StudioMixer::fitHeight()
@@ -1125,7 +1147,7 @@ void StudioMixer::rebuild(int count)
         s->fader->setChannels(m_channels);
         s->fader->onChange = [this, i, s](double db) {
             // Write mode while playing: the move is recorded into the automation (AutomationWriter)
-            if (m_writeMode && playing()) {
+            if (writing() && playing()) {
                 s->setVolume(db);
                 m_writer.move(i, AutoTarget::Volume, timelinePosition(), db);
                 return;
@@ -1137,7 +1159,7 @@ void StudioMixer::rebuild(int count)
             m_editor->setTrackVolume(i, fader, QString("studio-vol-%1").arg(i));
         };
         s->pan->onChange = [this, i, s](double v) {
-            if (m_writeMode && playing()) {
+            if (writing() && playing()) {
                 s->setPan(v);
                 m_writer.move(i, AutoTarget::Pan, timelinePosition(), v);
                 return;
