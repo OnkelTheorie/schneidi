@@ -1385,6 +1385,36 @@ void testPasteTwoTracks()
     }
 }
 
+// The selected subtitle track (header clicked: the Inspector edits its style) stays the same track over undo/redo of
+// removing another one; a track that is gone is no longer selected
+void testSelectedTrackFollows()
+{
+    Project p;
+    TimelineGuard guard_p{p};
+    Selection sel;
+    Editor ed(&p, &sel);
+    QUndoStack* undo = p.undoStack();
+    ed.addSubtitleTrack();
+    ed.addSubtitleTrack();
+    ed.addSubtitle(0, 0, "Eins");
+    ed.addSubtitle(0, 1, "Zwei");
+    sel.setSubtitleTrack(1);
+    ed.removeSubtitleTrack(0);
+    CHECK_EQ(sel.subtitleTrack(), 0); // ST2 moved up
+    undo->undo();
+    CHECK_EQ(sel.subtitleTrack(), 1); // ST1 back in front: still ST2
+    undo->redo();
+    CHECK_EQ(sel.subtitleTrack(), 0);
+    // The selected track itself removed by an undo (its adding undone): nothing selected
+    ed.addSubtitleTrack();
+    ed.addSubtitle(0, 1, "Drei");
+    sel.setSubtitleTrack(1);
+    undo->undo(); // the cue
+    undo->undo(); // the track
+    CHECK_EQ(p.timeline().subtitles.size(), 1);
+    CHECK_EQ(sel.subtitleTrack(), -1);
+}
+
 // Inspector: with 1+ cues selected, style controls edit cue overrides ("Eigener Stil" + "Auf Spurstil zurücksetzen");
 // with no cue selected (track header clicked or "Spurstil bearbeiten"), style controls edit the track style.
 void testInspectorCueOverride()
@@ -1493,6 +1523,7 @@ int main(int argc, char** argv)
     testCueStyleOverride();
     testCopyCutPaste();
     testPasteTwoTracks();
+    testSelectedTrackFollows();
     testInspectorCueOverride();
     testSelectAllMixed();
     if (!Check::haveFfmpeg()) {

@@ -126,8 +126,7 @@ void Editor::removeSubtitleTrack(int index)
     QSet<int> ids;
     for (const SubtitleCue& c : cur.subtitles[index].cues) ids.insert(c.id);
     if (m_selection->ids().intersects(ids)) m_selection->set(m_selection->ids() - ids);
-    if (m_selection->subtitleTrack() == index) m_selection->clear();
-    else if (m_selection->subtitleTrack() > index) m_selection->setSubtitleTrack(m_selection->subtitleTrack() - 1);
+    if (m_selection->subtitleTrack() == index) m_selection->clear(); // a track behind it is followed (followSelectedTrack)
     m_project->edit(T("Untertitelspur löschen"), [&](Timeline& tl) { tl.subtitles.removeAt(index); });
 }
 
