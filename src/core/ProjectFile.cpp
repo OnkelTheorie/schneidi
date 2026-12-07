@@ -648,7 +648,28 @@ QJsonObject transitionStyleToJson(const TransitionStyle& s, const QDir& projectD
     return o;
 }
 
-TransitionStyle transitionStyleFromJson(const QJsonObject& o, const QDir& projectDir)
+struct ReadPaths {
+    QDir dir;
+    bool preferBundled;
+    QString file(const QString& path, const QString& rel) const
+    {
+        return preferBundled ? PathKey::bundledFile(dir, rel, path) : path;
+    }
+};
+
+void resolveTexture(TitleStyle& style, const QJsonObject& json, const ReadPaths& paths)
+{
+    QString& tex = style.look.texture;
+    if (tex.isEmpty()) return;
+    const QString rel = json.value("texture").toObject().value("rel").toString();
+    tex = paths.file(tex, rel);
+    if (QFileInfo::exists(tex)) return;
+    const QString candidate = rel.isEmpty() ? QString() : QDir::cleanPath(paths.dir.absoluteFilePath(rel));
+    if (!candidate.isEmpty() && QFileInfo::exists(candidate)) tex = candidate;
+    else stillMissing(tex, candidate);
+}
+
+TransitionStyle transitionStyleFromJson(const QJsonObject& o, const ReadPaths& paths)
 {
     TransitionStyle s;
     auto color = [&](const char* key, const QColor& def) {
@@ -673,14 +694,14 @@ TransitionStyle transitionStyleFromJson(const QJsonObject& o, const QDir& projec
     const QString curve = o.value("audioCurve").toString();
     for (const auto& i : kAudioCurves)
         if (curve == i.id) s.audio = i.curve;
-    s.luma = o.value("luma").toString();
+    s.luma = paths.file(o.value("luma").toString(), o.value("lumaRel").toString());
     s.invert = o.value("invert").toBool();
     s.ease = easeFromJson(o.value("ease"), s.ease);
     s.blur = std::clamp(o.value("blur").toDouble(s.blur), 0.0, 100.0);
     // Image missing: relative to the project file, then look for a file of the same name in the own Transitions folder
     if (!s.luma.isEmpty() && !EffectFolders::isBuiltin(s.luma) && !QFileInfo::exists(s.luma)) {
         const QString rel = o.value("lumaRel").toString();
-        const QString candidate = rel.isEmpty() ? QString() : QDir::cleanPath(projectDir.absoluteFilePath(rel));
+        const QString candidate = rel.isEmpty() ? QString() : QDir::cleanPath(paths.dir.absoluteFilePath(rel));
         if (!candidate.isEmpty() && QFileInfo::exists(candidate)) s.luma = candidate;
         else if (const QString found =
                      EffectFolders::findUserTransition(QString(s.luma).replace('\\', '/').section('/', -1));
@@ -761,13 +782,15 @@ QJsonObject pathParamsRelative(const EffectInstance& e, const QDir& projectDir)
 
 // As with media: absolute path missing -> try relative to the project file (folder moved), for LUTs then
 // a file of the same name in the own LUTs folder (project from another machine, e.g. Linux <-> Windows)
-void resolvePathParams(EffectInstance& e, const QJsonObject& rel, const QDir& projectDir)
+void resolvePathParams(EffectInstance& e, const QJsonObject& rel, const ReadPaths& paths)
 {
     if (e.effectId == QLatin1String(Comp::kEffectId)) {
         Comp::forEachFile(e, [&](const QString& key, QString& path) {
-            if (EffectFolders::isBuiltin(path) || QFileInfo::exists(path)) return;
+            if (EffectFolders::isBuiltin(path)) return;
+            path = paths.file(path, rel.value(key).toString());
+            if (QFileInfo::exists(path)) return;
             if (const QString r = rel.value(key).toString(); !r.isEmpty()) {
-                const QString candidate = QDir::cleanPath(projectDir.absoluteFilePath(r));
+                const QString candidate = QDir::cleanPath(paths.dir.absoluteFilePath(r));
                 if (QFileInfo::exists(candidate)) {
                     path = candidate;
                     return;
@@ -785,9 +808,15 @@ void resolvePathParams(EffectInstance& e, const QJsonObject& rel, const QDir& pr
     if (!d) return;
     for (const EffectParam& p : d->params) {
         const QString abs = e.params.value(p.key).toString();
-        if (p.type != EffectParam::Path || abs.isEmpty() || QFileInfo::exists(abs)) continue;
+        if (p.type != EffectParam::Path || abs.isEmpty() || EffectFolders::isBuiltin(abs)) continue;
+        const QString bundled = paths.file(abs, rel.value(p.key).toString());
+        if (bundled != abs) {
+            e.params[p.key] = bundled;
+            continue;
+        }
+        if (QFileInfo::exists(abs)) continue;
         if (rel.contains(p.key)) {
-            const QString candidate = QDir::cleanPath(projectDir.absoluteFilePath(rel.value(p.key).toString()));
+            const QString candidate = QDir::cleanPath(paths.dir.absoluteFilePath(rel.value(p.key).toString()));
             if (QFileInfo::exists(candidate)) {
                 e.params[p.key] = candidate;
                 continue;
@@ -949,20 +978,14 @@ QJsonObject clipToJson(const Clip& c, int mediaIndex, const QDir& projectDir)
     return o;
 }
 
-Clip clipFromJson(const QJsonObject& o, const QVector<MediaInfo>& media, const QDir& projectDir)
+Clip clipFromJson(const QJsonObject& o, const QVector<MediaInfo>& media, const ReadPaths& paths)
 {
     Clip c;
     c.id = intOf(o.value("id"));
     if (o.contains("title")) {
         c.kind = ClipKind::Title;
         c.title = titleFromJson(o.value("title").toObject());
-        // Texture picture missing: relative to the project file (folder moved), as with media
-        if (QString& tex = c.title.look.texture; !tex.isEmpty() && !QFileInfo::exists(tex)) {
-            const QString rel = o.value("title").toObject().value("texture").toObject().value("rel").toString();
-            const QString candidate = rel.isEmpty() ? QString() : QDir::cleanPath(projectDir.absoluteFilePath(rel));
-            if (!candidate.isEmpty() && QFileInfo::exists(candidate)) tex = candidate;
-            else stillMissing(tex, candidate);
-        }
+        resolveTexture(c.title, o.value("title").toObject(), paths);
     } else if (o.contains("sequence")) {
         c.kind = ClipKind::Compound;
         c.sequenceId = intOf(o.value("sequence"));
@@ -1001,8 +1024,8 @@ Clip clipFromJson(const QJsonObject& o, const QVector<MediaInfo>& media, const Q
     c.transOut = std::max(0, intOf(o.value("transOut")));
     c.transInAlone = c.transIn > 0 && o.value("transInAlone").toBool();
     c.transOutAlone = c.transOut > 0 && o.value("transOutAlone").toBool();
-    c.transInStyle = transitionStyleFromJson(o.value("transInStyle").toObject(), projectDir);
-    c.transOutStyle = transitionStyleFromJson(o.value("transOutStyle").toObject(), projectDir);
+    c.transInStyle = transitionStyleFromJson(o.value("transInStyle").toObject(), paths);
+    c.transOutStyle = transitionStyleFromJson(o.value("transOutStyle").toObject(), paths);
     c.fadeIn = std::max(0, intOf(o.value("fadeIn")));
     c.fadeOut = std::max(0, intOf(o.value("fadeOut")));
     c.speed = o.value("speed").toDouble(1.0);
@@ -1044,7 +1067,7 @@ Clip clipFromJson(const QJsonObject& o, const QVector<MediaInfo>& media, const Q
         const QJsonObject e = v.toObject();
         EffectInstance inst{e.value("id").toString(), e.value("params").toObject().toVariantMap(),
                             e.value("enabled").toBool(true)};
-        resolvePathParams(inst, e.value("relPaths").toObject(), projectDir);
+        resolvePathParams(inst, e.value("relPaths").toObject(), paths);
         normalizeParams(inst);
         c.effects << inst;
     }
@@ -1053,13 +1076,13 @@ Clip clipFromJson(const QJsonObject& o, const QVector<MediaInfo>& media, const Q
     return c;
 }
 
-QString resolvePath(const QJsonObject& m, const QDir& projectDir)
+QString resolvePath(const QJsonObject& m, const ReadPaths& paths)
 {
-    const QString abs = m.value("path").toString();
+    const QString abs = paths.file(m.value("path").toString(), m.value("relPath").toString());
     if (QFileInfo::exists(abs)) return abs;
     const QString rel = m.value("relPath").toString();
     if (!rel.isEmpty()) {
-        const QString candidate = QDir::cleanPath(projectDir.absoluteFilePath(rel));
+        const QString candidate = QDir::cleanPath(paths.dir.absoluteFilePath(rel));
         if (QFileInfo::exists(candidate)) return candidate;
         stillMissing(abs, candidate);
     }
@@ -1184,6 +1207,11 @@ QByteArray toJson(const ProjectData& data, const QString& projectPath)
                 cues << co;
             }
             QJsonObject style = titleToJson(t.style);
+            if (!t.style.look.texture.isEmpty()) {
+                QJsonObject tex = style.value("texture").toObject();
+                tex["rel"] = relativePath(projectDir, t.style.look.texture);
+                style["texture"] = tex;
+            }
             style.remove("text");
             QJsonObject o{{"style", style}, {"cues", cues}};
             if (!t.name.isEmpty()) o["label"] = t.name;
@@ -1331,7 +1359,7 @@ QByteArray toJson(const ProjectData& data, const QString& projectPath)
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
-bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* data, QString* error, QString* warning)
+bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* data, QString* error, QString* warning, bool preferBundledFiles)
 {
     if (warning) warning->clear();
     // What had to be repaired (values edited by hand), said in the warning
@@ -1388,7 +1416,9 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
     // relative to that project's folder, not to the backups folder the copy lies in (all media were offline there,
     // and `restore` saved those wrong paths into the project)
     const QString backupOf = root.value("backupOf").toString();
-    const QDir projectDir = QFileInfo(!backupOf.isEmpty() && QDir::isAbsolutePath(backupOf) ? backupOf : projectPath).absoluteDir();
+    const bool projectBackup = !preferBundledFiles && !backupOf.isEmpty() && QDir::isAbsolutePath(backupOf);
+    const QDir projectDir = QFileInfo(projectBackup ? backupOf : projectPath).absoluteDir();
+    const ReadPaths paths{projectDir, preferBundledFiles};
     ProjectData d;
     // Project settings; older files know only "fps" (integer) and were always 1920 x 1080
     const QJsonObject fmt = root.value("format").toObject();
@@ -1425,7 +1455,7 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
     for (const QJsonValue& v : root.value("media").toArray()) {
         const QJsonObject o = v.toObject();
         MediaInfo m;
-        m.path = resolvePath(o, projectDir);
+        m.path = resolvePath(o, paths);
         m.name = o.value("name").toString(fileNameAnyOs(m.path));
         m.length = intOf(o.value("length"));
         m.hasVideo = o.value("hasVideo").toBool();
@@ -1502,7 +1532,7 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
                 t.panAuto = Automation::fromJson(o.value("panAuto").toArray(), AutoTarget::Pan);
             }
             for (const QJsonValue& cv : o.value("clips").toArray()) {
-                Clip c = clipFromJson(cv.toObject(), allMedia, projectDir);
+                Clip c = clipFromJson(cv.toObject(), allMedia, paths);
                 if ((fileVersion < 3 || c.cropOnFrame) && kind == TrackKind::Video)
                     convertCrop(c, QSizeF(d.format.width, d.format.height));
                 if (fileVersion < 4) convertPixelate(c);
@@ -1538,6 +1568,7 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
                 for (auto it = def.begin(); it != def.end(); ++it)
                     if (!style.contains(it.key())) style[it.key()] = it.value();
                 t.style = titleFromJson(style);
+                resolveTexture(t.style, style, paths);
             }
             for (const QJsonValue& cv : o.value("cues").toArray()) {
                 const QJsonObject c = cv.toObject();
@@ -1702,7 +1733,7 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
     d.fixedFrameRate = fixed.value("frameRate").toBool();
     if (root.value("importPresets").isObject())
         d.importPresets = StreamPresets::fromJson(root.value("importPresets").toObject());
-    if (root.value("brand").isObject()) d.brand = Brand::fromJson(root.value("brand").toObject(), &projectDir);
+    if (root.value("brand").isObject()) d.brand = Brand::fromJson(root.value("brand").toObject(), &projectDir, preferBundledFiles);
     d.direction = root.value("direction").toObject(); // absent: none
     for (const QJsonValue& v : root.value("stills").toArray()) {
         const QJsonObject o = v.toObject();
@@ -1714,7 +1745,7 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
         // (review 21.11.: "Clip verweist auf Medium -1" on every open)
         if (o.value("grade").isObject()) {
             QStringList* const collecting = std::exchange(t_repairs, nullptr);
-            st.grade = clipFromJson(o.value("grade").toObject(), {}, projectDir);
+            st.grade = clipFromJson(o.value("grade").toObject(), {}, paths);
             t_repairs = collecting;
         }
         if (st.id > 0) d.stills << st; // without a picture too (a live snapshot leaves them out)
@@ -1722,7 +1753,7 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
     for (const QJsonValue& v : root.value("watchFolders").toArray()) {
         const QJsonObject o = v.toObject();
         WatchFolder w;
-        w.path = resolvePath(o, projectDir);
+        w.path = resolvePath(o, {projectDir, false});
         if (w.path.isEmpty() || WatchFolders::indexOf(d.watchFolders, w.path) >= 0) continue;
         w.subfolders = o.value("subfolders").toBool();
         // Kinds of a newer version are left out; a watch with none this version knows is no watch here
@@ -1960,7 +1991,7 @@ void restoreBuiltinSounds(ProjectData* data)
 
 } // namespace
 
-bool load(const QString& path, ProjectData* data, QString* error, QString* warning)
+bool load(const QString& path, ProjectData* data, QString* error, QString* warning, bool preferBundledFiles)
 {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) {
@@ -1975,7 +2006,7 @@ bool load(const QString& path, ProjectData* data, QString* error, QString* warni
         if (error) *error = T("Keine gültige schneidi-Projektdatei."); // (more than any project)
         return false;
     }
-    if (!fromJson(bytes, path, data, error, warning)) return false;
+    if (!fromJson(bytes, path, data, error, warning, preferBundledFiles)) return false;
     restoreBuiltinSounds(data);
     CodeTrust::admit(path, CodeTrust::codes(*data)); // custom code of a file the user trusted renders again
     return true;

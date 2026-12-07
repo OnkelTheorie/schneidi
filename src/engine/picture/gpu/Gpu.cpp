@@ -94,6 +94,19 @@ struct Uniforms {
     float crop[4] = {0, 0, -1, -1};
     float persp[4] = {0, 0, 1, 0}; // layer.frag: destination -> source w (g, h, i); affine = 0, 0, 1
     float tone[4] = {};            // layer.frag: HDR -> SDR of Y'CbCr planes (transfer 0/1/2, BT.2020), engine/HdrTone
+
+    // The compositing and custom shaders use ten vec4s starting after rect and target.
+    // Copy each array within its own bounds, including the four vec4s in yuv.
+    void setParameters(const float p[40])
+    {
+        std::copy_n(p, 4, inv0);
+        std::copy_n(p + 4, 4, inv1);
+        std::copy_n(p + 8, 4, src);
+        std::copy_n(p + 12, 4, chroma);
+        std::copy_n(p + 16, 16, yuv);
+        std::copy_n(p + 32, 4, lut);
+        std::copy_n(p + 36, 4, crop);
+    }
 };
 static_assert(sizeof(Uniforms) == 224);
 
@@ -1001,9 +1014,7 @@ TexturePtr Context::compPass(CompShader shader, QSize size, const float p[40], c
         if (t && t->kind == Texture::Target) d->flushClear(const_cast<Texture&>(*t));
     Uniforms u;
     u.rect[2] = float(size.width()), u.rect[3] = float(size.height());
-    // The shader's parameters are the 10 vec4 after rect and target (inv0 … crop: the block is shared by all shaders)
-    static_assert(offsetof(Uniforms, crop) - offsetof(Uniforms, inv0) == 36 * sizeof(float));
-    std::memcpy(u.inv0, p, 40 * sizeof(float));
+    u.setParameters(p);
     auto tex = [](const Texture* t) { return t ? t->tex[0].get() : nullptr; };
     d->pass(*out, d->comp16Ps[i], d->compFrag[i], false, u, tex(t0), tex(t1), tex(t2), nullptr);
     return out;
@@ -1031,7 +1042,7 @@ TexturePtr Context::customPass(const QByteArray& key, const QShader& frag, QSize
     if (t0 && t0->kind == Texture::Target) d->flushClear(const_cast<Texture&>(*t0));
     Uniforms u;
     u.rect[2] = float(size.width()), u.rect[3] = float(size.height());
-    std::memcpy(u.inv0, p, 40 * sizeof(float));
+    u.setParameters(p);
     const bool made = !it->second;
     d->pass(*out, it->second, frag, false, u, t0 ? t0->tex[0].get() : nullptr, nullptr, nullptr, nullptr);
     if (made && it->second) ++d->pipelinesMade;

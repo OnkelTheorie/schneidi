@@ -563,6 +563,40 @@ void testRotation(const QString& plain, const QString& rotated, double degrees, 
     Check::report(same, qPrintable(QString("%1rotated %2: turned clockwise").arg(name).arg(degrees)), __FILE__, __LINE__);
 }
 
+// Packed 4:2:2 shares U/V across two pixels. Reversing the two-byte words separately for a half turn
+// exchanges the chroma channels even though the luma is in the right place: compare all RGB channels.
+void testPackedHalfTurn(const QTemporaryDir& dir)
+{
+    const QString plain = Check::makeMedia(
+        dir.filePath("packed-uyvy.mov"), {"-f", "lavfi", "-i", "testsrc2=size=64x32:rate=1", "-frames:v", "1",
+                                          "-c:v", "rawvideo", "-pix_fmt", "uyvy422"});
+    if (!CHECK(!plain.isEmpty())) return;
+    const QString rotated = Check::makeMedia(dir.filePath("packed-uyvy-180.mov"),
+                                              {"-display_rotation", "180", "-i", plain, "-map", "0", "-c", "copy"});
+    if (!CHECK(!rotated.isEmpty())) return;
+    Video::Reader::Options options;
+    options.hardware = false;
+    auto a = Video::Reader::open(plain, options), b = Video::Reader::open(rotated, options);
+    if (!CHECK(a && b)) return;
+    CHECK(std::abs(b->info().rotation - 180) < 0.5);
+    const auto pa = a->picture(0), pb = b->picture(0);
+    if (!CHECK(pa && pb && pa->frame && pb->frame)) return;
+    const int w = pa->frame->width, h = pa->frame->height;
+    if (!CHECK(pb->frame->width == w && pb->frame->height == h)) return;
+    std::vector<uint8_t> original(size_t(w) * h * 4), turned(original.size());
+    if (!CHECK(Video::toRgba(*pa, a->info(), original.data(), w, h, false)
+               && Video::toRgba(*pb, b->info(), turned.data(), w, h, false)))
+        return;
+    int worst = 0;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            for (int c = 0; c < 3; ++c)
+                worst = std::max(worst, std::abs(int(original[(size_t(h - 1 - y) * w + w - 1 - x) * 4 + c])
+                                                - int(turned[(size_t(y) * w + x) * 4 + c])));
+    std::printf("  packed UYVY half turn: largest colour error %d\n", worst);
+    CHECK(worst <= 4); // the RGBA fallback and the exact conversion round a little differently
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -731,6 +765,7 @@ int main(int argc, char** argv)
     testInterlacedFields();
     testFieldOrder(dir.path());
     testRotation(file("h264.mp4"), file("rotated.mp4"), 90);
+    testPackedHalfTurn(dir);
     // Formats a quarter turn cannot keep: 4:2:2 (camera files, iPhone ProRes 422 shot in portrait), palette, 1 bit
     struct Turn {
         const char* name;

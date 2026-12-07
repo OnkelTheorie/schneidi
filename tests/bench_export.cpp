@@ -27,6 +27,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cstdio>
+#include "process_cpu.h"
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <psapi.h> // after windows.h (needs its types)
@@ -36,19 +37,6 @@
 
 namespace {
 
-double cpuSeconds()
-{
-#ifdef Q_OS_WIN
-    FILETIME created, exited, kernel, user;
-    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 0;
-    auto s = [](const FILETIME& f) { return (double(f.dwHighDateTime) * 4294967296.0 + f.dwLowDateTime) / 1e7; };
-    return s(kernel) + s(user);
-#else
-    rusage u{};
-    getrusage(RUSAGE_SELF, &u);
-    return u.ru_utime.tv_sec + u.ru_stime.tv_sec + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6;
-#endif
-}
 
 // Peak resident memory of this process in MB
 double peakMb()
@@ -192,7 +180,7 @@ int main(int argc, char** argv)
         }
     });
     firstFrame.start();
-    const double cpu0 = cpuSeconds();
+    const double cpu0 = Check::cpuSeconds();
     clock.start();
     QString error;
     if (!ex.start(tl, s, &error)) {
@@ -203,7 +191,7 @@ int main(int argc, char** argv)
     QTimer::singleShot(3600 * 1000, &loop, &QEventLoop::quit);
     loop.exec();
     const qint64 totalMs = clock.elapsed();
-    const double load = (cpuSeconds() - cpu0) * 1000.0 / std::max<qint64>(1, totalMs);
+    const double load = (Check::cpuSeconds() - cpu0) * 1000.0 / std::max<qint64>(1, totalMs);
     if (!ok) {
         std::printf("export failed: %s\n", qPrintable(message));
         return 1;

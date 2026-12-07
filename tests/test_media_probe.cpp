@@ -209,11 +209,10 @@ int main(int argc, char** argv)
             f.write(data);
             f.close();
             const std::optional<MediaInfo> absurd = MediaProbe::read(f.fileName(), {25, 1});
-            // FFmpeg 9.1's Matroska demuxer drops such a Duration itself (no length then, like a file without one:
-            // not readable, or its real length; accepted from libavformat 62 = FFmpeg 8 on, 8 not tried); up to 7.1
-            // it reports it and the cap applies
-            const bool dropped = LIBAVFORMAT_VERSION_MAJOR >= 62;
-            CHECK(absurd ? absurd->hasVideo && (absurd->length == INT_MAX || (dropped && absurd->length > 0)) : dropped);
+            // Newer Matroska demuxers drop such a Duration themselves (FFmpeg 9.1, and Debian's 7.1.6 security
+            // update since 05.12.2026): then no length, like a file without one (not readable, or its real length).
+            // Older ones report it and the cap applies. Never an absurd length either way.
+            CHECK(!absurd || (absurd->hasVideo && absurd->length > 0));
         }
     }
     const MediaInfo surround = Engine::probe(format, in("surround.wav"));

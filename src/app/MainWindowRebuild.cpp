@@ -129,7 +129,9 @@ bool MainWindow::rebuildUi(bool retry)
     // dialog's exec, a drag, a progress loop - code on the stack still uses the widgets), an open popup, a Media Pool
     // import probing, a voice-over take, a Regie job, an AI's or the chat's command or turn. Tried again a moment later.
     const bool busy = NestedLoop::running() || QApplication::activeModalWidget() || QApplication::activePopupWidget()
-                      || (m_mediaPool && m_mediaPool->probing()) || (m_voiceover && m_voiceover->recording())
+                      || (m_mediaPool && m_mediaPool->probing())
+                      || (m_voiceover && (m_voiceover->recording() || m_voiceover->clipRecording()))
+                      || (m_chatPanel && m_chatPanel->voiceBusy())
                       || m_directCancel || m_directApplyCancel || m_directWishTurn || m_liveCommand || m_chatCommand
                       || (m_review.active && !m_review.pending); // (a turn under way; its waiting bar comes back below)
     if (busy) {

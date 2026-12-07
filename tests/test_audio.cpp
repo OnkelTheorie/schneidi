@@ -17,6 +17,7 @@
 #include <QTemporaryDir>
 #include <QUndoStack>
 #include <clocale>
+#include <climits>
 #include <cmath>
 
 namespace {
@@ -153,6 +154,15 @@ int main(int argc, char** argv)
         CHECK(c.start == 10 && c.subframe == 90);
         TimelineOps::shiftFine(c, -5000); // not before 0
         CHECK(c.start == 0 && c.subframe == 0);
+        c.start = 30000000; // start * 100 exceeds a signed 32-bit integer
+        TimelineOps::shiftFine(c, 1);
+        CHECK(c.start == 30000000 && c.subframe == 1);
+        TimelineOps::shiftFine(c, -2);
+        CHECK(c.start == 29999999 && c.subframe == 99);
+        c.start = INT_MAX;
+        c.subframe = 99;
+        TimelineOps::shiftFine(c, 1);
+        CHECK(c.start == INT_MAX && c.subframe == 99);
 
         Project p;
         Selection sel;
@@ -191,6 +201,17 @@ int main(int argc, char** argv)
         b = TimelineOps::findClip(p.timeline(), 2);
         CHECK(a && a->start == 11 && a->subframe == 0);
         CHECK(b && b->start == 21 && b->subframe == 60);
+
+        p.edit("long timeline", [](Timeline& tl) {
+            tl.audio[0].clips = {mk(1, "/x/m.wav", 30000000, 0, 49)};
+            tl.audio[1].clips.clear();
+        });
+        ed.moveClipsFine({1}, 1, TrackKind::Audio, 0);
+        moved = TimelineOps::findClip(p.timeline(), 1);
+        CHECK(moved && moved->start == 30000000 && moved->subframe == 1);
+        ed.moveClipsFine({1}, -2, TrackKind::Audio, 0);
+        moved = TimelineOps::findClip(p.timeline(), 1);
+        CHECK(moved && moved->start == 29999999 && moved->subframe == 99);
 
         ProjectData d;
         TimelineOps::ensureTracks(d.timeline, TrackKind::Audio, 1);

@@ -47,7 +47,7 @@ namespace Brand {
 // for a project override, so a project moved together with its logo keeps it); without a base only absolute paths.
 // Only fields that are set are written.
 QJsonObject toJson(const BrandKit& kit, const QDir* base = nullptr);
-BrandKit fromJson(const QJsonObject& o, const QDir* base = nullptr);
+BrandKit fromJson(const QJsonObject& o, const QDir* base = nullptr, bool preferBundledFiles = false);
 
 // The global kit (AppDataLocation/brand-kit.json; missing or broken = empty) and writing it (false + err on failure;
 // an empty kit removes the file)

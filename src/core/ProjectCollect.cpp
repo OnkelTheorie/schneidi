@@ -122,6 +122,8 @@ bool copyFile(const QString& src, const QString& dst, qint64* done, qint64 total
         *unreadable = true;
         return false;
     }
+    const qint64 expected = in.size();
+    qint64 copied = 0;
     QFile out(dst);
     if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         *why = "cannot write " + dst + ": " + out.errorString();
@@ -143,11 +145,18 @@ bool copyFile(const QString& src, const QString& dst, qint64* done, qint64 total
             *why = "cannot write " + dst + ": " + out.errorString();
             return false;
         }
+        copied += chunk.size();
         *done += chunk.size();
         if (progress && !progress(*done, total)) {
             *canceled = true;
             return false;
         }
+    }
+    if (in.error() != QFileDevice::NoError || copied < expected) {
+        out.close();
+        QFile::remove(dst);
+        *unreadable = true;
+        return false;
     }
     if (!out.flush()) {
         *why = "cannot write " + dst + ": " + out.errorString();
@@ -196,17 +205,17 @@ bool fitsZip(qint64 bytes, qint64 files, QString* code, QString* why)
 {
     // Every file and the whole archive below 4 GiB, room left for headers and the project
     constexpr qint64 kLimit = 0xFFFFFFFFLL - (64ll << 20);
-    // Entries: the files and the project, at most 65535
-    constexpr qint64 kMaxEntries = 0xFFFF;
+    // Entries: the files and the project, below the ZIP64 sentinel.
     if (bytes >= kLimit) {
         if (code) *code = QStringLiteral("TOO_BIG");
         if (why)
             *why = QString("%1 MB of media do not fit into a ZIP (4 GiB at most): collect into a folder").arg(bytes >> 20);
         return false;
     }
-    if (files + 1 > kMaxEntries) {
+    if (files >= Zip::kMaxEntries) {
         if (code) *code = QStringLiteral("TOO_MANY_FILES");
-        if (why) *why = QString("%1 files do not fit into a ZIP (65534 at most): collect into a folder").arg(files);
+        if (why) *why = QString("%1 files do not fit into a ZIP (%2 at most): collect into a folder")
+                            .arg(files).arg(Zip::kMaxEntries - 1);
         return false;
     }
     return true;

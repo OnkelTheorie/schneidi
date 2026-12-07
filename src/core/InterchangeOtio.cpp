@@ -60,6 +60,36 @@ int frames(const QJsonValue& rt, double rate)
     return int(std::round(exactFrames(rt, rate)));
 }
 
+// OTIO metadata can contain non-JSON numbers. Quote those tokens, preserving JSON strings verbatim (a name may
+// itself contain e.g. ": NaN," or a long integer). Escaped quotes do not end a string.
+QByteArray readableJson(const QByteArray& data)
+{
+    static const QRegularExpression bigInt(R"(([:\[,]\s*)(-?\d{19,}|-?Inf(?:inity)?|NaN)(?=\s*[,\]}]))");
+    const QString source = QString::fromUtf8(data);
+    QString out;
+    out.reserve(source.size());
+    qsizetype start = 0;
+    bool quoted = false;
+    for (qsizetype i = 0; i < source.size(); ++i) {
+        if (quoted && source[i] == '\\') {
+            ++i;
+            continue;
+        }
+        if (source[i] != '"') continue;
+        if (!quoted) {
+            out += source.mid(start, i - start).replace(bigInt, "\\1\"\\2\"");
+            start = i;
+        } else {
+            out += source.mid(start, i - start + 1);
+            start = i + 1;
+        }
+        quoted = !quoted;
+    }
+    QString tail = source.mid(start);
+    out += quoted ? tail : tail.replace(bigInt, "\\1\"\\2\"");
+    return out.toUtf8();
+}
+
 } // namespace
 
 QByteArray writeOtio(Sequence& seq)
@@ -140,11 +170,8 @@ QByteArray writeOtio(Sequence& seq)
 
 Sequence readOtio(const QByteArray& data)
 {
-    // OTIO writes Inf/NaN, and other programs integers beyond 64 bits, into metadata: not valid for Qt's JSON reader,
-    // read as text
-    static const QRegularExpression bigInt(R"(([:\[,]\s*)(-?\d{19,}|-?Inf(?:inity)?|NaN)(?=\s*[,\]}]))");
     QJsonParseError err;
-    const QJsonDocument doc = QJsonDocument::fromJson(QString::fromUtf8(data).replace(bigInt, "\\1\"\\2\"").toUtf8(), &err);
+    const QJsonDocument doc = QJsonDocument::fromJson(readableJson(data), &err);
     if (doc.isNull()) throw Error{T("Kein lesbares JSON: %1").arg(err.errorString())};
     QJsonObject tl = doc.object();
     // A collection of timelines (SerializableCollection): the first one

@@ -11,6 +11,7 @@
 extern "C" {
 #include <libavutil/avutil.h>
 #include <libavutil/frame.h>
+#include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 }
 
@@ -39,7 +40,10 @@ QImage toImage(const Video::Picture& pic, const Video::Info& info, const QSize& 
                                      SWS_BILINEAR, nullptr, nullptr, nullptr);
     if (!ctx) return {};
     // Colors of the stream (matrix, video or full range); swscale's RGB side is full range
-    const int space = info.colorspace == 709 ? SWS_CS_ITU709 : info.colorspace == 2020 ? SWS_CS_BT2020 : SWS_CS_ITU601;
+    int space = info.colorspace == 709 ? SWS_CS_ITU709 : info.colorspace == 2020 ? SWS_CS_BT2020 : SWS_CS_ITU601;
+    // High-bit RGB may pass through YUV inside swscale: both sides need the same matrix.
+    const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(AVPixelFormat(f->format));
+    if (desc && (desc->flags & AV_PIX_FMT_FLAG_RGB)) space = SWS_CS_DEFAULT;
     sws_setColorspaceDetails(ctx, sws_getCoefficients(space), info.fullRange ? 1 : 0, sws_getCoefficients(SWS_CS_DEFAULT),
                              1, 0, 1 << 16, 1 << 16);
     QImage img(w, h, QImage::Format_RGB32); // AV_PIX_FMT_RGB32 = native 0xAARRGGBB, like QImage

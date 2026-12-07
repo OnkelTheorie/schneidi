@@ -4112,7 +4112,7 @@
  "Ziel:": "Ціль:",
  "Zoomen und schwenken (Ken Burns)": "Масштаб і панорама (ефект Кена Бернса)",
  "Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.": "Завеликий для ZIP-файлу – зберіть у папку.",
- "Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.": "Забагато файлів для ZIP-файлу (максимум 65534) – зберіть у папку.",
+ "Zu viele Dateien für eine ZIP-Datei (höchstens 65533) – bitte in einen Ordner sammeln.": "Забагато файлів для ZIP-файлу (максимум 65533) – зберіть у папку.",
  "Übergang:": "Перехід:",
  "%1:%2 min": "%1:%2 хв",
  "3D-Buchstaben können nicht rollen: erst 3D ausschalten": "3D-літери не можуть прокручуватися: спершу вимкніть 3D",
@@ -4276,5 +4276,8 @@
  "Nichts gefunden.": "Нічого не знайдено.",
  "Rundgang": "Тур",
  "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "Введіть, щоб знайти команди, перемикачі та налаштування – англійською чи німецькою.",
- "an": "увімк."
+ "an": "увімк.",
+ " Die bisherigen Bilder bleiben zur Wiederherstellung in %1.": " Попередні зображення збережено в %1 для відновлення.",
+ "Export fehlgeschlagen: %1 ist ein Ordner.": "Не вдалося експортувати: %1 — це папка.",
+ "Export fehlgeschlagen: Ein anderer Export schreibt gerade %1.": "Не вдалося експортувати: інший експорт зараз записує %1."
 }

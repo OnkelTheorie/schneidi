@@ -28,7 +28,29 @@ class QVBoxLayout;
 class AiChatPanel : public QWidget {
     Q_OBJECT
 public:
+    enum class VoiceState { Idle, Recording, Transcribing };
+    Q_ENUM(VoiceState)
+
+    // Injectable voice input backends (real: VoiceoverRecorder + AiChatVoice, wired in MainWindowChat; tests: fakes)
+    struct VoiceRecorder {
+        std::function<void(const QString& wavPath, std::function<void()> onStarted,
+                           std::function<void(float level)> onLevel,
+                           std::function<void(const QString& error)> onFailed)>
+            start;
+        std::function<void(std::function<void(bool ok, const QString& error)> onStopped)> stop;
+        std::function<void()> cancel;
+    };
+
+    struct VoiceTranscriber {
+        std::function<bool(const QString& language, QString* missingMessage)> available;
+        std::function<void(const QString& wavPath, const QString& language,
+                           std::function<void(bool ok, const QString& text, const QString& error)> onFinished)>
+            transcribe;
+        std::function<void()> cancel;
+    };
+
     explicit AiChatPanel(AiChat* chat, QWidget* parent = nullptr);
+    ~AiChatPanel() override;
 
     // A request typed by the user: true = it went out (the input empties), false = it stays in the input
     void setSender(const std::function<bool(const QString& text)>& send) { m_send = send; }
@@ -37,6 +59,19 @@ public:
     QString workingText() const; // the working line (tests)
     // A local model silent this long gets the line why (it reads the whole request first); tests set less
     void setSlowHintMs(int ms) { m_slowHintMs = ms; }
+
+    // Local voice input (mic button next to send): record -> transcribe -> insert at cursor (never sends automatically)
+    void setVoiceRecorder(VoiceRecorder recorder) { m_voiceRecorder = std::move(recorder); }
+    void setVoiceTranscriber(VoiceTranscriber transcriber) { m_voiceTranscriber = std::move(transcriber); }
+    void setVoiceMaxMs(int ms) { m_voiceMaxMs = ms > 0 ? ms : 1; }
+    void setVoiceOfferExtensions(bool on) { m_voiceOfferExtensions = on; }
+    void toggleVoiceInput();
+    void cancelVoiceInput();
+    VoiceState voiceState() const { return m_voiceState; }
+    bool voiceBusy() const { return m_voiceState != VoiceState::Idle; }
+    QString voiceMessage() const;
+    void clearVoiceMessage();
+    QToolButton* voiceButton() const { return m_micButton; }
 
     // Setup page instead of the chat (no provider yet, or its key is missing). keyHint(provider): where the key
     // comes from when the user types none ("from ANTHROPIC_API_KEY"), empty = they have to give one
@@ -71,6 +106,8 @@ signals:
     void planDiscarded(const QString& id);
     // The "Rückgängig" of a change line (AiChat::addChange): the window takes the change back
     void changeUndoRequested(int token);
+    // Voice input: whisper or a model is missing (opens ExtensionsDialog)
+    void extensionsRequested();
 
 protected:
     void resizeEvent(QResizeEvent* e) override;
@@ -79,6 +116,13 @@ protected:
 
 private:
     void submit();
+    void startVoiceInput();
+    void stopVoiceInput();
+    void showVoiceMessage(const QString& text, bool offerExtensions = false);
+    void updateVoiceUi();
+    void cleanupVoiceFile();
+    void insertVoiceText(const QString& text);
+    QString voiceLanguage() const;
     void elideProvider();
     void addEntry(int index);
     void updateEntry(int index);
@@ -110,11 +154,27 @@ private:
     QVector<QWidget*> m_widgets; // one per chat entry
     QWidget* m_approval = nullptr;
     QLabel* m_approvalText = nullptr;
+    QWidget* m_voiceNotice = nullptr;
+    QLabel* m_voiceMessage = nullptr;
+    QPushButton* m_voiceExtensions = nullptr;
     QPlainTextEdit* m_input = nullptr;
+    QToolButton* m_micButton = nullptr;
     QToolButton* m_sendButton = nullptr;
     QLabel* m_usage = nullptr;
     QTimer* m_flush = nullptr;
     QTimer* m_tick = nullptr; // the working line's seconds while the model is silent
+    QTimer* m_voiceLimit = nullptr; // max recording duration (60 s default)
+    QTimer* m_voicePulse = nullptr; // pulsing dot / level ring animation while recording
+    VoiceRecorder m_voiceRecorder;
+    VoiceTranscriber m_voiceTranscriber;
+    VoiceState m_voiceState = VoiceState::Idle;
+    QString m_voiceWavPath;
+    QString m_voiceLanguage;
+    int m_voiceMaxMs = 60000;
+    int m_voiceSerial = 0;
+    int m_voicePulseStep = 0;
+    float m_voiceLevel = 0.f;
+    bool m_voiceOfferExtensions = true;
     QVector<int> m_dirty;
     bool m_follow = true; // the list sticks to the newest message
     int m_slowHintMs = 30000;

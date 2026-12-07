@@ -6,6 +6,7 @@
 #include "timeline_guard.h"
 
 #include "core/Editor.h"
+#include "core/Automation.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
 #include "core/ProjectFormat.h"
@@ -13,12 +14,15 @@
 #include "core/TimelineOps.h"
 #include "engine/ClipFormat.h"
 #include "engine/RenderQueue.h"
+#include "engine/audio/Mixer.h"
 
 #include <QApplication>
 #include <QImage>
 #include <QTemporaryDir>
 #include <QUndoStack>
+#include <array>
 #include <clocale>
+#include <cmath>
 #include <cstring>
 
 namespace {
@@ -127,6 +131,98 @@ void testSequences()
     ed.selectAll();
     ed.deleteSelection();
     CHECK(p.frameRateLocked()); // timeline 2 still has clips
+}
+
+void testCompoundMixer(const QString& path)
+{
+    const auto sample = [](const Project& p) {
+        Audio::Mixer::Options options;
+        options.declick = false;
+        Audio::Mixer mixer(p.renderTimeline(), p.format().rate, options);
+        std::array<std::array<float, 1024>, 2> samples{};
+        float* channels[] = {samples[0].data(), samples[1].data()};
+        mixer.render(qint64(60 * 48000 / p.format().rate.fps()), 1024, channels);
+        return samples;
+    };
+    for (bool multiple : {false, true}) {
+        Project p;
+        Selection selection;
+        Editor editor(&p, &selection);
+        p.addMedia(media(path, 25, false, true));
+        editor.addMediaAt({path}, 0);
+        editor.addMediaAt({path}, 50);
+        if (multiple) editor.addMediaAt({path}, 50, 1);
+        p.edit("mix", [](Timeline& tl) {
+            tl.audio[0].volumeDb = -6;
+            tl.audio[0].pan = -15;
+            tl.audio[0].volumeAuto = {{0, 0}, {100, 4}};
+            tl.audio[1].pan = 20;
+        });
+        const auto before = p.timeline();
+        if (!CHECK(before.audio[0].clips.size() == 2)) return;
+        QSet<int> ids{before.audio[0].clips[1].id};
+        if (multiple) {
+            if (!CHECK(before.audio[1].clips.size() == 1)) return;
+            ids.insert(before.audio[1].clips[0].id);
+        }
+        selection.set(ids);
+        const auto originalMix = sample(p);
+        const int id = editor.createCompoundClip("mix");
+        if (!CHECK(p.sequence(id))) return;
+        const auto actualMix = sample(p);
+        float peak = 0, difference = 0;
+        for (size_t ch = 0; ch < actualMix.size(); ++ch)
+            for (size_t i = 0; i < actualMix[ch].size(); ++i) {
+                peak = std::max(peak, std::abs(originalMix[ch][i]));
+                difference = std::max(difference, std::abs(originalMix[ch][i] - actualMix[ch][i]));
+            }
+        CHECK(peak > 0.01f);
+        CHECK(difference < 0.0001f) || std::printf("compound mix differs by %g\n", difference);
+        const Track& inner = p.sequence(id)->timeline.audio[0];
+        const Track& parent = p.timeline().audio[0];
+        CHECK_EQ(parent.volumeDb, -6.0);
+        CHECK(parent.volumeAuto == before.audio[0].volumeAuto);
+        CHECK_EQ(parent.clips[0].id, before.audio[0].clips[0].id);
+        if (multiple) {
+            CHECK_EQ(inner.volumeDb, -6.0);
+            CHECK_EQ(inner.pan, -15.0);
+            CHECK_EQ(Automation::valueAt(inner.volumeAuto, 10), Automation::valueAt(parent.volumeAuto, 60));
+            CHECK_EQ(p.sequence(id)->timeline.audio[1].pan, 20.0);
+            if (CHECK(p.timeline().audio.size() >= 3)) {
+                CHECK_EQ(p.timeline().audio[2].volumeDb, 0.0);
+                CHECK_EQ(p.timeline().audio[2].clips.size(), 1);
+            }
+        } else {
+            CHECK_EQ(inner.volumeDb, 0.0);
+            CHECK_EQ(inner.pan, 0.0);
+            CHECK(inner.volumeAuto.isEmpty());
+            CHECK_EQ(parent.clips.size(), 2);
+        }
+    }
+    {
+        // A soloed track between the selected ones but without a selected clip: empty inside, so no solo there
+        // (it would mute the other inner tracks even after the solo is lifted outside)
+        Project p;
+        Selection selection;
+        Editor editor(&p, &selection);
+        p.addMedia(media(path, 25, false, true));
+        editor.addMediaAt({path}, 50);
+        editor.addMediaAt({path}, 0, 1);
+        editor.addMediaAt({path}, 50, 2);
+        p.edit("solo", [](Timeline& tl) { tl.audio[1].solo = true; });
+        const auto before = p.timeline();
+        if (!CHECK(before.audio.size() >= 3 && before.audio[0].clips.size() == 1 && before.audio[2].clips.size() == 1))
+            return;
+        selection.set({before.audio[0].clips[0].id, before.audio[2].clips[0].id});
+        const int id = editor.createCompoundClip("solo");
+        if (!CHECK(p.sequence(id))) return;
+        const Timeline& inner = p.sequence(id)->timeline;
+        if (CHECK(inner.audio.size() >= 3)) {
+            CHECK(inner.audio[1].clips.isEmpty());
+            CHECK(!inner.audio[1].solo);
+        }
+        CHECK(p.timeline().audio[1].solo); // the parent's own solo stays
+    }
 }
 
 void testCompound()
@@ -811,6 +907,8 @@ int main(int argc, char** argv)
         return Check::skip("ffmpeg nicht gefunden (Render-Teil)");
     }
     QTemporaryDir tmp;
+    const QString tone = Check::makeMedia(tmp.filePath("tone.wav"), {"-f", "lavfi", "-i", "sine=r=48000:d=1"});
+    if (CHECK(!tone.isEmpty())) testCompoundMixer(tone);
     if (CHECK(tmp.isValid()))
         if (const int r = testRender(tmp.path()); r == Check::kSkip) {
             Check::result();

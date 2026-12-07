@@ -4112,7 +4112,7 @@
  "Ziel:": "लक्ष्य:",
  "Zoomen und schwenken (Ken Burns)": "ज़ूम और पैन (केन बर्न्स)",
  "Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.": "ZIP फ़ाइल के लिए बहुत बड़ा – कृपया फ़ोल्डर में इकट्ठा करें।",
- "Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.": "ZIP फ़ाइल के लिए बहुत ज़्यादा फ़ाइलें (अधिकतम 65534) – कृपया फ़ोल्डर में इकट्ठा करें।",
+ "Zu viele Dateien für eine ZIP-Datei (höchstens 65533) – bitte in einen Ordner sammeln.": "ZIP फ़ाइल के लिए बहुत ज़्यादा फ़ाइलें (अधिकतम 65533) – कृपया फ़ोल्डर में इकट्ठा करें।",
  "Übergang:": "ट्रांज़िशन:",
  "%1:%2 min": "%1:%2 मिनट",
  "3D-Buchstaben können nicht rollen: erst 3D ausschalten": "3D अक्षर स्क्रोल नहीं हो सकते: पहले 3D बंद करें",
@@ -4276,5 +4276,8 @@
  "Nichts gefunden.": "कुछ नहीं मिला।",
  "Rundgang": "टूर",
  "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "कमांड, स्विच और सेटिंग्स खोजने के लिए टाइप करें – अंग्रेज़ी या जर्मन में।",
- "an": "चालू"
+ "an": "चालू",
+ " Die bisherigen Bilder bleiben zur Wiederherstellung in %1.": " पिछली छवियाँ पुनर्प्राप्ति के लिए %1 में रखी गई हैं।",
+ "Export fehlgeschlagen: %1 ist ein Ordner.": "निर्यात विफल: %1 एक फ़ोल्डर है।",
+ "Export fehlgeschlagen: Ein anderer Export schreibt gerade %1.": "निर्यात विफल: कोई दूसरा निर्यात अभी %1 लिख रहा है।"
 }

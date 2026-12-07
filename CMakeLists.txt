@@ -420,6 +420,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/app/McpClient.h src/app/McpClient.cpp
     src/app/AiChat.h src/app/AiChat.cpp
     src/app/AiChatPanel.h src/app/AiChatPanel.cpp
+    src/app/AiChatVoice.h src/app/AiChatVoice.cpp
     src/app/MainWindowChat.cpp
     src/app/MainWindowRebuild.cpp
     src/app/SessionResume.h src/app/SessionResume.cpp

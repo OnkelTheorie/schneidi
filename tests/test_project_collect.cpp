@@ -424,6 +424,38 @@ int main(int argc, char* argv[])
         QFile::remove(big);
     }
 
+    // A folder copy that ends early is reported as unreadable too; no truncated media is kept as a successful copy.
+    {
+        const QString big = base + "/b/shrinking.bin";
+        {
+            QFile f(big);
+            CHECK(f.open(QIODevice::WriteOnly));
+            CHECK_EQ(f.write(QByteArray(8 << 20, 'x')), qint64(8 << 20));
+        }
+        ProjectData d;
+        MediaInfo m;
+        m.path = big;
+        d.media << m;
+        ProjectCollect::Options o;
+        o.allPool = true;
+        ProjectCollect::Result res;
+        QString err;
+        bool cut = false;
+        CHECK(ProjectCollect::collect(d, "partial", base + "/shrinking", o, &res, &err, nullptr,
+                                      [&](qint64 done, qint64) {
+                                          if (done > 0 && !cut) cut = QFile::resize(big, done);
+                                          return true;
+                                      }));
+        CHECK(cut);
+        CHECK_EQ(res.copied, 0);
+        CHECK_EQ(res.bytes, qint64(0));
+        CHECK_EQ(res.unreadable, QStringList{big});
+        CHECK(!res.moved.contains(big));
+        CHECK(!QFileInfo::exists(res.path + "/media/shrinking.bin"));
+        CHECK_EQ(load(res.project).media.value(0).path, big);
+        QFile::remove(big);
+    }
+
     // ---- Cancel: nothing left behind (folder and ZIP) ----
     {
         const ProjectData d = load(project);
@@ -489,16 +521,16 @@ int main(int argc, char* argv[])
     // ---- ZIP limits (no ZIP64), refused before anything is written: sizes given, no 4 GB file needed ----
     {
         QString code;
-        CHECK(ProjectCollect::fitsZip(qint64(4000) << 20, 65534, &code));
+        CHECK(ProjectCollect::fitsZip(qint64(4000) << 20, 65533, &code));
         CHECK(!ProjectCollect::fitsZip(qint64(4) << 30, 10, &code));
         CHECK_EQ(code, QString("TOO_BIG"));
-        CHECK(!ProjectCollect::fitsZip(1000, 65535, &code)); // with the project 65536 entries
+        CHECK(!ProjectCollect::fitsZip(1000, 65534, &code)); // with the project: reserved ZIP64 count 65535
         CHECK_EQ(code, QString("TOO_MANY_FILES"));
-        // collect itself: 65535 (empty, unused) pool items with all:true
+        // collect itself: 65534 (empty, unused) pool items with all:true
         const QString many = base + "/many";
         QDir().mkpath(many);
         ProjectData d;
-        for (int i = 0; i < 65535; ++i) {
+        for (int i = 0; i < 65534; ++i) {
             const QString f = QString("%1/%2.png").arg(many).arg(i);
             QFile(f).open(QIODevice::WriteOnly);
             MediaInfo m;
@@ -516,6 +548,22 @@ int main(int argc, char* argv[])
         CHECK(!QFileInfo::exists(base + "/many.zip"));
         CHECK_EQ(QDir(base).entryList({".many*"}, QDir::AllEntries | QDir::Hidden).size(), 0);
         QDir(many).removeRecursively();
+    }
+    // Writer and reader agree at the count boundary; the reserved count is rejected before touching the destination.
+    {
+        const QString empty = base + "/empty.bin", zip = base + "/count-limit.zip";
+        CHECK(QFile(empty).open(QIODevice::WriteOnly));
+        QVector<Zip::Source> files;
+        for (int i = 0; i < 65534; ++i) files << Zip::Source{QString::number(i), empty};
+        QString err;
+        CHECK(Zip::write(zip, files, &err));
+        const auto entries = Zip::entries(zip, &err);
+        CHECK(entries && entries->size() == 65534);
+        const qint64 size = QFileInfo(zip).size();
+        files << Zip::Source{"one-too-many", empty};
+        CHECK(!Zip::write(zip, files, &err));
+        CHECK_EQ(QFileInfo(zip).size(), size);
+        CHECK(Zip::entries(zip, &err).has_value());
     }
     // zip:false and an out ending in .zip contradict each other
     {

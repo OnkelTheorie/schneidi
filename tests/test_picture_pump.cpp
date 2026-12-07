@@ -617,7 +617,8 @@ void testRefreshFasterThanRender()
     auto c = std::make_shared<Picture::Pump::Content>();
     c->renderWant = [&](int64_t, Picture::Pump::Want& w) {
         const int v = version.load();
-        for (int i = 0; i < 40 && !(w.cancel && w.cancel->load()); ++i) // 40 ms, stops when cancelled
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(40);
+        while (std::chrono::steady_clock::now() < end && !(w.cancel && w.cancel->load()))
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         QImage img(4, 4, QImage::Format_RGBA8888);
         img.fill(QColor(v, 0, 0));

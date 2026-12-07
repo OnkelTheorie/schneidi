@@ -24,6 +24,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontMetricsF>
 #include <QImage>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -447,8 +448,12 @@ int main(int argc, char** argv)
             wide.video.resize(2);
             wide.video[0].clips << clip(1, 0, 100, "/x/a.mp4");
             Clip t = title(2, 0, 100, "Der Abend in 25 Sekunden", 0, 500);
-            t.title.size = 84;
             t.title.bold = true;
+            // Aim for a 1200 px title with the font actually available on this host.
+            QFont font(t.title.fontFamily());
+            font.setBold(true);
+            font.setPixelSize(100);
+            t.title.size = qRound(1200.0 * 100 / QFontMetricsF(font).horizontalAdvance(t.title.text));
             wide.video[1].clips << t;
             const QRectF block = ExportCheck::overlayBlock(t, 1080, 1920);
             if (CHECK(block.width() > 1080 && block.width() < 1080 / 0.8)) {

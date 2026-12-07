@@ -94,11 +94,22 @@ std::vector<uint8_t> alpha(const Inference::Tensor& out, int* w, int* h, QString
             plane[i] = toByte(probability ? v : 1.0f / (1.0f + std::exp(-v)));
         }
     } else {
+        // PP-HumanSeg already ends in Softmax. Applying it again would squeeze certain background/foreground
+        // (0/1) into 0.27/0.73. Other portrait models expose logits: only normalized pairs are probabilities.
+        bool probability = true;
+        for (size_t i = 0; i < n; ++i) {
+            const float bg = nhwc ? out.data[2 * i] : out.data[i];
+            const float fg = nhwc ? out.data[2 * i + 1] : out.data[n + i];
+            if (!(bg >= 0.0f && bg <= 1.0f && fg >= 0.0f && fg <= 1.0f && std::abs(bg + fg - 1.0f) <= 1e-4f)) {
+                probability = false;
+                break;
+            }
+        }
         for (size_t i = 0; i < n; ++i) {
             const float bg = nhwc ? out.data[2 * i] : out.data[i];
             const float fg = nhwc ? out.data[2 * i + 1] : out.data[n + i];
             // softmax of two = sigmoid of the difference
-            plane[i] = toByte(1.0f / (1.0f + std::exp(bg - fg)));
+            plane[i] = toByte(probability ? fg : 1.0f / (1.0f + std::exp(bg - fg)));
         }
     }
     if (w) *w = W;
@@ -181,7 +192,7 @@ std::optional<Segmenter> openModel(const QString& model, QString* error)
     s.spec.height = H > 0 ? int(H) : 192; // dynamic: the size the catalog's model was made for
     s.spec.width = W > 0 ? int(W) : 192;
     const QFileInfo m(model);
-    s.way = QString("ppseg|%1|%2|%3").arg(m.absoluteFilePath()).arg(m.size()).arg(m.lastModified().toMSecsSinceEpoch());
+    s.way = QString("ppseg2|%1|%2|%3").arg(m.absoluteFilePath()).arg(m.size()).arg(m.lastModified().toMSecsSinceEpoch());
     auto lock = std::make_shared<QMutex>();
     s.run = [session, lock](const Inference::Tensor& t, QString* err) -> std::optional<Inference::Tensor> {
         QMutexLocker l(lock.get()); // a Session is used by one thread at a time

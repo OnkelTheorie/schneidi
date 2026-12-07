@@ -3,6 +3,7 @@
 // dragging a timeline from the Media Pool into another timeline)
 #include "core/Editor.h"
 
+#include "core/Automation.h"
 #include "core/CompGraph.h"
 #include "core/EditorDetail.h"
 #include "core/EffectRegistry.h"
@@ -60,6 +61,12 @@ Timeline* timelineOf(QVector<Sequence>& list, int id)
 bool hasClips(const QVector<Track>& tracks)
 {
     return std::any_of(tracks.begin(), tracks.end(), [](const Track& t) { return !t.clips.isEmpty(); });
+}
+
+bool neutralBus(const Track& t)
+{
+    return !t.muted && t.volumeDb == 0 && t.pan == 0 && !t.hasSurroundPan()
+           && t.eq == TrackEq{} && t.dynamics == TrackDynamics{} && t.volumeAuto.isEmpty() && t.panAuto.isEmpty();
 }
 
 // The graph of "comp from selection": inner video tracks first..last laid on each other bottom up by normal merges
@@ -156,13 +163,16 @@ int Editor::createCompound(const QString& name, bool comp)
                     t = src[i];
                     t.clips.clear();
                     t.locked = false;
-                    t.solo = false;
+                    if (kind == TrackKind::Video) t.solo = false;
+                    else if (from > 0) Automation::rippleTrack(t, {{from, -from}});
                     for (const Clip& c : src[i].clips) {
                         if (!ids.contains(c.id)) continue;
                         Clip x = c;
                         x.start -= from;
                         t.clips << x;
                     }
+                    // A soloed track left empty inside would mute every other inner track for good
+                    if (t.clips.isEmpty()) t.solo = false;
                 }
                 dst << t;
             }
@@ -186,18 +196,37 @@ int Editor::createCompound(const QString& name, bool comp)
         for (int k = 0; k < 2; ++k) {
             if (hi[k] < 0) continue;
             const TrackKind kind = k == 0 ? TrackKind::Video : TrackKind::Audio;
+            const bool audio = kind == TrackKind::Audio;
+            const bool solo = audio && std::any_of(inner.audio.cbegin(), inner.audio.cend(), [](const Track& t) {
+                return t.solo && !t.clips.isEmpty();
+            });
             // Lowest track from the selection on where the whole span is free and the track is not locked
             // (never overwrite other clips); otherwise a new track on top
             int target = lo[k];
             for (;; ++target) {
                 if (target >= tl->tracks(kind).size()) {
                     TimelineOps::ensureTracks(*tl, kind, target + 1);
+                    if (audio) tl->audio[target].solo = solo;
                     break;
                 }
                 const Track& t = tl->tracks(kind)[target];
+                // A single track can keep mixing in its original place. If the
+                // tracks mix inside the compound, route their sum through unity.
+                const bool original = target == lo[k] && target == hi[k];
+                if (audio && !original && (!neutralBus(t) || t.solo != solo)) continue;
                 if (!t.locked && std::none_of(t.clips.begin(), t.clips.end(),
                                               [&](const Clip& x) { return x.start < to && x.end() > from; }))
                     break;
+            }
+            if (audio && target == lo[k] && target == hi[k]) {
+                Track& source = inner.audio[0];
+                Track plain;
+                plain.kind = kind;
+                plain.name = source.name;
+                plain.color = source.color;
+                plain.uid = source.uid;
+                plain.clips = std::move(source.clips);
+                source = std::move(plain);
             }
             Clip x = c;
             x.id = newId();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "app/VoiceoverRecorder.h"
+#include "engine/audio/CaptureWav.h"
 
 #include "core/Editor.h"
 #include "core/I18n.h"
@@ -161,7 +162,8 @@ VoiceoverRecorder::VoiceoverRecorder(Engine* engine, Project* project, Editor* e
                                      QObject* parent)
     : QObject(parent), m_engine(engine), m_project(project), m_editor(editor), m_projectPath(std::move(projectPath)),
       m_import(std::move(import)), m_inputs(std::make_unique<InputThread>()), m_timer(new QTimer(this)),
-      m_meterTimer(new QTimer(this)), m_openTimeout(new QTimer(this))
+      m_meterTimer(new QTimer(this)), m_openTimeout(new QTimer(this)), m_clipTimer(new QTimer(this)),
+      m_clipOpenTimeout(new QTimer(this))
 {
     m_openTimeout->setSingleShot(true);
     m_openTimeout->setInterval(5000);
@@ -169,6 +171,35 @@ VoiceoverRecorder::VoiceoverRecorder(Engine* engine, Project* project, Editor* e
         if (!m_opening || m_capture) return;
         abortStart();
         emit failed(T("Der Eingang antwortet nicht – ein anderes Eingabegerät wählen oder das Gerät neu anschließen."));
+    });
+    m_clipOpenTimeout->setSingleShot(true);
+    m_clipOpenTimeout->setInterval(5000);
+    connect(m_clipOpenTimeout, &QTimer::timeout, this, [this] {
+        if (!m_clipOpening || m_clipCapture) return;
+        dropOpening(m_clipOpening);
+        const bool stopping = std::exchange(m_clipStopRequested, false);
+        auto stopCb = std::exchange(m_clipPendingStop, {});
+        auto failCb = std::exchange(m_clipFailed, {});
+        m_clipPath.clear();
+        m_clipStarted = {};
+        m_clipLevel = {};
+        updateMeter();
+        const QString err = T("Der Eingang antwortet nicht – ein anderes Eingabegerät wählen oder das Gerät neu anschließen.");
+        if (stopping) {
+            if (stopCb) stopCb(false, err);
+        } else if (failCb) {
+            failCb(err);
+        }
+    });
+    m_clipTimer->setInterval(33);
+    connect(m_clipTimer, &QTimer::timeout, this, [this] {
+        if (!m_clipCapture) return;
+        if (m_clipStopRequested) {
+            if (m_clipCapture->frames() > 0 || m_clipStopWait.elapsed() >= 250) finishClipStop();
+            return;
+        }
+        const float peak = m_clipCapture->takePeak();
+        if (m_clipLevel) m_clipLevel(peak);
     });
     m_meterTimer->setInterval(33);
     connect(m_meterTimer, &QTimer::timeout, this, [this] {
@@ -212,14 +243,19 @@ VoiceoverRecorder::VoiceoverRecorder(Engine* engine, Project* project, Editor* e
 
 VoiceoverRecorder::~VoiceoverRecorder()
 {
+    m_alive->store(false, std::memory_order_release);
     if (m_capture) { // closing the window mid-take: the file stays complete, no signals any more
         closeTake();
         QSettings().remove(kRunningKey);
     }
     dropOpening(m_opening);
     dropOpening(m_meterOpening);
+    dropOpening(m_clipOpening);
+    if (m_clipCapture) closeInput(std::move(m_clipCapture), std::exchange(m_clipPath, {}));
+    else if (!m_clipPath.isEmpty()) QFile::remove(std::exchange(m_clipPath, {}));
     if (m_meter) closeInput(std::move(m_meter));
     m_inputs.reset(); // closes what is still open, then ends
+    if (!m_clipClosingPath.isEmpty()) QFile::remove(std::exchange(m_clipClosingPath, {}));
 }
 
 std::shared_ptr<VoiceoverRecorder::Opening> VoiceoverRecorder::openInput(const QString& path)
@@ -305,6 +341,39 @@ void VoiceoverRecorder::inputOpened(const std::shared_ptr<Opening>& opening)
         m_opening.reset();
         m_capture = std::move(input);
         begin();
+    } else if (opening == m_clipOpening) {
+        m_clipOpenTimeout->stop();
+        m_clipOpening.reset();
+        if (!input) {
+            const bool stopping = std::exchange(m_clipStopRequested, false);
+            auto stopCb = std::exchange(m_clipPendingStop, {});
+            auto failCb = std::exchange(m_clipFailed, {});
+            m_clipPath.clear();
+            m_clipStarted = {};
+            m_clipLevel = {};
+            updateMeter();
+            const QString err = why.isEmpty() ? T("Kein Eingabegerät verfügbar.") : T("Kein Eingang: %1").arg(why);
+            if (stopping) {
+                if (stopCb) stopCb(false, err);
+            } else if (failCb) {
+                failCb(err);
+            }
+            return;
+        }
+        m_clipCapture = std::move(input);
+        if (m_clipStopRequested) {
+            // Stop/Enter arrived before the device finished opening: wait briefly for the first block if needed so the
+            // clip is not lost as 0 frames, then finish stopping.
+            if (m_clipCapture->frames() > 0) {
+                finishClipStop();
+            } else {
+                m_clipStopWait.start();
+                m_clipTimer->start();
+            }
+            return;
+        }
+        m_clipTimer->start();
+        if (auto started = std::exchange(m_clipStarted, {})) started();
     } else if (input) {
         closeInput(std::move(input), opening->path);
     }
@@ -382,7 +451,12 @@ QString VoiceoverRecorder::runningTake()
     QSettings settings;
     const QString path = settings.value(kRunningKey).toString();
     settings.remove(kRunningKey); // offered once
-    return !path.isEmpty() && QFileInfo(path).size() > 44 ? path : QString(); // more than a header: sound in it
+    QFile file(path);
+    if (path.isEmpty() || !file.open(QIODevice::ReadOnly)) return {};
+    const QByteArray first = file.read(16);
+    // Takes interrupted before the RF64 update have no reserved ds64 chunk.
+    const bool reserved = first.mid(12) == "JUNK" || first.mid(12) == "ds64";
+    return file.size() > (reserved ? Audio::CaptureWav::headerBytes : 44) ? path : QString();
 }
 
 void VoiceoverRecorder::setMeterShown(bool shown)
@@ -393,7 +467,7 @@ void VoiceoverRecorder::setMeterShown(bool shown)
 
 void VoiceoverRecorder::updateMeter()
 {
-    const bool want = m_armed >= 0 && !recording() && m_meterShown && m_appActive;
+    const bool want = m_armed >= 0 && !recording() && !clipRecording() && m_meterShown && m_appActive;
     if (want == metering()) return;
     if (!want) {
         m_meterTimer->stop();
@@ -408,6 +482,10 @@ void VoiceoverRecorder::updateMeter()
 bool VoiceoverRecorder::start(QString* error)
 {
     if (recording()) return true;
+    if (clipRecording()) {
+        if (error) *error = T("Eine Spracheingabe im KI-Chat läuft bereits.");
+        return false;
+    }
     if (m_engine->mode() != Engine::Mode::Timeline) {
         if (error) *error = T("Voiceover nimmt nur in der Timeline auf.");
         return false;
@@ -641,4 +719,120 @@ bool VoiceoverRecorder::closeTake(QString* error, long long* frames, long long* 
 void VoiceoverRecorder::setOpenTimeout(int ms)
 {
     m_openTimeout->setInterval(ms);
+    m_clipOpenTimeout->setInterval(ms);
+}
+
+void VoiceoverRecorder::startClip(const QString& path, std::function<void()> onStarted,
+                                  std::function<void(float level)> onLevel,
+                                  std::function<void(const QString& error)> onFailed)
+{
+    if (recording()) {
+        if (onFailed) onFailed(T("Eine Voiceover-Aufnahme läuft bereits."));
+        return;
+    }
+    if (clipRecording()) cancelClip();
+    const QString dir = QFileInfo(path).absolutePath();
+    if (!dir.isEmpty() && !QDir().mkpath(dir)) {
+        if (onFailed) onFailed(T("Ordner lässt sich nicht anlegen: %1").arg(QDir::toNativeSeparators(dir)));
+        return;
+    }
+    // Pause the armed track's level meter: one open capture device at a time (ALSA/exclusive devices)
+    m_meterTimer->stop();
+    dropOpening(m_meterOpening);
+    if (m_meter) closeInput(std::move(m_meter));
+    m_clipPath = path;
+    m_clipStopRequested = false;
+    m_clipPendingStop = {};
+    m_clipStarted = std::move(onStarted);
+    m_clipLevel = std::move(onLevel);
+    m_clipFailed = std::move(onFailed);
+    m_clipOpening = openInput(path);
+    m_clipOpenTimeout->start();
+}
+
+void VoiceoverRecorder::stopClip(std::function<void(bool ok, const QString& error)> onStopped)
+{
+    if (m_clipOpening && !m_clipCapture) {
+        // Device is still opening (e.g. Bluetooth / WASAPI): remember the stop and run it right after open completes.
+        m_clipStopRequested = true;
+        m_clipPendingStop = std::move(onStopped);
+        return;
+    }
+    if (!m_clipCapture) {
+        m_clipOpenTimeout->stop();
+        m_clipTimer->stop();
+        m_clipStopRequested = false;
+        m_clipPendingStop = {};
+        m_clipStarted = {};
+        m_clipLevel = {};
+        m_clipFailed = {};
+        const QString path = std::exchange(m_clipPath, {});
+        if (!path.isEmpty()) QFile::remove(path);
+        updateMeter();
+        if (onStopped) onStopped(false, T("Nichts aufgenommen."));
+        return;
+    }
+    m_clipPendingStop = std::move(onStopped);
+    finishClipStop();
+}
+
+void VoiceoverRecorder::finishClipStop()
+{
+    m_clipOpenTimeout->stop();
+    m_clipTimer->stop();
+    m_clipStopRequested = false;
+    m_clipStarted = {};
+    m_clipLevel = {};
+    m_clipFailed = {};
+    auto onStopped = std::exchange(m_clipPendingStop, {});
+    // Close on InputThread (where it was opened: COM balance on Windows) so the WAV handle is released before whisper
+    // reads it. Never touch QPointer or T() on InputThread: pass raw results back to the GUI thread.
+    std::shared_ptr<Audio::Capture> input(std::move(m_clipCapture));
+    const QString path = std::exchange(m_clipPath, {});
+    m_clipClosingPath = path;
+    std::shared_ptr<std::atomic<bool>> alive = m_alive;
+    m_inputs->post([this, alive, input, path, onStopped = std::move(onStopped)]() mutable {
+        QString why;
+        const bool written = input->stop(&why);
+        const long long frames = input->frames();
+        input.reset();
+        const bool ok = written && frames > 0;
+        if (!ok && !path.isEmpty()) QFile::remove(path);
+        if (!alive->load(std::memory_order_acquire)) {
+            if (!path.isEmpty()) QFile::remove(path);
+            return;
+        }
+        QMetaObject::invokeMethod(
+            this,
+            [this, alive, path, written, frames, why, onStopped = std::move(onStopped)] {
+                if (!alive->load(std::memory_order_acquire)) {
+                    if (!path.isEmpty()) QFile::remove(path);
+                    return;
+                }
+                if (m_clipClosingPath == path) m_clipClosingPath.clear();
+                updateMeter();
+                const bool ok = written && frames > 0;
+                const QString err = !written   ? T("Aufnahme nicht gespeichert: %1").arg(why)
+                                  : frames <= 0 ? T("Nichts aufgenommen.")
+                                                : QString();
+                if (onStopped) onStopped(ok, err);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void VoiceoverRecorder::cancelClip()
+{
+    m_clipOpenTimeout->stop();
+    m_clipTimer->stop();
+    m_clipStopRequested = false;
+    m_clipPendingStop = {};
+    m_clipStarted = {};
+    m_clipLevel = {};
+    m_clipFailed = {};
+    dropOpening(m_clipOpening);
+    const QString path = std::exchange(m_clipPath, {});
+    if (m_clipCapture) closeInput(std::move(m_clipCapture), path);
+    else if (!path.isEmpty()) QFile::remove(path);
+    updateMeter();
 }

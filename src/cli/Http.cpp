@@ -89,6 +89,12 @@ void Connection::process()
             else armTimer();
             return;
         }
+        // The size limit also applies when the complete head arrives in one read.
+        // Only count this request's head, not its body or pipelined requests.
+        if (end + 4 > kMaxHead) {
+            fail(431, "request head too large");
+            return;
+        }
         m_headClock.invalidate();
         const QByteArray text = m_buf.left(end);
         m_buf.remove(0, end + 4);

@@ -62,6 +62,15 @@ constexpr int kDeferredListMs = 1000; // the start folder of a panel not shown, 
 constexpr int kDeepPauseMs = 200;     // typing with "With subfolders": search after this pause
 constexpr int kDeepBatchMs = 150;     // hits come to the list at least this often while it searches
 
+bool dotName(const QFileInfo& fi) { return fi.fileName().startsWith('.'); }
+
+QFileInfoList visibleEntries(const QDir& dir, QDir::Filters filters)
+{
+    auto entries = dir.entryInfoList(filters, QDir::Name | QDir::IgnoreCase | QDir::LocaleAware);
+    entries.removeIf(dotName); // a leading dot does not set the Windows hidden attribute
+    return entries;
+}
+
 const char* sortId(MediaStorage::Sort s)
 {
     switch (s) {
@@ -583,7 +592,7 @@ void MediaStorage::populateChildren(QTreeWidgetItem* item)
     item->setData(0, kLoadedRole, true);
     const QString path = item->data(0, kPathRole).toString();
     const QFileInfoList dirs =
-        QDir(path).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::IgnoreCase | QDir::LocaleAware);
+        visibleEntries(QDir(path), QDir::Dirs | QDir::NoDotAndDotDot);
     QSignalBlocker block(m_tree);
     for (const QFileInfo& fi : dirs) {
         auto* child = new QTreeWidgetItem(item, {fi.fileName()});
@@ -675,7 +684,7 @@ QStringList MediaStorage::mediaIn(const QString& dir) const
 {
     QStringList out;
     const QFileInfoList files =
-        QDir(dir).entryInfoList(QDir::Files, QDir::Name | QDir::IgnoreCase | QDir::LocaleAware);
+        visibleEntries(QDir(dir), QDir::Files);
     for (const QFileInfo& fi : files)
         if (isMediaFile(fi.fileName())) out << fi.absoluteFilePath();
     return out;
@@ -688,8 +697,8 @@ void MediaStorage::rebuildFiles()
     m_fileEntries.clear();
     if (!m_folder.isEmpty()) {
         const QDir dir(m_folder);
-        m_dirEntries = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::IgnoreCase | QDir::LocaleAware);
-        for (const QFileInfo& fi : dir.entryInfoList(QDir::Files, QDir::Name | QDir::IgnoreCase | QDir::LocaleAware))
+        m_dirEntries = visibleEntries(dir, QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QFileInfo& fi : visibleEntries(dir, QDir::Files))
             if (isMediaFile(fi.fileName())) m_fileEntries << fi;
     }
     if (deepActive()) {
@@ -868,6 +877,7 @@ void MediaStorage::startDeepSearch()
             QDirIterator it(dir, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
             while (it.hasNext() && !*cancel) {
                 const QFileInfo fi = it.nextFileInfo();
+                if (dotName(fi)) continue;
                 if (fi.isDir()) {
                     if (!fi.isSymLink()) dirs << fi.absoluteFilePath();
                     continue;

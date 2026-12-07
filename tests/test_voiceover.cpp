@@ -13,6 +13,7 @@
 #include "core/Voiceover.h"
 #include "engine/Engine.h"
 #include "engine/audio/Capture.h"
+#include "engine/audio/CaptureWav.h"
 
 #include "check.h"
 
@@ -57,17 +58,17 @@ Wav readWav(const QString& path)
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return w;
     const QByteArray b = f.readAll();
-    if (b.size() < 44 || !b.startsWith("RIFF") || b.mid(8, 4) != "WAVE") return w;
-    w.channels = qFromLittleEndian<quint16>(b.constData() + 22);
-    w.rate = int(qFromLittleEndian<quint32>(b.constData() + 24));
-    w.bits = qFromLittleEndian<quint16>(b.constData() + 34);
-    const quint32 bytes = qFromLittleEndian<quint32>(b.constData() + 40);
+    if (b.size() < 80 || !b.startsWith("RIFF") || b.mid(8, 4) != "WAVE") return w;
+    w.channels = qFromLittleEndian<quint16>(b.constData() + 58);
+    w.rate = int(qFromLittleEndian<quint32>(b.constData() + 60));
+    w.bits = qFromLittleEndian<quint16>(b.constData() + 70);
+    const quint32 bytes = qFromLittleEndian<quint32>(b.constData() + 76);
     // Sizes in the header must match the file (an odd data chunk has a pad byte the RIFF size counts)
     const qint64 padded = qint64(bytes) + (bytes & 1);
-    if (w.bits != 24 || 44 + padded != b.size() || qFromLittleEndian<quint32>(b.constData() + 4) != 36 + padded)
+    if (w.bits != 24 || 80 + padded != b.size() || qFromLittleEndian<quint32>(b.constData() + 4) != 72 + padded)
         return w;
     for (quint32 i = 0; i + 2 < bytes; i += 3) {
-        const auto* p = reinterpret_cast<const unsigned char*>(b.constData() + 44 + i);
+        const auto* p = reinterpret_cast<const unsigned char*>(b.constData() + 80 + i);
         qint32 v = p[0] | (p[1] << 8) | (p[2] << 16);
         if (v & 0x800000) v -= 0x1000000;
         w.samples << float(v / 8388607.0);
@@ -90,6 +91,21 @@ int main(int argc, char** argv)
     Check::initApp("voiceover");
     QTemporaryDir tmp;
 
+    // RIFF size includes padding. The first large take promotes the reserved
+    // chunk to ds64 and records the full sample count without moving any audio.
+    {
+        const quint64 small = 4294967220ULL; // last mono frame count that fits RIFF with this header
+        const QByteArray riff = Audio::CaptureWav::header(48000, 1, small);
+        CHECK(riff.startsWith("RIFF") && riff.mid(12, 4) == "JUNK");
+        const quint64 large = small + 3;
+        const QByteArray rf = Audio::CaptureWav::header(48000, 1, large);
+        CHECK(rf.startsWith("RF64") && rf.mid(12, 4) == "ds64");
+        CHECK_EQ(qFromLittleEndian<quint32>(rf.constData() + 4), 0xffffffffu);
+        CHECK_EQ(qFromLittleEndian<quint64>(rf.constData() + 20), large + 73);
+        CHECK_EQ(qFromLittleEndian<quint64>(rf.constData() + 28), large);
+        CHECK_EQ(qFromLittleEndian<quint64>(rf.constData() + 36), large / 3);
+        CHECK_EQ(qFromLittleEndian<quint32>(rf.constData() + 76), 0xffffffffu);
+    }
     // ---- Capture: a 1 kHz tone for about one second into a WAV file
     {
         const QString path = tmp.filePath("take.wav");
@@ -141,16 +157,16 @@ int main(int argc, char** argv)
             QFile f(path);
             quint32 data = 0, riff = 0;
             if (CHECK(f.open(QIODevice::ReadOnly))) {
-                const QByteArray head = f.read(44);
-                if (CHECK(head.size() == 44)) {
+                const QByteArray head = f.read(80);
+                if (CHECK(head.size() == 80)) {
                     riff = qFromLittleEndian<quint32>(head.constData() + 4);
-                    data = qFromLittleEndian<quint32>(head.constData() + 40);
+                    data = qFromLittleEndian<quint32>(head.constData() + 76);
                 }
             }
             std::printf("header while recording: data %u bytes (file %lld)\n", data, f.size());
             CHECK(data >= 48000 * 3 && data % 3 == 0); // at least a second, whole frames
-            CHECK(data <= f.size() - 44);
-            CHECK_EQ(riff, 36 + data + (data & 1));
+            CHECK(data <= f.size() - 80);
+            CHECK_EQ(riff, 72 + data + (data & 1));
             capture->stop();
         }
     }
@@ -250,7 +266,7 @@ int main(int argc, char** argv)
             QThread::msleep(15 + i);
             CHECK(capture->stop());
             odd = capture->frames() % 2;
-            CHECK_EQ(QFileInfo(path).size(), 44 + capture->frames() * 3 + (odd ? 1 : 0));
+            CHECK_EQ(QFileInfo(path).size(), 80 + capture->frames() * 3 + (odd ? 1 : 0));
             CHECK_EQ(qint64(readWav(path).samples.size()), qint64(capture->frames()));
         }
         CHECK(odd);

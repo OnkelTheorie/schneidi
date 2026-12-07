@@ -8,6 +8,8 @@
 
 #include "check.h"
 
+#include "core/CompGraph.h"
+#include "core/EffectRegistry.h"
 #include "core/RenderJob.h"
 #include "engine/ExportWriter.h"
 #include "engine/Exporter.h"
@@ -23,6 +25,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -31,6 +34,7 @@
 
 #ifdef Q_OS_UNIX
 #include <csignal>
+#include <sys/stat.h>
 #include <sys/resource.h>
 #endif
 
@@ -69,7 +73,7 @@ ExportSettings settings(const QString& path)
     return s;
 }
 
-enum class Stop { None, AtStart, TakeTarget };
+enum class Stop { None, AtStart, TakeTarget, TakeSequenceFrame };
 
 struct Result {
     bool started = false, ok = false;
@@ -91,6 +95,12 @@ Result run(const ExportSettings& s, Stop stop = Stop::None, const Timeline& tl =
     if (stop == Stop::AtStart) QObject::connect(&ex, &Exporter::started, &ex, [&] { ex.cancel(); });
     // Another render to the same name finishes first: its video lands under the target while this one still runs
     if (stop == Stop::TakeTarget) QObject::connect(&ex, &Exporter::started, &ex, [&] { writeFile(s.path, kOld); });
+    if (stop == Stop::TakeSequenceFrame) QObject::connect(&ex, &Exporter::started, &ex, [&] {
+        const QDir frames(imageSequenceDir(s.path));
+        QDir().mkpath(frames.path());
+        const QFileInfo target(s.path);
+        writeFile(frames.filePath(target.completeBaseName() + "_00002." + target.suffix()), kOld);
+    });
     QString error;
     r.started = ex.start(tl, s, &error);
     if (!r.started) {
@@ -343,6 +353,141 @@ void testImageSequence(const QString& root)
     CHECK_EQ(entries(dir), QStringList({"seq"}));
 }
 
+// Every file the picture reads is protected, including references stored outside Clip::mediaPath.
+void testIndirectSources(const QString& root)
+{
+    const QString file = root + "/indirect-source.mp4";
+    writeFile(file, kOld);
+    Timeline tl;
+    tl.video.resize(1);
+    Clip c;
+    c.id = 1;
+    c.kind = ClipKind::Title;
+    c.out = 9;
+    CompGraph graph;
+    graph.nodes = {{1, "media", {}}};
+    graph.out = 1;
+    EffectInstance comp;
+    comp.effectId = Comp::kEffectId;
+    Comp::setGraph(comp, graph);
+    comp.params[CompGraph::paramKey(1, "path")] = file;
+    c.effects << comp;
+    tl.video[0].clips << c;
+    CHECK(Exporter::readsFile(tl, file));
+    CHECK_EQ(Exporter::overwrittenSource(tl, file), file);
+    {
+        Exporter ex;
+        QString error;
+        CHECK(!ex.start(tl, settings(file), &error));
+        CHECK(!error.isEmpty());
+    }
+    CHECK_EQ(content(file), kOld);
+    Timeline nested;
+    nested.nested = std::make_shared<QHash<int, Timeline>>(QHash<int, Timeline>{{2, tl}});
+    CHECK(Exporter::readsFile(nested, file));
+
+    c.effects.clear();
+    c.title.look.fill = TitleFill::Texture;
+    c.title.look.texture = file;
+    tl.video[0].clips[0] = c;
+    CHECK(Exporter::readsFile(tl, file));
+    c.title.look.texture.clear();
+    c.transInStyle.luma = file;
+    tl.video[0].clips[0] = c;
+    CHECK(Exporter::readsFile(tl, file));
+    c.transInStyle.luma.clear();
+    CHECK(EffectRegistry::add(c, "grade"));
+    EffectRegistry::instance(c, "grade")->params["lut"] = file;
+    tl.video[0].clips[0] = c;
+    CHECK(Exporter::readsFile(tl, file));
+#ifdef Q_OS_UNIX
+    const QString alias = root + "/indirect-alias.mp4";
+    CHECK(QFile::link(file, alias));
+    CHECK(Exporter::readsFile(tl, alias));
+#endif
+    const QString other = root + "/unrelated.mp4";
+    writeFile(other, kOld);
+    CHECK(!Exporter::readsFile(tl, other));
+}
+
+void testImageSequenceSafety(const QString& root)
+{
+    const QString dir = root + "/seq-safety";
+    const QDir frames(dir + "/seq");
+    QDir().mkpath(frames.path());
+    ExportSettings s = settings(dir + "/seq.png");
+    s.output = ExportSettings::Output::ImageSequence;
+    s.videoCodec = "png";
+    s.pixFmt = "rgb24";
+    s.audioCodec.clear();
+    s.to = 2;
+    s.replace = false;
+    const QString first = frames.filePath("seq_00001.png"), second = frames.filePath("seq_00002.png");
+
+    // A previous sequence need not still have frame 1. No matching older frame may go without overwrite.
+    writeFile(second, kOld);
+    Result r = run(s);
+    CHECK(!r.ok);
+    CHECK_EQ(content(second), kOld);
+    CHECK(!QFileInfo::exists(first));
+    CHECK_EQ(entries(dir), QStringList{"seq"});
+    CHECK(QFile::remove(second));
+    // A frame appearing while rendering has the same protection.
+    r = run(s, Stop::TakeSequenceFrame);
+    CHECK(!r.ok);
+    CHECK_EQ(content(second), kOld);
+    CHECK(!QFileInfo::exists(first));
+    CHECK_EQ(entries(dir), QStringList{"seq"});
+
+    // Cannot replace a directory bearing a frame name: no earlier frame may be removed first.
+    QFile::remove(first); // isolate this case even when a previous assertion failed and left a new frame
+    s.replace = true;
+    writeFile(second, kOld);
+    CHECK(QDir().mkpath(first));
+    r = run(s);
+    CHECK(!r.ok);
+    CHECK(QFileInfo(first).isDir());
+    CHECK_EQ(content(second), kOld);
+    CHECK_EQ(entries(dir), QStringList{"seq"});
+    CHECK(QDir().rmdir(first));
+#ifdef Q_OS_UNIX
+    // A special file is not one of the older regular frames. The first new rename fails after staging the old
+    // sequence: rollback must restore it and leave the colliding file alone.
+    writeFile(second, kOld);
+    CHECK(::mkfifo(QFile::encodeName(first).constData(), 0600) == 0);
+    r = run(s);
+    CHECK(!r.ok);
+    CHECK(QFileInfo::exists(first));
+    CHECK_EQ(content(second), kOld);
+    CHECK_EQ(entries(dir), QStringList{"seq"});
+    CHECK(QFile::remove(first));
+#endif
+    // A cooperating exporter owns the sequence's commit lock: fail without disturbing its frames or lock.
+    writeFile(second, kOld);
+    {
+        QLockFile lock(frames.path() + ".schneidi-lock");
+        CHECK(lock.tryLock(0));
+        r = run(s);
+        CHECK(!r.ok);
+        CHECK_EQ(content(second), kOld);
+        CHECK(lock.isLocked());
+    }
+    CHECK_EQ(entries(dir), QStringList{"seq"});
+
+    // The nominal seq.png is not written: its frame paths are. A source there must be protected too.
+    writeFile(second, kOld);
+    Timeline tl = timeline();
+    tl.audio.clear();
+    tl.video[0].clips[0].mediaPath = second;
+    {
+        Exporter ex;
+        QString error;
+        CHECK(!ex.start(tl, s, &error));
+        CHECK(!error.isEmpty());
+    }
+    CHECK_EQ(content(second), kOld);
+}
+
 // No memory for the sound encoder's frames: the export fails saying so. The encode thread used to end without a
 // word, the export waited for it forever (progress stuck, only a cancel ended it).
 void testSoundOutOfMemory(const QString& root)
@@ -489,6 +634,8 @@ int main(int argc, char** argv)
     testWriteErrorMidway(tmp.path());
     testWrongContainer(tmp.path());
     testImageSequence(tmp.path());
+    testIndirectSources(tmp.path());
+    testImageSequenceSafety(tmp.path());
     testOddSize(tmp.path());
     testSoundOutOfMemory(tmp.path());
     testCancelWhilePreparing(tmp.path());

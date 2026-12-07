@@ -416,6 +416,66 @@ int main(int argc, char** argv)
         for (const auto& c : Transcript::toCues(ws, 25, 42)) lines << c.text;
         CHECK_EQ(lines.join(" | "), QString("aber wenn du Softbox guckst | beleidigt dich nicht."));
     }
+    // joinWords / text / toCues: quoted words keep their leading space, standalone closing punctuation attaches,
+    // opening and symmetric quotes never suppress a space, and no-space scripts (CJK/Japanese) join without spaces.
+    {
+        const auto wordsOf = [](const QStringList& parts) {
+            QVector<Transcript::Word> ws;
+            qint64 t = 0;
+            for (const QString& p : parts) ws << Transcript::Word{t, t + 200, p}, t += 200;
+            return ws;
+        };
+        const auto cueText = [](const QVector<Transcript::Word>& ws) {
+            QStringList lines;
+            for (const auto& c : Transcript::toCues(ws, 25, 80, 5000)) lines << c.text;
+            return lines.join(" | ");
+        };
+        // Quoted words (ASCII, English/German typographic, guillemets, single quotes, dot-prefixed tokens)
+        CHECK_EQ(Transcript::text(wordsOf({"Er", "sagte", "\"Hallo\""})), QString("Er sagte \"Hallo\""));
+        CHECK_EQ(cueText(wordsOf({"Er", "sagte", "\"Hallo\""})), QString("Er sagte \"Hallo\""));
+        CHECK_EQ(Transcript::text(wordsOf({"He", "said", QString::fromUtf8("“hello”")})),
+                 QString::fromUtf8("He said “hello”"));
+        CHECK_EQ(cueText(wordsOf({"He", "said", QString::fromUtf8("“hello”")})),
+                 QString::fromUtf8("He said “hello”"));
+        CHECK_EQ(Transcript::text(wordsOf({"Er", "sagte", QString::fromUtf8("„Hallo“")})),
+                 QString::fromUtf8("Er sagte „Hallo“"));
+        CHECK_EQ(Transcript::text(wordsOf({"Er", "sagte", QString::fromUtf8("»Hallo«")})),
+                 QString::fromUtf8("Er sagte »Hallo«"));
+        CHECK_EQ(Transcript::text(wordsOf({"He", "said", "'hi'"})), QString("He said 'hi'"));
+        CHECK_EQ(Transcript::text(wordsOf({"Datei", ".cpp"})), QString("Datei .cpp"));
+        // Standalone opening/symmetric quotes never suppress space; standalone closing quotes/punctuation attach
+        CHECK_EQ(Transcript::text(wordsOf({"Er", "sagte", "\"", "Hallo", "\""})), QString("Er sagte \" Hallo \""));
+        CHECK_EQ(Transcript::text(wordsOf({"He", "said", QString::fromUtf8("“"), "hello", QString::fromUtf8("”")})),
+                 QString::fromUtf8("He said “ hello”"));
+        CHECK_EQ(Transcript::text(wordsOf({"Bonjour", QString::fromUtf8("»")})), QString::fromUtf8("Bonjour»"));
+        CHECK_EQ(Transcript::text(wordsOf({"Test", QString::fromUtf8("›")})), QString::fromUtf8("Test›"));
+        CHECK_EQ(Transcript::text(wordsOf({"Hallo", ",", "Welt", "!"})), QString("Hallo, Welt!"));
+        CHECK_EQ(cueText(wordsOf({"Hallo", ",", "Welt", "!"})), QString("Hallo, Welt!"));
+        CHECK_EQ(Transcript::text(wordsOf({"Warte", "...", "(ok", ")."})), QString("Warte... (ok)."));
+        // CJK / Japanese without spaces; mixed Latin + CJK keeps space
+        CHECK_EQ(Transcript::text(wordsOf({QString::fromUtf8("你好"), QString::fromUtf8("世界")})),
+                 QString::fromUtf8("你好世界"));
+        CHECK_EQ(cueText(wordsOf({QString::fromUtf8("你好"), QString::fromUtf8("世界")})),
+                 QString::fromUtf8("你好世界"));
+        CHECK_EQ(Transcript::text(wordsOf({QString::fromUtf8("こんにちは"), QString::fromUtf8("世界")})),
+                 QString::fromUtf8("こんにちは世界"));
+        CHECK_EQ(Transcript::text(wordsOf({"Hello", QString::fromUtf8("世界")})),
+                 QString::fromUtf8("Hello 世界"));
+        // Normal whisper JSON with quoted words matches space-joined output
+        const QByteArray quotedJson = R"({
+            "result": {"language": "de"},
+            "transcription": [
+                {"offsets": {"from": 0, "to": 200}, "text": " Er"},
+                {"offsets": {"from": 200, "to": 400}, "text": " sagte"},
+                {"offsets": {"from": 400, "to": 700}, "text": " \"Hallo,\""},
+                {"offsets": {"from": 700, "to": 1000}, "text": " Welt."}
+            ]
+        })";
+        Transcript::Result qr;
+        CHECK(Transcript::parseWhisperJson(quotedJson, &qr));
+        CHECK_EQ(cueText(qr.words), QString("Er sagte \"Hallo,\" Welt."));
+        CHECK_EQ(Transcript::text(qr.words), QString("Er sagte \"Hallo,\" Welt."));
+    }
 
     // Levels of a 1 kHz sine at half scale: about -9 dB, silence -120 dB
     {
@@ -600,6 +660,12 @@ int main(int argc, char** argv)
         for (QLabel* l : plain.findChildren<QLabel*>()) CHECK(!l->text().startsWith("Nur die Stimme"));
     }
 
+    // Exercise the first-run download choices even on a developer machine with whisper-cli on PATH.
+    QTemporaryDir emptyBin;
+    if (!CHECK(emptyBin.isValid())) return Check::result();
+    const QByteArray systemPath = qgetenv("PATH");
+    qputenv("PATH", QFile::encodeName(emptyBin.path()));
+
     // Own whisper models: a ggml file anywhere, checked by its header; listed after the catalog, a gone one marked
     {
         QTemporaryDir dir;
@@ -746,6 +812,7 @@ int main(int argc, char** argv)
         CHECK(Extensions::parseList("large", &unknown).value(0) == Extensions::find("whisper-model-large"));
         CHECK_EQ(Extensions::find("whisper-model-large")->sha256.size(), 64);
     }
+    qputenv("PATH", systemPath);
     testPieces();
     return Check::result();
 }

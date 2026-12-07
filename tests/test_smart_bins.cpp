@@ -319,10 +319,12 @@ void testCli(const QString& dir)
 {
     std::printf("cli\n");
     const QString path = dir + "/cli.schneidi";
+    MediaInfo song = media("song.wav", false);
+    song.path = dir + "/song.wav";
     {
         Project p;
         p.addMedia(media("a.mp4"));
-        p.addMedia(media("song.wav", false));
+        p.addMedia(song);
         QString error;
         CHECK(ProjectFile::save(p.data(), path, &error));
     }
@@ -334,7 +336,7 @@ void testCli(const QString& dir)
         CHECK_EQ(b.value("name").toString(), QString("Sound"));
         CHECK_EQ(b.value("rules").toObject().value("used").toBool(true), false);
         CHECK_EQ(b.value("media").toArray().size(), 1);
-        CHECK_EQ(b.value("media").toArray()[0].toString(), QString("/x/song.wav"));
+        CHECK_EQ(b.value("media").toArray()[0].toString(), song.path);
     }
     run("edit", {{"project", path}, {"ops", R"([{"op":"smart_bin","name":"sound","rename":"Ton","rules":{"kind":"audio,video"}}])"}});
     info = run("info", {{"project", path}});
@@ -344,7 +346,10 @@ void testCli(const QString& dir)
         CHECK_EQ(b.value("media").toArray().size(), 2);
     }
     // Limited to a bin by its path; info shows the path
-    run("edit", {{"project", path}, {"ops", R"([{"op":"bin","bin":"Clips/B-Roll"},{"op":"media","media":["/x/song.wav"],"bin":"Clips/B-Roll"},{"op":"smart_bin","name":"Im Ordner","rules":{"bin":"Clips"}}])"}});
+    const QJsonArray moves{QJsonObject{{"op", "bin"}, {"bin", "Clips/B-Roll"}},
+                           QJsonObject{{"op", "media"}, {"media", QJsonArray{song.path}}, {"bin", "Clips/B-Roll"}},
+                           QJsonObject{{"op", "smart_bin"}, {"name", "Im Ordner"}, {"rules", QJsonObject{{"bin", "Clips"}}}}};
+    run("edit", {{"project", path}, {"ops", moves}});
     info = run("info", {{"project", path}});
     for (const QJsonValue& v : info.value("smart_bins").toArray())
         if (v.toObject().value("name").toString() == "Im Ordner") {
@@ -661,7 +666,12 @@ int main(int argc, char** argv)
     testRules();
     testJson();
     testProject(tmp.path());
-    testCli(tmp.path());
+    try {
+        testCli(tmp.path());
+    } catch (const Cli::Error& e) {
+        CHECK(false);
+        std::fprintf(stderr, "smart bin CLI: %s (%s)\n", qPrintable(e.message), qPrintable(e.code));
+    }
     testWidget();
     testDialog();
     return Check::result();

@@ -178,6 +178,7 @@ public:
     // shown: the frame the viewer shows (playback: the next one due; paused: the one standing), -1 = none known. Its
     // sources are never closed for the count (Play goes on from there).
     void trim(int64_t shown = -1);
+    void releaseFile(const QString& path); // an explicitly removed proxy need not stay open for undo
     void trim(std::chrono::steady_clock::time_point now, int64_t shown = -1); // as if it were `now` (tests)
     // Sources kept open beyond those of the last few seconds (trim)
     static constexpr int kKeepSources = 8;
