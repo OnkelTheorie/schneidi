@@ -1415,6 +1415,26 @@ void testSelectedTrackFollows()
     CHECK_EQ(sel.subtitleTrack(), -1);
 }
 
+// A cue style field set back to the track's value is no override any more: "Eigener Stil" goes away and the cue
+// follows later changes of the track style again
+void testOverrideBackToTrack()
+{
+    Project p;
+    TimelineGuard guard_p{p};
+    Selection sel;
+    Editor ed(&p, &sel);
+    ed.addSubtitleTrack();
+    const int id = ed.addSubtitle(0, 0, "Eins");
+    const bool trackBold = p.timeline().subtitles[0].style.bold;
+    ed.setSubtitleCueStyle({id}, "bold", [&](SubtitleStyleOverride& o) { o.bold = !trackBold; });
+    CHECK(Subtitles::find(p.timeline(), id)->style.has_value());
+    ed.setSubtitleCueStyle({id}, "bold", [&](SubtitleStyleOverride& o) { o.bold = trackBold; });
+    CHECK(!Subtitles::find(p.timeline(), id)->style.has_value());
+    ed.setSubtitleStyle(0, "bold", [&](TitleStyle& t) { t.bold = !trackBold; });
+    const SubtitleCue* c = Subtitles::find(p.timeline(), id);
+    CHECK_EQ(c->style.value_or(SubtitleStyleOverride{}).applyTo(p.timeline().subtitles[0].style).bold, !trackBold);
+}
+
 // Inspector: with 1+ cues selected, style controls edit cue overrides ("Eigener Stil" + "Auf Spurstil zurücksetzen");
 // with no cue selected (track header clicked or "Spurstil bearbeiten"), style controls edit the track style.
 void testInspectorCueOverride()
@@ -1524,6 +1544,7 @@ int main(int argc, char** argv)
     testCopyCutPaste();
     testPasteTwoTracks();
     testSelectedTrackFollows();
+    testOverrideBackToTrack();
     testInspectorCueOverride();
     testSelectAllMixed();
     if (!Check::haveFfmpeg()) {

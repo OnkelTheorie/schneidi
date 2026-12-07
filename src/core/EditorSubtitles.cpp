@@ -182,6 +182,7 @@ void Editor::setSubtitleCueStyle(const QVector<int>& ids, const QString& text,
         if (!c || cur.subtitles[track].locked) continue;
         SubtitleStyleOverride ov = c->style.value_or(SubtitleStyleOverride{});
         fn(ov);
+        ov.dropSameAs(cur.subtitles[track].style);
         const std::optional<SubtitleStyleOverride> after =
             ov.isEmpty() ? std::nullopt : std::optional<SubtitleStyleOverride>(ov);
         if (after != c->style) changed = true;
@@ -192,10 +193,12 @@ void Editor::setSubtitleCueStyle(const QVector<int>& ids, const QString& text,
         text,
         [&](Timeline& tl) {
             for (int id : targets) {
-                SubtitleCue* c = Subtitles::find(tl, id);
+                int track = -1;
+                SubtitleCue* c = Subtitles::find(tl, id, &track);
                 if (!c) continue;
                 SubtitleStyleOverride ov = c->style.value_or(SubtitleStyleOverride{});
                 fn(ov);
+                ov.dropSameAs(tl.subtitles[track].style);
                 c->style = ov.isEmpty() ? std::nullopt : std::optional<SubtitleStyleOverride>(ov);
             }
         },

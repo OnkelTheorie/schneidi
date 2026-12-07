@@ -4304,5 +4304,8 @@
  "Spracherkennung fehlgeschlagen.": "Speech recognition failed.",
  "Eine Voiceover-Aufnahme läuft bereits.": "A voice-over recording is already running.",
  "Eine Spracheingabe im KI-Chat läuft bereits.": "Voice input in the AI chat is already running.",
- "Mikrofonzugriff verweigert – bitte in den Systemeinstellungen erlauben.": "Microphone access denied – please allow it in system settings."
+ "Mikrofonzugriff verweigert – bitte in den Systemeinstellungen erlauben.": "Microphone access denied – please allow it in system settings.",
+ "Auf Spurstil zurücksetzen": "Reset to track style",
+ "Eigener Stil": "Own style",
+ "Spurstil bearbeiten": "Edit track style"
 }

@@ -830,6 +830,27 @@ struct SubtitleStyleOverride {
         return !font && !size && !color && !bold && !italic && !align && !posX && !posY
             && !outlineOn && !outlineColor && !outlineWidth && !boxOn && !boxColor && !boxPad;
     }
+    // Fields equal to the track's value are no override (set back by the user): the cue follows the track again
+    void dropSameAs(const TitleStyle& t)
+    {
+        const auto drop = [](auto& field, const auto& value) {
+            if (field && *field == value) field.reset();
+        };
+        drop(font, t.font);
+        drop(size, t.size);
+        drop(color, t.color);
+        drop(bold, t.bold);
+        drop(italic, t.italic);
+        drop(align, t.align);
+        drop(posX, t.posX);
+        drop(posY, t.posY);
+        drop(outlineOn, t.outlineOn);
+        drop(outlineColor, t.outlineColor);
+        drop(outlineWidth, t.outlineWidth);
+        drop(boxOn, t.boxOn);
+        drop(boxColor, t.boxColor);
+        drop(boxPad, t.boxPad);
+    }
     TitleStyle applyTo(const TitleStyle& trackStyle) const
     {
         TitleStyle s = trackStyle;
