@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Check before export (core/ExportCheck.h, CLI/MCP `check`): gaps without picture (also from hidden tracks and
 // disabled clips), offline media, subtitles too short/too fast/past the end; sound: no sound, clipping, true peak with
-// and without the limiter advice, loudness off the target, silence at the end/start/inside. Vertical videos: titles
+// and without the limiter advice, loudness off the target, silence at the end/start/inside, silentStretches,
+// overlayBlockAt. Vertical videos: titles
 // and subtitles where TikTok/Reels/Shorts cover them, the hook. Mix: which track is music, a track with events buried
 // under the music (also not when the music is ducked, not for flat noise). Stutter (core/Stutter.h): jumps in the time
 // stamps, stretches, clean parts, the clips that use them. Then the commands: the packet scan of real files (MP4 with
@@ -95,6 +96,62 @@ int main(int argc, char** argv)
     QGuiApplication app(argc, argv);
     Check::initApp("check");
     const ProjectFormat f; // 1920x1080, 25 fps
+
+    // --- ExportCheck::silentStretches: threshold, minFrames, offset, empty input
+    {
+        using Stretches = QVector<QPair<int, int>>;
+        CHECK(ExportCheck::silentStretches({}, 0, -60, 1).isEmpty());
+        CHECK(ExportCheck::silentStretches({}, 50, -60, 3).isEmpty());
+
+        const std::vector<float> mid{1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+        CHECK_EQ(ExportCheck::silentStretches(mid, 0, -60, 3), (Stretches{{1, 4}}));
+        CHECK_EQ(ExportCheck::silentStretches(mid, 100, -60, 3), (Stretches{{101, 104}}));
+        CHECK(ExportCheck::silentStretches(mid, 0, -60, 4).isEmpty());
+
+        // Exact threshold value counts as audible (>= limit), just below counts as silent (< limit)
+        const float lim = lin(-60);
+        CHECK(ExportCheck::silentStretches({lim, lim, lim}, 0, -60, 1).isEmpty());
+        CHECK_EQ(ExportCheck::silentStretches({lim * 0.99f, lim * 0.99f, lim * 0.99f}, 20, -60, 3), (Stretches{{20, 23}}));
+        CHECK(ExportCheck::silentStretches({0.0f, lim, 0.0f}, 0, -60, 2).isEmpty());
+        CHECK_EQ(ExportCheck::silentStretches({0.0f, lim, 0.0f}, 10, -60, 1), (Stretches{{10, 11}, {12, 13}}));
+
+        // Multiple stretches (leading, short interior skipped, trailing) with non-zero offset
+        const std::vector<float> multi{0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        CHECK_EQ(ExportCheck::silentStretches(multi, 50, -60, 3), (Stretches{{50, 53}, {57, 61}}));
+    }
+
+    // --- ExportCheck::overlayBlockAt: matches overlayBlock at t=0, follows animated title/transform keyframes
+    {
+        Clip c = title(1, 0, 50, "HELLO", 0, 0);
+        Keys::setKey(c, AnimParam::TitlePosX, 0, -100);
+        Keys::setKey(c, AnimParam::TitlePosX, 20, 100);
+        Keys::setKey(c, AnimParam::TitlePosY, 0, 0);
+        Keys::setKey(c, AnimParam::TitlePosY, 20, 120);
+        Keys::setKey(c, AnimParam::TitleSize, 0, 30);
+        Keys::setKey(c, AnimParam::TitleSize, 20, 90);
+        const QRectF r0 = ExportCheck::overlayBlockAt(c, 0, 1920, 1080);
+        const QRectF r10 = ExportCheck::overlayBlockAt(c, 10, 1920, 1080);
+        const QRectF r20 = ExportCheck::overlayBlockAt(c, 20, 1920, 1080);
+        CHECK_EQ(r0, ExportCheck::overlayBlock(c, 1920, 1080));
+        CHECK(std::abs(r0.center().x() - 860.0) < 1e-6);
+        CHECK(std::abs(r10.center().x() - 960.0) < 1e-6);
+        CHECK(std::abs(r20.center().x() - 1060.0) < 1e-6);
+        CHECK(std::abs(r0.center().y() - 540.0) < 1e-6);
+        CHECK(std::abs(r20.center().y() - 420.0) < 1e-6); // y down: +120 title Y moves up 120 px
+        CHECK(r20.width() > r0.width() && r20.height() > r0.height());
+
+        // Animated clip transform (ZoomX + PosX) applied on top of the title block
+        Clip tr = title(2, 0, 50, "MOVE", 0, 0);
+        tr.transform.transformOn = true;
+        Keys::setKey(tr, AnimParam::ZoomX, 0, 1.0);
+        Keys::setKey(tr, AnimParam::ZoomX, 10, 2.0);
+        Keys::setKey(tr, AnimParam::PosX, 0, 0.0);
+        Keys::setKey(tr, AnimParam::PosX, 10, 50.0);
+        const QRectF t0 = ExportCheck::overlayBlockAt(tr, 0, 1920, 1080);
+        const QRectF t10 = ExportCheck::overlayBlockAt(tr, 10, 1920, 1080);
+        CHECK(std::abs(t10.width() - 2.0 * t0.width()) < 1e-6);
+        CHECK(std::abs(t10.center().x() - (t0.center().x() + 50.0)) < 1e-6);
+    }
 
     // --- Vertical but no 9:16 (2160x3600 from a 9B model asked for a 4K TikTok): a warning with the 9:16 size;
     // 9:16 itself, a few pixels off, 4:5 and landscape are fine

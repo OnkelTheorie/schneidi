@@ -43,6 +43,7 @@ schneidi_test(test_undo)
 schneidi_test(test_h264_encoder) # own H.264 encoder: bit-exact against FFmpeg's decoder (sources in schneidi_lib)
 schneidi_test(test_tracks)
 schneidi_test(test_source_edits)
+target_link_libraries(test_source_edits PRIVATE schneidi_cli_lib)
 schneidi_test(test_effects)
 # Effect order: Editor::moveEffect, op 'effect' move, Inspector (menu, dragging the header), render follows the order
 schneidi_test(test_effect_order)

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Test of the source edits like DaVinci (F9 Insert, F10 Overwrite, F11 Replace, F12 Place on Top,
-// Ripple Overwrite, Append), source in/out in the project file - without UI
+// Ripple Overwrite, Append), source in/out in the project file, and CLI ops place_on_top/ripple_overwrite/replace
+// including error paths and preserved marks - without UI
+#include "cli/Commands.h"
 #include "core/Editor.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
@@ -12,6 +14,9 @@
 #include "timeline_guard.h"
 
 #include <QCoreApplication>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QTemporaryDir>
 #include <cmath>
 #include <tuple>
 
@@ -271,6 +276,236 @@ int main(int argc, char** argv)
         const Timeline& tl = f.p.timeline();
         check("Ausblenden bleibt neben neuem Clip", QString("%1/%2").arg(tl.video[0].clips[0].transOut).arg(tl.audio[0].clips[0].transOut),
               "10/10");
+    }
+
+    // --- Replace edge cases: empty space, source markIn as anchor, insufficient head/tail, partner track on V2/A2
+    {
+        Fixture f;
+        f.ed.bladeAt(1, 30); // a[0-30] | a[30-100]
+        const int undo0 = f.p.undoStack()->index();
+        const QString before = dump(f.p.timeline());
+        // Playhead on empty space past the end -> -1, nothing changes, no undo step
+        CHECK_EQ(f.ed.sourceEdit(SE::Replace, "/x/b.mp4", 10, 120), -1);
+        CHECK_EQ(dump(f.p.timeline()), before);
+        CHECK_EQ(f.p.undoStack()->index(), undo0);
+        // Too little material before anchor (anchor 5 < playhead-start 20) or after (anchor 45 + 10 > 49)
+        CHECK_EQ(f.ed.sourceEdit(SE::Replace, "/x/b.mp4", 5, 20), -1);
+        CHECK_EQ(f.ed.sourceEdit(SE::Replace, "/x/b.mp4", 45, 20), -1);
+        CHECK_EQ(f.p.undoStack()->index(), undo0);
+        // Source markIn overrides srcPos as anchor: sIn = 25 - (20 - 0) = 5, len = 30 -> [5..34]
+        f.ed.setSourceMarkIn("/x/b.mp4", 25);
+        const int end = f.ed.sourceEdit(SE::Replace, "/x/b.mp4", 0, 20);
+        CHECK_EQ(end, 20);
+        CHECK_EQ(dump(f.p.timeline()),
+                 QString("V1: b[0-30|5-34] a[30-100|30-99]  V2:  A1: b[0-30|5-34] a[30-100|30-99]  A2:"));
+        CHECK_EQ(f.p.undoStack()->index(), undo0 + 1);
+        const Timeline& tl = f.p.timeline();
+        CHECK(tl.video[0].clips[0].linkId != 0 && tl.video[0].clips[0].linkId == tl.audio[0].clips[0].linkId);
+        f.p.undoStack()->undo();
+        CHECK_EQ(dump(f.p.timeline()), before);
+    }
+    {
+        // Replace on V2 with linked audio on A2 (partnerTracks picks the clip's own tracks)
+        Fixture f;
+        f.p.edit("v2", [&](Timeline& tl) {
+            Clip v; v.id = f.p.newClipId(); v.mediaPath = "/x/a.mp4"; v.start = 10; v.in = 0; v.out = 19; v.linkId = f.p.newLinkId();
+            Clip a = v; a.id = f.p.newClipId();
+            tl.video[1].clips << v;
+            tl.audio[1].clips << a;
+        });
+        f.ed.setTargetTracks(1, 0);
+        const int undo0 = f.p.undoStack()->index();
+        CHECK_EQ(f.ed.sourceEdit(SE::Replace, "/x/b.mp4", 15, 15), 15);
+        CHECK_EQ(dump(f.p.timeline()),
+                 QString("V1: a[0-100|0-99]  V2: b[10-30|10-29]  A1: a[0-100|0-99]  A2: b[10-30|10-29]"));
+        CHECK_EQ(f.p.undoStack()->index(), undo0 + 1);
+        f.p.undoStack()->undo();
+        CHECK_EQ(dump(f.p.timeline()),
+                 QString("V1: a[0-100|0-99]  V2: a[10-30|0-19]  A1: a[0-100|0-99]  A2: a[10-30|0-19]"));
+    }
+
+    // --- PlaceOnTop edge cases: free V1, occupied V1+V2 -> V3, locked V2 skipped, timeline In/Out consumed + undo
+    {
+        Fixture f;
+        // Free range on V1 (after frame 100): stays on V1/A1
+        CHECK_EQ(f.ed.sourceEdit(SE::PlaceOnTop, "/x/b.mp4", 0, 110), 160);
+        CHECK_EQ(dump(f.p.timeline()),
+                 QString("V1: a[0-100|0-99] b[110-160|0-49]  V2:  A1: a[0-100|0-99] b[110-160|0-49]  A2:"));
+        f.p.undoStack()->undo();
+        // V2 locked, V1 occupied -> skips locked V2 and creates V3
+        f.ed.toggleTrackLock({TrackKind::Video, 1});
+        CHECK_EQ(f.ed.sourceEdit(SE::PlaceOnTop, "/x/b.mp4", 0, 10), 60);
+        CHECK_EQ(f.p.timeline().video.size(), 3);
+        CHECK(f.p.timeline().video[1].clips.isEmpty());
+        CHECK_EQ(f.p.timeline().video[2].clips.size(), 1);
+        CHECK_EQ(f.p.timeline().video[2].clips[0].start, 10);
+        CHECK_EQ(f.p.timeline().audio[1].clips.size(), 1);
+        f.p.undoStack()->undo();
+        f.ed.toggleTrackLock({TrackKind::Video, 1});
+        // Timeline In/Out limits length and is consumed; one undo step restores marks and removes clip
+        f.ed.setMarkIn(20);
+        f.ed.setMarkOut(34);
+        const int undo0 = f.p.undoStack()->index();
+        CHECK_EQ(f.ed.sourceEdit(SE::PlaceOnTop, "/x/b.mp4", 0, 80), 35);
+        CHECK_EQ(dump(f.p.timeline()),
+                 QString("V1: a[0-100|0-99]  V2: b[20-35|0-14]  A1: a[0-100|0-99]  A2: b[20-35|0-14]"));
+        CHECK(f.p.timeline().markIn < 0 && f.p.timeline().markOut < 0);
+        CHECK_EQ(f.p.undoStack()->index(), undo0 + 1);
+        f.p.undoStack()->undo();
+        CHECK_EQ(f.p.timeline().markIn, 20);
+        CHECK_EQ(f.p.timeline().markOut, 34);
+        CHECK(f.p.timeline().video[1].clips.isEmpty());
+    }
+
+    // --- RippleOverwrite: source longer and shorter than target clip, other tracks + subtitles follow, one undo step
+    {
+        Fixture f;
+        f.ed.bladeAt(1, 30); // a[0-30] | a[30-100] on V1 & A1
+        f.p.edit("extra", [&](Timeline& tl) {
+            Clip ov; ov.id = f.p.newClipId(); ov.mediaPath = "/x/b.mp4"; ov.start = 50; ov.in = 0; ov.out = 19;
+            tl.video[1].clips << ov;
+            SubtitleTrack st;
+            st.cues << SubtitleCue{f.p.newClipId(), 40, 60, "later"};
+            tl.subtitles << st;
+        });
+        const QString before = dump(f.p.timeline());
+        const int undo0 = f.p.undoStack()->index();
+        // Empty space -> -1, no undo step
+        CHECK_EQ(f.ed.sourceEdit(SE::RippleOverwrite, "/x/b.mp4", 0, 120), -1);
+        CHECK_EQ(f.p.undoStack()->index(), undo0);
+        // Longer source: b (50 frames) replaces a (30 frames) -> +20 ripple on trailing clips, V2, subtitles
+        CHECK_EQ(f.ed.sourceEdit(SE::RippleOverwrite, "/x/b.mp4", 0, 10), 50);
+        CHECK_EQ(dump(f.p.timeline()),
+                 QString("V1: b[0-50|0-49] a[50-120|30-99]  V2: b[70-90|0-19]  A1: b[0-50|0-49] a[50-120|30-99]  A2:"));
+        CHECK_EQ(f.p.timeline().subtitles[0].cues[0].start, 60);
+        CHECK_EQ(f.p.timeline().subtitles[0].cues[0].end, 80);
+        CHECK(f.p.timeline().video[0].clips[0].linkId != 0
+              && f.p.timeline().video[0].clips[0].linkId == f.p.timeline().audio[0].clips[0].linkId);
+        CHECK_EQ(f.p.undoStack()->index(), undo0 + 1);
+        f.p.undoStack()->undo();
+        CHECK_EQ(dump(f.p.timeline()), before);
+        CHECK_EQ(f.p.timeline().subtitles[0].cues[0].start, 40);
+        CHECK_EQ(f.p.timeline().subtitles[0].cues[0].end, 60);
+        // Shorter source: b[10..19] (10 frames) replaces a (30 frames) -> -20 ripple
+        f.ed.setSourceMarkIn("/x/b.mp4", 10);
+        f.ed.setSourceMarkOut("/x/b.mp4", 19);
+        const int undo1 = f.p.undoStack()->index();
+        CHECK_EQ(f.ed.sourceEdit(SE::RippleOverwrite, "/x/b.mp4", 0, 15), 10);
+        CHECK_EQ(dump(f.p.timeline()),
+                 QString("V1: b[0-10|10-19] a[10-80|30-99]  V2: b[30-50|0-19]  A1: b[0-10|10-19] a[10-80|30-99]  A2:"));
+        CHECK_EQ(f.p.timeline().subtitles[0].cues[0].start, 20);
+        CHECK_EQ(f.p.timeline().subtitles[0].cues[0].end, 40);
+        CHECK(f.p.timeline().video[0].clips[0].linkId != 0
+              && f.p.timeline().video[0].clips[0].linkId == f.p.timeline().audio[0].clips[0].linkId);
+        CHECK_EQ(f.p.undoStack()->index(), undo1 + 1);
+        f.p.undoStack()->undo();
+        CHECK_EQ(dump(f.p.timeline()), before);
+        CHECK_EQ(f.p.timeline().subtitles[0].cues[0].start, 40);
+    }
+
+    // --- CLI ops place_on_top, ripple_overwrite, replace + error path ("need a clip under `at`") & preserved marks
+    {
+        QTemporaryDir tmp;
+        if (CHECK(tmp.isValid())) {
+            const QString projPath = tmp.filePath("src_edits.schneidi");
+            const QString aPath = Check::absPath("/x/a.mp4");
+            const QString bPath = Check::absPath("/x/b.mp4");
+            ProjectData d;
+            d.format = ProjectFormat{1920, 1080, {25, 1}};
+            MediaInfo ma{aPath, "a.mp4", 100, true, true, false};
+            MediaInfo mb{bPath, "b.mp4", 50, true, true, false};
+            mb.markIn = 7;
+            mb.markOut = 21;
+            d.media = {ma, mb};
+            TimelineOps::ensureTracks(d.timeline, TrackKind::Video, 2);
+            TimelineOps::ensureTracks(d.timeline, TrackKind::Audio, 2);
+            Clip v1; v1.id = 1; v1.mediaPath = aPath; v1.start = 0; v1.in = 0; v1.out = 29; v1.linkId = 1;
+            Clip a1 = v1; a1.id = 2;
+            Clip v2; v2.id = 3; v2.mediaPath = aPath; v2.start = 30; v2.in = 30; v2.out = 99; v2.linkId = 2;
+            Clip a2 = v2; a2.id = 4;
+            d.timeline.video[0].clips << v1 << v2;
+            d.timeline.audio[0].clips << a1 << a2;
+            SubtitleTrack st;
+            st.cues << SubtitleCue{5, 40, 60, "cue"};
+            d.timeline.subtitles << st;
+            d.timeline.markIn = 4;
+            d.timeline.markOut = 18;
+            d.lastClipId = 5;
+            d.lastLinkId = 2;
+            QString err;
+            CHECK(ProjectFile::save(d, projPath, &err));
+
+            const auto runEdit = [&](const QString& ops) {
+                const Cli::Command* cmd = Cli::find("edit");
+                Cli::Context ctx;
+                return cmd->run(Cli::normalize(*cmd, {{"project", projPath}, {"ops", ops}, {"full", true}}), ctx);
+            };
+            const auto failEdit = [&](const QString& ops, QString* msgOut) -> QString {
+                try {
+                    const Cli::Command* cmd = Cli::find("edit");
+                    Cli::Context ctx;
+                    cmd->run(Cli::normalize(*cmd, {{"project", projPath}, {"ops", ops}}), ctx);
+                } catch (const Cli::Error& e) {
+                    if (msgOut) *msgOut = e.message;
+                    return e.code;
+                }
+                return "none";
+            };
+            const auto load = [&] {
+                ProjectData out;
+                QString e;
+                CHECK(ProjectFile::load(projPath, &out, &e));
+                return out;
+            };
+
+            // place_on_top: puts b[10-30|5-24] on V2/A2 (first free track above V1/A1), preserves timeline & media marks
+            runEdit(QString(R"([{"op":"place_on_top","media":"%1","at":10,"in":5,"out":25}])").arg(bPath));
+            ProjectData after = load();
+            CHECK_EQ(dump(after.timeline),
+                     QString("V1: a[0-30|0-29] a[30-100|30-99]  V2: b[10-30|5-24]  A1: a[0-30|0-29] a[30-100|30-99]  A2: b[10-30|5-24]"));
+            CHECK_EQ(after.timeline.markIn, 4);
+            CHECK_EQ(after.timeline.markOut, 18);
+            CHECK_EQ(after.media[1].markIn, 7);
+            CHECK_EQ(after.media[1].markOut, 21);
+
+            // ripple_overwrite with longer source (50 > 30 -> +20): trailing clip & subtitle shift right; marks stay
+            runEdit(QString(R"([{"op":"ripple_overwrite","media":"%1","at":10,"in":0,"out":50}])").arg(bPath));
+            after = load();
+            CHECK_EQ(dump(after.timeline),
+                     QString("V1: b[0-50|0-49] a[50-120|30-99]  V2: b[10-30|5-24]  A1: b[0-50|0-49] a[50-120|30-99]  A2: b[10-30|5-24]"));
+            CHECK_EQ(after.timeline.subtitles[0].cues[0].start, 60);
+            CHECK_EQ(after.timeline.subtitles[0].cues[0].end, 80);
+            CHECK_EQ(after.timeline.markIn, 4);
+            CHECK_EQ(after.timeline.markOut, 18);
+            CHECK_EQ(after.media[1].markIn, 7);
+            CHECK_EQ(after.media[1].markOut, 21);
+
+            // ripple_overwrite with shorter source (15 < 50 -> -35): trailing clip & subtitle shift left
+            runEdit(QString(R"([{"op":"ripple_overwrite","media":"%1","at":10,"in":10,"out":25}])").arg(bPath));
+            after = load();
+            CHECK_EQ(dump(after.timeline),
+                     QString("V1: b[0-15|10-24] a[15-85|30-99]  V2: b[10-30|5-24]  A1: b[0-15|10-24] a[15-85|30-99]  A2: b[10-30|5-24]"));
+            CHECK_EQ(after.timeline.subtitles[0].cues[0].start, 25);
+            CHECK_EQ(after.timeline.subtitles[0].cues[0].end, 45);
+            CHECK_EQ(after.timeline.markIn, 4);
+            CHECK_EQ(after.timeline.markOut, 18);
+
+            // Error path: at on empty space / empty track -> FAILED ("need a clip under `at`"), marks & timeline intact
+            const QString snap = dump(after.timeline);
+            QString msg;
+            CHECK_EQ(failEdit(QString(R"([{"op":"ripple_overwrite","media":"%1","at":200,"in":0,"out":10}])").arg(bPath), &msg),
+                     QString("FAILED"));
+            CHECK(msg.contains("need a clip under"));
+            CHECK_EQ(failEdit(QString(R"([{"op":"replace","media":"%1","at":5,"track":"V2","in":10,"out":30}])").arg(bPath), &msg),
+                     QString("FAILED"));
+            CHECK(msg.contains("need a clip under"));
+            after = load();
+            CHECK_EQ(dump(after.timeline), snap);
+            CHECK_EQ(after.timeline.markIn, 4);
+            CHECK_EQ(after.timeline.markOut, 18);
+            CHECK_EQ(after.media[1].markIn, 7);
+            CHECK_EQ(after.media[1].markOut, 21);
+        }
     }
     return Check::result();
 }

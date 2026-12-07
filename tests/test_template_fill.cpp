@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Content templates, the core (0.18): placeholders on clips (ClipSlot) and the template's description in the project
-// file (round trip, files without them unchanged), filling them (core/TemplateFill: every rule on synthetic projects
-// with faked media - trim, gap, ripple, speed, freeze, loop, refill, linked sound, reframe, text shrink, music trim and
-// fit, logo width, several timelines), the Editor ops (mark, fill, one undo step each) and the template folders
-// (core/TemplateLibrary: save with/without bundled media, list, find, rename, remove, built-in ones from their root).
-// Everything stays in the test's own folders.
+// file (round trip, files without them unchanged), filling them (core/TemplateFill: canHold, canFill, checkSlot, and
+// every rule on synthetic projects with faked media - trim, gap, ripple, speed, freeze, loop, refill, linked sound,
+// reframe, text shrink, music trim and fit, logo width, several timelines), the Editor ops (mark, fill, one undo step
+// each) and the template folders (core/TemplateLibrary: forEachFile, foldersUsed, save with/without bundled media,
+// list, find, rename, remove, built-in ones from their root). Everything stays in the test's own folders.
 
 #include "check.h"
 #include "timeline_guard.h"
@@ -1433,6 +1433,200 @@ void testLibrary()
     QDir(TemplateLibrary::dir()).removeRecursively();
 }
 
+void testCanHoldCanFillCheckSlot()
+{
+    // --- TemplateFill::canHold: every SlotKind against valid and invalid clip/track combinations
+    Clip vid = clip(1, kTmpl, 0, 0, 50);
+    Clip aud = clip(2, kSong, 0, 0, 50);
+    Clip txt;
+    txt.id = 3;
+    txt.kind = ClipKind::Title;
+    txt.title.kind = TitleKind::Text;
+    Clip shape = txt;
+    shape.id = 4;
+    shape.title.kind = TitleKind::Shape;
+    Clip kept = vid;
+    kept.id = 5;
+    kept.keepRegion = "killfeed";
+
+    CHECK(canHold(vid, TrackKind::Video, SlotKind::Clip).isEmpty());
+    CHECK(!canHold(vid, TrackKind::Audio, SlotKind::Clip).isEmpty());
+    CHECK(!canHold(txt, TrackKind::Video, SlotKind::Clip).isEmpty());
+    CHECK(!canHold(kept, TrackKind::Video, SlotKind::Clip).isEmpty());
+
+    CHECK(canHold(vid, TrackKind::Video, SlotKind::Logo).isEmpty());
+    CHECK(!canHold(vid, TrackKind::Audio, SlotKind::Logo).isEmpty());
+    CHECK(!canHold(txt, TrackKind::Video, SlotKind::Logo).isEmpty());
+    CHECK(!canHold(kept, TrackKind::Video, SlotKind::Logo).isEmpty());
+
+    CHECK(canHold(txt, TrackKind::Video, SlotKind::Text).isEmpty());
+    CHECK(!canHold(shape, TrackKind::Video, SlotKind::Text).isEmpty());
+    CHECK(!canHold(vid, TrackKind::Video, SlotKind::Text).isEmpty());
+    CHECK(!canHold(txt, TrackKind::Audio, SlotKind::Text).isEmpty());
+
+    CHECK(canHold(aud, TrackKind::Audio, SlotKind::Music).isEmpty());
+    CHECK(!canHold(aud, TrackKind::Video, SlotKind::Music).isEmpty());
+    CHECK(!canHold(txt, TrackKind::Audio, SlotKind::Music).isEmpty());
+
+    // --- TemplateFill::canFill: media suitability per SlotKind
+    const MediaInfo mVideo = media(kLong, 300, true, true);
+    const MediaInfo mSilent = media(kSilent, 300, true, false);
+    const MediaInfo mStill = media(kSquare, 125, true, false, true);
+    const MediaInfo mAudio = media(kSong, 1500, false, true);
+
+    CHECK(!canFill(SlotKind::Text, mVideo).isEmpty());
+    CHECK(!canFill(SlotKind::Text, mAudio).isEmpty());
+    CHECK(canFill(SlotKind::Music, mAudio).isEmpty());
+    CHECK(canFill(SlotKind::Music, mVideo).isEmpty());
+    CHECK(!canFill(SlotKind::Music, mSilent).isEmpty());
+    CHECK(!canFill(SlotKind::Music, mStill).isEmpty());
+    CHECK(canFill(SlotKind::Clip, mVideo).isEmpty());
+    CHECK(canFill(SlotKind::Clip, mSilent).isEmpty());
+    CHECK(canFill(SlotKind::Clip, mStill).isEmpty());
+    CHECK(!canFill(SlotKind::Clip, mAudio).isEmpty());
+    CHECK(canFill(SlotKind::Logo, mStill).isEmpty());
+    CHECK(canFill(SlotKind::Logo, mVideo).isEmpty());
+    CHECK(!canFill(SlotKind::Logo, mAudio).isEmpty());
+
+    // --- TemplateFill::checkSlot: direct per-slot checks (valid, wrong type, empty/too long text, bad range, locked,
+    // unreadable/zero-length, missing clip/file)
+    const Context ctx = context();
+    ProjectData d = project();
+    d.media << media("/m/zero.mp4", 0, true, true);
+    const QVector<SlotRef> refs = listSlots(d);
+    auto refOf = [&](const QString& id) {
+        for (const SlotRef& r : refs)
+            if (r.slot.id == id) return r;
+        return SlotRef{};
+    };
+    const SlotRef clipRef = refOf("clip1");
+    const SlotRef hookRef = refOf("hook");
+    const SlotRef logoRef = refOf("logo");
+    const SlotRef musicRef = refOf("music");
+
+    // Valid fills (including a shorter clip than the 100-frame slot, handled by SlotFit during apply)
+    CHECK(!checkSlot(d, clipRef, Value::ofFile(kLong), ctx).has_value());
+    CHECK(!checkSlot(d, clipRef, Value::ofFile(kShort), ctx).has_value());
+    CHECK(!checkSlot(d, hookRef, Value::ofText("OK"), ctx).has_value());
+    CHECK(!checkSlot(d, logoRef, Value::ofFile(kSquare), ctx).has_value());
+    CHECK(!checkSlot(d, musicRef, Value::ofFile(kSong), ctx).has_value());
+
+    // Audio in a video slot / video without sound in a music slot -> WRONG_TYPE with reason
+    auto p = checkSlot(d, clipRef, Value::ofFile(kSong), ctx);
+    if (CHECK(p.has_value())) {
+        CHECK_EQ(p->code, QString("WRONG_TYPE"));
+        CHECK(p->message.contains("no picture"));
+    }
+    p = checkSlot(d, musicRef, Value::ofFile(kSilent), ctx);
+    if (CHECK(p.has_value())) {
+        CHECK_EQ(p->code, QString("WRONG_TYPE"));
+        CHECK(p->message.contains("no sound"));
+    }
+    // Missing file / empty file / zero-length media / bad range (from >= length or to <= from)
+    p = checkSlot(d, clipRef, Value::ofFile(""), ctx);
+    if (CHECK(p.has_value())) CHECK_EQ(p->code, QString("MISSING_VALUE"));
+    p = checkSlot(d, clipRef, Value::ofFile("/no/such/file.mp4"), ctx);
+    if (CHECK(p.has_value())) CHECK_EQ(p->code, QString("FILE_MISSING"));
+    p = checkSlot(d, clipRef, Value::ofFile("/m/zero.mp4"), ctx);
+    if (CHECK(p.has_value())) CHECK_EQ(p->code, QString("UNREADABLE"));
+    p = checkSlot(d, clipRef, Value::ofFile(kShort, 60), ctx);
+    if (CHECK(p.has_value())) CHECK_EQ(p->code, QString("BAD_RANGE"));
+    p = checkSlot(d, clipRef, Value::ofFile(kShort, 20, 10), ctx);
+    if (CHECK(p.has_value())) CHECK_EQ(p->code, QString("BAD_RANGE"));
+
+    // Text slot: empty text, too long when shrink is off
+    p = checkSlot(d, hookRef, Value::ofText("   "), ctx);
+    if (CHECK(p.has_value())) CHECK_EQ(p->code, QString("EMPTY_TEXT"));
+    SlotRef strictHook = hookRef;
+    strictHook.slot.maxChars = 4;
+    strictHook.slot.shrink = false;
+    p = checkSlot(d, strictHook, Value::ofText("HELLO"), ctx);
+    if (CHECK(p.has_value())) CHECK_EQ(p->code, QString("TOO_LONG"));
+
+    // Locked track / gone clip / kind mismatch on clip
+    d.timeline.video[0].locked = true;
+    p = checkSlot(d, clipRef, Value::ofFile(kLong), ctx);
+    if (CHECK(p.has_value())) CHECK_EQ(p->code, QString("LOCKED"));
+    d.timeline.video[0].locked = false;
+
+    SlotRef gone = clipRef;
+    gone.clip = 9999;
+    p = checkSlot(d, gone, Value::ofFile(kLong), ctx);
+    if (CHECK(p.has_value())) CHECK_EQ(p->code, QString("SLOT_MISMATCH"));
+
+    SlotRef wrongKind = clipRef;
+    wrongKind.slot.kind = SlotKind::Music;
+    p = checkSlot(d, wrongKind, Value::ofFile(kSong), ctx);
+    if (CHECK(p.has_value())) CHECK_EQ(p->code, QString("SLOT_MISMATCH"));
+}
+
+void testForEachFileAndFoldersUsed()
+{
+    const QString ownRoot = QDir::cleanPath(QDir(TemplateLibrary::dir()).absolutePath());
+    // Also set up one real built-in template so we know its cached folder path without touching internal helpers
+    QTemporaryDir biRoot;
+    QString err;
+    ProjectData bi = project();
+    bi.templateInfo = TemplateInfo{"Demo BuiltIn", {}, {}, {}};
+    QDir().mkpath(biRoot.filePath("demo/brand"));
+    CHECK(ProjectFile::save(bi, biRoot.filePath("demo/template.schneidi"), &err));
+    TemplateLibrary::setBuiltInRoot(biRoot.path());
+    const QVector<ContentTemplate> biList = TemplateLibrary::builtIn();
+    const QString builtInDemo = CHECK_EQ(int(biList.size()), 1) ? QDir::cleanPath(QDir(biList[0].dir).absolutePath()) : QString();
+
+    ProjectData d = project();
+    const QString fClip = ownRoot + "/tmplA/media/sub/intro.mp4";
+    const QString fClip2 = ownRoot + "/tmplA/media/../assets/extra.mp4"; // same folder after cleanPath
+    const QString fTex = ownRoot + "/tmplA/textures/gold.png";
+    const QString fWipe = ownRoot + "/tmplB/wipes/star.png";
+    const QString fBrand = builtInDemo + "/brand/logo.png";
+    const QString fPoolOnly = ownRoot + "/tmplPool/media/unused.mp4";
+    const QString fStrayInRoot = ownRoot + "/stray.mp4"; // directly in root -> not a template folder
+    const QString fTraversal = ownRoot + "/tmplBad/../../outside/evil.mp4";
+    const QString fWatch = ownRoot + "/tmplWatch/incoming";
+
+    d.timeline.video[0].clips[0].mediaPath = fClip;
+    d.timeline.video[0].clips[1].mediaPath = fClip2;
+    d.timeline.video[0].clips[0].transOutStyle.luma = fWipe;
+    d.timeline.video[0].clips[1].transInStyle.luma = ":/lumas/clock"; // bundled: skipped by forEachFile
+    d.timeline.video[1].clips[0].title.look.texture = fTex;
+    d.timeline.video[2].clips[0].mediaPath = fStrayInRoot;
+    d.timeline.audio[1].clips[0].mediaPath = fTraversal;
+    d.brand = BrandKit{};
+    d.brand->logo = fBrand;
+    d.media << media(fPoolOnly, 50, true, false);
+    WatchFolder wf;
+    wf.path = fWatch;
+    d.watchFolders << wf;
+
+    // TemplateLibrary::forEachFile visits clips, title textures, non-bundled wipes and brand files; skips pool & watch
+    QStringList visited;
+    TemplateLibrary::forEachFile(d, [&](QString& path) { visited << path; });
+    CHECK(visited.contains(fClip));
+    CHECK(visited.contains(fClip2));
+    CHECK(visited.contains(fTex));
+    CHECK(visited.contains(fWipe));
+    CHECK(visited.contains(fBrand));
+    CHECK(!visited.contains(fPoolOnly));
+    CHECK(!visited.contains(fWatch));
+    CHECK(!visited.contains(":/lumas/clock"));
+
+    // TemplateLibrary::forEachFile can rewrite paths in place
+    ProjectData rewritten = d;
+    TemplateLibrary::forEachFile(rewritten, [&](QString& path) {
+        if (path == fWipe) path = ownRoot + "/tmplB/wipes/circle.png";
+    });
+    CHECK_EQ(rewritten.timeline.video[0].clips[0].transOutStyle.luma, ownRoot + "/tmplB/wipes/circle.png");
+
+    // TemplateLibrary::foldersUsed returns deduplicated, sorted template folders from both own and built-in roots,
+    // including pool media, while ignoring root-level files, watch folders, and traversal paths outside the roots
+    QStringList want{ownRoot + "/tmplA", ownRoot + "/tmplB", ownRoot + "/tmplPool"};
+    if (!builtInDemo.isEmpty()) want << builtInDemo;
+    want.sort();
+    CHECK_EQ(TemplateLibrary::foldersUsed(d), want);
+    TemplateLibrary::setBuiltInRoot({});
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1443,6 +1637,7 @@ int main(int argc, char** argv)
     testFileRoundTrip();
     testList();
     testCheck();
+    testCanHoldCanFillCheckSlot();
     testClipFixed();
     testClipFlexible();
     testFlexibleKeepsFades();
@@ -1464,6 +1659,7 @@ int main(int argc, char** argv)
     testCopyKnown();
     testCopyNoTraversal();
     testLibrary();
+    testForEachFileAndFoldersUsed();
     testSaveStagesOutsideLock();
     return Check::result();
 }
