@@ -1254,6 +1254,17 @@ void testLibrary()
     subtitle.style.look.texture = touch(tmp.filePath("texture.png"));
     subtitle.cues << SubtitleCue{1000, 0, 25, "textured subtitle"};
     d.timeline.subtitles << subtitle;
+    // A LUT, a gradient wipe image and the brand logo: copied along like the media (audit C04). The originals stay
+    // where they are, the template must still read its own copies
+    const QString lut = touch(tmp.filePath("looks/warm.cube")), luma = touch(tmp.filePath("wipes/stripes.png"));
+    const QString logo = touch(tmp.filePath("brand/logo.png"));
+    EffectInstance grade{"grade", {{"lut", lut}}};
+    d.timeline.video[0].clips[0].effects << grade;
+    d.timeline.video[0].clips[1].transIn = 10;
+    d.timeline.video[0].clips[1].transInStyle.type = TransitionType::Luma;
+    d.timeline.video[0].clips[1].transInStyle.luma = luma;
+    d.brand = BrandKit{};
+    d.brand->logo = logo;
     TemplateLibrary::SaveOptions o;
     o.description = "Two clips and a hook";
     o.tags = {"test"};
@@ -1285,6 +1296,18 @@ void testLibrary()
         CHECK(QFileInfo::exists(texture)); // the staging directory was renamed when the template was saved
     }
     for (const MediaInfo& m : loaded.media) CHECK(m.path.startsWith(folder.absoluteFilePath("media/")));
+    const auto ownFiles = [](const ProjectData& p, const QDir& in) {
+        const QString inside = in.absolutePath() + '/';
+        const Clip* first = TimelineOps::findClip(p.timeline, 1);
+        const Clip* second = TimelineOps::findClip(p.timeline, 2);
+        if (!CHECK(first && second && !first->effects.isEmpty() && p.brand)) return;
+        const QString lutNow = first->effects[0].params.value("lut").toString();
+        CHECK(lutNow.startsWith(inside) && QFileInfo(lutNow).isFile());
+        CHECK(second->transInStyle.luma.startsWith(inside) && QFileInfo(second->transInStyle.luma).isFile());
+        CHECK(p.brand->logo.startsWith(inside) && QFileInfo(p.brand->logo).isFile());
+    };
+    CHECK(QFileInfo::exists(lut) && QFileInfo::exists(luma) && QFileInfo::exists(logo)); // originals still there
+    ownFiles(loaded, folder);
     CHECK_EQ(TimelineOps::findClip(loaded.timeline, 2)->mediaPath, folder.absoluteFilePath("media/clip-2.mp4"));
     CHECK_EQ(QFileInfo(TimelineOps::findClip(loaded.timeline, 2)->mediaPath).size(), 4);
     CHECK_EQ(TimelineOps::findClip(loaded.timeline, 1)->slot.id, QString("clip1"));
@@ -1303,6 +1326,7 @@ void testLibrary()
         CHECK_EQ(texture, QDir(moved).filePath("media/texture.png"));
         CHECK(QFileInfo(texture).isFile());
     }
+    ownFiles(fromZip, QDir(moved));
 
     // Listed, found by id, name or path; start templates do not see the folder
     CHECK_EQ(int(TemplateLibrary::own().size()), 1);

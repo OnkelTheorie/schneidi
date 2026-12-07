@@ -10,6 +10,7 @@
 
 #include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
@@ -153,6 +154,7 @@ private:
     bool m_enabled = true;
     QStringList m_queue;
     QString m_current;               // original whose proxy is currently being created
+    QSet<QString> m_removing;        // originals whose proxy is deleted after a retry (file still open): not used meanwhile
     QString m_currentPart;           // half-finished file (only renamed at the end)
     QString m_currentHardwareCodec;  // non-empty when the running ffmpeg uses a hardware encoder
     QStringList m_currentSoftwareArgs; // fallback ffmpeg arguments if the hardware run fails

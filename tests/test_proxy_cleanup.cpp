@@ -379,10 +379,15 @@ int main(int argc, char** argv)
                 failed = path == unused && !why.isEmpty();
                 loop.quit();
             });
+            const bool hadProxy = pm.hasProxy(unused);
             pm.remove({unused});
+            // Until the retry the proxy counts as gone: playback reads the original, not the file being deleted
+            CHECK(!pm.hasProxy(unused));
+            CHECK_EQ(pm.resolve(unused), unused);
             QTimer::singleShot(3000, &loop, &QEventLoop::quit);
             loop.exec();
             CHECK(failed);
+            CHECK_EQ(pm.hasProxy(unused), hadProxy); // still there: used again
             CHECK(QFileInfo::exists(p));
             CHECK(QFileInfo::exists(ProxyCleanup::notePath(p)));
             CloseHandle(reader);
