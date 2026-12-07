@@ -145,31 +145,42 @@ ArchiveData loadArchive(const QString& path)
     return out;
 }
 
-// GitHub release archive layout: onnxruntime-<os>-x64-1.20.1/lib/<lib>, <provider>, plus LICENSE & ThirdPartyNotices.txt
-// beside lib/ and *.pdb/*.lib inside lib/ (which unpack must strip).
-ArchiveData makeGitHubArchive(const QDir& tmp, const QString& archiveName, const QByteArray& libContent,
-                              const QByteArray& providerContent)
+// GitHub ZIP archive layout: <dir>/lib/<lib>, <provider>, plus optional LICENSE & ThirdPartyNotices.txt beside lib/
+// and *.pdb/*.lib + include/ (which in-process Zip::extract must not write to disk).
+ArchiveData makeGitHubZipArchive(const QDir& tmp, const QString& archiveName, const QByteArray& libContent,
+                                 const QByteArray& providerContent, bool withLicense = true, bool withNotices = true)
 {
     const QString outPath = tmp.filePath(archiveName);
-#ifdef Q_OS_WIN
-    QDir src(tmp.filePath("gh-src"));
+    const QString topDir = QFileInfo(archiveName).completeBaseName();
+    QDir src(tmp.filePath("gh-zip-src"));
     src.removeRecursively();
     const QString libFile = writeTempFile(src, "lib", libContent);
     const QString provFile = writeTempFile(src, "provider", providerContent);
     const QString pdbFile = writeTempFile(src, "pdb", "debug-symbols");
     const QString impFile = writeTempFile(src, "imp", "import-lib");
-    const QString licFile = writeTempFile(src, "lic", "MIT");
-    const QString noticesFile = writeTempFile(src, "notices", "ThirdParty");
-    const QVector<Zip::Source> files{
-        {kGitHubDir + "/lib/" + kLibrary, libFile},
-        {kGitHubDir + "/lib/" + kProvider, provFile},
-        {kGitHubDir + "/lib/onnxruntime.pdb", pdbFile},
-        {kGitHubDir + "/lib/onnxruntime.lib", impFile},
-        {kGitHubDir + "/LICENSE", licFile},
-        {kGitHubDir + "/ThirdPartyNotices.txt", noticesFile},
+    const QString hdrFile = writeTempFile(src, "hdr", "/* header */");
+    QVector<Zip::Source> files{
+        {topDir + "/lib/" + kLibrary, libFile},
+        {topDir + "/lib/" + kProvider, provFile},
+        {topDir + "/lib/onnxruntime.pdb", pdbFile},
+        {topDir + "/lib/onnxruntime.lib", impFile},
+        {topDir + "/include/onnxruntime_c_api.h", hdrFile},
     };
+    if (withLicense) files << Zip::Source{topDir + "/LICENSE", writeTempFile(src, "lic", "MIT")};
+    if (withNotices) files << Zip::Source{topDir + "/ThirdPartyNotices.txt", writeTempFile(src, "notices", "ThirdParty")};
     CHECK(Zip::write(outPath, files));
+    return loadArchive(outPath);
+}
+
+// GitHub release archive layout: onnxruntime-<os>-x64-1.20.1/lib/<lib>, <provider>, plus optional LICENSE &
+// ThirdPartyNotices.txt beside lib/ and *.pdb/*.lib inside lib/.
+ArchiveData makeGitHubArchive(const QDir& tmp, const QString& archiveName, const QByteArray& libContent,
+                              const QByteArray& providerContent, bool withLicense = true, bool withNotices = true)
+{
+#ifdef Q_OS_WIN
+    return makeGitHubZipArchive(tmp, archiveName, libContent, providerContent, withLicense, withNotices);
 #else
+    const QString outPath = tmp.filePath(archiveName);
     const QString stagePath = tmp.filePath("gh-stage");
     QDir(stagePath).removeRecursively();
     const QDir stage(stagePath);
@@ -180,13 +191,13 @@ ArchiveData makeGitHubArchive(const QDir& tmp, const QString& archiveName, const
     writeTempFile(stage, kGitHubDir + "/lib/" + kProvider, providerContent);
     writeTempFile(stage, kGitHubDir + "/lib/onnxruntime.pdb", "debug-symbols");
     writeTempFile(stage, kGitHubDir + "/lib/onnxruntime.lib", "import-lib");
-    writeTempFile(stage, kGitHubDir + "/LICENSE", "MIT");
-    writeTempFile(stage, kGitHubDir + "/ThirdPartyNotices.txt", "ThirdParty");
+    if (withLicense) writeTempFile(stage, kGitHubDir + "/LICENSE", "MIT");
+    if (withNotices) writeTempFile(stage, kGitHubDir + "/ThirdPartyNotices.txt", "ThirdParty");
     QProcess tar;
     tar.start("tar", {"-czf", outPath, "-C", stagePath, kGitHubDir});
     CHECK(tar.waitForFinished(20000) && tar.exitStatus() == QProcess::NormalExit && tar.exitCode() == 0);
-#endif
     return loadArchive(outPath);
+#endif
 }
 
 // NuGet package layout: runtimes/<os>-x64/native/<lib> + <provider> alongside another arch, LICENSE & ThirdPartyNotices.txt at root
@@ -261,8 +272,10 @@ void checkInstalledRuntime(const QByteArray& expectedLib, const QByteArray& expe
     CHECK(QFileInfo(dir.filePath("ThirdPartyNotices.txt")).isFile());
     CHECK(!QFileInfo::exists(dir.filePath("onnxruntime.pdb")));
     CHECK(!QFileInfo::exists(dir.filePath("onnxruntime.lib")));
-    // No leftover .part files in extensions/onnxruntime
-    CHECK(QDir(QDir(Extensions::rootDir()).filePath("onnxruntime")).entryList({"*.part"}, QDir::Files).isEmpty());
+    // No leftover .part files or staging folder in extensions/onnxruntime
+    const QDir ortDir(QDir(Extensions::rootDir()).filePath("onnxruntime"));
+    CHECK(ortDir.entryList({"*.part"}, QDir::Files).isEmpty());
+    CHECK(!QFileInfo::exists(ortDir.filePath("bin.new")));
 }
 
 void testCatalogEntry()
@@ -479,6 +492,127 @@ void testFallbackFlows(LocalServer& srv, const QDir& tmp)
         CHECK_EQ(srv.requested, QStringList{holdPath});
         CHECK(!Extensions::isInstalled(*runtime));
         CHECK(QDir(QDir(Extensions::rootDir()).filePath("onnxruntime")).entryList({"*.part"}, QDir::Files).isEmpty());
+    }
+
+    // 10. Cancelling during fallback -> "Abgebrochen" (not combined error), no *.part left, nothing installed
+    {
+        Extensions::Installer installer;
+        const QString missPath = "/cancel-fb-miss/" + runtime->fileName;
+        const QString fbHoldPath = "/cancel-fb-hold/" + runtime->fallback.fileName;
+        srv.routes.remove(missPath); // 404 -> triggers fallback
+        srv.holdPaths.insert(fbHoldPath);
+        srv.requested.clear();
+        srv.onRequest = [&](const QString& path) {
+            if (path == fbHoldPath) installer.cancel();
+        };
+        const InstallResult r = runInstallWith(installer, makeItem(srv.urlFor(missPath), srv.urlFor(fbHoldPath)));
+        srv.onRequest = {};
+        srv.holdPaths.remove(fbHoldPath);
+        CHECK(!r.ok);
+        CHECK_EQ(r.message, T("Abgebrochen"));
+        CHECK_EQ(srv.requested, (QStringList{missPath, fbHoldPath}));
+        CHECK(!Extensions::isInstalled(*runtime));
+        const QDir ortDir(QDir(Extensions::rootDir()).filePath("onnxruntime"));
+        CHECK(ortDir.entryList({"*.part"}, QDir::Files).isEmpty());
+        CHECK(!QFileInfo::exists(ortDir.filePath("bin.new")));
+    }
+
+    // 11. Primary downloads with valid checksum/size, but cannot be unpacked -> staging cleaned up, fallback installed
+    {
+        srv.requested.clear();
+        const QByteArray garbage("not a valid archive at all");
+        const QString pPath = "/bad-archive/" + runtime->fileName;
+        const QString fPath = "/fallback-unpack/" + runtime->fallback.fileName;
+        srv.routes[pPath] = {200, garbage};
+        srv.routes[fPath] = {200, nuget.bytes};
+        Extensions::Item item = makeItem(srv.urlFor(pPath), srv.urlFor(fPath));
+        item.size = garbage.size();
+        item.sha256 = QCryptographicHash::hash(garbage, QCryptographicHash::Sha256).toHex();
+        const InstallResult r = runInstall(item);
+        CHECK(r.ok);
+        CHECK(r.message.isEmpty());
+        CHECK_EQ(srv.requested, (QStringList{pPath, fPath}));
+        checkInstalledRuntime("nuget-lib", "nuget-provider");
+        CHECK(Extensions::remove(*runtime));
+    }
+
+    // 12. GitHub layout missing LICENSE or ThirdPartyNotices.txt fails ("Im Archiv fehlt"), and falls back when configured
+    {
+        const ArchiveData noLicense =
+            makeGitHubArchive(tmp, "no-lic-" + runtime->fileName, "github-lib", "github-provider", false, true);
+        const ArchiveData noNotices =
+            makeGitHubArchive(tmp, "no-not-" + runtime->fileName, "github-lib", "github-provider", true, false);
+        for (const auto& [badArchive, missingName] :
+             {std::pair{noLicense, QString("LICENSE")}, std::pair{noNotices, QString("ThirdPartyNotices.txt")}}) {
+            Extensions::Item item = *runtime;
+            item.url = QUrl::fromLocalFile(badArchive.path).toString();
+            item.fileName = QFileInfo(badArchive.path).fileName();
+            item.size = badArchive.bytes.size();
+            item.sha256 = badArchive.sha256;
+            item.fallback = {};
+            const InstallResult r = runInstall(item);
+            CHECK(!r.ok);
+            CHECK(r.message.contains("Im Archiv fehlt"));
+            CHECK(r.message.contains(missingName));
+            CHECK(!Extensions::isInstalled(*runtime));
+            const QDir ortDir(QDir(Extensions::rootDir()).filePath("onnxruntime"));
+            CHECK(ortDir.entryList({"*.part"}, QDir::Files).isEmpty());
+            CHECK(!QFileInfo::exists(ortDir.filePath("bin.new")));
+        }
+        // With fallback configured, missing notices on primary automatically falls back to NuGet
+        srv.requested.clear();
+        const QString pPath = "/no-notices/" + QFileInfo(noNotices.path).fileName();
+        const QString fPath = "/fallback-notices/" + runtime->fallback.fileName;
+        srv.routes[pPath] = {200, noNotices.bytes};
+        srv.routes[fPath] = {200, nuget.bytes};
+        Extensions::Item item = makeItem(srv.urlFor(pPath), srv.urlFor(fPath));
+        item.fileName = QFileInfo(noNotices.path).fileName();
+        item.size = noNotices.bytes.size();
+        item.sha256 = noNotices.sha256;
+        const InstallResult r = runInstall(item);
+        CHECK(r.ok);
+        CHECK_EQ(srv.requested, (QStringList{pPath, fPath}));
+        checkInstalledRuntime("nuget-lib", "nuget-provider");
+        CHECK(Extensions::remove(*runtime));
+    }
+
+    // 13. GitHub .zip layout unpacked in-process with Zip::extract (works without tar.exe, skips *.pdb/*.lib, requires notices)
+    {
+        const QString zipName = kGitHubDir + ".zip";
+        const ArchiveData ghZip = makeGitHubZipArchive(tmp, zipName, "ghzip-lib", "ghzip-provider");
+        Extensions::Item item = *runtime;
+        item.url = QUrl::fromLocalFile(ghZip.path).toString();
+        item.fileName = zipName;
+        item.size = ghZip.bytes.size();
+        item.sha256 = ghZip.sha256;
+        item.fallback = {};
+        const InstallResult r = runInstall(item);
+        CHECK(r.ok);
+        CHECK(r.message.isEmpty());
+        checkInstalledRuntime("ghzip-lib", "ghzip-provider");
+        CHECK(Extensions::remove(*runtime));
+
+        // Missing LICENSE in GitHub .zip fails with "Im Archiv fehlt"
+        const ArchiveData ghZipNoLic =
+            makeGitHubZipArchive(tmp, "nolic-" + zipName, "ghzip-lib", "ghzip-provider", false, true);
+        item.url = QUrl::fromLocalFile(ghZipNoLic.path).toString();
+        item.fileName = "nolic-" + zipName;
+        item.size = ghZipNoLic.bytes.size();
+        item.sha256 = ghZipNoLic.sha256;
+        const InstallResult r2 = runInstall(item);
+        CHECK(!r2.ok);
+        CHECK(r2.message.contains("Im Archiv fehlt"));
+        CHECK(r2.message.contains("LICENSE"));
+        CHECK(!Extensions::isInstalled(*runtime));
+    }
+
+    // 14. English translation for the combined both-sources-failed error in i18n/en.json
+    {
+        const char* source = "Beide Quellen sind fehlgeschlagen:\n• %1: %2\n• %3: %4";
+        const QString en = I18n::translate("en", source);
+        CHECK(en != QString::fromUtf8(source));
+        CHECK(en.contains("Both sources failed"));
+        CHECK(en.contains("%1") && en.contains("%2") && en.contains("%3") && en.contains("%4"));
     }
 }
 

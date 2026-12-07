@@ -894,7 +894,7 @@ void Installer::retryOrFail(const QString& why)
     if (!m_usingFallback && m_part == 0 && !m_item.fallback.url.isEmpty()) {
         m_firstError = why;
         m_usingFallback = true;
-        qWarning("Extensions: %s primary download failed (%s: %s), trying fallback (%s)", qPrintable(m_item.id),
+        qWarning("Extensions: %s primary failed (%s: %s), trying fallback (%s)", qPrintable(m_item.id),
                  qPrintable(m_item.url), qPrintable(why), qPrintable(m_item.fallback.url));
         QString startError;
         if (startPart(&startError)) {
@@ -936,9 +936,11 @@ void Installer::onFinished()
         || m_item.kind == Kind::Runtime) {
         error = unpack(part);
         QFile::remove(part);
+        if (!error.isEmpty()) return retryOrFail(error);
     } else if (m_item.kind == Kind::SoundPack) {
         error = installSoundPack(part, soundPackDir(m_item));
         QFile::remove(part);
+        if (!error.isEmpty()) return retryOrFail(error);
     } else if (!m_item.configUrl.isEmpty() && m_part == 0) {
         // A voice (an audio model, the face model): first its config (class list, licence) too (the model alone is
         // no use; installedPath wants both), then both in place
@@ -1028,26 +1030,36 @@ QString installSoundPack(const QString& archive, const QString& target)
     return {};
 }
 
-// NuGet archives are ZIPs, including on Linux where GNU tar cannot read them.
-static QString unpackNugetRuntime(const QString& archive, const QString& staging)
+// Extracts ONNX Runtime from a ZIP archive (.nupkg on Linux/Windows, or the GitHub .zip on Windows) in-process so we
+// never depend on external tar for ZIPs and never write the ~300 MB .pdb or other platforms' binaries to disk.
+static QString unpackRuntimeZip(const QString& archive, const QString& staging, const QString& archiveName)
 {
+    const bool nuget = archiveName.endsWith(".nupkg", Qt::CaseInsensitive);
 #ifdef Q_OS_WIN
-    const QString prefix = "runtimes/win-x64/native/";
+    const QString nugetPrefix = "runtimes/win-x64/native/";
     const QString provider = "onnxruntime_providers_shared.dll";
 #else
-    const QString prefix = "runtimes/linux-x64/native/";
+    const QString nugetPrefix = "runtimes/linux-x64/native/";
     const QString provider = "libonnxruntime_providers_shared.so";
 #endif
-    const QStringList files{prefix + kOnnxRuntimeName, prefix + provider, "LICENSE", "ThirdPartyNotices.txt"};
+    const QString rootPrefix = nuget ? QString() : QFileInfo(archiveName).completeBaseName() + '/';
+    const QString libPrefix = nuget ? nugetPrefix : rootPrefix + "lib/";
+    const QStringList files{libPrefix + kOnnxRuntimeName, libPrefix + provider, rootPrefix + "LICENSE",
+                            rootPrefix + "ThirdPartyNotices.txt"};
     QString error;
-    if (!Zip::extract(archive, staging, {}, &error, 256ULL << 20, files))
+    // The Windows GitHub ZIP contains an ~300 MB .pdb (not extracted, but Zip::extract sums all entry sizes)
+    const quint64 maxTotal = nuget ? (256ULL << 20) : (1ULL << 30);
+    if (!Zip::extract(archive, staging, {}, &error, maxTotal, files))
         return T("Entpacken fehlgeschlagen: %1").arg(error);
     const QDir dir(staging);
     for (const QString& name : files) {
         const QFileInfo file(dir.filePath(name));
         if (!file.isFile()) return T("Im Archiv fehlt %1.").arg(name);
-        if (!name.startsWith(prefix) && !QFile::rename(file.filePath(), dir.filePath(prefix + name)))
-            return T("Datei konnte nicht abgelegt werden: %1").arg(name);
+        if (!name.startsWith(libPrefix)) {
+            const QString base = file.fileName();
+            if (!QFile::rename(file.filePath(), dir.filePath(libPrefix + base)))
+                return T("Datei konnte nicht abgelegt werden: %1").arg(base);
+        }
     }
     return {};
 }
@@ -1057,15 +1069,17 @@ QString Installer::unpack(const QString& archive)
     // Unpack next to the old version, then swap: a failed update keeps the working one
     const bool encoder = m_item.kind == Kind::Encoder, piper = m_item.kind == Kind::Speech;
     const bool onnx = m_item.kind == Kind::Runtime;
-    const bool nuget = onnx && activeFileName().endsWith(".nupkg", Qt::CaseInsensitive);
+    const QString archiveName = activeFileName();
+    const bool zipRuntime =
+        onnx && (archiveName.endsWith(".nupkg", Qt::CaseInsensitive) || archiveName.endsWith(".zip", Qt::CaseInsensitive));
     const QDir dir(encoder ? encoderDir() : piper ? piperDir() : onnx ? onnxDir() : whisperDir());
     const QString target = encoder ? encoderTree() : piper ? piperBin() : onnx ? onnxLib() : binDir();
     const char* program = encoder ? kFfmpegName : piper ? kPiperName : onnx ? kOnnxRuntimeName : kProgramName;
     const QString staging = dir.filePath("bin.new");
     QDir(staging).removeRecursively();
     if (!dir.mkdir("bin.new")) return T("Datei konnte nicht abgelegt werden: %1").arg(staging);
-    if (nuget) {
-        if (const QString error = unpackNugetRuntime(archive, staging); !error.isEmpty()) {
+    if (zipRuntime) {
+        if (const QString error = unpackRuntimeZip(archive, staging, archiveName); !error.isEmpty()) {
             QDir(staging).removeRecursively();
             return error;
         }
@@ -1089,14 +1103,20 @@ QString Installer::unpack(const QString& archive)
     }
     QString keep = QFileInfo(programPath).absolutePath();
     if (encoder && QFileInfo(keep).fileName() == "bin") keep = QFileInfo(keep).absolutePath();
-    if (onnx && !nuget) {
-        // ONNX Runtime GitHub release keeps only lib/: its licence and the notices of what it contains (beside lib/
-        // in the archive) go into it, its debug symbols and import libraries (Windows: a 300 MB .pdb) not
+    if (onnx && !zipRuntime) {
+        // ONNX Runtime GitHub tarball keeps only lib/: its licence and notices (beside lib/ in the archive) are
+        // required and copied into it, debug symbols and import libraries removed
         const QDir from = QFileInfo(keep).dir(), to(keep);
         for (const QString& name : {QString("LICENSE"), QString("ThirdPartyNotices.txt")}) {
-            if (from.exists(name) && !to.exists(name) && !QFile::copy(from.filePath(name), to.filePath(name))) {
-                QDir(staging).removeRecursively();
-                return T("Datei konnte nicht abgelegt werden: %1").arg(name);
+            if (!QFileInfo(to.filePath(name)).isFile()) {
+                if (!QFileInfo(from.filePath(name)).isFile()) {
+                    QDir(staging).removeRecursively();
+                    return T("Im Archiv fehlt %1.").arg(name);
+                }
+                if (!QFile::copy(from.filePath(name), to.filePath(name))) {
+                    QDir(staging).removeRecursively();
+                    return T("Datei konnte nicht abgelegt werden: %1").arg(name);
+                }
             }
         }
         for (const QString& name : to.entryList({"*.pdb", "*.lib"}, QDir::Files)) QFile::remove(to.filePath(name));
