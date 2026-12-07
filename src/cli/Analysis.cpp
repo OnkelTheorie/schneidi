@@ -423,8 +423,11 @@ QJsonObject cmdExtensions(const QJsonObject& a, Context& ctx)
         QEventLoop loop;
         bool ok = false;
         QString message;
-        QObject::connect(&installer, &Extensions::Installer::progress, &loop, [&](qint64 received, qint64) {
-            if (ctx.progress && total > 0) ctx.progress(double(before + received) / total);
+        QObject::connect(&installer, &Extensions::Installer::progress, &loop, [&](qint64 received, qint64 itemTotal) {
+            if (ctx.progress && total > 0) {
+                const double frac = itemTotal > 0 ? std::clamp(double(received) / itemTotal, 0.0, 1.0) : 0.0;
+                ctx.progress((before + frac * i->size) / total);
+            }
         });
         QObject::connect(&installer, &Extensions::Installer::finished, &loop, [&](bool success, const QString& msg) {
             ok = success;
