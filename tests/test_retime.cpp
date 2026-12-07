@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Test speed ramps (DaVinci Retime Controls): RetimeMap (hard, soft, reversed, inversion), editor edits with
-// ripple/partners/keyframes/undo, project file, rendered frames and sound (which source picture is shown).
+// Test speed ramps (DaVinci Retime Controls): RetimeMap (hard, soft, reversed, inversion), Keys::rescaleHandles /
+// onePerFrame / shiftWithIn, editor edits with ripple/partners/keyframes/undo, project file, rendered frames and sound
+// (which source picture is shown).
 #include "render_check.h"
 #include "timeline_guard.h"
 
 #include "core/Editor.h"
+#include "core/GradeWindows.h"
+#include "core/Keyframes.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
 #include "core/ProjectFormat.h"
@@ -602,6 +605,206 @@ void testSpeedUpKeepsNotes()
     CHECK_EQ(p.timeline().notes.size(), 2);
 }
 
+// Direct tests for Keys::rescaleHandles, Keys::onePerFrame, Keys::shiftWithIn (and 200%/400% speed on Bezier keys)
+void testKeyframeHelpers()
+{
+    // --- Keys::rescaleHandles: uniform 200% (halved distances), non-uniform ramp, non-Bezier untouched, reversed swap
+    {
+        auto bez = [](int f, double v, double inDt, double inDv, double outDt, double outDv) {
+            Keyframe k;
+            k.frame = f;
+            k.value = v;
+            k.ease = KeyEase::Bezier;
+            k.inDt = inDt;
+            k.inDv = inDv;
+            k.outDt = outDt;
+            k.outDv = outDv;
+            return k;
+        };
+        const KeyTrack before{
+            bez(0, 0, -6, -2, 12, 4),
+            bez(40, 100, -10, 5, 18, -3),
+            bez(100, 20, -14, 1, 8, -1),
+        };
+        // Uniform 200% speed: frame gaps halved -> inDt/outDt * 0.5, inDv/outDv unchanged
+        KeyTrack halved = before;
+        halved[0].frame = 0;
+        halved[1].frame = 20;
+        halved[2].frame = 50;
+        Keys::rescaleHandles(before, halved);
+        for (int i = 0; i < 3; ++i) {
+            CHECK(close(halved[i].inDt, before[i].inDt * 0.5));
+            CHECK(close(halved[i].outDt, before[i].outDt * 0.5));
+            CHECK(close(halved[i].inDv, before[i].inDv));
+            CHECK(close(halved[i].outDv, before[i].outDv));
+        }
+
+        // Non-uniform ramp: first segment doubled (40 -> 80), second halved (60 -> 30)
+        KeyTrack ramped = before;
+        ramped[0].frame = 0;
+        ramped[1].frame = 80;
+        ramped[2].frame = 110;
+        Keys::rescaleHandles(before, ramped);
+        CHECK(close(ramped[0].inDt, before[0].inDt * 2.0));
+        CHECK(close(ramped[0].outDt, before[0].outDt * 2.0));
+        CHECK(close(ramped[1].inDt, before[1].inDt * 2.0));
+        CHECK(close(ramped[1].outDt, before[1].outDt * 0.5));
+        CHECK(close(ramped[2].inDt, before[2].inDt * 0.5));
+        CHECK(close(ramped[2].outDt, before[2].outDt * 0.5));
+
+        // Reversed clip (before sorting): frames mirrored -> in/out handles swap and dt negates
+        KeyTrack rev = before;
+        rev[0].frame = 100;
+        rev[1].frame = 60;
+        rev[2].frame = 0;
+        Keys::rescaleHandles(before, rev);
+        for (int i = 0; i < 3; ++i) {
+            CHECK(close(rev[i].inDt, -before[i].outDt));
+            CHECK(close(rev[i].inDv, before[i].outDv));
+            CHECK(close(rev[i].outDt, -before[i].inDt));
+            CHECK(close(rev[i].outDv, before[i].inDv));
+        }
+
+        // Non-Bezier key is skipped; single-key track keeps handles unchanged
+        KeyTrack lin = before;
+        lin[1].ease = KeyEase::Linear;
+        lin[1].frame = 20;
+        lin[2].frame = 50;
+        Keys::rescaleHandles(before, lin);
+        CHECK(close(lin[1].inDt, before[1].inDt));
+        CHECK(close(lin[1].outDt, before[1].outDt));
+
+        KeyTrack single{before[0]};
+        Keys::rescaleHandles({before[0]}, single);
+        CHECK(close(single[0].inDt, before[0].inDt));
+        CHECK(close(single[0].outDt, before[0].outDt));
+    }
+
+    // --- Keys::onePerFrame: exact collisions collapsed, close keys nudged to free neighbour, order sorted
+    {
+        auto kf = [](int f, double v) {
+            Keyframe k;
+            k.frame = f;
+            k.value = v;
+            return k;
+        };
+        // Two keys at the exact same frame (no distinct exact side) -> collapses to one (first wins)
+        const KeyTrack same = Keys::onePerFrame({kf(10, 1), kf(10, 2)}, {10.0, 10.0});
+        if (CHECK_EQ(same.size(), 1)) {
+            CHECK_EQ(same[0].frame, 10);
+            CHECK(close(same[0].value, 1));
+        }
+        // Two keys rounded to frame 10 (exact 9.6 and 10.1): closest (10.1) keeps 10, 9.6 moves to free 9
+        const KeyTrack nudged = Keys::onePerFrame({kf(10, 1), kf(10, 2)}, {9.6, 10.1});
+        if (CHECK_EQ(nudged.size(), 2)) {
+            CHECK_EQ(nudged[0].frame, 9);
+            CHECK(close(nudged[0].value, 1));
+            CHECK_EQ(nudged[1].frame, 10);
+            CHECK(close(nudged[1].value, 2));
+        }
+        // Neighbour frame 9 already taken: extra keys on the left side of 10 are dropped, strictly one per frame
+        const KeyTrack blocked = Keys::onePerFrame({kf(9, 0), kf(10, 1), kf(10, 2), kf(10, 3)}, {9.0, 9.55, 9.8, 10.05});
+        if (CHECK_EQ(blocked.size(), 2)) {
+            CHECK_EQ(blocked[0].frame, 9);
+            CHECK(close(blocked[0].value, 0));
+            CHECK_EQ(blocked[1].frame, 10);
+            CHECK(close(blocked[1].value, 3));
+        }
+        // Unsorted input (e.g. reversed) comes out sorted with unique frames
+        const KeyTrack sorted = Keys::onePerFrame({kf(50, 3), kf(10, 1), kf(30, 2)}, {50.0, 10.0, 30.0});
+        if (CHECK_EQ(sorted.size(), 3)) {
+            CHECK_EQ(sorted[0].frame, 10);
+            CHECK_EQ(sorted[1].frame, 30);
+            CHECK_EQ(sorted[2].frame, 50);
+        }
+    }
+
+    // --- Keys::shiftWithIn: shifts clip-bound animations (preserving handles), leaves content-tracking window pos alone
+    {
+        Clip c;
+        c.id = 1;
+        c.mediaPath = "/x/a.mp4";
+        c.in = 20;
+        c.out = 119;
+        Keys::setKey(c, AnimParam::Opacity, 10, 25); // source frame 30
+        Keys::setKey(c, AnimParam::Opacity, 50, 90); // source frame 70
+        Keys::setEase(c, {10, 50}, KeyEase::Bezier);
+        Keys::setHandle(c.keys[AnimParam::Opacity], 0, true, 12, 8, true);
+        const AnimParam wx = GradeWindows::param(1, "x");
+        const AnimParam wAmount = GradeWindows::param(1, "amount");
+        CHECK(GradeWindows::followsContent(wx));
+        CHECK(!GradeWindows::followsContent(wAmount));
+        Keys::setKey(c, wx, 20, 0.4);      // source frame 40
+        Keys::setKey(c, wAmount, 20, 0.8); // source frame 40
+        const double outDtBefore = c.keys[AnimParam::Opacity][0].outDt;
+        const double outDvBefore = c.keys[AnimParam::Opacity][0].outDv;
+
+        Keys::shiftWithIn(c, 0); // no-op
+        CHECK_EQ(c.keys[AnimParam::Opacity][0].frame, 30);
+        CHECK_EQ(c.keys[wx][0].frame, 40);
+
+        Keys::shiftWithIn(c, 15);
+        CHECK_EQ(c.keys[AnimParam::Opacity][0].frame, 45);
+        CHECK_EQ(c.keys[AnimParam::Opacity][1].frame, 85);
+        CHECK(close(c.keys[AnimParam::Opacity][0].outDt, outDtBefore));
+        CHECK(close(c.keys[AnimParam::Opacity][0].outDv, outDvBefore));
+        CHECK_EQ(c.keys[wAmount][0].frame, 55);
+        CHECK_EQ(c.keys[wx][0].frame, 40); // followsContent -> stays on source frame 40
+
+        Keys::shiftWithIn(c, -10);
+        CHECK_EQ(c.keys[AnimParam::Opacity][0].frame, 35);
+        CHECK_EQ(c.keys[AnimParam::Opacity][1].frame, 75);
+        CHECK_EQ(c.keys[wAmount][0].frame, 45);
+        CHECK_EQ(c.keys[wx][0].frame, 40);
+    }
+
+    // --- End-to-end 200% speed via Editor: Bezier handles scaled, order kept, close keys stay unique per frame
+    {
+        Project p;
+        TimelineGuard guard_p{p};
+        Selection sel;
+        Editor ed(&p, &sel);
+        p.addMedia(media("/x/a.mp4", 100, true, false));
+        ed.addMediaAt({"/x/a.mp4"}, 0);
+        const int v = clipOn(p.timeline(), TrackKind::Video, 0, 0)->id;
+        p.edit("keys", [&](Timeline& tl) {
+            Clip& c = tl.video[0].clips[0];
+            Keys::setKey(c, AnimParam::PosX, 0, 0);
+            Keys::setKey(c, AnimParam::PosX, 40, 100);
+            Keys::setKey(c, AnimParam::PosX, 80, 20);
+            Keys::setEase(c, {0, 40, 80}, KeyEase::Bezier);
+            Keys::setHandle(c.keys[AnimParam::PosX], 0, true, 20, 10, true);
+            // Adjacent keys that collide at 400% speed
+            Keys::setKey(c, AnimParam::Opacity, 20, 0);
+            Keys::setKey(c, AnimParam::Opacity, 21, 50);
+            Keys::setKey(c, AnimParam::Opacity, 22, 100);
+            Keys::setKey(c, AnimParam::Opacity, 23, 80);
+        });
+        const Clip orig = *clipOn(p.timeline(), TrackKind::Video, 0, 0);
+        ed.setClipSpeed({v}, Editor::Retime{2.0, false, false, true}, true);
+        const Clip* fast = clipOn(p.timeline(), TrackKind::Video, 0, 0);
+        if (CHECK(fast)) {
+            CHECK_EQ(fast->length(), 50);
+            const KeyTrack& px = fast->keys.value(AnimParam::PosX);
+            if (CHECK_EQ(px.size(), 3)) {
+                CHECK(px[0].frame == 0 && px[1].frame == 20 && px[2].frame == 40);
+                CHECK(close(px[0].outDt, orig.keys[AnimParam::PosX][0].outDt * 0.5));
+                CHECK(close(px[0].outDv, orig.keys[AnimParam::PosX][0].outDv));
+            }
+            for (int t = 0; t <= 40; t += 4)
+                CHECK(close(Keys::valueAt(*fast, AnimParam::PosX, t), Keys::valueAt(orig, AnimParam::PosX, 2.0 * t), 1e-5));
+        }
+        p.undoStack()->undo();
+        ed.setClipSpeed({v}, Editor::Retime{4.0, false, false, true}, true);
+        const Clip* faster = clipOn(p.timeline(), TrackKind::Video, 0, 0);
+        if (CHECK(faster)) {
+            const KeyTrack& op = faster->keys.value(AnimParam::Opacity);
+            CHECK(!op.isEmpty() && op.size() <= 4);
+            for (int i = 1; i < op.size(); ++i) CHECK(op[i].frame > op[i - 1].frame);
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -616,6 +819,7 @@ int main(int argc, char** argv)
     testFreezeKeepsPicture();
     testSameSpeedIsNoChange();
     testSpeedUpKeepsNotes();
+    testKeyframeHelpers();
     testProjectFile();
     if (!Check::haveFfmpeg()) {
         Check::result();
