@@ -138,11 +138,13 @@ QMap<QString, Shown> shownItems(const Project& p)
                 for (const Clip& c : tl.tracks(k)[i].clips)
                     out.insert(QString("%1/c%2").arg(q.id).arg(c.id), {q.id, clipJson(p, c, {k, i})});
         for (int i = 0; i < tl.subtitles.size(); ++i)
-            for (const SubtitleCue& c : tl.subtitles[i].cues)
-                out.insert(QString("%1/s%2").arg(q.id).arg(c.id),
-                           {q.id, QJsonObject{{"id", c.id}, {"track", QString("ST%1").arg(i + 1)}, {"start", c.start},
-                                              {"end", c.end}, {"start_tc", tc(c.start, f)}, {"end_tc", tc(c.end, f)},
-                                              {"text", c.text}}});
+            for (const SubtitleCue& c : tl.subtitles[i].cues) {
+                QJsonObject co{{"id", c.id}, {"track", QString("ST%1").arg(i + 1)}, {"start", c.start},
+                               {"end", c.end}, {"start_tc", tc(c.start, f)}, {"end_tc", tc(c.end, f)},
+                               {"text", c.text}};
+                if (const QJsonObject style = subtitleStyleOverrideJson(c.style); !style.isEmpty()) co["style"] = style;
+                out.insert(QString("%1/s%2").arg(q.id).arg(c.id), {q.id, co});
+            }
     }
     return out;
 }

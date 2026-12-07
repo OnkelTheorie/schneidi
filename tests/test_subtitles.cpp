@@ -12,12 +12,15 @@
 #include "core/Selection.h"
 #include "core/Subtitles.h"
 #include "core/Timecode.h"
+#include "core/I18n.h"
 #include "engine/Exporter.h"
 #include "engine/ClipFormat.h"
 #include "engine/RenderQueue.h"
+#include "ui/Inspector.h"
 #include "ui/timeline/TimelineView.h"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -25,9 +28,14 @@
 #include <QFont>
 #include <QFontMetricsF>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QToolButton>
 #include <QUndoStack>
 #include <clocale>
 #include <cmath>
@@ -808,6 +816,53 @@ int testRender(const QString& dir)
     CHECK_EQ(bright(hi, QRectF(0, 0.75, 1, 0.25)), 0);
     CHECK(bright(hi, QRectF(0, 0.3, 1, 0.4)) > 100);
 
+    // Per-cue style override in render (Lines + Karaoke + Word modes): color, vertical placement, box
+    {
+        auto redPixels = [](const QImage& img, QRectF rel) {
+            int n = 0;
+            for (int y = int(rel.top() * img.height()); y < int(rel.bottom() * img.height()); ++y)
+                for (int x = int(rel.left() * img.width()); x < int(rel.right() * img.width()); ++x) {
+                    const QRgb p = img.pixel(x, y);
+                    if (qRed(p) > 180 && qGreen(p) < 60 && qBlue(p) < 60) ++n;
+                }
+            return n;
+        };
+        Timeline ov = tl;
+        ov.subtitles[0].style.size = 36;
+        ov.subtitles[0].style.color = Qt::white;
+        ov.subtitles[0].style.boxOn = false;
+        ov.subtitles[0].cues = {{2, 10, 30, "HHHH"}, {3, 30, 50, "HHHH"}};
+        SubtitleStyleOverride s;
+        s.color = QColor(255, 0, 0);
+        s.posY = 180.0;
+        ov.subtitles[0].cues[1].style = s;
+        // Cue 0 (no override): white at bottom, no red
+        const QImage img0 = render(ov, fmt, 15);
+        CHECK(bright(img0, bottom) > 50);
+        CHECK_EQ(redPixels(img0, QRectF(0, 0, 1, 1)), 0);
+        // Cue 1 (override): red higher up, nothing at bottom
+        const QImage img1 = render(ov, fmt, 35);
+        CHECK(redPixels(img1, QRectF(0, 0.2, 1, 0.45)) > 50);
+        CHECK_EQ(bright(img1, QRectF(0, 0.75, 1, 0.25)), 0);
+
+        // Word caption mode uses cue override color and placement too
+        Timeline cap = ov;
+        cap.subtitles[0].captions.mode = CaptionMode::Word;
+        cap.subtitles[0].captions.popMs = 0;
+        const QImage w0 = render(cap, fmt, 15);
+        const QImage w1 = render(cap, fmt, 35);
+        CHECK_EQ(redPixels(w0, QRectF(0, 0, 1, 1)), 0);
+        CHECK(redPixels(w1, QRectF(0, 0.2, 1, 0.45)) > 50);
+
+        // Karaoke mode: non-active word uses cue override color instead of track color
+        cap.subtitles[0].captions.mode = CaptionMode::Karaoke;
+        cap.subtitles[0].captions.highlight = QColor(0, 255, 0);
+        cap.subtitles[0].cues[1].text = "AAAA BBBB";
+        cap.subtitles[0].cues[1].words = {{0, 10}, {10, 20}};
+        const QImage k1 = render(cap, fmt, 32); // word 0 active (green), word 1 inactive (override red)
+        CHECK(redPixels(k1, QRectF(0, 0.2, 1, 0.45)) > 20);
+    }
+
     // Export: SRT alongside (range 20..29 -> times from 0, end at the range end), error without subtitles
     RenderJob job;
     job.path = dir + "/out.mp4";
@@ -876,18 +931,30 @@ void testSelectAllMixed()
     f.ed.selectAll();
     CHECK(f.sel.ids() == (QSet<int>{f.x, f.y, f.z, f.cueId(0, 0), f.cueId(0, 1)}));
 
-    // Copy/paste: the clipboard holds clips; the subtitles stay as they are
+    // Copy/paste: clips and subtitles go together, keeping relative timing (one undo step)
+    const int copySteps = undo->index();
     f.ed.copySelection();
+    CHECK_EQ(QApplication::clipboard()->text(), QString("a\nb"));
     f.ed.paste(300);
+    CHECK_EQ(undo->index(), copySteps + 1);
     CHECK_EQ(f.v1(), v1 + " 300-350 350-400 400-450");
-    CHECK_EQ(f.st(0), st1);
+    CHECK_EQ(f.st(0), st1 + " 310-340:a 360-390:b");
+    CHECK_EQ(f.st(1), st2); // locked track untouched
     undo->undo();
-    // Cut: likewise only the clips (Paste would not bring subtitles back)
+    CHECK(f.v1() == v1 && f.st(0) == st1);
+    // Cut: both clips and unlocked subtitles cut in one undo step, paste brings both back
     f.ed.selectAll();
+    const int cutSteps = undo->index();
     f.ed.cutSelection();
-    CHECK(f.v1().isEmpty() && f.st(0) == st1);
+    CHECK_EQ(undo->index(), cutSteps + 1);
+    CHECK(f.v1().isEmpty() && f.st(0).isEmpty() && f.st(1) == st2);
+    f.ed.paste(100);
+    CHECK_EQ(undo->index(), cutSteps + 2);
+    CHECK_EQ(f.v1(), QString("100-150 150-200 200-250"));
+    CHECK_EQ(f.st(0), QString("110-140:a 160-190:b"));
     undo->undo();
-    CHECK_EQ(f.v1(), v1);
+    undo->undo();
+    CHECK(f.v1() == v1 && f.st(0) == st1);
 
     // Delete: everything selected in one undo step, the locked track stays
     int steps = undo->index();
@@ -996,6 +1063,495 @@ void testStackedImport()
     CHECK(st[1].style.posY > st[0].style.posY + st[0].style.size);
 }
 
+// Per-cue style override: merge with track style (unset fields follow track changes), multi-cue edit & reset with undo,
+// locked track protection, scaleTimeline, project file round trip (old/no-override unchanged, override preserved)
+void testCueStyleOverride()
+{
+    Project p;
+    TimelineGuard guard_p{p};
+    Selection sel;
+    Editor ed(&p, &sel);
+    const int id1 = ed.addSubtitle(0, -1, "Erster");
+    const int id2 = ed.addSubtitle(100, 0, "Zweiter");
+    CHECK(id1 > 0 && id2 > 0);
+
+    // Override only color and bold on cue 1; unset fields follow track style
+    const int steps0 = p.undoStack()->index();
+    ed.setSubtitleCueStyle({id1}, "Cue style", [](SubtitleStyleOverride& ov) {
+        ov.color = QColor(255, 0, 0);
+        ov.bold = true;
+    });
+    CHECK_EQ(p.undoStack()->index(), steps0 + 1);
+    const SubtitleTrack& st0 = p.timeline().subtitles[0];
+    CHECK(st0.cues[0].hasStyle());
+    CHECK(!st0.cues[1].hasStyle());
+    TitleStyle eff1 = st0.cues[0].effectiveStyle(st0.style);
+    CHECK_EQ(eff1.color, QColor(255, 0, 0));
+    CHECK(eff1.bold);
+    CHECK_EQ(eff1.size, st0.style.size);
+    CHECK_EQ(eff1.posY, st0.style.posY);
+
+    // Changing track style updates cue 2 completely and updates cue 1's unset fields, leaving cue 1's overrides intact
+    ed.setSubtitleStyle(0, "Track style", [](TitleStyle& t) {
+        t.size = 72;
+        t.color = QColor(0, 255, 0);
+        t.posY = 120;
+        t.italic = true;
+    });
+    const SubtitleTrack& st1 = p.timeline().subtitles[0];
+    eff1 = st1.cues[0].effectiveStyle(st1.style);
+    const TitleStyle eff2 = st1.cues[1].effectiveStyle(st1.style);
+    CHECK_EQ(eff1.color, QColor(255, 0, 0)); // overridden
+    CHECK(eff1.bold);                        // overridden
+    CHECK_EQ(eff1.size, 72.0);               // inherited from track
+    CHECK_EQ(eff1.posY, 120.0);              // inherited from track
+    CHECK(eff1.italic);                      // inherited from track
+    CHECK_EQ(eff2.color, QColor(0, 255, 0));
+    CHECK_EQ(eff2.size, 72.0);
+
+    // Multi-cue override + reset (one undo step each)
+    const int beforeMulti = p.undoStack()->index();
+    ed.setSubtitleCueStyle({id1, id2}, "Box off", [](SubtitleStyleOverride& ov) {
+        ov.boxOn = false;
+        ov.boxColor = QColor(10, 20, 30, 200);
+    });
+    CHECK_EQ(p.undoStack()->index(), beforeMulti + 1);
+    CHECK(p.timeline().subtitles[0].cues[0].style->boxOn == false);
+    CHECK(p.timeline().subtitles[0].cues[1].style->boxOn == false);
+    CHECK_EQ(p.timeline().subtitles[0].cues[0].style->color, std::optional<QColor>(QColor(255, 0, 0))); // preserved
+
+    ed.resetSubtitleCueStyle({id1, id2});
+    CHECK_EQ(p.undoStack()->index(), beforeMulti + 2);
+    CHECK(!p.timeline().subtitles[0].cues[0].hasStyle());
+    CHECK(!p.timeline().subtitles[0].cues[1].hasStyle());
+    p.undoStack()->undo();
+    CHECK(p.timeline().subtitles[0].cues[0].hasStyle());
+    CHECK(p.timeline().subtitles[0].cues[1].hasStyle());
+
+    // Locked track cannot have cue style changed or reset
+    ed.toggleSubtitleTrackLock(0);
+    const int lockedSteps = p.undoStack()->index();
+    ed.resetSubtitleCueStyle({id1});
+    CHECK_EQ(p.undoStack()->index(), lockedSteps);
+    CHECK(p.timeline().subtitles[0].cues[0].hasStyle());
+    ed.toggleSubtitleTrackLock(0);
+
+    // scaleTimeline scales pixel override fields
+    Timeline scaled = p.timeline();
+    scaled.subtitles[0].cues[0].style->size = 40;
+    scaled.subtitles[0].cues[0].style->posX = 100;
+    scaled.subtitles[0].cues[0].style->posY = 50;
+    scaled.subtitles[0].cues[0].style->outlineWidth = 4;
+    scaled.subtitles[0].cues[0].style->boxPad = 10;
+    scaleTimeline(scaled, QSize(1920, 1080), QSize(960, 540));
+    CHECK_EQ(*scaled.subtitles[0].cues[0].style->size, 20.0);
+    CHECK_EQ(*scaled.subtitles[0].cues[0].style->posX, 50.0);
+    CHECK_EQ(*scaled.subtitles[0].cues[0].style->posY, 25.0);
+    CHECK_EQ(*scaled.subtitles[0].cues[0].style->outlineWidth, 2.0);
+    CHECK_EQ(*scaled.subtitles[0].cues[0].style->boxPad, 5.0);
+
+    // Project file round trip:
+    // 1) Old-style cue without override has no "style" key in JSON and stays byte-identical on round trip
+    Project pOld;
+    Selection selOld;
+    Editor edOld(&pOld, &selOld);
+    edOld.addSubtitle(0, -1, "Normal");
+    const QByteArray plainJson = ProjectFile::toJson(pOld.data(), "/tmp/sub-plain.schneidi");
+    const QJsonObject plainRoot = QJsonDocument::fromJson(plainJson).object();
+    const QJsonObject plainCue = plainRoot["timeline"].toObject()["subtitles"].toArray()[0].toObject()["cues"].toArray()[0].toObject();
+    CHECK(!plainCue.contains("style"));
+    ProjectData plainLoaded;
+    QString err;
+    CHECK(ProjectFile::fromJson(plainJson, "/tmp/sub-plain.schneidi", &plainLoaded, &err));
+    CHECK_EQ(ProjectFile::toJson(plainLoaded, "/tmp/sub-plain.schneidi"), plainJson);
+
+    // 2) Cue with override saves only the set fields and round-trips identically
+    Project pOv;
+    Selection selOv;
+    Editor edOv(&pOv, &selOv);
+    const int oid1 = edOv.addSubtitle(0, -1, "Mit Stil");
+    edOv.addSubtitle(100, 0, "Ohne Stil");
+    edOv.setSubtitleCueStyle({oid1}, "All fields", [](SubtitleStyleOverride& ov) {
+        ov.font = "Serif";
+        ov.size = 64;
+        ov.color = QColor(255, 200, 0, 220);
+        ov.bold = true;
+        ov.italic = true;
+        ov.align = 0;
+        ov.posX = -40;
+        ov.posY = 180;
+        ov.outlineOn = true;
+        ov.outlineColor = QColor(10, 20, 30);
+        ov.outlineWidth = 5;
+        ov.boxOn = false;
+        ov.boxColor = QColor(0, 0, 255, 128);
+        ov.boxPad = 14;
+    });
+    const QByteArray ovJson = ProjectFile::toJson(pOv.data(), "/tmp/sub-ov.schneidi");
+    const QJsonArray savedCues = QJsonDocument::fromJson(ovJson).object()["timeline"].toObject()["subtitles"].toArray()[0].toObject()["cues"].toArray();
+    CHECK(savedCues[0].toObject().contains("style"));
+    CHECK(!savedCues[1].toObject().contains("style"));
+    ProjectData ovLoaded;
+    CHECK(ProjectFile::fromJson(ovJson, "/tmp/sub-ov.schneidi", &ovLoaded, &err));
+    CHECK(ovLoaded.timeline.subtitles[0].cues[0].style == pOv.timeline().subtitles[0].cues[0].style);
+    CHECK(!ovLoaded.timeline.subtitles[0].cues[1].hasStyle());
+    CHECK_EQ(ProjectFile::toJson(ovLoaded, "/tmp/sub-ov.schneidi"), ovJson);
+}
+
+// Copy/cut/paste for subtitles: single, multiple, mixed with clips, words + style override kept, overwrite keeps
+// invariant (including splitting an existing cue), target track fallback (same -> selected -> first -> create ST1),
+// plain-text system clipboard (one line per cue), single undo step per cut/paste
+void testCopyCutPaste()
+{
+    Project p;
+    TimelineGuard guard_p{p};
+    Selection sel;
+    Editor ed(&p, &sel);
+    QUndoStack* undo = p.undoStack();
+
+    // 1. Single cue with words + style override -> copy & paste keeps words, style, new id; plain text on system clipboard
+    p.edit("seed", [&](Timeline& tl) {
+        SubtitleTrack t;
+        SubtitleCue c1;
+        c1.id = p.newClipId();
+        c1.start = 20;
+        c1.end = 50;
+        c1.text = "Hallo\nWelt";
+        c1.words = {{0, 15}, {15, 30}};
+        SubtitleStyleOverride ov;
+        ov.color = QColor(255, 100, 0);
+        ov.bold = true;
+        c1.style = ov;
+        SubtitleCue c2;
+        c2.id = p.newClipId();
+        c2.start = 80;
+        c2.end = 100;
+        c2.text = "Zweiter";
+        t.cues = {c1, c2};
+        tl.subtitles << t;
+    });
+    const int id1 = p.timeline().subtitles[0].cues[0].id;
+    const int id2 = p.timeline().subtitles[0].cues[1].id;
+    sel.set({id1});
+    ed.copySelection();
+    CHECK_EQ(QApplication::clipboard()->text(), QString("Hallo Welt")); // multiline collapsed to one line per cue
+    int steps = undo->index();
+    ed.paste(200);
+    CHECK_EQ(undo->index(), steps + 1);
+    CHECK_EQ(track(p, 0), QString("20-50:Hallo|Welt 80-100:Zweiter 200-230:Hallo|Welt"));
+    const SubtitleCue& pasted1 = p.timeline().subtitles[0].cues[2];
+    CHECK(pasted1.id != id1 && pasted1.id != id2 && pasted1.id > 0);
+    CHECK(pasted1.words == (QVector<CueWord>{{0, 15}, {15, 30}}));
+    CHECK(pasted1.style == p.timeline().subtitles[0].cues[0].style);
+    CHECK(sel.ids() == QSet<int>{pasted1.id});
+    undo->undo();
+    CHECK_EQ(track(p, 0), QString("20-50:Hallo|Welt 80-100:Zweiter"));
+
+    // 2. Multiple cues keep relative offsets; system clipboard has one line per cue in timeline order
+    sel.set({id2, id1});
+    ed.copySelection();
+    CHECK_EQ(QApplication::clipboard()->text(), QString("Hallo Welt\nZweiter"));
+    steps = undo->index();
+    ed.paste(300);
+    CHECK_EQ(undo->index(), steps + 1);
+    CHECK_EQ(track(p, 0), QString("20-50:Hallo|Welt 80-100:Zweiter 300-330:Hallo|Welt 360-380:Zweiter"));
+    undo->undo();
+
+    // 3. Overwrite invariant: pasting into the middle of a longer cue splits it cleanly with fresh ids
+    p.edit("long", [&](Timeline& tl) {
+        tl.subtitles[0].cues << SubtitleCue{p.newClipId(), 400, 500, "Langer Satz"};
+    });
+    sel.set({id2}); // length 20
+    ed.copySelection();
+    steps = undo->index();
+    ed.paste(430); // splits [400,500) into [400,430), [430,450), [450,500)
+    CHECK_EQ(undo->index(), steps + 1);
+    CHECK_EQ(track(p, 0), QString("20-50:Hallo|Welt 80-100:Zweiter 400-430:Langer Satz 430-450:Zweiter 450-500:Langer Satz"));
+    {
+        const auto& cs = p.timeline().subtitles[0].cues;
+        QSet<int> uniqueIds;
+        for (const SubtitleCue& c : cs) {
+            CHECK(c.id > 0);
+            uniqueIds.insert(c.id);
+        }
+        CHECK_EQ(uniqueIds.size(), cs.size());
+    }
+    undo->undo();
+    CHECK_EQ(track(p, 0), QString("20-50:Hallo|Welt 80-100:Zweiter 400-500:Langer Satz"));
+
+    // 4. Cut + Paste on subtitles alone (one undo step each)
+    sel.set({id1});
+    steps = undo->index();
+    ed.cutSelection();
+    CHECK_EQ(undo->index(), steps + 1);
+    CHECK_EQ(QApplication::clipboard()->text(), QString("Hallo Welt"));
+    CHECK_EQ(track(p, 0), QString("80-100:Zweiter 400-500:Langer Satz"));
+    ed.paste(10);
+    CHECK_EQ(undo->index(), steps + 2);
+    CHECK_EQ(track(p, 0), QString("10-40:Hallo|Welt 80-100:Zweiter 400-500:Langer Satz"));
+    undo->undo();
+    undo->undo();
+    CHECK_EQ(track(p, 0), QString("20-50:Hallo|Welt 80-100:Zweiter 400-500:Langer Satz"));
+
+    // 5. Target track resolution:
+    //    a) Same track when it still exists (ST2 -> ST2)
+    //    b) Deleted source track -> falls back to selected subtitle track (ST2), else first (ST1)
+    //    c) No subtitle tracks -> creates ST1 in the same single undo step
+    ed.addSubtitleTrack(); // ST2 (index 1)
+    ed.addSubtitleTrack(); // ST3 (index 2)
+    const int st3Cue = ed.addSubtitle(50, 2, "Auf ST3");
+    CHECK(st3Cue > 0);
+    sel.set({st3Cue});
+    ed.copySelection();
+    // Same track still exists -> pastes on ST3
+    ed.paste(200);
+    CHECK_EQ(track(p, 2), QString("50-125:Auf ST3 200-275:Auf ST3"));
+    // Delete ST3 -> select ST2 -> pastes on selected ST2
+    ed.removeSubtitleTrack(2);
+    sel.setSubtitleTrack(1);
+    ed.paste(300);
+    CHECK_EQ(track(p, 1), QString("300-375:Auf ST3"));
+    // Clear selection -> falls back to first track (ST1)
+    sel.clear();
+    ed.paste(600);
+    CHECK(track(p, 0).contains("600-675:Auf ST3"));
+    // Remove all subtitle tracks -> paste creates ST1 in one undo step
+    ed.removeSubtitleTrack(1);
+    ed.removeSubtitleTrack(0);
+    CHECK(p.timeline().subtitles.isEmpty());
+    steps = undo->index();
+    ed.paste(100);
+    CHECK_EQ(undo->index(), steps + 1);
+    CHECK_EQ(p.timeline().subtitles.size(), 1);
+    CHECK(p.timeline().subtitles[0].enabled);
+    CHECK_EQ(track(p, 0), QString("100-175:Auf ST3"));
+    undo->undo();
+    CHECK(p.timeline().subtitles.isEmpty());
+
+    // 6. Locked track is not pasted onto
+    ed.addSubtitleTrack();
+    ed.toggleSubtitleTrackLock(0);
+    steps = undo->index();
+    ed.paste(100);
+    CHECK_EQ(undo->index(), steps);
+    CHECK(p.timeline().subtitles[0].cues.isEmpty());
+    ed.toggleSubtitleTrackLock(0);
+
+    // 6b. Only a locked track to paste on: says so instead of doing nothing silently
+    {
+        ed.toggleSubtitleTrackLock(0);
+        QString said;
+        auto conn = QObject::connect(&ed, &Editor::notice, [&](const QString& t) { said = t; });
+        ed.paste(100);
+        QObject::disconnect(conn);
+        CHECK(said.contains("gesperrt"));
+        ed.toggleSubtitleTrackLock(0);
+    }
+
+    // 7. Clipboards snapshot preserves subtitle clipboard too
+    const auto savedCb = ed.clipboards();
+    p.edit("temp", [&](Timeline& tl) {
+        tl.subtitles[0].cues << SubtitleCue{p.newClipId(), 0, 10, "Temp"};
+    });
+    sel.set({p.timeline().subtitles[0].cues[0].id});
+    ed.copySelection();
+    ed.setClipboards(savedCb);
+    ed.paste(50);
+    CHECK(track(p, 0).contains("50-125:Auf ST3"));
+}
+
+// Cues copied from two subtitle tracks (two speakers, overlapping in time) never overwrite each other when pasted:
+// each source track gets its own target - the same track, the fallback for one missing track, a new track otherwise
+void testPasteTwoTracks()
+{
+    Project p;
+    TimelineGuard guard_p{p};
+    Selection sel;
+    Editor ed(&p, &sel);
+    QUndoStack* undo = p.undoStack();
+    ed.addSubtitleTrack();
+    ed.addSubtitleTrack();
+    const int a = ed.addSubtitle(0, 0, "Anna");
+    const int b = ed.addSubtitle(25, 1, "Ben"); // overlaps Anna (0-75)
+    sel.set({a, b});
+    ed.copySelection();
+    // Both tracks still there: each on its own
+    ed.paste(500);
+    CHECK(track(p, 0).contains("500-575:Anna"));
+    CHECK(track(p, 1).contains("525-600:Ben"));
+    // ST2 gone: Ben must not land on ST1 over Anna (a new track instead)
+    ed.removeSubtitleTrack(1);
+    int steps = undo->index();
+    ed.paste(1000);
+    CHECK_EQ(undo->index(), steps + 1);
+    CHECK(track(p, 0).contains("1000-1075:Anna"));
+    CHECK(!track(p, 0).contains("Ben"));
+    if (CHECK_EQ(p.timeline().subtitles.size(), 2)) CHECK_EQ(track(p, 1), QString("1025-1100:Ben"));
+    // No subtitle track at all: two new ones, nothing lost
+    while (!p.timeline().subtitles.isEmpty()) ed.removeSubtitleTrack(0);
+    ed.paste(100);
+    if (CHECK_EQ(p.timeline().subtitles.size(), 2)) {
+        CHECK_EQ(track(p, 0), QString("100-175:Anna"));
+        CHECK_EQ(track(p, 1), QString("125-200:Ben"));
+    }
+}
+
+// The selected subtitle track (header clicked: the Inspector edits its style) stays the same track over undo/redo of
+// removing another one; a track that is gone is no longer selected
+void testSelectedTrackFollows()
+{
+    Project p;
+    TimelineGuard guard_p{p};
+    Selection sel;
+    Editor ed(&p, &sel);
+    QUndoStack* undo = p.undoStack();
+    ed.addSubtitleTrack();
+    ed.addSubtitleTrack();
+    ed.addSubtitle(0, 0, "Eins");
+    ed.addSubtitle(0, 1, "Zwei");
+    sel.setSubtitleTrack(1);
+    ed.removeSubtitleTrack(0);
+    CHECK_EQ(sel.subtitleTrack(), 0); // ST2 moved up
+    undo->undo();
+    CHECK_EQ(sel.subtitleTrack(), 1); // ST1 back in front: still ST2
+    undo->redo();
+    CHECK_EQ(sel.subtitleTrack(), 0);
+    // The selected track itself removed by an undo (its adding undone): nothing selected
+    ed.addSubtitleTrack();
+    ed.addSubtitle(0, 1, "Drei");
+    sel.setSubtitleTrack(1);
+    undo->undo(); // the cue: the track is still there and stays selected
+    CHECK_EQ(sel.subtitleTrack(), 1);
+    undo->undo(); // the track
+    CHECK_EQ(p.timeline().subtitles.size(), 1);
+    CHECK_EQ(sel.subtitleTrack(), -1);
+    // Renaming the selected track keeps it selected
+    sel.setSubtitleTrack(0);
+    ed.renameSubtitleTrack(0, "EN");
+    CHECK_EQ(sel.subtitleTrack(), 0);
+    // Two empty tracks behind a removed one: the selected one is followed, not its empty neighbour
+    ed.addSubtitleTrack(); // index 1, empty
+    ed.addSubtitleTrack(); // index 2, empty
+    sel.setSubtitleTrack(1);
+    ed.removeSubtitleTrack(0);
+    CHECK_EQ(sel.subtitleTrack(), 0);
+    undo->undo();
+    CHECK_EQ(sel.subtitleTrack(), 1);
+}
+
+// A cue style field set back to the track's value is no override any more: "Eigener Stil" goes away and the cue
+// follows later changes of the track style again
+void testOverrideBackToTrack()
+{
+    Project p;
+    TimelineGuard guard_p{p};
+    Selection sel;
+    Editor ed(&p, &sel);
+    ed.addSubtitleTrack();
+    const int id = ed.addSubtitle(0, 0, "Eins");
+    const bool trackBold = p.timeline().subtitles[0].style.bold;
+    ed.setSubtitleCueStyle({id}, "bold", [&](SubtitleStyleOverride& o) { o.bold = !trackBold; });
+    CHECK(Subtitles::find(p.timeline(), id)->style.has_value());
+    ed.setSubtitleCueStyle({id}, "bold", [&](SubtitleStyleOverride& o) { o.bold = trackBold; });
+    CHECK(!Subtitles::find(p.timeline(), id)->style.has_value());
+    ed.setSubtitleStyle(0, "bold", [&](TitleStyle& t) { t.bold = !trackBold; });
+    const SubtitleCue* c = Subtitles::find(p.timeline(), id);
+    CHECK_EQ(c->style.value_or(SubtitleStyleOverride{}).applyTo(p.timeline().subtitles[0].style).bold, !trackBold);
+}
+
+// Inspector: with 1+ cues selected, style controls edit cue overrides ("Eigener Stil" + "Auf Spurstil zurücksetzen");
+// with no cue selected (track header clicked or "Spurstil bearbeiten"), style controls edit the track style.
+void testInspectorCueOverride()
+{
+    Project p;
+    TimelineGuard guard_p{p};
+    Selection sel;
+    Editor ed(&p, &sel);
+    const int id1 = ed.addSubtitle(0, -1, "Eins");
+    const int id2 = ed.addSubtitle(100, 0, "Zwei");
+    CHECK(id1 > 0 && id2 > 0);
+    CHECK(!p.timeline().subtitles[0].style.bold);
+
+    Inspector insp(&ed);
+    insp.show();
+    sel.set({id1});
+    QApplication::processEvents();
+
+    auto* badge = insp.findChild<QLabel*>("cueOverrideBadge");
+    auto* resetBtn = insp.findChild<QToolButton*>("resetCueStyleButton");
+    auto* trackBtn = insp.findChild<QToolButton*>("editTrackStyleButton");
+    if (!CHECK(badge && resetBtn && trackBtn)) return;
+    CHECK(!badge->isVisible());
+    CHECK(!resetBtn->isVisible());
+    CHECK(trackBtn->isVisible());
+
+    QToolButton* boldBtn = nullptr;
+    QToolButton* italicBtn = nullptr;
+    for (QToolButton* b : insp.findChildren<QToolButton*>()) {
+        if (b->toolTip() == T("Fett")) boldBtn = b;
+        if (b->toolTip() == T("Kursiv")) italicBtn = b;
+    }
+    if (!CHECK(boldBtn && italicBtn)) return;
+
+    // 1. Single cue selected -> clicking Bold overrides cue 1 only, track style stays unchanged
+    boldBtn->click();
+    QApplication::processEvents();
+    CHECK(!p.timeline().subtitles[0].style.bold);
+    CHECK(p.timeline().subtitles[0].cues[0].hasStyle());
+    CHECK(p.timeline().subtitles[0].cues[0].style->bold == true);
+    CHECK(!p.timeline().subtitles[0].cues[1].hasStyle());
+    CHECK(badge->isVisible());
+    CHECK(resetBtn->isVisible() && resetBtn->isEnabled());
+
+    // Reset button clears cue 1's override in one undo step
+    int steps = p.undoStack()->index();
+    resetBtn->click();
+    QApplication::processEvents();
+    CHECK_EQ(p.undoStack()->index(), steps + 1);
+    CHECK(!p.timeline().subtitles[0].cues[0].hasStyle());
+    CHECK(!badge->isVisible());
+    CHECK(!resetBtn->isVisible());
+
+    // 2. Multiple cues selected -> clicking Italic overrides both cues in one undo step, reset clears both
+    sel.set({id1, id2});
+    QApplication::processEvents();
+    steps = p.undoStack()->index();
+    italicBtn->click();
+    QApplication::processEvents();
+    CHECK_EQ(p.undoStack()->index(), steps + 1);
+    CHECK(!p.timeline().subtitles[0].style.italic);
+    CHECK(p.timeline().subtitles[0].cues[0].style && p.timeline().subtitles[0].cues[0].style->italic == true);
+    CHECK(p.timeline().subtitles[0].cues[1].style && p.timeline().subtitles[0].cues[1].style->italic == true);
+    CHECK(badge->isVisible());
+    resetBtn->click();
+    QApplication::processEvents();
+    CHECK(!p.timeline().subtitles[0].cues[0].hasStyle());
+    CHECK(!p.timeline().subtitles[0].cues[1].hasStyle());
+
+    // 3. Switch to track style mode ("Spurstil bearbeiten") -> no cues selected, controls edit track style
+    trackBtn->click();
+    QApplication::processEvents();
+    CHECK(sel.ids().isEmpty() && sel.subtitleTrack() == 0);
+    CHECK(!badge->isVisible());
+    CHECK(!resetBtn->isVisible());
+    CHECK(!trackBtn->isVisible());
+    boldBtn->click();
+    QApplication::processEvents();
+    CHECK(p.timeline().subtitles[0].style.bold);
+    CHECK(!p.timeline().subtitles[0].cues[0].hasStyle());
+    CHECK(!p.timeline().subtitles[0].cues[1].hasStyle());
+
+    // 4. Clicking the subtitle track header in TimelineView selects the subtitle track (no cue selected)
+    sel.set({id1});
+    TimelineView tv(&ed);
+    tv.resize(800, 300);
+    tv.show();
+    QApplication::processEvents();
+    mouse(tv, QEvent::MouseButtonPress, QPoint(20, 42), Qt::LeftButton);
+    mouse(tv, QEvent::MouseButtonRelease, QPoint(20, 42), Qt::NoButton);
+    CHECK(sel.ids().isEmpty() && sel.subtitleTrack() == 0);
+}
+
 int main(int argc, char** argv)
 {
     Check::initEnv();
@@ -1008,6 +1564,12 @@ int main(int argc, char** argv)
     testProjectFile();
     testFrameRateChange();
     testStackedImport();
+    testCueStyleOverride();
+    testCopyCutPaste();
+    testPasteTwoTracks();
+    testSelectedTrackFollows();
+    testOverrideBackToTrack();
+    testInspectorCueOverride();
     testSelectAllMixed();
     if (!Check::haveFfmpeg()) {
         Check::result();

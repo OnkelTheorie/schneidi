@@ -656,6 +656,7 @@ public:
     void copySelection();
     void cutSelection();
     void paste(int frame);
+    bool hasCopiedCues() const { return !m_subtitleClipboard.isEmpty(); }
 
     // Paste Attributes (Alt+V) like DaVinci "Paste Attributes": transfers the chosen properties (with their
     // keyframes, timing stays) from the copied clip to the selected clips, one undo step. Video attributes
@@ -727,6 +728,12 @@ public:
     // Track style (font, color, outline, background, position); same mergeKey = one undo step
     void setSubtitleStyle(int index, const QString& text, const std::function<void(TitleStyle&)>& fn,
                           const QString& mergeKey = {});
+    // Per-cue style override for the given unlocked cue ids; unset fields continue to follow the track style.
+    // Same mergeKey = one undo step.
+    void setSubtitleCueStyle(const QVector<int>& ids, const QString& text,
+                             const std::function<void(SubtitleStyleOverride&)>& fn, const QString& mergeKey = {});
+    // Clear the style override on the given unlocked cue ids so they follow the track style again (one undo step)
+    void resetSubtitleCueStyle(const QVector<int>& ids);
     // Subtitle at the frame (default 3 s, shortened before the next entry) on track `track`, < 0 = visible track
     // (none present: create ST1). Gets selected; returns the id, 0 = one already lies there / track locked.
     int addSubtitle(int frame, int track = -1, const QString& text = {});
@@ -941,11 +948,20 @@ private:
         TrackRef ref;
         std::optional<MediaInfo> media; // media clip: its Media Pool entry (pasting into another project adds it)
     };
+    struct ClipboardCue {
+        SubtitleCue cue; // start/end relative to the earliest copied item (clip or cue)
+        int track = 0;   // source subtitle track index (0 = ST1)
+    };
     // Paste Attributes: first copied clip on a track of this kind (nullptr = none)
     static const Clip* clipboardSource(const QVector<ClipboardItem>& items, TrackKind kind);
+    void copyIds(const QSet<int>& ids);
 
     Project* m_project;
     Selection* m_selection;
+    // The selected subtitle track (by index in Selection) is found again after undo/redo by its uid
+    int m_selTrackUid = 0; // SubtitleTrack::uid of the selected subtitle track
+    void rememberSelectedTrack();
+    void followSelectedTrack();
     bool m_linkedSelection = true;
     Notice m_notice;
     bool m_leaveOutSound = false;
@@ -962,13 +978,15 @@ private:
     };
     KeyLocked m_keyLocked;
     StreamPresets m_streamPresets;
-    QVector<ClipboardItem> m_clipboard; // starts relative to the earliest clip
+    QVector<ClipboardItem> m_clipboard;        // starts relative to the earliest copied item
+    QVector<ClipboardCue> m_subtitleClipboard; // subtitle cues copied alone or alongside clips
     std::optional<Clip> m_gradeClipboard; // copyGrade: the source clip (only its grade is used)
     FrameRate m_clipboardRate; // frame rate the clipboards count in (clip times, keyframes)
     QSize m_clipboardSize; // resolution the clipboard's pixel values refer to (the timeline it was copied in)
     // The clipboard in the open timeline's pixels (positions, crops, title sizes scaled like scaleTimeline): copied
     // in a 16:9 edit and pasted into a 9:16 short
     QVector<ClipboardItem> clipboardHere() const;
+    QVector<ClipboardCue> clipboardCuesHere() const;
     // Another project opened or a new frame rate: what still fits of the clipboards (keepClipboardFitting)
     void keepClipboardFitting(bool otherProject);
     MediaInfo m_preview; // setPreviewSource: a file shown in the source viewer that is not in the Media Pool

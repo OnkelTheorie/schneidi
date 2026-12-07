@@ -135,7 +135,9 @@ public:
     // one, project settings, Media Pool organization, files removed from or brought into the pool by those steps).
     // Nothing to combine (index <= fromIndex): no step.
     void combineSteps(int fromIndex, const QString& text);
-    void setTimeline(const Timeline& tl); // only for undo/loading (current sequence)
+    void setTimeline(const Timeline& tl);
+    // Every subtitle track gets a session id (SubtitleTrack::uid): new ones and duplicated ones a fresh one
+    static void stampTrackIds(Timeline& tl); // only for undo/loading (current sequence)
     // Undo: set the timeline of a sequence; if it is not open, it gets opened (you see what changes)
     void setTimeline(int sequenceId, const Timeline& tl);
 

@@ -126,6 +126,7 @@ void Editor::removeSubtitleTrack(int index)
     QSet<int> ids;
     for (const SubtitleCue& c : cur.subtitles[index].cues) ids.insert(c.id);
     if (m_selection->ids().intersects(ids)) m_selection->set(m_selection->ids() - ids);
+    if (m_selection->subtitleTrack() == index) m_selection->clear(); // a track behind it is followed (followSelectedTrack)
     m_project->edit(T("Untertitelspur löschen"), [&](Timeline& tl) { tl.subtitles.removeAt(index); });
 }
 
@@ -164,6 +165,49 @@ void Editor::setSubtitleStyle(int index, const QString& text, const std::functio
     fn(st);
     if (st == cur.subtitles[index].style) return;
     m_project->edit(text, [&](Timeline& tl) { tl.subtitles[index].style = st; }, mergeKey);
+}
+
+void Editor::setSubtitleCueStyle(const QVector<int>& ids, const QString& text,
+                                 const std::function<void(SubtitleStyleOverride&)>& fn, const QString& mergeKey)
+{
+    const Timeline& cur = m_project->timeline();
+    QVector<int> targets;
+    QSet<int> seen;
+    bool changed = false;
+    for (int id : ids) {
+        if (seen.contains(id)) continue;
+        seen.insert(id);
+        int track = -1;
+        const SubtitleCue* c = Subtitles::find(cur, id, &track);
+        if (!c || cur.subtitles[track].locked) continue;
+        SubtitleStyleOverride ov = c->style.value_or(SubtitleStyleOverride{});
+        fn(ov);
+        ov.dropSameAs(cur.subtitles[track].style);
+        const std::optional<SubtitleStyleOverride> after =
+            ov.isEmpty() ? std::nullopt : std::optional<SubtitleStyleOverride>(ov);
+        if (after != c->style) changed = true;
+        targets << id;
+    }
+    if (!changed) return;
+    m_project->edit(
+        text,
+        [&](Timeline& tl) {
+            for (int id : targets) {
+                int track = -1;
+                SubtitleCue* c = Subtitles::find(tl, id, &track);
+                if (!c) continue;
+                SubtitleStyleOverride ov = c->style.value_or(SubtitleStyleOverride{});
+                fn(ov);
+                ov.dropSameAs(tl.subtitles[track].style);
+                c->style = ov.isEmpty() ? std::nullopt : std::optional<SubtitleStyleOverride>(ov);
+            }
+        },
+        mergeKey);
+}
+
+void Editor::resetSubtitleCueStyle(const QVector<int>& ids)
+{
+    setSubtitleCueStyle(ids, T("Auf Spurstil zurücksetzen"), [](SubtitleStyleOverride& ov) { ov = {}; });
 }
 
 int Editor::addSubtitle(int frame, int track, const QString& text)

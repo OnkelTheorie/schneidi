@@ -38,9 +38,7 @@ const QString kStyleFields = "font, size, color, bold, italic, align (left|cente
                              "half the text width (or check with `frames`). The outline is drawn outside the letters. "
                              "color/outline_color/box_color \"brand1\"..\"brand4\" and font \"brand1\"/\"brand2\" "
                              "take the brand kit's (see `brand`) and follow it when it changes";
-// The keys applyStyle reads (the ones kStyleFields names)
-const QStringList kStyleKeys{"font", "size", "color", "bold", "italic", "align", "x", "y", "outline", "outline_color",
-                             "outline_width", "box", "box_color", "box_padding"};
+// Keys applyStyle reads live in Cli::detail::kStyleKeys (CommandsDetail.h)
 
 // "brand1".."brand4" (any case, also "brand 1"): the brand kit reference n; 0 = a fixed value
 int brandRef(const QJsonValue& v, int max)
@@ -100,6 +98,72 @@ bool applyStyle(TitleStyle& t, const QJsonObject& op, const BrandKit& kit)
     if (any) Brand::resolve(t, kit);
     return any;
 }
+
+} // namespace
+
+void applySubtitleStyleOverride(SubtitleStyleOverride& ov, const QJsonObject& so, const BrandKit& kit)
+{
+    checkObjectKeys(so, kStyleKeys, "style");
+    const auto optNum = [&](const char* k, std::optional<double>& dst, double lo, double hi) {
+        if (!so.contains(k)) return;
+        if (so.value(k).isNull()) {
+            dst.reset();
+            return;
+        }
+        dst = numberOf(so, k, lo, hi);
+    };
+    const auto optColor = [&](const char* k, std::optional<QColor>& dst) {
+        if (!so.contains(k)) return;
+        if (so.value(k).isNull()) {
+            dst.reset();
+            return;
+        }
+        if (const int ref = brandRef(so.value(k), BrandKit::kMaxColors)) {
+            if (const auto c = kit.color(ref)) dst = *c;
+        } else {
+            dst = colorOf(so.value(k), k);
+        }
+    };
+    const auto optFlag = [&](const char* k, std::optional<bool>& dst) {
+        if (!so.contains(k)) return;
+        if (so.value(k).isNull()) {
+            dst.reset();
+            return;
+        }
+        dst = so.value(k).toBool();
+    };
+    if (so.contains("font")) {
+        if (so.value("font").isNull()) ov.font.reset();
+        else if (const int ref = brandRef(so.value("font"), BrandKit::kMaxFonts)) {
+            if (const auto f = kit.font(ref)) ov.font = *f;
+        } else {
+            ov.font = so.value("font").toString();
+        }
+    }
+    optNum("size", ov.size, 1, 1000);
+    optColor("color", ov.color);
+    optFlag("bold", ov.bold);
+    optFlag("italic", ov.italic);
+    if (so.contains("align")) {
+        if (so.value("align").isNull()) {
+            ov.align.reset();
+        } else {
+            const int a = QStringList{"left", "center", "right"}.indexOf(so.value("align").toString());
+            if (a < 0) fail("BAD_ARGUMENT", "align must be left, center or right");
+            ov.align = a;
+        }
+    }
+    optNum("x", ov.posX, -10000, 10000);
+    optNum("y", ov.posY, -10000, 10000);
+    optFlag("outline", ov.outlineOn);
+    optColor("outline_color", ov.outlineColor);
+    optNum("outline_width", ov.outlineWidth, 0, 200);
+    optFlag("box", ov.boxOn);
+    optColor("box_color", ov.boxColor);
+    optNum("box_padding", ov.boxPad, 0, 500);
+}
+
+namespace {
 
 // Fill, 2.5D edge, shadow and glow of a title (0.19, core/TitleLookJson.h has the forms)
 const QString kLookFields =

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/Project.h"
 
+#include <atomic>
+
 #include "core/CompGraph.h"
 #include "core/I18n.h"
 #include "core/MainTrack.h"
@@ -372,7 +374,10 @@ void Project::load(const ProjectData& d)
         m_sequences.prepend(Sequence{m_current, T("Timeline %1").arg(1), false, 0, {}});
     }
     current().timeline = d.timeline;
-    for (Sequence& s : m_sequences) s.compound = s.compound || s.multicam; // a multicam clip is a compound clip
+    for (Sequence& s : m_sequences) {
+        s.compound = s.compound || s.multicam; // a multicam clip is a compound clip
+        stampTrackIds(s.timeline);
+    }
     if (std::none_of(m_sequences.begin(), m_sequences.end(), [](const Sequence& s) { return !s.compound; })) {
         current().compound = false; // there is always at least one normal timeline
         current().multicam = false;
@@ -485,6 +490,7 @@ void Project::edit(const QString& text, const std::function<void(Timeline&)>& fn
     Timeline after = timeline();
     after.frameRate = frameRate(); // seconds-based clip values follow cuts and head trims (Comp::followHead)
     fn(after);
+    stampTrackIds(after);
     // A clip overwritten in place: its kill feed copy is cut the same way (every overwrite path at once)
     TimelineOps::cutCopiesLikeBases(timeline(), after, [this] { return newClipId(); });
     TimelineOps::resolvePendingLinks(after, [this] { return newLinkId(); }); // leftover pieces from clearRange
@@ -639,9 +645,20 @@ void Project::noteTimelineFormat(bool always)
     emit timelineFormatChanged();
 }
 
+void Project::stampTrackIds(Timeline& tl)
+{
+    static std::atomic<int> next{0};
+    QSet<int> seen;
+    for (SubtitleTrack& t : tl.subtitles) {
+        if (t.uid.value == 0 || seen.contains(t.uid.value)) t.uid.value = ++next;
+        seen.insert(t.uid.value);
+    }
+}
+
 void Project::setTimeline(const Timeline& tl)
 {
     current().timeline = tl;
+    stampTrackIds(current().timeline);
     current().timeline.nested.reset();
     current().timeline.frameRate = frameRate();
     emit timelineChanged();
@@ -699,6 +716,7 @@ void Project::editSequences(const QString& text, const std::function<void(QVecto
     fn(after, cur);
     if (after.isEmpty()) return;
     for (Sequence& seq : after) {
+        stampTrackIds(seq.timeline);
         TimelineOps::resolvePendingLinks(seq.timeline, [this] { return newLinkId(); });
         TimelineOps::dropLoneGroups(seq.timeline);
     }

@@ -762,7 +762,7 @@ void testResetTrackStyle()
         const int index = ed.addCaptions({cue(0, 25, "hello there")}, "Words", CaptionStyle{mode});
         if (!CHECK(index >= 0)) return;
         ed.setSubtitleStyle(index, "change", [](TitleStyle& t) { t.size = 11; t.outlineOn = false; });
-        sel.set({p.timeline().subtitles[index].cues.first().id});
+        sel.setSubtitleTrack(index);
         Inspector insp(&ed);
         QToolButton* reset = nullptr;
         for (QToolButton* b : insp.findChildren<QToolButton*>())

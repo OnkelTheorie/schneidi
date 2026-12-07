@@ -576,6 +576,57 @@ TitleStyle titleFromJson(const QJsonObject& o)
     return t;
 }
 
+QJsonObject subtitleStyleOverrideToJson(const SubtitleStyleOverride& ov)
+{
+    QJsonObject o;
+    if (ov.font) o["font"] = *ov.font;
+    if (ov.size) o["size"] = *ov.size;
+    if (ov.color) o["color"] = ov.color->name(QColor::HexArgb);
+    if (ov.bold) o["bold"] = *ov.bold;
+    if (ov.italic) o["italic"] = *ov.italic;
+    if (ov.align) o["align"] = *ov.align;
+    if (ov.posX) o["posX"] = *ov.posX;
+    if (ov.posY) o["posY"] = *ov.posY;
+    if (ov.outlineOn) o["outlineOn"] = *ov.outlineOn;
+    if (ov.outlineColor) o["outlineColor"] = ov.outlineColor->name(QColor::HexArgb);
+    if (ov.outlineWidth) o["outlineWidth"] = *ov.outlineWidth;
+    if (ov.boxOn) o["boxOn"] = *ov.boxOn;
+    if (ov.boxColor) o["boxColor"] = ov.boxColor->name(QColor::HexArgb);
+    if (ov.boxPad) o["boxPad"] = *ov.boxPad;
+    return o;
+}
+
+std::optional<SubtitleStyleOverride> subtitleStyleOverrideFromJson(const QJsonObject& o)
+{
+    if (o.isEmpty()) return std::nullopt;
+    SubtitleStyleOverride ov;
+    auto optNum = [&](const char* key, double lo, double hi, std::optional<double>& dst) {
+        if (!o.contains(key)) return;
+        const double v = o.value(key).toDouble(std::numeric_limits<double>::quiet_NaN());
+        if (std::isfinite(v)) dst = std::clamp(v, lo, hi);
+    };
+    auto optColor = [&](const char* key, std::optional<QColor>& dst) {
+        if (!o.contains(key)) return;
+        const QColor c(o.value(key).toString());
+        if (c.isValid()) dst = c;
+    };
+    if (o.contains("font") && o.value("font").isString()) ov.font = o.value("font").toString();
+    optNum("size", 1.0, 1000.0, ov.size);
+    optColor("color", ov.color);
+    if (o.contains("bold") && o.value("bold").isBool()) ov.bold = o.value("bold").toBool();
+    if (o.contains("italic") && o.value("italic").isBool()) ov.italic = o.value("italic").toBool();
+    if (o.contains("align")) ov.align = std::clamp(intOf(o.value("align"), 1), 0, 2);
+    optNum("posX", -10000.0, 10000.0, ov.posX);
+    optNum("posY", -10000.0, 10000.0, ov.posY);
+    if (o.contains("outlineOn") && o.value("outlineOn").isBool()) ov.outlineOn = o.value("outlineOn").toBool();
+    optColor("outlineColor", ov.outlineColor);
+    optNum("outlineWidth", 0.0, 200.0, ov.outlineWidth);
+    if (o.contains("boxOn") && o.value("boxOn").isBool()) ov.boxOn = o.value("boxOn").toBool();
+    optColor("boxColor", ov.boxColor);
+    optNum("boxPad", 0.0, 500.0, ov.boxPad);
+    return ov.isEmpty() ? std::nullopt : std::optional<SubtitleStyleOverride>(ov);
+}
+
 // Gradient image: absolute, own files additionally relative to the project file (like LUTs)
 QJsonObject transitionStyleToJson(const TransitionStyle& s, const QDir& projectDir)
 {
@@ -1152,6 +1203,7 @@ QByteArray toJson(const ProjectData& data, const QString& projectPath)
                     for (const CueWord& w : c.words) words << QJsonArray{w.from, w.to};
                     co["words"] = words;
                 }
+                if (c.hasStyle()) co["style"] = subtitleStyleOverrideToJson(*c.style);
                 cues << co;
             }
             QJsonObject style = titleToJson(t.style);
@@ -1529,6 +1581,7 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
                     const int from = std::clamp(intOf(w.at(0)), 0, cue.length() - 1);
                     cue.words << CueWord{from, std::clamp(intOf(w.at(1)), from + 1, cue.length())};
                 }
+                if (c.value("style").isObject()) cue.style = subtitleStyleOverrideFromJson(c.value("style").toObject());
                 t.cues << cue;
             }
             std::sort(t.cues.begin(), t.cues.end(), [](const SubtitleCue& a, const SubtitleCue& b) { return a.start < b.start; });

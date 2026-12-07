@@ -224,6 +224,11 @@ int main(int argc, char** argv)
                           "at", "ofset", "offset");
 
         // Subtitles & captions
+        expectNestedError({{"op", "subtitle"},
+                           {"text", "Hi"},
+                           {"at", 0},
+                           {"style", QJsonObject{{"colour", "#ff0000"}}}},
+                          "style", "colour", "color");
         expectNestedError({{"op", "subtitles"},
                            {"cues", QJsonArray{QJsonObject{{"from", 0}, {"to", 10}, {"text", "A"}},
                                                QJsonObject{{"from", 20}, {"to", 30}, {"txet", "B"}}}}},
@@ -358,6 +363,7 @@ int main(int argc, char** argv)
                           "ranges[0]", "form", "from");
 
         // Uniform "<path>: must be an object" wording across nested checks
+        expectMustBeObject({{"op", "subtitle"}, {"text", "Hi"}, {"at", 0}, {"style", 1}}, "style");
         expectMustBeObject({{"op", "subtitles"}, {"words", QJsonArray{1}}}, "words[0]");
         expectMustBeObject({{"op", "subtitles"}, {"cues", QJsonArray{1}}}, "cues[0]");
         expectMustBeObject({{"op", "mixer"}, {"track", "A1"}, {"eq", QJsonObject{{"bands", QJsonArray{1}}}}}, "eq.bands[0]");
@@ -391,6 +397,12 @@ int main(int argc, char** argv)
         CHECK(editOk({QJsonObject{{"op", "cut_pauses"},
                                   {"ranges", QJsonArray{QJsonObject{{"n", 1}, {"kind", "pause"}, {"from", 10}, {"to", 20},
                                                                     {"from_s", 0.4}, {"to_s", 0.8}, {"length_s", 0.4}}}}}}));
+        // subtitle with per-cue style override (and null reset)
+        CHECK(editOk({QJsonObject{{"op", "subtitle"},
+                                  {"text", "Styled"},
+                                  {"at", 0},
+                                  {"duration", 20},
+                                  {"style", QJsonObject{{"color", "#ff0000"}, {"size", 60}, {"bold", true}, {"box", false}}}}}));
         // subtitles with cues, words, readable object
         CHECK(editOk({QJsonObject{{"op", "subtitles"},
                                   {"cues", QJsonArray{QJsonObject{{"from", 0}, {"to", 30}, {"text", "Hello world"},
@@ -486,6 +498,9 @@ int main(int argc, char** argv)
         CHECK(hasNestedKeys(opHelp("delete_range"), "ranges[]", {"from", "to"}));
         CHECK(hasNestedKeys(opHelp("align"), "events[]", {"clip", "offset", "from_end", "source", "media"}));
         CHECK(hasNestedKeys(opHelp("align"), "to", {"first", "every"}));
+        CHECK(hasNestedKeys(opHelp("subtitle"), "style",
+                            {"font", "size", "color", "bold", "italic", "align", "x", "y", "outline", "outline_color",
+                             "outline_width", "box", "box_color", "box_padding"}));
         CHECK(hasNestedKeys(opHelp("subtitles"), "cues[]", {"from", "to", "text", "words"}));
         CHECK(hasNestedKeys(opHelp("subtitles"), "words[]", {"from", "to", "text"}));
         CHECK(hasNestedKeys(opHelp("subtitles"), "readable", {"lines", "line_chars", "cps", "min", "pause"}));

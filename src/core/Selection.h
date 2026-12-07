@@ -31,10 +31,11 @@ public:
 
     void set(const QSet<int>& ids)
     {
-        if (ids == m_ids && m_transition.isNull() && m_keyTimes.isEmpty() && m_edit.isNull()) return;
+        if (ids == m_ids && m_transition.isNull() && m_keyTimes.isEmpty() && m_edit.isNull() && m_subtitleTrack < 0) return;
         m_ids = ids;
         m_transition = {};
         m_edit = {};
+        m_subtitleTrack = -1;
         m_keyClip = 0;
         m_keyTimes.clear();
         m_keyParam = -1;
@@ -42,14 +43,35 @@ public:
     }
     void clear() { set({}); }
 
+    // Selected subtitle track without any cue selected (Inspector edits track style; Paste fallback target).
+    int subtitleTrack() const { return m_subtitleTrack; }
+    void setSubtitleTrack(int index)
+    {
+        if (index < 0) {
+            clear();
+            return;
+        }
+        if (m_subtitleTrack == index && m_ids.isEmpty() && m_transition.isNull() && m_edit.isNull() && m_keyTimes.isEmpty())
+            return;
+        m_ids.clear();
+        m_transition = {};
+        m_edit = {};
+        m_subtitleTrack = index;
+        m_keyClip = 0;
+        m_keyTimes.clear();
+        m_keyParam = -1;
+        emit changed();
+    }
+
     // Selecting a transition clears the clip selection (like DaVinci)
     const TransitionKey& transition() const { return m_transition; }
     void setTransition(const TransitionKey& t)
     {
-        if (t == m_transition && m_ids.isEmpty() && m_edit.isNull()) return;
+        if (t == m_transition && m_ids.isEmpty() && m_edit.isNull() && m_subtitleTrack < 0) return;
         m_ids.clear();
         m_transition = t;
         m_edit = {};
+        m_subtitleTrack = -1;
         m_keyClip = 0;
         m_keyTimes.clear();
         m_keyParam = -1;
@@ -60,10 +82,11 @@ public:
     const EditPoint& editPoint() const { return m_edit; }
     void setEditPoint(const EditPoint& e)
     {
-        if (e == m_edit && m_ids.isEmpty() && m_transition.isNull()) return;
+        if (e == m_edit && m_ids.isEmpty() && m_transition.isNull() && m_subtitleTrack < 0) return;
         m_ids.clear();
         m_transition = {};
         m_edit = e;
+        m_subtitleTrack = -1;
         m_keyClip = 0;
         m_keyTimes.clear();
         m_keyParam = -1;
@@ -91,6 +114,7 @@ private:
     QSet<int> m_ids;
     TransitionKey m_transition;
     EditPoint m_edit;
+    int m_subtitleTrack = -1;
     int m_keyClip = 0;
     QSet<int> m_keyTimes;
     int m_keyParam = -1;

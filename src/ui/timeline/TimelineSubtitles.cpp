@@ -139,6 +139,11 @@ void TimelineView::drawSubtitleTracks(QPainter& p)
                 p.drawText(text, Qt::AlignVCenter | Qt::AlignLeft, fm.elidedText(line, Qt::ElideRight, text.width()));
             }
         }
+        if (c.hasStyle() && r.width() > 14) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(Theme::primary);
+            p.drawEllipse(QPointF(r.right() - 4.5, r.top() + 4.5), 2.5, 2.5);
+        }
         p.setPen(selected ? QPen(Theme::clipSelected, 2) : QPen(QColor(0, 0, 0, 120), 1));
         p.drawPath(path);
         p.setRenderHint(QPainter::Antialiasing, false);
@@ -188,17 +193,19 @@ void TimelineView::drawSubtitleHeaders(QPainter& p)
     if (tl.subtitles.isEmpty()) return;
     p.save();
     p.setClipRect(0, kRulerH, kHeaderW, height() - kRulerH);
+    const int selSubTrack = m_editor->selection()->subtitleTrack();
     for (const SubRow& row : subRows()) {
         const SubtitleTrack& t = tl.subtitles[row.index];
+        const bool trackSelected = row.index == selSubTrack;
         const QRect r(0, row.y, kHeaderW - 1, row.h - 1);
-        p.fillRect(r, Theme::trackHeader);
-        p.fillRect(QRect(0, row.y, 3, row.h - 1), Theme::subtitleClip);
+        p.fillRect(r, trackSelected ? Theme::panelHeader : Theme::trackHeader);
+        p.fillRect(QRect(0, row.y, 3, row.h - 1), trackSelected ? Theme::clipSelected : Theme::subtitleClip);
         QFont f = font();
         f.setBold(true);
         f.setPointSizeF(8);
         p.setFont(f);
         const QRect shortBox(10, row.y + (row.h - 16) / 2, 26, 16);
-        p.setPen(Theme::textFaint);
+        p.setPen(trackSelected ? Theme::clipSelected : Theme::textFaint);
         p.setBrush(Qt::NoBrush);
         p.drawRect(shortBox.adjusted(0, 0, -1, -1));
         p.setPen(Theme::text);
@@ -274,11 +281,21 @@ void TimelineView::subtitleTrackMenu(const QPoint& pos, const QPoint& globalPos)
         Selection* sel = m_editor->selection();
         if (!sel->contains(id)) sel->set({id});
         connect(menu.addAction(T("Text bearbeiten")), &QAction::triggered, this, [this, id] { emit subtitleEditRequested(id); });
+        menu.addSeparator();
+        connect(menu.addAction(T("Ausschneiden")), &QAction::triggered, this, [this] { m_editor->cutSelection(); });
+        connect(menu.addAction(T("Kopieren")), &QAction::triggered, this, [this] { m_editor->copySelection(); });
         connect(menu.addAction(T("Löschen")), &QAction::triggered, this, [this] { m_editor->deleteSelection(); });
     } else {
         QAction* add = menu.addAction(T("Untertitel hier hinzufügen"));
         add->setEnabled(!m_editor->isSubtitleTrackLocked(row->index));
         connect(add, &QAction::triggered, this, [this, frame, index = row->index] { m_editor->addSubtitle(frame, index); });
+        // Paste at the clicked time (the cues' tracks as with Ctrl+V; this track when theirs is gone)
+        QAction* paste = menu.addAction(T("Einfügen"));
+        paste->setEnabled(m_editor->hasCopiedCues() && !m_editor->isSubtitleTrackLocked(row->index));
+        connect(paste, &QAction::triggered, this, [this, frame, index = row->index] {
+            m_editor->selection()->setSubtitleTrack(index);
+            m_editor->paste(frame);
+        });
     }
     menu.exec(globalPos);
 }
@@ -314,6 +331,7 @@ bool TimelineView::subtitlePress(QMouseEvent* e, const QPoint& pos)
         const SubtitleTrack& t = m_editor->project()->timeline().subtitles[row->index];
         if (b.contains(pos)) m_editor->setSubtitleTrackEnabled(row->index, !t.enabled);
         else if (lb.contains(pos)) m_editor->toggleSubtitleTrackLock(row->index);
+        else m_editor->selection()->setSubtitleTrack(row->index);
         return true;
     }
     Selection* sel = m_editor->selection();

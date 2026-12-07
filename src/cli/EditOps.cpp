@@ -1023,11 +1023,25 @@ void opFade(Session& s, const QJsonObject& op)
 
 void opSubtitle(Session& s, const QJsonObject& op)
 {
-    // New cue at `at`, or (with id) change text/timing of an existing one
+    // New cue at `at`, or (with id) change text/timing/style override of an existing one
+    const bool hasStyle = op.contains("style");
+    const QJsonValue styleVal = op.value("style");
+    if (hasStyle && !styleVal.isNull() && !styleVal.isObject())
+        fail("BAD_ARGUMENT", "style: must be an object (or null to reset)");
+    const BrandKit kit = hasStyle && styleVal.isObject() ? s.project.effectiveBrand() : BrandKit{};
+    if (hasStyle && styleVal.isObject()) { // validate style keys/values before mutating
+        SubtitleStyleOverride probe;
+        applySubtitleStyleOverride(probe, styleVal.toObject(), kit);
+    }
     Editor& ed = s.editor;
     int id = op.value("id").toInt();
     if (id) {
-        if (!Subtitles::find(s.project.timeline(), id)) fail("NOT_FOUND", QString("no subtitle with id %1").arg(id));
+        int track = -1;
+        if (!Subtitles::find(s.project.timeline(), id, &track))
+            fail("NOT_FOUND", QString("no subtitle with id %1").arg(id));
+        if (s.project.timeline().subtitles[track].locked) // the editor leaves it alone: say so instead of "ok"
+            fail("FAILED", QString("subtitle %1 is on a locked subtitle track (unlock it with {op:'track', track:'ST%2', "
+                                   "lock:false})").arg(id).arg(track + 1));
         if (op.contains("text")) ed.setSubtitleText(id, op.value("text").toString());
     } else {
         if (!op.contains("text")) fail("BAD_ARGUMENT", "missing 'text'");
@@ -1040,18 +1054,28 @@ void opSubtitle(Session& s, const QJsonObject& op)
     if (op.contains("duration")) stop = qint64(start) + timeOf(s, op, "duration");
     if (stop <= start) fail("BAD_ARGUMENT", "'to' must be after 'at'");
     checkFrameLimit(stop, "subtitle");
-    if (start == c.start && stop == c.end) return;
-    ed.setSubtitleTiming(id, start, int(stop)); // stops at the neighbours
-    // Cues never overlap: say where it stopped (a merge has to delete the next cue before it extends this one)
-    const SubtitleCue* now = Subtitles::find(s.project.timeline(), id);
-    if (now && (now->start != start || now->end != stop))
-        s.notes << QString("subtitle %1 is %2-%3 instead of %4-%5: cues on a track do not overlap, it stops at its "
-                           "neighbour (delete or move that one first)")
-                       .arg(id)
-                       .arg(now->start)
-                       .arg(now->end)
-                       .arg(start)
-                       .arg(stop);
+    if (start != c.start || stop != c.end) {
+        ed.setSubtitleTiming(id, start, int(stop)); // stops at the neighbours
+        // Cues never overlap: say where it stopped (a merge has to delete the next cue before it extends this one)
+        const SubtitleCue* now = Subtitles::find(s.project.timeline(), id);
+        if (now && (now->start != start || now->end != stop))
+            s.notes << QString("subtitle %1 is %2-%3 instead of %4-%5: cues on a track do not overlap, it stops at its "
+                               "neighbour (delete or move that one first)")
+                           .arg(id)
+                           .arg(now->start)
+                           .arg(now->end)
+                           .arg(start)
+                           .arg(stop);
+    }
+    if (hasStyle) {
+        if (styleVal.isNull()) {
+            ed.resetSubtitleCueStyle({id});
+        } else {
+            const QJsonObject so = styleVal.toObject();
+            ed.setSubtitleCueStyle({id}, "Subtitle style",
+                                   [&](SubtitleStyleOverride& ov) { applySubtitleStyleOverride(ov, so, kit); });
+        }
+    }
 }
 
 // readable: true or {lines, line_chars, cps, min, pause} (Subtitles::ReadableRules); false/missing = as given
@@ -1528,9 +1552,12 @@ QVector<OpDef> makeOps()
          kClipKeys},
         {"clear", "{op:'clear'}", "empty the timeline", {},
          [](Session& s, const QJsonObject&) { s.editor.deleteRange(0, std::max(1, endOf(s)), false); }},
-        {"subtitle", "{op:'subtitle', text, at, to?|duration?, track?:'ST1'}",
-         "add a subtitle (default 3s, stops before the next one), or {op:'subtitle', id, text?, at?, to?} change one",
-         {}, opSubtitle},
+        {"subtitle", "{op:'subtitle', text, at, to?|duration?, track?:'ST1', style?}",
+         "add a subtitle (default 3s, stops before the next one), or {op:'subtitle', id, text?, at?, to?, style?} change one",
+         "style: optional per-cue override {font, size, color, bold, italic, align (left|center|right), x, y, outline, "
+         "outline_color, outline_width, box, box_color, box_padding} (unset fields follow the track style; field:null "
+         "clears one field; style:null resets to the track style).",
+         opSubtitle, {}, {{"style", kStyleKeys}}},
         {"subtitles", "{op:'subtitles', srt?:file, cues?:[{from, to, text, words?}], words?:[{from, to, text}], track?, readable?, length?, name?}",
          "new subtitle track from an SRT file, cues or words (or regroup an existing `track`)",
          "readable:true regroups the cues into ones people can read (what `check` wants): at most 2 lines of 42 "

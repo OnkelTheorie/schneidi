@@ -867,8 +867,9 @@ QVector<Issue> layout(const Timeline& tl, int from, int to, const ProjectFormat&
         QVector<int> zones(5, 0);
         for (const SubtitleCue& cue : st.cues) {
             if (cue.end <= from || cue.start >= to || cue.text.trimmed().isEmpty()) continue;
-            const QRectF block = st.captions.mode == CaptionMode::Lines ? subtitleBlock(st.style, cue.text, W, H)
-                                                                        : captionBlock(st.style, st.captions, cue.text, W, H);
+            const TitleStyle cueStyle = cue.effectiveStyle(st.style);
+            const QRectF block = st.captions.mode == CaptionMode::Lines ? subtitleBlock(cueStyle, cue.text, W, H)
+                                                                        : captionBlock(cueStyle, st.captions, cue.text, W, H);
             const auto [part, zone] = covered(block, W, H, o);
             if (part < o.safeMaxCovered) continue;
             if (first < 0) first = std::max(from, cue.start);

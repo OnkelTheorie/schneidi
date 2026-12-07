@@ -90,12 +90,14 @@ void testBrokenDissolves()
         CHECK_EQ(fades(p), 0);
         CHECK_EQ(dissolves(p), 1); // original unchanged
 
-        // Cutting a subtitle: stays in place (clipboard only knows clips), clipboard unchanged
+        // Cutting a subtitle (since subtitle copy/paste): gone in one undo step, undo brings it back
         const int cue = ed.addSubtitle(2000);
         sel.set({cue});
         const int steps = p.undoStack()->index();
         ed.cutSelection();
-        CHECK_EQ(p.undoStack()->index(), steps);
+        CHECK_EQ(p.undoStack()->index(), steps + 1);
+        CHECK(!ed.isSubtitle(cue));
+        p.undoStack()->undo();
         CHECK(ed.isSubtitle(cue));
     }
 }

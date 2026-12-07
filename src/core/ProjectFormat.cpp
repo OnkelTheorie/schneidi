@@ -176,6 +176,14 @@ void scaleTimeline(Timeline& tl, QSize from, QSize to)
         st.size *= s;
         st.outlineWidth *= s;
         st.boxPad *= s;
+        for (SubtitleCue& c : t.cues) {
+            if (!c.style) continue;
+            if (c.style->posX) *c.style->posX *= sx;
+            if (c.style->posY) *c.style->posY *= sy;
+            if (c.style->size) *c.style->size *= s;
+            if (c.style->outlineWidth) *c.style->outlineWidth *= s;
+            if (c.style->boxPad) *c.style->boxPad *= s;
+        }
     }
     const QSizeF before(from), after(to);
     for (auto* tracks : {&tl.video, &tl.audio})
