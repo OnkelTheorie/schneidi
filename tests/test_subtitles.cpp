@@ -1349,6 +1349,42 @@ void testCopyCutPaste()
     CHECK(track(p, 0).contains("50-125:Auf ST3"));
 }
 
+// Cues copied from two subtitle tracks (two speakers, overlapping in time) never overwrite each other when pasted:
+// each source track gets its own target - the same track, the fallback for one missing track, a new track otherwise
+void testPasteTwoTracks()
+{
+    Project p;
+    TimelineGuard guard_p{p};
+    Selection sel;
+    Editor ed(&p, &sel);
+    QUndoStack* undo = p.undoStack();
+    ed.addSubtitleTrack();
+    ed.addSubtitleTrack();
+    const int a = ed.addSubtitle(0, 0, "Anna");
+    const int b = ed.addSubtitle(25, 1, "Ben"); // overlaps Anna (0-75)
+    sel.set({a, b});
+    ed.copySelection();
+    // Both tracks still there: each on its own
+    ed.paste(500);
+    CHECK(track(p, 0).contains("500-575:Anna"));
+    CHECK(track(p, 1).contains("525-600:Ben"));
+    // ST2 gone: Ben must not land on ST1 over Anna (a new track instead)
+    ed.removeSubtitleTrack(1);
+    int steps = undo->index();
+    ed.paste(1000);
+    CHECK_EQ(undo->index(), steps + 1);
+    CHECK(track(p, 0).contains("1000-1075:Anna"));
+    CHECK(!track(p, 0).contains("Ben"));
+    if (CHECK_EQ(p.timeline().subtitles.size(), 2)) CHECK_EQ(track(p, 1), QString("1025-1100:Ben"));
+    // No subtitle track at all: two new ones, nothing lost
+    while (!p.timeline().subtitles.isEmpty()) ed.removeSubtitleTrack(0);
+    ed.paste(100);
+    if (CHECK_EQ(p.timeline().subtitles.size(), 2)) {
+        CHECK_EQ(track(p, 0), QString("100-175:Anna"));
+        CHECK_EQ(track(p, 1), QString("125-200:Ben"));
+    }
+}
+
 // Inspector: with 1+ cues selected, style controls edit cue overrides ("Eigener Stil" + "Auf Spurstil zurücksetzen");
 // with no cue selected (track header clicked or "Spurstil bearbeiten"), style controls edit the track style.
 void testInspectorCueOverride()
@@ -1456,6 +1492,7 @@ int main(int argc, char** argv)
     testStackedImport();
     testCueStyleOverride();
     testCopyCutPaste();
+    testPasteTwoTracks();
     testInspectorCueOverride();
     testSelectAllMixed();
     if (!Check::haveFfmpeg()) {

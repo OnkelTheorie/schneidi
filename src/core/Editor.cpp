@@ -1512,19 +1512,36 @@ void Editor::paste(int frame)
                 }
         if (fallbackSub < 0 && !cur.subtitles.isEmpty()) fallbackSub = 0;
     }
-    const bool createSubTrack = !m_subtitleClipboard.isEmpty() && cur.subtitles.isEmpty();
-    QVector<ClipboardCue> cues;
-    for (ClipboardCue it : clipboardCuesHere()) {
-        if (createSubTrack) {
-            it.track = 0;
-            cues << it;
-        } else {
-            const int target = (it.track >= 0 && it.track < cur.subtitles.size()) ? it.track : fallbackSub;
-            if (target >= 0 && target < cur.subtitles.size() && !cur.subtitles[target].locked) {
-                it.track = target;
-                cues << it;
-            }
+    // Each source track gets its own target, so cues of two tracks (two speakers, overlapping) never overwrite each
+    // other: an existing track itself; a missing one the fallback while no other source uses it, else a new track
+    const QVector<ClipboardCue> copied = clipboardCuesHere();
+    const int existing = int(cur.subtitles.size());
+    QList<int> sources;
+    for (const ClipboardCue& it : copied)
+        if (!sources.contains(it.track)) sources << it.track;
+    std::sort(sources.begin(), sources.end());
+    QHash<int, int> targetOf;
+    QSet<int> used;
+    for (int src : sources)
+        if (src >= 0 && src < existing) {
+            targetOf[src] = src;
+            used.insert(src);
         }
+    int subTracks = existing; // after the paste (new ones appended)
+    for (int src : sources) {
+        if (targetOf.contains(src)) continue;
+        if (fallbackSub >= 0 && !used.contains(fallbackSub)) {
+            targetOf[src] = fallbackSub;
+            used.insert(fallbackSub);
+        } else {
+            targetOf[src] = subTracks++;
+        }
+    }
+    QVector<ClipboardCue> cues;
+    for (ClipboardCue it : copied) {
+        it.track = targetOf.value(it.track);
+        if (it.track < existing && cur.subtitles[it.track].locked) continue; // never onto a locked track
+        cues << it;
     }
     if (items.isEmpty() && cues.isEmpty()) return;
     Project* p = m_project;
@@ -1580,12 +1597,13 @@ void Editor::paste(int frame)
             pasted.insert(c.id);
         }
         Shapes::remapFollow(tl, idMap);
-        if (createSubTrack && tl.subtitles.isEmpty()) {
-            SubtitleTrack t;
-            t.style = Subtitles::defaultStyle(p->timelineFormat().size());
-            t.enabled = true;
-            tl.subtitles << t;
-        }
+        if (!cues.isEmpty())
+            while (tl.subtitles.size() < subTracks) { // like adding a subtitle track does
+                SubtitleTrack t;
+                t.style = Subtitles::defaultStyle(p->timelineFormat().size());
+                t.enabled = true;
+                tl.subtitles << t;
+            }
         for (const auto& it : cues) {
             SubtitleCue c = it.cue;
             c.id = p->newClipId();
