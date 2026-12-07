@@ -204,6 +204,21 @@ Engine::Engine(QObject* parent)
     const auto reshowSource = [this] {
         if (m_mode == Mode::Source && !m_sourcePath.isEmpty()) showSource(m_sourcePath, m_position, m_sourceAspect);
     };
+    // A proxy made or deleted: the source view and the multicam grid read through the same map as the timeline, but
+    // the app resolves only the timeline again - update the file's entry here (while a locked proxy waits for its
+    // delete retry it resolves to the original, so nothing opens it again)
+    connect(m_proxies, &ProxyManager::proxyChanged, this, [this, reshowSource](const QString& path) {
+        bool changed = false;
+        {
+            std::lock_guard lock(m_resolved->mutex);
+            if (auto it = m_resolved->proxies.find(path); it != m_resolved->proxies.end()) {
+                const QString now = m_proxies->resolve(path);
+                changed = *it != now;
+                *it = now;
+            }
+        }
+        if (changed && m_sourcePath == path) reshowSource();
+    });
     connect(m_proxies, &ProxyManager::qualityChanged, this, reshowSource);
     connect(m_proxies, &ProxyManager::enabledChanged, this, reshowSource);
     m_stampObserver = FileStamp::addObserver([this, resolved = m_resolved](const QString& path) {

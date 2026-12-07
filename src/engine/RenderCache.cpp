@@ -560,7 +560,8 @@ bool RenderCache::render(const Clip& clip, const ProjectFormat& format, const QS
             alpha = true;
             if (i > 0) {
                 abort();
-                if (proc.state() != QProcess::NotRunning) return false;
+                if (proc.state() != QProcess::NotRunning)
+                    return fail(T("Render-Cache: ffmpeg ließ sich für den Neustart mit Transparenz nicht beenden."));
                 i = 0;
                 continue;
             }

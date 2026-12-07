@@ -26,6 +26,7 @@
 #include "core/TimelineOps.h"
 #include "core/Voiceover.h"
 #include "engine/Engine.h"
+#include "engine/audio/CaptureWav.h"
 #include "engine/audio/Device.h"
 #include "app/InputBindings.h"
 #include "core/Selection.h"
@@ -45,6 +46,7 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -96,6 +98,34 @@ int main(int argc, char** argv)
         QSettings().setValue("audio/input", e2eInput);
     }
     QTemporaryDir dir;
+    // A take left by a crash is offered once if it holds sound past its header: 80 bytes with the reserved JUNK/ds64
+    // chunk (since the audit, 06.12.), 44 for takes written before. A file with header only is not offered.
+    if (!e2e) {
+        const auto offered = [&](const QString& name, const QByteArray& bytes) {
+            const QString path = dir.filePath(name);
+            QFile f(path);
+            f.open(QIODevice::WriteOnly);
+            f.write(bytes);
+            f.close();
+            QSettings().setValue("voiceover/running", path);
+            const QString got = VoiceoverRecorder::runningTake();
+            CHECK(!QSettings().contains("voiceover/running")); // offered once only
+            return got == path;
+        };
+        const QByteArray reserved = Audio::CaptureWav::header(48000, 1, 0);
+        QByteArray old44 = reserved.left(12) + reserved.mid(48, 24) + reserved.mid(72, 8); // RIFF WAVE fmt data
+        CHECK_EQ(old44.size(), 44);
+        CHECK(offered("new-sound.wav", reserved + QByteArray(30, '\x01')));
+        CHECK(!offered("new-empty.wav", reserved));
+        CHECK(!offered("new-cut.wav", reserved.left(60))); // > 44 but within the 80-byte header: nothing recorded
+        const QByteArray rf64 = Audio::CaptureWav::header(48000, 1, 1ULL << 32); // promoted above 4 GB: ds64
+        CHECK(rf64.startsWith("RF64"));
+        CHECK(offered("big-sound.wav", rf64 + QByteArray(30, '\x01')));
+        CHECK(!offered("big-cut.wav", rf64.left(60)));
+        CHECK(offered("old-sound.wav", old44 + QByteArray(30, '\x01')));
+        CHECK(!offered("old-empty.wav", old44));
+        CHECK(VoiceoverRecorder::runningTake().isEmpty()); // nothing pending
+    }
     const QString a = e2e ? qEnvironmentVariable("VOICEOVER_E2E_MEDIA") : Check::makeMedia(dir.path() + "/a.mp4",
                                        {"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=6", "-f", "lavfi",
                                         "-i", "sine=frequency=1000:duration=6", "-c:v", "libx264", "-preset",

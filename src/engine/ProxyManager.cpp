@@ -502,7 +502,8 @@ QStringList ProxyManager::proxyPathsAnyTone(const QString& original)
 
 bool ProxyManager::hasProxy(const QString& original) const
 {
-    return !original.isEmpty() && QFileInfo::exists(original) && QFileInfo::exists(proxyPath(original));
+    return !original.isEmpty() && !m_removing.contains(original) && QFileInfo::exists(original)
+        && QFileInfo::exists(proxyPath(original));
 }
 
 QString ProxyManager::resolve(const QString& original) const
@@ -623,6 +624,7 @@ void ProxyManager::remove(const QStringList& originals)
             emit proxyChanged(p);
             continue;
         }
+        if (m_removing.contains(p)) continue; // its retry is already waiting
         const QFileInfo locked(proxy);
         if (!locked.exists()) {
             QFile::remove(note);
@@ -633,15 +635,24 @@ void ProxyManager::remove(const QStringList& originals)
         const auto modified = locked.lastModified();
         const auto size = locked.size();
         const auto created = locked.birthTime();
+        // Until then the proxy counts as gone: the timeline is resolved to the original right away, so playback does
+        // not open the proxy again inside the window (and lock it once more)
+        m_removing.insert(p);
+        emit proxyChanged(p);
         emit releaseProxyFile(proxy);
         QTimer::singleShot(300, this, [this, p, proxy, note, modified, size, created] {
+            m_removing.remove(p);
             const QFileInfo current(proxy);
             if (!current.exists() || current.birthTime() != created || current.lastModified() != modified
-                || current.size() != size) return;
+                || current.size() != size) {
+                emit proxyChanged(p); // gone meanwhile, or a new proxy was made: resolve again
+                return;
+            }
             emit releaseProxyFile(proxy);
             QFile file(proxy);
             if (!file.remove() && file.exists()) {
                 emit failed(p, file.errorString());
+                emit proxyChanged(p); // still there: used again
                 return;
             }
             QFile::remove(note);

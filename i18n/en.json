@@ -2661,6 +2661,7 @@
  "Render-Cache: Datei konnte nicht gespeichert werden.": "Render cache: the file could not be saved.",
  "Render-Cache: Intelligent": "Render Cache: Smart",
  "Render-Cache: ffmpeg ließ sich nicht starten.": "Render cache: ffmpeg could not be started.",
+ "Render-Cache: ffmpeg ließ sich für den Neustart mit Transparenz nicht beenden.": "Render cache: ffmpeg could not be stopped to restart with transparency.",
  "Render-Einstellungen": "Render Settings",
  "Render-Warteschlange": "Render Queue",
  "Render-Warteschlange (%1)": "Render Queue (%1)",
