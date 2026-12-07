@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Test project file: save a project with all features -> load -> save gives the same file, and
 // all values come back unchanged (also fields that would be lost on the first save).
-// Also: moved project folder (relative paths), invalid/too new files.
+// Also: moved project folder (relative paths), invalid/too new files, save error paths, content fingerprints.
 #include "check.h"
 #include "timeline_guard.h"
 
@@ -498,6 +498,125 @@ void testLock(const QString& dir)
     }
 }
 
+// Save error paths: unwritable destination (missing folder, target is a folder, read-only folder) returns false with an
+// error message, leaves an existing file byte-identical and leaves no temporary files behind.
+void testSaveErrors(const QString& root)
+{
+    const QString base = root + "/save-errors";
+    QDir().mkpath(base);
+    ProjectData d;
+    d.playhead = 42;
+    QString err;
+
+    // 1. Parent folder does not exist (QSaveFile::open fails)
+    const QString missing = base + "/no-such-dir/p.schneidi";
+    CHECK(!ProjectFile::save(d, missing, &err));
+    CHECK(!err.isEmpty());
+    CHECK(!QFileInfo::exists(missing));
+    CHECK(!ProjectFile::save(d, missing, nullptr)); // null error pointer is safe
+
+    // 2. Target path is an existing directory (QSaveFile opens and writes temp file, commit fails -> no temp leftovers)
+    const QString dirTarget = base + "/dir-case";
+    const QString asDir = dirTarget + "/p.schneidi";
+    CHECK(QDir().mkpath(asDir));
+    err.clear();
+    CHECK(!ProjectFile::save(d, asDir, &err));
+    CHECK(!err.isEmpty());
+    CHECK(QFileInfo(asDir).isDir());
+    CHECK(QDir(dirTarget).entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty());
+
+    // 3. Read-only folder with an existing saved file: existing file stays byte-identical, no temp/lock leftovers
+    const QString roDir = base + "/readonly";
+    CHECK(QDir().mkpath(roDir));
+    const QString existing = roDir + "/p.schneidi";
+    CHECK(ProjectFile::save(d, existing, &err));
+    QFile orig(existing);
+    CHECK(orig.open(QIODevice::ReadOnly));
+    const QByteArray beforeBytes = orig.readAll();
+    orig.close();
+    const QByteArray beforeFp = ProjectFile::fingerprint(existing);
+    CHECK(!beforeBytes.isEmpty() && !beforeFp.isEmpty());
+
+#ifdef Q_OS_UNIX
+    const auto roPerms = QFileDevice::ReadOwner | QFileDevice::ExeOwner | QFileDevice::ReadGroup | QFileDevice::ExeGroup
+                         | QFileDevice::ReadOther | QFileDevice::ExeOther;
+    const auto rwPerms = roPerms | QFileDevice::WriteOwner;
+    CHECK(QFile::setPermissions(roDir, roPerms));
+    if (!QFileInfo(roDir).isWritable()) { // root ignores chmod
+        ProjectData changed = d;
+        changed.playhead = 999;
+        err.clear();
+        CHECK(!ProjectFile::save(changed, existing, &err));
+        CHECK(!err.isEmpty());
+        QFile after(existing);
+        CHECK(after.open(QIODevice::ReadOnly));
+        CHECK_EQ(after.readAll(), beforeBytes);
+        after.close();
+        CHECK_EQ(ProjectFile::fingerprint(existing), beforeFp);
+        CHECK_EQ(QDir(roDir).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
+                 QStringList{"p.schneidi"});
+    }
+    CHECK(QFile::setPermissions(roDir, rwPerms));
+#endif
+}
+
+// Content fingerprint: empty when unreadable, stable for equal content, changes on own save or external modification
+void testFingerprint(const QString& root)
+{
+    const QString base = root + "/fingerprint";
+    CHECK(QDir().mkpath(base));
+
+    // Missing file is unreadable -> empty fingerprint
+    CHECK(ProjectFile::fingerprint(base + "/missing.schneidi").isEmpty());
+
+    // An existing empty file is readable and yields a non-empty hash (distinct from unreadable)
+    const QString emptyFile = base + "/empty.schneidi";
+    {
+        QFile f(emptyFile);
+        CHECK(f.open(QIODevice::WriteOnly));
+    }
+    CHECK(!ProjectFile::fingerprint(emptyFile).isEmpty());
+
+    // Equal content -> equal fingerprint; repeated calls are identical
+    ProjectData d;
+    d.playhead = 10;
+    const QString p1 = base + "/a.schneidi", p2 = base + "/b.schneidi";
+    QString err;
+    CHECK(ProjectFile::save(d, p1, &err));
+    CHECK(ProjectFile::save(d, p2, &err));
+    const QByteArray loadedFp = ProjectFile::fingerprint(p1);
+    CHECK(!loadedFp.isEmpty());
+    CHECK_EQ(ProjectFile::fingerprint(p1), loadedFp);
+    CHECK_EQ(ProjectFile::fingerprint(p2), loadedFp);
+
+    // Own save with changed state -> different fingerprint (distinguishable from last-loaded state)
+    d.playhead = 20;
+    CHECK(ProjectFile::save(d, p1, &err));
+    const QByteArray ownSaveFp = ProjectFile::fingerprint(p1);
+    CHECK(!ownSaveFp.isEmpty() && ownSaveFp != loadedFp);
+
+    // External modification (same file length: 20 -> 21) -> different fingerprint again
+    ProjectData external = d;
+    external.playhead = 21;
+    CHECK(ProjectFile::save(external, p1, &err));
+    const QByteArray extFp = ProjectFile::fingerprint(p1);
+    CHECK(!extFp.isEmpty() && extFp != ownSaveFp && extFp != loadedFp);
+
+    // Saving the original state again reproduces the original content fingerprint
+    d.playhead = 10;
+    CHECK(ProjectFile::save(d, p1, &err));
+    CHECK_EQ(ProjectFile::fingerprint(p1), loadedFp);
+
+#ifdef Q_OS_UNIX
+    // Unreadable file (no read permission) -> empty fingerprint
+    const QString noRead = base + "/noread.schneidi";
+    CHECK(ProjectFile::save(d, noRead, &err));
+    CHECK(QFile::setPermissions(noRead, QFileDevice::Permissions{}));
+    if (!QFileInfo(noRead).isReadable()) CHECK(ProjectFile::fingerprint(noRead).isEmpty());
+    CHECK(QFile::setPermissions(noRead, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+#endif
+}
+
 int main(int argc, char** argv)
 {
     Check::initEnv();
@@ -514,6 +633,8 @@ int main(int argc, char** argv)
 
     testBackups(dir);
     testLock(dir);
+    testSaveErrors(tmp.path());
+    testFingerprint(tmp.path());
     testMovedBeforeMedia(tmp.path());
     testViewsKept(dir);
 
