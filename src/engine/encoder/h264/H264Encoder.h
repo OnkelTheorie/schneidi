@@ -91,7 +91,9 @@ struct EncoderConfig {
     // Adaptive quantisation (finer QP on flat areas); 0 = off. 1.0 until 14.11.2026. Macroblocks below a
     // texture energy of 3 (log2 of 256 x variance + 1) count as equally flat (since 16.11.2026).
     double aqStrength = 1.5;
-    int refs = 2;        // reference pictures for P frames (1..16); 1 until 26.11.2026 (gRefCheap in H264Encoder.cpp)
+    // Reference pictures for P frames (1..16); 1 until 26.11.2026 (gRefCheap in H264Encoder.cpp). A P picture after
+    // a B pyramid's run also references that run's reference B picture (gPBRef): refs + 1 active references there.
+    int refs = 2;
     bool sceneCut = true; // keyframe on detected scene changes
     // A keyframe the caller asks for (encode's forceKeyframe: a cut it knows) only where the picture changes: the
     // lookahead's scene test with a lower bar (its motion search on the thumbnails saves less than 40 % against

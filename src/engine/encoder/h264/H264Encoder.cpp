@@ -219,6 +219,20 @@ S264_DEV(double, gBRd, devEnv("H264_BRD") ? std::atof(devEnv("H264_BRD")) : 0.0)
 S264_DEV(double, gBSharpEnv, devEnv("H264_BSHARP") ? std::atof(devEnv("H264_BSHARP")) : -1.0);
 S264_DEV(double, gBSharpEst, devEnv("H264_BSHARPEST") ? std::atof(devEnv("H264_BSHARPEST")) : 1.0);
 S264_DEV(double, gBSharpKeep, devEnv("H264_BSHARPKEEP") ? std::atof(devEnv("H264_BSHARPKEEP")) : 0.85);
+// Intra 8x8 blocks quantised with the trellis (CABAC, effort > 0), as the inter blocks always were, with gI8TrellisLambda
+// times the mode decision's lambda (encodeLuma8); before 07.12.2026 a plain deadzone of 1/3. Not the psy candidate's
+// finer rounding (tIntraFine). H264_I8TRELLIS=0: off, H264_I8TRELLISL overrides the factor. Measured 07.12.2026 (BD-rate
+// PSNR-Y / SSIM-Y against x264 medium, CRF 19-28, 300 pictures of 1080p): before -> factor 0.7 (1.0 / 0.75 / 0.85):
+//   camera otc +0.30 / +3.07 -> -2.41 / -3.81 % (-2.75 / -3.97, -2.68 / -4.07, -2.67 / -4.02)
+//   cs2a -8.46 / -4.50 -> -9.23 / -5.03, cs2b -7.48 / -4.28 -> -8.16 / -4.41 (factor 1.0: -3.48, 0.85: -4.05),
+//   cs2n -6.03 / -0.61 -> -6.68 / -1.11, hl3 -11.23 / -4.95 -> -11.70 / -5.13, bbb -0.24 / -0.92 -> -0.67 / -1.24,
+//   actb -5.76 / -1.61 -> -6.44 / -1.91
+// 0.7 is the factor where every clip gains in both; the B pictures' texture pulsing (sharpness step, CRF 22) stays
+// (otc 0.0401 -> 0.0398, cs2a 0.0071 -> 0.0070, bbb 0.0450 -> 0.0449). The synthetic fast pan (testFastPan) reacts
+// chaotically to the factor (P pictures 5534 / 6489 / 8411 / 7870 / 5748 / 6907 / 6319 bytes at 0.6 ... 1.0, 6941
+// without): which macroblocks of its first P picture go intra decides how well the next ones find the pan.
+S264_DEV(bool, gI8Trellis, !devEnv("H264_I8TRELLIS") || std::atoi(devEnv("H264_I8TRELLIS")) != 0);
+S264_DEV(double, gI8TrellisLambda, devEnv("H264_I8TRELLISL") ? std::atof(devEnv("H264_I8TRELLISL")) : 0.7);
 S264_DEV(bool, gBSharpLong, devEnv("H264_BSHARPLONG") && std::atoi(devEnv("H264_BSHARPLONG")) != 0);
 // B_8x8: the sub-pel level of the four 8x8 searches per list (motionSearch: 1 half-pel, 2 quarter-pel as the other
 // searches; H264_B8SUBPEL). Half-pel on purpose: measured 25.11.2026 with 2, BD-rate against x264 medium (PSNR-Y / SSIM-Y /
@@ -276,6 +290,25 @@ S264_DEV(bool, gLaStartP1, !devEnv("H264_LASTARTP1") || std::atoi(devEnv("H264_L
 S264_DEV(bool, gRefCheap, !devEnv("H264_REFCHEAP") || std::atoi(devEnv("H264_REFCHEAP")) != 0);
 S264_DEV(double, gRefTry, devEnv("H264_REFTRY") ? std::atof(devEnv("H264_REFTRY")) : 200.0);
 S264_DEV(double, gRefApart, devEnv("H264_REFAPART") ? std::atof(devEnv("H264_REFAPART")) : 2.0);
+// The charge counts the distance from the first picture's vector scaled by the two pictures' distances (on a pan
+// the further picture's vector is longer by that ratio); H264_REFAPARTSCALED=0: from the vector itself (before
+// 07.12.2026). Measured 07.12.2026 alone (BD-rate PSNR-Y / SSIM-Y against x264 medium, CRF 19-28, 300 pictures of
+// 1080p): camera -0.27 / -0.16 points, six game/animation clips +0.07 ... +0.17 / -0.07 ... +0.17 (noise level);
+// with the reference B picture below (1.5 times the first picture's distance) it decides: camera +0.62 / +3.26
+// unscaled -> +0.30 / +3.07 % scaled.
+S264_DEV(bool, gRefApartScaled, !devEnv("H264_REFAPARTSCALED") || std::atoi(devEnv("H264_REFAPARTSCALED")) != 0);
+// P pictures after a run with a reference B picture (B pyramid) keep it as one more reference picture, after the
+// I and P pictures (Encoder::encode: list modification, it is marked unused only after this picture). It is in
+// the decoder's buffer anyway, so the buffer and the level stay. It lies between the two P pictures before (in
+// I0 P4 Bref2 B1 B3 P8, P8 sees it at distance 6 against P4's 4): a third picture to predict noise and motion from
+// for no buffer at all (x264 medium's P pictures use it as well). The cheap search tries it like a further
+// reference picture (16x16 only), its start vector scaled by the true distances. EncoderConfig::refs = 1 thus
+// gives such P pictures two active references, 2 three.
+// H264_PBREF=0: not (the stream before 07.12.2026). Measured 07.12.2026 (BD-rate PSNR-Y / SSIM-Y against x264
+// medium, CRF 19-28, 300 pictures of 1080p, with the scaled charge): camera +2.88 / +5.10 -> +0.30 / +3.07 %,
+// cs2a -5.92 / -2.71 -> -8.46 / -4.50, cs2b -6.89 / -3.88 -> -7.48 / -4.27, cs2n -3.06 / +1.38 -> -6.03 / -0.61,
+// hl3 -5.69 / +0.17 -> -11.23 / -4.94, bbb -0.21 / -1.01 -> -0.24 / -0.92, actb -5.18 / -1.20 -> -5.76 / -1.61.
+S264_DEV(bool, gPBRef, !devEnv("H264_PBREF") || std::atoi(devEnv("H264_PBREF")) != 0);
 double gPhaseMs[8] = {};
 double gWaitMs = 0; // summed over threads
 int gPhaseFrames = 0;
@@ -4588,6 +4621,9 @@ FrameCoder* Encoder::startFrame(LookaheadFrame& frame)
             // The run before had a reference B picture: it is the newest picture in the decoder's
             // buffer and would lead list 0. The list is put in the order of refs_ and the B
             // picture marked unused, so the buffer holds the I and P pictures again.
+            // gPBRef: the reference B picture stays a reference of this P picture, after the I and P
+            // pictures (it is marked unused only after this picture is decoded). It needs no entry of its
+            // own: moving the I and P pictures to the front shifts it, the newest picture, right behind them.
             if (!idr) {
                 int pred = frameNum;
                 for (const auto& r : fc.refs_) {
@@ -4595,6 +4631,8 @@ FrameCoder* Encoder::startFrame(LookaheadFrame& frame)
                     pred = r->frameNum;
                 }
                 fc.mmcoDiff_ = frameNum - bRefFrameNum_ - 1;
+                if (gPBRef)
+                    fc.refs_.push_back(bRefPic_);
             }
             refSpare_.push_back(std::move(bRefPic_));
             bRefPic_.reset();
@@ -5317,6 +5355,10 @@ FrameCoder* Encoder::startFrame(LookaheadFrame& frame)
             pic->dcY = fc.dcY_;
             pic->dcU = fc.dcU_;
             pic->dcV = fc.dcV_;
+        } else { // no block means: never a weighted reference (planWeights), also when a spare had them
+            pic->dcY.clear();
+            pic->dcU.clear();
+            pic->dcV.clear();
         }
         if (bRef) {
             bRefPic_ = pic;
@@ -6736,6 +6778,23 @@ int median3(int a, int b, int c) { return std::max(std::min(a, b), std::min(std:
 
 // Intra 8x8 (High profile, CABAC only): four 8x8 blocks, each with its own prediction direction
 // from filtered neighbour samples and an 8x8 transform.
+// Pixel error per level unit of an 8x8 coefficient, by QP and scan position (the trellis' scale; computed once).
+static const std::array<std::array<double, 64>, 52>& scale8Table()
+{
+    static const auto t = [] {
+        std::array<std::array<double, 64>, 52> t{};
+        const Basis8& B = basis8();
+        for (int q = 0; q < 52; ++q)
+            for (int s = 0; s < 64; ++s) {
+                const int r = kZigzag8[s];
+                t[size_t(q)][size_t(s)] = kDequantV8[q % 6][posClass8(r)] * std::pow(2.0, q / 6 - 2) *
+                                          std::sqrt(B.norm[r >> 3] * B.norm[r & 7]) / 64.0;
+            }
+        return t;
+    }();
+    return t;
+}
+
 bool FrameCoder::encodeLuma8(MbOut& o, int mbx, int mby, const ChromaMb& ch, int bound, int* satdOut)
 {
     const int qp = mbQp_[size_t(mby) * mbW_ + mbx];
@@ -6745,6 +6804,11 @@ bool FrameCoder::encodeLuma8(MbOut& o, int mbx, int mby, const ChromaMb& ch, int
     int satdSum = 0; // chosen modes: SATD + lambda * mode bits
     if (satdOut)
         *satdOut = -1; // aborted until the end
+    // Trellis for the 8x8 blocks (below): contexts, lambda and the level bits stay the same over the macroblock
+    const CabacEncoder* live = cabacByTop_[size_t(rowKey_[size_t(mby)])];
+    const bool trellis8 = gI8Trellis && live && cfg_.effort > 0 && !tIntraFine;
+    const double lambdaRd = gI8TrellisLambda * 0.85 * std::pow(2.0, (qp - 12) / 3.0);
+    TrellisLevelBits levelTable;
     for (int b8 = 0; b8 < 4; ++b8) {
         const int ox = (b8 & 1) * 8, oy = (b8 >> 1) * 8;
         const int px = mbx * 16 + ox, py = mby * 16 + oy;
@@ -6833,7 +6897,21 @@ bool FrameCoder::encodeLuma8(MbOut& o, int mbx, int mby, const ChromaMb& ch, int
         for (int y = 0; y < 8; ++y)
             for (int x = 0; x < 8; ++x)
                 res[y * 8 + x] = int(srcY_[size_t(py + y) * padW_ + px + x]) - int(pred[y * 8 + x]);
-        quantize8x8(res, qp, tIntraFine ? gPsyIntraRound : 1.0 / 3.0, levels);
+        if (trellis8) {
+            // Trellis quantisation with CABAC costs, as the inter macroblocks' 8x8 blocks (planInterLuma)
+            double xs[64];
+            quantize8x8Scan(res, qp, xs);
+            int scanLv[64];
+            uint64_t nz = 0;
+            cabacTrellis(*live, 5, xs, scale8Table()[size_t(qp)].data(), 64, lambdaRd, 0, scanLv, nullptr, &nz, -1.0,
+                         0, nullptr, &levelTable);
+            std::fill(levels, levels + 64, 0);
+            for (uint64_t m = nz; m; m &= m - 1) {
+                const int s = std::countr_zero(m);
+                levels[kZigzag8[s]] = std::clamp(scanLv[s], -kMaxLevel, kMaxLevel);
+            }
+        } else
+            quantize8x8(res, qp, tIntraFine ? gPsyIntraRound : 1.0 / 3.0, levels);
         int count = 0;
         for (int k = 0; k < 64; ++k) {
             count += levels[k] != 0;
@@ -7678,18 +7756,7 @@ void FrameCoder::planInterLuma(int mbx, int mby, const uint8_t* lp, int qp, doub
             else
                 quantize8x8Scan(res, qp, xs);
             if (trellisPath) {
-                // Pixel error per level unit, by QP and scan position (computed once).
-                static const auto kScale8 = [] {
-                    std::array<std::array<double, 64>, 52> t{};
-                    const Basis8& B = basis8();
-                    for (int q = 0; q < 52; ++q)
-                        for (int s = 0; s < 64; ++s) {
-                            const int r = kZigzag8[s];
-                            t[size_t(q)][size_t(s)] = kDequantV8[q % 6][posClass8(r)] * std::pow(2.0, q / 6 - 2) *
-                                                      std::sqrt(B.norm[r >> 3] * B.norm[r & 7]) / 64.0;
-                        }
-                    return t;
-                }();
+                const auto& kScale8 = scale8Table();
                 int scanLv[64];
                 double energy = 0;
                 uint64_t nz = 0;
@@ -8191,7 +8258,14 @@ bool FrameCoder::encodeMbP(MbOut& result, int mbx, int mby)
                     own.swap(starts);
                     cost = search(P.x4, P.y4, P.w4, P.h4, r, pX, pY, vx, vy) + lambdaSad * refBits(r);
                     own.swap(starts);
-                    cost += lambdaSad * gRefApart * (seBits((vx - first[0]) / 8) + seBits((vy - first[1]) / 8) - 2);
+                    // Apart from the first picture's vector scaled by the distance (gRefApartScaled): on a pan the
+                    // further picture's vector is longer by that ratio, not equal.
+                    int ex = first[0], ey = first[1];
+                    if (gRefApartScaled && d0 > 0 && dr > 0) {
+                        ex = first[0] * dr / d0;
+                        ey = first[1] * dr / d0;
+                    }
+                    cost += lambdaSad * gRefApart * (seBits((vx - ex) / 8) + seBits((vy - ey) / 8) - 2);
                 } else {
                     cost = search(P.x4, P.y4, P.w4, P.h4, r, pX, pY, vx, vy) + lambdaSad * refBits(r);
                 }
@@ -10148,6 +10222,8 @@ void FrameCoder::planWeights()
     double maxLuma = 0, maxChroma = 0;
     for (size_t i = 0; i < n; ++i) {
         const RefPic& R = *refs_[i];
+        if (R.dcY.size() != dcY_.size()) // a reference B picture (gPBRef): no block means, no weights
+            continue;
         fy[i] = fitWeights(dcY_, R.dcY, gWpThr, gWpMin);
         if (fy[i].use)
             maxLuma = std::max(maxLuma, fy[i].w);
