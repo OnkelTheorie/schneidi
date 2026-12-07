@@ -16,9 +16,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QLockFile>
 #include <QSet>
 #include <QStandardPaths>
@@ -115,21 +112,7 @@ bool sameBytes(const QString& a, const QString& b)
 // with still exists (a copy of the folder, an unpacked ZIP of it on the same machine)
 bool loadProject(const QString& file, ProjectData* d, QString* error)
 {
-    if (!ProjectFile::load(file, d, error)) return false;
-    QFile f(file);
-    if (!f.open(QIODevice::ReadOnly)) return true;
-    const QDir folder = QFileInfo(file).absoluteDir();
-    const QString inside = folder.absolutePath() + '/';
-    QHash<QString, QString> moved;
-    for (const QJsonValue& v : QJsonDocument::fromJson(f.readAll()).object().value("media").toArray()) {
-        const QJsonObject o = v.toObject();
-        const QString rel = o.value("relPath").toString(), abs = o.value("path").toString();
-        if (rel.isEmpty() || abs.isEmpty()) continue;
-        const QString here = QDir::cleanPath(folder.absoluteFilePath(rel));
-        if (here != abs && PathKey::isInside(here, inside) && QFileInfo::exists(here)) moved[abs] = here;
-    }
-    if (!moved.isEmpty()) redirect(*d, moved);
-    return true;
+    return ProjectFile::load(file, d, error, nullptr, true);
 }
 
 QString previewIn(const QString& dir)

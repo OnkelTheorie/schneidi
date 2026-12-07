@@ -4112,7 +4112,7 @@
  "Ziel:": "Destination :",
  "Zoomen und schwenken (Ken Burns)": "Zoom et panoramique (Ken Burns)",
  "Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.": "Trop volumineux pour un fichier ZIP – rassemble dans un dossier.",
- "Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.": "Trop de fichiers pour un fichier ZIP (65534 au maximum) – rassemble dans un dossier.",
+ "Zu viele Dateien für eine ZIP-Datei (höchstens 65533) – bitte in einen Ordner sammeln.": "Trop de fichiers pour un fichier ZIP (65533 au maximum) – rassemble dans un dossier.",
  "Übergang:": "Transition :",
  "%1:%2 min": "%1:%2 min",
  "3D-Buchstaben können nicht rollen: erst 3D ausschalten": "Les lettres 3D ne peuvent pas défiler : désactive d’abord la 3D",
@@ -4276,5 +4276,8 @@
  "Nichts gefunden.": "Rien trouvé.",
  "Rundgang": "Visite guidée",
  "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "Tape pour trouver des commandes, interrupteurs et réglages – en allemand ou en anglais.",
- "an": "activé"
+ "an": "activé",
+ " Die bisherigen Bilder bleiben zur Wiederherstellung in %1.": " Les images précédentes sont conservées dans %1 pour pouvoir les récupérer.",
+ "Export fehlgeschlagen: %1 ist ein Ordner.": "Échec de l’export : %1 est un dossier.",
+ "Export fehlgeschlagen: Ein anderer Export schreibt gerade %1.": "Échec de l’export : un autre export est en train d’écrire dans %1."
 }

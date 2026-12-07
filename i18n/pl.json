@@ -4112,7 +4112,7 @@
  "Ziel:": "Cel:",
  "Zoomen und schwenken (Ken Burns)": "Zoom i panorama (Ken Burns)",
  "Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.": "Za duże na plik ZIP – zbierz do folderu.",
- "Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.": "Za dużo plików na plik ZIP (najwyżej 65534) – zbierz do folderu.",
+ "Zu viele Dateien für eine ZIP-Datei (höchstens 65533) – bitte in einen Ordner sammeln.": "Za dużo plików na plik ZIP (najwyżej 65533) – zbierz do folderu.",
  "Übergang:": "Przejście:",
  "%1:%2 min": "%1:%2 min",
  "3D-Buchstaben können nicht rollen: erst 3D ausschalten": "Litery 3D nie mogą się przewijać: najpierw wyłącz 3D",
@@ -4276,5 +4276,8 @@
  "Nichts gefunden.": "Nic nie znaleziono.",
  "Rundgang": "Przewodnik",
  "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "Wpisz, aby znaleźć polecenia, przełączniki i ustawienia – po niemiecku lub angielsku.",
- "an": "włączone"
+ "an": "włączone",
+ " Die bisherigen Bilder bleiben zur Wiederherstellung in %1.": " Poprzednie obrazy pozostają w %1, aby można było je odzyskać.",
+ "Export fehlgeschlagen: %1 ist ein Ordner.": "Eksport nie powiódł się: %1 jest folderem.",
+ "Export fehlgeschlagen: Ein anderer Export schreibt gerade %1.": "Eksport nie powiódł się: inny eksport zapisuje teraz %1."
 }

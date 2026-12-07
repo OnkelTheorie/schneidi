@@ -277,7 +277,7 @@ void MainWindow::collectProjectDialog()
                     // What happened in the user's language; the core's text (paths, the system's reason) as detail
                     const QString why =
                         code == "TOO_BIG"          ? T("Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.")
-                        : code == "TOO_MANY_FILES" ? T("Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in "
+                        : code == "TOO_MANY_FILES" ? T("Zu viele Dateien für eine ZIP-Datei (höchstens 65533) – bitte in "
                                                        "einen Ordner sammeln.")
                         : code == "READ_FAILED"    ? T("Eine Datei ließ sich nicht ganz lesen (Laufwerk getrennt oder "
                                                        "beschädigt?). Es wurde keine ZIP-Datei angelegt.")

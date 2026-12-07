@@ -8,8 +8,10 @@
 // High-bit RGB (no unscaled swscale shortcut to RGBA) keeps its colours at the source size as when scaled.
 #include "check.h"
 
+#include "engine/ScrubFrames.h"
 #include "engine/video/Convert.h"
 #include "engine/video/Reader.h"
+#include "engine/video/Thumbnails.h"
 
 extern "C" {
 #include <libavutil/frame.h>
@@ -17,7 +19,9 @@ extern "C" {
 }
 
 #include <QCoreApplication>
+#include <QEventLoop>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #include <algorithm>
 #include <cmath>
@@ -184,6 +188,34 @@ void testHighBitRgb(const QTemporaryDir& tmp)
                         worst);
             CHECK(worst <= 2);
         }
+    // The thumbnails use a separate converter. Comparing thumbnailAt with stillAt alone would miss
+    // a shared wrong matrix: both must preserve the known RGB colours, as must timeline key frames.
+    const auto checkThumbnail = [&](const QImage& img) {
+        if (!CHECK(!img.isNull())) return;
+        int worst = 0;
+        for (int half = 0; half < 2; ++half) {
+            const QColor p = img.pixelColor(img.width() / 4 + half * img.width() / 2, img.height() / 2);
+            const int got[3] = {p.red(), p.green(), p.blue()};
+            for (int c = 0; c < 3; ++c) worst = std::max(worst, std::abs(got[c] - want[half][c]));
+        }
+        std::printf("  high-bit RGB thumbnail: largest colour error %d\n", worst);
+        CHECK(worst <= 3);
+    };
+    const QSize box(320, 180);
+    checkThumbnail(Video::thumbnailAt(path, 0.2, box));
+    checkThumbnail(Video::stillAt(path, 0.2, box));
+    CHECK(Video::keyFrames(path, {box, 1}, [&](double, const QImage& img) {
+        checkThumbnail(img);
+        return false;
+    }) == 1);
+    // Hover scrub has another conversion path in a worker thread; it must preserve the same colours.
+    ScrubFrames scrub(box);
+    QEventLoop loop;
+    QObject::connect(&scrub, &ScrubFrames::ready, &loop, &QEventLoop::quit);
+    QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+    scrub.picture(path, 0);
+    if (!scrub.has(path, 0) && !scrub.failed(path)) loop.exec();
+    if (CHECK(scrub.has(path, 0))) checkThumbnail(scrub.picture(path, 0));
 }
 
 } // namespace

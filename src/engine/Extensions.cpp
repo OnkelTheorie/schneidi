@@ -3,6 +3,7 @@
 
 #include "core/AppPaths.h"
 #include "core/I18n.h"
+#include "core/Zip.h"
 #include "engine/Bundle.h"
 
 #include <QCoreApplication>
@@ -58,8 +59,8 @@ constexpr const char* kFfmpegName = "ffmpeg";
 constexpr const char* kPiperName = "piper";
 constexpr const char* kOnnxRuntimeName = "libonnxruntime.so";
 #endif
-// ONNX Runtime 1.20.1 (CPU build) from the GitHub releases of microsoft/onnxruntime
-constexpr const char* kOnnxRelease = "https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/";
+// Microsoft's CPU package contains multiple platforms. Only the native libraries for this build are installed.
+constexpr const char* kOnnxRelease = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.1/";
 // YuNet in opencv/opencv_zoo, one commit: the model is a Git LFS file (media.githubusercontent.com), its licence not
 constexpr const char* kOpencvZoo = "https://media.githubusercontent.com/media/opencv/opencv_zoo/"
                                    "48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/";
@@ -180,18 +181,12 @@ QVector<Item> makeCatalog()
                      "4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e", 668757119,
                      "ggml-parakeet-tdt-0.6b-v3-q8_0.bin"};
 
-    // ONNX Runtime 1.20.1 (microsoft/onnxruntime, MIT), the CPU build of its GitHub release; sums of exactly these
-    // archives. They hold onnxruntime-<os>-x64-1.20.1/lib/ with the library (libonnxruntime.so* / onnxruntime.dll),
-    // which Installer::unpack keeps, and LICENSE and ThirdPartyNotices.txt beside lib/, which it copies into it.
-    const auto onnx = [&](const char* archive, const char* sha, qint64 size) {
-        list << Item{"onnxruntime", Kind::Runtime, N_("ONNX Runtime (lokale KI-Modelle)"),
-                     N_("rechnet kleine KI-Modelle offline auf dem Prozessor (für Gesichter und Ton-Ereignisse)"),
-                     QString(kOnnxRelease) + archive, sha, size, archive};
-    };
-#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
-    onnx("onnxruntime-win-x64-1.20.1.zip", "78d447051e48bd2e1e778bba378bec4ece11191c9e538cf7b2c4a4565e8f5581", 65585496);
-#elif defined(Q_OS_LINUX) && defined(Q_PROCESSOR_X86_64)
-    onnx("onnxruntime-linux-x64-1.20.1.tgz", "67db4dc1561f1e3fd42e619575c82c601ef89849afc7ea85a003abbac1a1a105", 6191581);
+#if (defined(Q_OS_WIN) || defined(Q_OS_LINUX)) && defined(Q_PROCESSOR_X86_64)
+    const QString archive = "microsoft.ml.onnxruntime.1.20.1.nupkg";
+    list << Item{"onnxruntime", Kind::Runtime, N_("ONNX Runtime (lokale KI-Modelle)"),
+                 N_("rechnet kleine KI-Modelle offline auf dem Prozessor (für Gesichter und Ton-Ereignisse)"),
+                 QString(kOnnxRelease) + archive, "9c32108e9a1c78b090a95c2a219f244dd5f067d4caf68fb0f967103f3f20839c",
+                 108611147, archive};
 #endif
     // YuNet 2023mar (opencv/opencv_zoo, MIT, Copyright (c) 2020 Shiqi Yu), pinned to one revision of the zoo; its
     // licence text of the same revision is the second download and lies beside the model as LICENSE. Offered on every
@@ -963,6 +958,30 @@ QString installSoundPack(const QString& archive, const QString& target)
     return {};
 }
 
+// NuGet archives are ZIPs, including on Linux where GNU tar cannot read them.
+static QString unpackRuntime(const QString& archive, const QString& staging)
+{
+#ifdef Q_OS_WIN
+    const QString prefix = "runtimes/win-x64/native/";
+    const QString provider = "onnxruntime_providers_shared.dll";
+#else
+    const QString prefix = "runtimes/linux-x64/native/";
+    const QString provider = "libonnxruntime_providers_shared.so";
+#endif
+    const QStringList files{prefix + kOnnxRuntimeName, prefix + provider, "LICENSE", "ThirdPartyNotices.txt"};
+    QString error;
+    if (!Zip::extract(archive, staging, {}, &error, 256ULL << 20, files))
+        return T("Entpacken fehlgeschlagen: %1").arg(error);
+    const QDir dir(staging);
+    for (const QString& name : files) {
+        const QFileInfo file(dir.filePath(name));
+        if (!file.isFile()) return T("Im Archiv fehlt %1.").arg(name);
+        if (!name.startsWith(prefix) && !QFile::rename(file.filePath(), dir.filePath(prefix + name)))
+            return T("Datei konnte nicht abgelegt werden: %1").arg(name);
+    }
+    return {};
+}
+
 QString Installer::unpack(const QString& archive)
 {
     // Unpack next to the old version, then swap: a failed update keeps the working one
@@ -973,12 +992,19 @@ QString Installer::unpack(const QString& archive)
     const char* program = encoder ? kFfmpegName : piper ? kPiperName : onnx ? kOnnxRuntimeName : kProgramName;
     const QString staging = dir.filePath("bin.new");
     QDir(staging).removeRecursively();
-    dir.mkpath("bin.new");
-    QProcess tar;
-    tar.start(tarProgram(), {"-xf", archive, "-C", staging});
-    if (!tar.waitForFinished(300000) || tar.exitStatus() != QProcess::NormalExit || tar.exitCode() != 0) {
-        QDir(staging).removeRecursively();
-        return T("Entpacken fehlgeschlagen: %1").arg(QString::fromLocal8Bit(tar.readAllStandardError()).trimmed());
+    if (!dir.mkdir("bin.new")) return T("Datei konnte nicht abgelegt werden: %1").arg(staging);
+    if (onnx) {
+        if (const QString error = unpackRuntime(archive, staging); !error.isEmpty()) {
+            QDir(staging).removeRecursively();
+            return error;
+        }
+    } else {
+        QProcess tar;
+        tar.start(tarProgram(), {"-xf", archive, "-C", staging});
+        if (!tar.waitForFinished(300000) || tar.exitStatus() != QProcess::NormalExit || tar.exitCode() != 0) {
+            QDir(staging).removeRecursively();
+            return T("Entpacken fehlgeschlagen: %1").arg(QString::fromLocal8Bit(tar.readAllStandardError()).trimmed());
+        }
     }
     // The archive has a folder (whisper-bin-ubuntu-x64/, Release/, piper/, ffmpeg-…-gpl-shared-8.1/bin/): whisper and
     // piper keep the folder with the program (piper: its libraries and espeak-ng-data), the encoder the whole tree
@@ -992,14 +1018,6 @@ QString Installer::unpack(const QString& archive)
     }
     QString keep = QFileInfo(programPath).absolutePath();
     if (encoder && QFileInfo(keep).fileName() == "bin") keep = QFileInfo(keep).absolutePath();
-    if (onnx) {
-        // ONNX Runtime keeps only lib/: its licence and the notices of what it contains (beside lib/ in the archive)
-        // go into it, its debug symbols and import libraries (Windows: a 300 MB .pdb) not
-        const QDir from = QFileInfo(keep).dir(), to(keep);
-        for (const QString& name : {QString("LICENSE"), QString("ThirdPartyNotices.txt")})
-            if (from.exists(name) && !to.exists(name)) QFile::copy(from.filePath(name), to.filePath(name));
-        for (const QString& name : to.entryList({"*.pdb", "*.lib"}, QDir::Files)) QFile::remove(to.filePath(name));
-    }
     QString aside;
     if (!moveAside(target, &aside)) {
         QDir(staging).removeRecursively();

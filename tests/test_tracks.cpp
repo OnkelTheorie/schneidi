@@ -1,20 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Test tracks: add/delete, lock, rename, color, ripple across all unlocked tracks, track header operation (offscreen)
+// Also: locked tracks leave clips untouched for effects, color grade, retime, reframe, paste attributes, multicam and comp.
 #include "check.h"
 #include "timeline_guard.h"
 
+#include "core/Accents.h"
+#include "core/CompGraph.h"
 #include "core/Editor.h"
+#include "core/EffectRegistry.h"
+#include "core/GradeCurves.h"
+#include "core/GradeQualifier.h"
+#include "core/GradeWindows.h"
 #include "core/I18n.h"
+#include "core/Keyframes.h"
+#include "core/MediaAspect.h"
+#include "core/Multicam.h"
+#include "core/NameBlur.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
+#include "core/Reframe.h"
 #include "core/Selection.h"
 #include "core/TimelineOps.h"
 #include "app/Theme.h"
 #include "engine/Engine.h"
+#include "engine/picture/CompNodes.h"
 #include "ui/Mixer.h"
 #include "ui/timeline/TimelineView.h"
 
 #include <QApplication>
+#include <QImage>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QRegularExpression>
 #include <QContextMenuEvent>
@@ -46,6 +61,348 @@ static void setup(Project& p)
         tl.audio[0].clips = {mk(11, 0, 100, 1), mk(12, 100, 100, 2), mk(13, 200, 100, 3)};
         tl.audio[1].clips = {mk(21, 0, 50, 0, "/x/m.mp3"), mk(22, 250, 100, 0, "/x/m.mp3")};
     });
+}
+
+// Non-move operations on locked tracks: effects, color grade, retime/ramp, reframe, paste attributes/grade,
+// multicam, compositing graph. Locked clip stays byte-identical with no undo step; unlocked partners/clips change.
+static void testLockedNonMoveOps()
+{
+    Project p;
+    TimelineGuard guard{p};
+    Selection sel;
+    Editor ed(&p, &sel);
+    QUndoStack* undo = p.undoStack();
+
+    const auto jsonOf = [&] { return ProjectFile::toJson(p.data(), "/x/locked.schneidi"); };
+    const auto clipJson = [&](int id) {
+        const Clip* c = F(p, id);
+        return c ? QJsonDocument(ProjectFile::clipJson(*c)).toJson(QJsonDocument::Compact) : QByteArray();
+    };
+    const auto unchanged = [&](const char* what, const std::function<void()>& fn) {
+        const QByteArray before = jsonOf();
+        const int count = undo->count(), idx = undo->index();
+        fn();
+        if (!CHECK(jsonOf() == before)) std::printf("       %s changed project JSON\n", what);
+        if (!CHECK(undo->count() == count && undo->index() == idx)) std::printf("       %s pushed undo step\n", what);
+    };
+
+    const auto resetLayout = [&] {
+        p.reset();
+        while (p.newClipId() < 100) {}
+        p.addMedia({"/x/a.mp4", "a.mp4", 1000, true, true, false});
+        p.addMedia({"/x/b.mp4", "b.mp4", 1000, true, true, false});
+        p.addMedia({"/x/m.mp3", "m.mp3", 1000, false, true, false});
+        p.edit("setup", [](Timeline& tl) {
+            TimelineOps::ensureTracks(tl, TrackKind::Video, 2);
+            TimelineOps::ensureTracks(tl, TrackKind::Audio, 2);
+            tl.video[0].clips = {mk(1, 0, 100, 1)};
+            tl.video[1].clips = {mk(2, 0, 100, 0, "/x/b.mp4")};
+            tl.audio[0].clips = {mk(11, 0, 100, 1)};
+            tl.audio[1].clips = {mk(21, 0, 100, 0, "/x/m.mp3")};
+        });
+        sel.clear();
+    };
+
+    // --- 1. EditorEffects: adding effects, voice clean, accents, color grade, windows, qualifier, blurNames
+    resetLayout();
+    ed.toggleTrackLock({TrackKind::Video, 0});
+    ed.toggleTrackLock({TrackKind::Audio, 1});
+    unchanged("addEffect locked V1", [&] { ed.addEffect({1}, "blur"); });
+    ed.addEffect({1, 2}, "blur");
+    CHECK(!EffectRegistry::has(*F(p, 1), "blur") && EffectRegistry::has(*F(p, 2), "blur"));
+    unchanged("addEffect locked A2", [&] { ed.addEffect({21}, "denoise"); });
+    ed.addEffect({11, 21}, "denoise");
+    CHECK(EffectRegistry::has(*F(p, 11), "denoise") && !EffectRegistry::has(*F(p, 21), "denoise"));
+    unchanged("cleanVoice locked A2", [&] { CHECK(ed.cleanVoice({21}, {}, true).isEmpty()); });
+    CHECK_EQ(ed.cleanVoice({11, 21}, {}, true), QVector<int>{11});
+    CHECK(EffectRegistry::has(*F(p, 11), "voiceclean") && p.timeline().audio[0].eq.on);
+    CHECK(!EffectRegistry::has(*F(p, 21), "voiceclean") && !p.timeline().audio[1].eq.on);
+    CHECK(ed.audioTrackClips(1).isEmpty());
+    CHECK_EQ(ed.audioTrackClips(0), QVector<int>{11});
+    unchanged("addAccents locked V1", [&] {
+        CHECK(ed.addAccents({1}, {20}, {0.15, 1.0, 0.05, 0.25}, "accent").isEmpty());
+    });
+    CHECK_EQ(ed.addAccents({1, 2}, {20}, {0.15, 1.0, 0.05, 0.25}, "accent"), QVector<int>{20});
+    CHECK(F(p, 1)->keys.isEmpty() && !F(p, 2)->keys.isEmpty());
+    unchanged("setGradeValues locked V1", [&] { ed.setGradeValues({1}, {{AnimParam::GradeExposure, 1.5}}, 20, "exp"); });
+    ed.setGradeValues({1, 2}, {{AnimParam::GradeExposure, 1.5}}, 20, "exp");
+    CHECK(!EffectRegistry::has(*F(p, 1), "grade") && EffectRegistry::has(*F(p, 2), "grade"));
+    unchanged("setGradeLut locked V1", [&] { ed.setGradeLut({1}, "/x/look.cube"); });
+    unchanged("setGradeCurve locked V1", [&] {
+        ed.setGradeCurve({1}, GradeCurves::Kind::Y, {{0, 0}, {0.5, 0.7}, {1, 1}});
+    });
+    unchanged("addGradeWindow locked V1", [&] { ed.addGradeWindow({1}, 1, "ellipse"); });
+    unchanged("addGradeQualifier locked V1", [&] { ed.addGradeQualifier({1}); });
+    {
+        const NameBlur::Mask mask{"killfeed", false, {NameBlur::Key{0, true, QRectF(0.7, 0.05, 0.25, 0.1)}}};
+        int dropped = -1, lockedMasks = -1;
+        const auto added = ed.blurNames({{1, {mask}}, {2, {mask}}}, "blur", 50.0, &dropped, &lockedMasks);
+        CHECK(!added.contains(1) && added.contains(2) && lockedMasks == 1 && dropped == 0);
+        CHECK(!EffectRegistry::has(*F(p, 1), "grade"));
+    }
+    // effectTargets without selection skips locked tracks
+    sel.clear();
+    CHECK_EQ(ed.effectTargets(20, TrackKind::Video), QVector<int>{2});
+    ed.toggleTrackLock({TrackKind::Video, 1});
+    CHECK(ed.effectTargets(20, TrackKind::Video).isEmpty());
+
+    // Pre-populated locked clip: removing/moving effects, grade/window/qualifier edits, trackCompNode all refused
+    resetLayout();
+    ed.addEffect({1}, "blur");
+    ed.addEffect({1}, "color");
+    ed.setGradeValues({1}, {{AnimParam::GradeExposure, 1.0}}, 20, "exp");
+    ed.addGradeWindow({1}, 1, "ellipse");
+    ed.addGradeQualifier({1});
+    const int trackerId = ed.addCompNode(1, "tracker", {}, 0, {}, Picture::Comp::kindInfo);
+    CHECK(trackerId > 0);
+    ed.toggleTrackLock({TrackKind::Video, 0});
+    unchanged("removeEffect locked V1", [&] { ed.removeEffect({1}, "blur"); });
+    unchanged("removeAllEffects locked V1", [&] { ed.removeAllEffects({1}); });
+    unchanged("moveEffect locked V1", [&] { CHECK(!ed.moveEffect({1}, "color", 0)); });
+    unchanged("moveEffectBy locked V1", [&] { CHECK(!ed.moveEffectBy({1}, "color", -1)); });
+    unchanged("resetGrade locked V1", [&] { ed.resetGrade({1}, {}, 20, "reset"); });
+    unchanged("setGradeEnabled locked V1", [&] { ed.setGradeEnabled({1}, false); });
+    unchanged("setGradeKeyframe locked V1", [&] { ed.setGradeKeyframe({1}, 20, true, 0); });
+    unchanged("removeGradeWindow locked V1", [&] { ed.removeGradeWindow({1}, 1); });
+    unchanged("setGradeWindowOption locked V1", [&] { ed.setGradeWindowOption({1}, 1, "invert", true); });
+    unchanged("setGradeWindowPath locked V1", [&] { ed.setGradeWindowPath(1, 1, 0, {{10, 40.0, 40.0}}); });
+    unchanged("removeGradeQualifier locked V1", [&] { ed.removeGradeQualifier({1}); });
+    unchanged("setGradeQualifierInvert locked V1", [&] { ed.setGradeQualifierInvert({1}, true); });
+    unchanged("setGradeQualifierWindow locked V1", [&] { ed.setGradeQualifierWindow({1}, 1); });
+    unchanged("setGradeQualifierRange locked V1", [&] { ed.setGradeQualifierRange({1}, GradeQualifier::Range{}, 20); });
+    unchanged("trackCompNode locked V1", [&] {
+        CHECK(!ed.trackCompNode(1, trackerId, {Comp::TrackPoint{0, 0.5, 0.5}}));
+    });
+
+    // --- 2. EditorRetime: constant speed, freeze, frame interpolation, speed ramp
+    resetLayout();
+    ed.toggleTrackLock({TrackKind::Video, 0});
+    unchanged("setClipSpeed locked V1", [&] { ed.setClipSpeed({1}, {2.0, false, false, true}, true); });
+    unchanged("setClipSpeed freeze locked V1", [&] { ed.setClipSpeed({1}, {1.0, false, true, true}, false); });
+    unchanged("setFrameInterpolation locked V1", [&] { ed.setFrameInterpolation({1}, FrameInterp::Blend); });
+    ed.setFrameInterpolation({1, 2}, FrameInterp::Blend);
+    CHECK(F(p, 1)->interpolate == FrameInterp::Repeat && F(p, 2)->interpolate == FrameInterp::Blend);
+    unchanged("addSpeedPoint locked V1", [&] { ed.addSpeedPoint(1, 50); });
+    // Existing ramp on locked V1 stays untouched by ramp operations
+    ed.toggleTrackLock({TrackKind::Video, 0});
+    ed.addSpeedPoint(1, 50);
+    CHECK_EQ(F(p, 1)->ramp.size(), 1);
+    ed.toggleTrackLock({TrackKind::Video, 0});
+    unchanged("setSegmentSpeed locked V1", [&] { ed.setSegmentSpeed(1, 1, 2.0); });
+    unchanged("moveSpeedPoint locked V1", [&] { ed.moveSpeedPoint(1, 0, 10); });
+    unchanged("setSpeedPointSmooth locked V1", [&] { ed.setSpeedPointSmooth(1, 0, 5); });
+    unchanged("removeSpeedPoint locked V1", [&] { ed.removeSpeedPoint(1, 0); });
+    // Unlocked partner on A1 changes alone while locked V1 keeps its speed and ramp
+    {
+        const QByteArray v1Before = clipJson(1);
+        ed.setClipSpeed({11}, {2.0, false, false, true}, false);
+        CHECK_EQ(F(p, 11)->speed, 2.0);
+        CHECK_EQ(clipJson(1), v1Before);
+    }
+    resetLayout();
+    ed.toggleTrackLock({TrackKind::Video, 0});
+    {
+        const QByteArray v1Before = clipJson(1);
+        ed.addSpeedPoint(11, 50);
+        CHECK_EQ(F(p, 11)->ramp.size(), 1);
+        CHECK_EQ(clipJson(1), v1Before);
+    }
+
+    // --- 3. EditorReframe: reframeTargets, reframeClips, cropBars, setPictureAspect, setHdrToSdr
+    resetLayout();
+    p.setFormat(ProjectFormat{1080, 1920, {25, 1}});
+    MediaAspect::setProbe([](const QString&) { return 16.0 / 9.0; });
+    ed.toggleTrackLock({TrackKind::Video, 0});
+    CHECK(ed.reframeTargets({1}).isEmpty());
+    CHECK_EQ(ed.reframeTargets({1, 2}), QVector<int>{2});
+    unchanged("reframeClips locked V1", [&] { CHECK_EQ(ed.reframeClips({1}, Reframe::Mode::Center, {}, {}), 0); });
+    {
+        const QByteArray v1Before = clipJson(1);
+        CHECK_EQ(ed.reframeClips({1, 2}, Reframe::Mode::Center, {}, {}), 1);
+        CHECK(F(p, 2)->transform.zoomX > 1.0 && clipJson(1) == v1Before);
+    }
+    {
+        const QHash<QString, QRectF> bars{{"/x/a.mp4", QRectF(0.125, 0, 0.75, 1)},
+                                          {"/x/b.mp4", QRectF(0.125, 0, 0.75, 1)}};
+        unchanged("cropBars locked V1", [&] { CHECK_EQ(ed.cropBars({1}, bars), 0); });
+        const QByteArray v1Before = clipJson(1);
+        CHECK_EQ(ed.cropBars({1, 2}, bars), 1);
+        CHECK(F(p, 2)->transform.cropLeft > 0 && clipJson(1) == v1Before);
+    }
+    unchanged("setPictureAspect locked V1", [&] { CHECK_EQ(ed.setPictureAspect({1}, 4.0 / 3.0), 0); });
+    {
+        const QByteArray v1Before = clipJson(1);
+        CHECK_EQ(ed.setPictureAspect({1, 2}, 4.0 / 3.0), 1);
+        CHECK(std::abs(F(p, 2)->pictureAspect - 4.0 / 3.0) < 1e-6 && clipJson(1) == v1Before);
+    }
+    unchanged("setHdrToSdr locked V1", [&] { CHECK_EQ(ed.setHdrToSdr({1}, false), 0); });
+    {
+        const QByteArray v1Before = clipJson(1);
+        CHECK_EQ(ed.setHdrToSdr({1, 2}, false), 1);
+        CHECK(!F(p, 2)->hdrToSdr && clipJson(1) == v1Before);
+    }
+    MediaAspect::setProbe({});
+
+    // --- 4. EditorAttributes: pasteAttributes, pasteGrade, applyGradeStill, applyGradeFromPrevious
+    resetLayout();
+    p.edit("attr-setup", [](Timeline& tl) {
+        // Put source clip 2 at frame 0 (before clip 1 at frame 100) so applyGradeFromPrevious has a prior clip
+        tl.video[0].clips = {mk(1, 100, 100, 1)};
+        tl.audio[0].clips = {mk(11, 100, 100, 1)};
+        Clip srcV = mk(2, 0, 100, 0, "/x/b.mp4");
+        srcV.transform.zoomX = 1.5;
+        srcV.fadeIn = 10;
+        EffectRegistry::add(srcV, "blur");
+        EffectRegistry::add(srcV, "grade");
+        EffectRegistry::instance(srcV, "grade")->params["exposure"] = 1.2;
+        Clip targetV = mk(3, 200, 100, 0, "/x/b.mp4");
+        tl.video[1].clips = {srcV, targetV};
+        Clip srcA = mk(21, 0, 100, 0, "/x/m.mp3");
+        srcA.volumeDb = -6.0;
+        srcA.pan = 40.0;
+        srcA.fadeIn = 15;
+        EffectRegistry::add(srcA, "denoise");
+        tl.audio[1].clips = {srcA};
+    });
+    sel.set({2, 21});
+    ed.copySelection();
+    CHECK(ed.copyGrade(2));
+    const int stillId = ed.addGradeStill(2, QImage(8, 8, QImage::Format_RGB32), "look");
+    CHECK(stillId > 0);
+    ed.toggleTrackLock({TrackKind::Video, 0});
+    unchanged("pasteAttributes locked V1", [&] {
+        sel.set({1});
+        ed.pasteAttributes(Editor::AttrVideoMask | Editor::AttrAudioMask | Editor::AttrFades | Editor::AttrSpeed);
+    });
+    {
+        const QByteArray v1Before = clipJson(1);
+        sel.set({1, 11});
+        ed.pasteAttributes(Editor::AttrVolume | Editor::AttrPan | Editor::AttrFades | Editor::AttrZoom
+                           | Editor::AttrEffects);
+        CHECK_EQ(F(p, 11)->volumeDb, -6.0);
+        CHECK_EQ(F(p, 11)->pan, 40.0);
+        CHECK_EQ(F(p, 11)->fadeIn, 15);
+        CHECK_EQ(clipJson(1), v1Before);
+    }
+    unchanged("pasteGrade locked V1", [&] { ed.pasteGrade({1}); });
+    {
+        const QByteArray v1Before = clipJson(1);
+        ed.pasteGrade({1, 3});
+        CHECK(EffectRegistry::has(*F(p, 3), "grade") && clipJson(1) == v1Before);
+    }
+    unchanged("applyGradeStill locked V1", [&] { CHECK(!ed.applyGradeStill(stillId, {1})); });
+    {
+        const QByteArray v1Before = clipJson(1);
+        CHECK(ed.applyGradeStill(stillId, {1, 3}));
+        CHECK_EQ(clipJson(1), v1Before);
+    }
+    unchanged("applyGradeFromPrevious locked V1", [&] { CHECK(!ed.applyGradeFromPrevious(1, 1)); });
+
+    // --- 5. EditorMulticam: multicamSwitch, multicamCut, setMulticamAngle, flattenMulticamClips
+    p.reset();
+    p.addMedia({"/x/a.mp4", "a.mp4", 500, true, true, false});
+    p.addMedia({"/x/b.mp4", "b.mp4", 500, true, true, false});
+    const int mcSeq = ed.createMulticamClip("MC", {{"A", {{"/x/a.mp4", 0}}}, {"B", {{"/x/b.mp4", 0}}}});
+    CHECK(mcSeq > 0);
+    ed.addSequenceAt(mcSeq, 0, 0);
+    const int mv = p.timeline().video[0].clips.first().id;
+    const int ma = p.timeline().audio[0].clips.first().id;
+    ed.toggleTrackLock({TrackKind::Video, 0});
+    unchanged("multicamSwitch video locked V1", [&] {
+        CHECK(!ed.multicamSwitch(100, 1, Multicam::Mode::Video));
+    });
+    unchanged("multicamCut video locked V1", [&] {
+        CHECK(!ed.multicamCut(100, 1, Multicam::Mode::Video));
+    });
+    unchanged("setMulticamAngle locked V1", [&] { ed.setMulticamAngle({mv}, 1, Multicam::Mode::Both); });
+    unchanged("flattenMulticamClips locked V1", [&] { CHECK(!ed.flattenMulticamClips({mv})); });
+    // Unlocked A1 switches, cuts and flattens alone while locked V1 stays on angle 0
+    {
+        const QByteArray v1Before = clipJson(mv);
+        CHECK(ed.multicamSwitch(100, 1, Multicam::Mode::Both));
+        CHECK_EQ(F(p, ma)->angle, 1);
+        CHECK_EQ(clipJson(mv), v1Before);
+        ed.setMulticamAngle({ma}, 0, Multicam::Mode::Both);
+        CHECK_EQ(F(p, ma)->angle, 0);
+        CHECK_EQ(clipJson(mv), v1Before);
+        CHECK(ed.multicamCut(200, 1, Multicam::Mode::Both));
+        CHECK_EQ(p.timeline().audio[0].clips.size(), 2);
+        CHECK_EQ(p.timeline().audio[0].clips.last().angle, 1);
+        CHECK_EQ(clipJson(mv), v1Before);
+        const int maRight = p.timeline().audio[0].clips.last().id;
+        CHECK(ed.flattenMulticamClips({maRight}));
+        CHECK(!p.timeline().audio[0].clips.last().isMulticam());
+        CHECK_EQ(clipJson(mv), v1Before);
+    }
+    ed.toggleTrackLock({TrackKind::Audio, 0});
+    unchanged("multicamSwitch both locked", [&] { CHECK(!ed.multicamSwitch(50, 1, Multicam::Mode::Both)); });
+    unchanged("multicamCut both locked", [&] { CHECK(!ed.multicamCut(50, 1, Multicam::Mode::Both)); });
+
+    // --- 6. EditorComp: all graph/node ops on locked V1 refuse with "locked" and leave JSON/undo untouched
+    resetLayout();
+    const int nBlur = ed.addCompNode(1, "blur", {{"radius", 8.0}}, 0, "src", Picture::Comp::kindInfo);
+    const int nXf = ed.addCompNode(1, "transform", {{"size", 1.2}}, nBlur, "src", Picture::Comp::kindInfo);
+    const int nV2 = ed.addCompNode(2, "blur", {{"radius", 4.0}}, 0, "src", Picture::Comp::kindInfo);
+    CHECK(nBlur > 0 && nXf > 0 && nV2 > 0);
+    ed.toggleTrackLock({TrackKind::Video, 0});
+    const auto expectLocked = [&](const char* what, const std::function<bool(QString*)>& fn) {
+        unchanged(what, [&] {
+            QString err;
+            const bool ok = fn(&err);
+            if (!CHECK(!ok && err.contains("locked", Qt::CaseInsensitive)))
+                std::printf("       %s: ok=%d err='%s'\n", what, int(ok), qPrintable(err));
+        });
+    };
+    expectLocked("addCompNode", [&](QString* err) {
+        return ed.addCompNode(1, "blur", {{"radius", 10.0}}, 0, "src", Picture::Comp::kindInfo, err) != 0;
+    });
+    expectLocked("setCompNodeValues", [&](QString* err) {
+        return ed.setCompNodeValues(1, nBlur, {{"radius", 20.0}}, err);
+    });
+    expectLocked("removeCompNode", [&](QString* err) {
+        return ed.removeCompNode(1, nXf, Picture::Comp::kindInfo, err);
+    });
+    expectLocked("linkCompNodes", [&](QString* err) {
+        return ed.linkCompNodes(1, {1, nXf, "src"}, true, Picture::Comp::kindInfo, err);
+    });
+    expectLocked("setCompOut", [&](QString* err) {
+        return ed.setCompOut(1, nBlur, Picture::Comp::kindInfo, err);
+    });
+    expectLocked("moveCompNodes", [&](QString* err) {
+        return ed.moveCompNodes(1, {{nBlur, QPointF(50, 50)}}, err);
+    });
+    expectLocked("setCompNodeValuesAt", [&](QString* err) {
+        return ed.setCompNodeValuesAt(1, nBlur, {{"radius", 15.0}}, 20, {}, err);
+    });
+    expectLocked("setCompNodeKeyframe", [&](QString* err) {
+        return ed.setCompNodeKeyframe(1, nBlur, "radius", 20, true, 15.0, err);
+    });
+    expectLocked("duplicateCompNode", [&](QString* err) {
+        return ed.duplicateCompNode(1, nBlur, QPointF(100, 100), err) != 0;
+    });
+    expectLocked("setCompNodeRange", [&](QString* err) {
+        return ed.setCompNodeRange(1, nBlur, 0.5, 2.0, err);
+    });
+    {
+        CompGraph plain;
+        plain.nodes = {{1, "clip", {}}};
+        plain.out = 1;
+        expectLocked("setCompGraph locked V1", [&](QString* err) {
+            return ed.setCompGraph({1}, plain, {}, Picture::Comp::kindInfo, err);
+        });
+        unchanged("removeComp locked V1", [&] { CHECK(ed.removeComp({1}).isEmpty()); });
+        // With {1, 2}: only unlocked V2 changes, locked V1 keeps its comp graph byte-identical
+        const QByteArray v1Before = clipJson(1);
+        QString err;
+        CHECK(ed.setCompGraph({1, 2}, plain, {}, Picture::Comp::kindInfo, &err));
+        CompGraph g2;
+        CHECK(EffectRegistry::instance(*F(p, 2), Comp::kEffectId)
+              && Comp::graphOf(*EffectRegistry::instance(*F(p, 2), Comp::kEffectId), &g2) && g2.nodes.size() == 1);
+        CHECK_EQ(clipJson(1), v1Before);
+        CHECK_EQ(ed.removeComp({1, 2}), QVector<int>{2});
+        CHECK(!EffectRegistry::has(*F(p, 2), Comp::kEffectId));
+        CHECK_EQ(clipJson(1), v1Before);
+    }
 }
 
 int main(int argc, char** argv)
@@ -871,6 +1228,8 @@ int main(int argc, char** argv)
     CHECK(p.timeline().audio.size() == 4 && p.timeline().audio[3].clips.isEmpty());
     CHECK(headerMenu({view.width() - 40, bottom}, "Videospur hinzufügen"));
     CHECK(p.timeline().video.size() == 4 && p.timeline().video[3].clips.isEmpty());
+
+    testLockedNonMoveOps();
 
     return Check::result();
 }

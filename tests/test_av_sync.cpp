@@ -8,6 +8,7 @@
 // Coarser sync checks (±1 frame, variable frame rate, overlapping packets): test_audio_regression.
 
 #include "render_check.h"
+#include "timer_resolution.h"
 
 #include "core/RenderJob.h"
 #include "engine/Engine.h"
@@ -251,12 +252,15 @@ struct SpeakerClock {
     {
         thread = std::thread([this] {
             qint64 last = -1;
+            qint64 previousPoll = clock.nsecsElapsed();
             while (!stop) {
                 const qint64 size = QFileInfo(path).size();
+                const qint64 now = clock.nsecsElapsed();
                 if (size != last) {
-                    writes.emplace_back(size, clock.nsecsElapsed());
+                    writes.emplace_back(size, previousPoll + (now - previousPoll) / 2);
                     last = size;
                 }
+                previousPoll = now;
                 std::this_thread::sleep_for(std::chrono::microseconds(250));
             }
         });
@@ -393,6 +397,7 @@ PreviewRun testPreview(const QString& dir, const QString& speaker, SpeakerClock&
 
 int main(int argc, char** argv)
 {
+    [[maybe_unused]] Check::MillisecondTimerResolution timerResolution;
     Check::initEnv();
     QTemporaryDir tmp;
     SpeakerClock clock;

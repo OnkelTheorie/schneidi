@@ -4112,7 +4112,7 @@
  "Ziel:": "Tujuan:",
  "Zoomen und schwenken (Ken Burns)": "Zoom dan geser (Ken Burns)",
  "Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.": "Terlalu besar untuk file ZIP – silakan kumpulkan ke folder.",
- "Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.": "Terlalu banyak file untuk file ZIP (maks. 65534) – silakan kumpulkan ke folder.",
+ "Zu viele Dateien für eine ZIP-Datei (höchstens 65533) – bitte in einen Ordner sammeln.": "Terlalu banyak file untuk file ZIP (maks. 65533) – silakan kumpulkan ke folder.",
  "Übergang:": "Transisi:",
  "%1:%2 min": "%1:%2 mnt",
  "3D-Buchstaben können nicht rollen: erst 3D ausschalten": "Huruf 3D tidak dapat bergulir: matikan 3D terlebih dahulu",
@@ -4276,5 +4276,8 @@
  "Nichts gefunden.": "Tidak ada yang ditemukan.",
  "Rundgang": "Tur",
  "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "Ketik untuk mencari perintah, sakelar, dan pengaturan – dalam bahasa Inggris atau Jerman.",
- "an": "hidup"
+ "an": "hidup",
+ " Die bisherigen Bilder bleiben zur Wiederherstellung in %1.": " Gambar sebelumnya disimpan di %1 untuk pemulihan.",
+ "Export fehlgeschlagen: %1 ist ein Ordner.": "Ekspor gagal: %1 adalah folder.",
+ "Export fehlgeschlagen: Ein anderer Export schreibt gerade %1.": "Ekspor gagal: ekspor lain sedang menulis %1."
 }

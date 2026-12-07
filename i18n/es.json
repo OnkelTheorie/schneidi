@@ -4112,7 +4112,7 @@
  "Ziel:": "Destino:",
  "Zoomen und schwenken (Ken Burns)": "Zoom y desplazamiento (Ken Burns)",
  "Zu groß für eine ZIP-Datei – bitte in einen Ordner sammeln.": "Demasiado grande para un archivo ZIP: recopila en una carpeta.",
- "Zu viele Dateien für eine ZIP-Datei (höchstens 65534) – bitte in einen Ordner sammeln.": "Demasiados archivos para un archivo ZIP (máximo 65534): recopila en una carpeta.",
+ "Zu viele Dateien für eine ZIP-Datei (höchstens 65533) – bitte in einen Ordner sammeln.": "Demasiados archivos para un archivo ZIP (máximo 65533): recopila en una carpeta.",
  "Übergang:": "Transición:",
  "%1:%2 min": "%1:%2 min",
  "3D-Buchstaben können nicht rollen: erst 3D ausschalten": "Las letras 3D no pueden desplazarse: desactiva primero el 3D",
@@ -4276,5 +4276,8 @@
  "Nichts gefunden.": "No se encontró nada.",
  "Rundgang": "Recorrido",
  "Tippe, um Befehle, Schalter und Einstellungen zu finden – auf Deutsch oder Englisch.": "Escribe para encontrar comandos, interruptores y ajustes, en alemán o inglés.",
- "an": "activado"
+ "an": "activado",
+ " Die bisherigen Bilder bleiben zur Wiederherstellung in %1.": " Las imágenes anteriores se conservan para recuperarlas en %1.",
+ "Export fehlgeschlagen: %1 ist ein Ordner.": "La exportación ha fallado: %1 es una carpeta.",
+ "Export fehlgeschlagen: Ein anderer Export schreibt gerade %1.": "La exportación ha fallado: otra exportación está escribiendo en %1."
 }

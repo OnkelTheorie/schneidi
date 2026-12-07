@@ -3731,6 +3731,21 @@ void Renderer::prepare(int64_t frame)
     }
 }
 
+void Renderer::releaseFile(const QString& path)
+{
+    const QString suffix = '|' + path;
+    std::vector<Source> closed; // join decoder threads after releasing the map lock
+    std::lock_guard lock(d->sourceMutex);
+    for (auto it = d->sources.begin(); it != d->sources.end();) {
+        if (it->first.endsWith(suffix)) {
+            closed.push_back(std::move(it->second));
+            it = d->sources.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 void Renderer::trim(int64_t shown)
 {
     trim(std::chrono::steady_clock::now(), shown);

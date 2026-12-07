@@ -29,6 +29,7 @@ extern "C" {
 #include <QSettings>
 #include <QStandardPaths>
 #include <QThread>
+#include <QTimer>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -501,7 +502,8 @@ QStringList ProxyManager::proxyPathsAnyTone(const QString& original)
 
 bool ProxyManager::hasProxy(const QString& original) const
 {
-    return !original.isEmpty() && QFileInfo::exists(original) && QFileInfo::exists(proxyPath(original));
+    return !original.isEmpty() && !m_removing.contains(original) && QFileInfo::exists(original)
+        && QFileInfo::exists(proxyPath(original));
 }
 
 QString ProxyManager::resolve(const QString& original) const
@@ -616,8 +618,46 @@ void ProxyManager::remove(const QStringList& originals)
     cancel(originals);
     for (const QString& p : originals) {
         const QString proxy = proxyPath(p);
-        QFile::remove(ProxyCleanup::notePath(proxy));
-        if (QFile::remove(proxy)) emit proxyChanged(p);
+        const QString note = ProxyCleanup::notePath(proxy);
+        if (QFile::remove(proxy)) {
+            QFile::remove(note);
+            emit proxyChanged(p);
+            continue;
+        }
+        if (m_removing.contains(p)) continue; // its retry is already waiting
+        const QFileInfo locked(proxy);
+        if (!locked.exists()) {
+            QFile::remove(note);
+            continue;
+        }
+        // On Windows a decoder may still be opening or drawing the first frame. Release idle
+        // readers now, then give in-flight frames time to finish without blocking the UI.
+        const auto modified = locked.lastModified();
+        const auto size = locked.size();
+        const auto created = locked.birthTime();
+        // Until then the proxy counts as gone: the timeline is resolved to the original right away, so playback does
+        // not open the proxy again inside the window (and lock it once more)
+        m_removing.insert(p);
+        emit proxyChanged(p);
+        emit releaseProxyFile(proxy);
+        QTimer::singleShot(300, this, [this, p, proxy, note, modified, size, created] {
+            m_removing.remove(p);
+            const QFileInfo current(proxy);
+            if (!current.exists() || current.birthTime() != created || current.lastModified() != modified
+                || current.size() != size) {
+                emit proxyChanged(p); // gone meanwhile, or a new proxy was made: resolve again
+                return;
+            }
+            emit releaseProxyFile(proxy);
+            QFile file(proxy);
+            if (!file.remove() && file.exists()) {
+                emit failed(p, file.errorString());
+                emit proxyChanged(p); // still there: used again
+                return;
+            }
+            QFile::remove(note);
+            emit proxyChanged(p);
+        });
     }
 }
 

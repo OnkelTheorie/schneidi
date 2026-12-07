@@ -485,7 +485,7 @@ QString probe(const QString& path, const QString& entries)
     QProcess p;
     p.start("ffprobe", {"-v", "error", "-count_frames", "-show_entries", entries, "-of", "csv=p=0", path});
     p.waitForFinished(30000);
-    return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+    return QString::fromUtf8(p.readAllStandardOutput()).replace("\r\n", "\n").trimmed();
 }
 
 // A real export with libx264 in a separate program: the distribution's ffmpeg stands in for the extension

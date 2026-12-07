@@ -171,6 +171,12 @@ void testMainWindow(const QString& dir)
 
     // Slow again without a proxy: hint again; closed, it stays away for the session
     proxies->remove({a});
+    t.restart();
+    while (proxies->hasProxy(a) && t.elapsed() < 3000) {
+        QApplication::processEvents();
+        QThread::msleep(10);
+    }
+    CHECK(!proxies->hasProxy(a));
     fakePlayback(engine, 500, PlaybackMeter::kWarmupMs + PlaybackMeter::kWindowMs + 1200);
     CHECK(!viewer->hint().isEmpty());
     close->click();

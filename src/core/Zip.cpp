@@ -370,6 +370,7 @@ bool junk(const QString& name)
 bool write(const QString& zipPath, const QVector<Source>& files, QString* error,
            const std::function<bool(quint64 written)>& progress, QString* unreadable)
 {
+    if (files.size() > kMaxEntries) return failWith(error, "too many files for a ZIP");
     const auto cannotRead = [&](const QString& file, const QString& why) {
         if (unreadable) *unreadable = file;
         return failWith(error, "cannot read " + file + why);
@@ -446,7 +447,7 @@ bool write(const QString& zipPath, const QVector<Source>& files, QString* error,
         central += name;
     }
     const quint64 cdOffset = quint64(out.pos());
-    if (files.size() > 0xFFFF || cdOffset >= 0xFFFFFFFFull) return failWith(error, "too many files for a ZIP");
+    if (cdOffset >= 0xFFFFFFFFull) return failWith(error, "archive too big for a ZIP (4 GiB)");
     QByteArray end;
     put32(end, kEndSig);
     put16(end, 0);
@@ -516,7 +517,8 @@ std::optional<QVector<Entry>> entries(const QString& zipPath, QString* error)
     return list;
 }
 
-bool extract(const QString& zipPath, const QString& dir, const QString& prefix, QString* error, quint64 maxTotal)
+bool extract(const QString& zipPath, const QString& dir, const QString& prefix, QString* error, quint64 maxTotal,
+             const QStringList& selected)
 {
     QString err;
     const std::optional<QVector<Entry>> list = entries(zipPath, &err);
@@ -563,6 +565,7 @@ bool extract(const QString& zipPath, const QString& dir, const QString& prefix, 
     for (const Entry& e : *list) {
         QString rel = safeName(e.name);
         if (rel.isEmpty() || junk(rel)) continue;
+        if (!selected.isEmpty() && !selected.contains(rel)) continue;
         if (!pre.isEmpty()) {
             if (!(rel + '/').startsWith(pre)) continue;
             rel = rel.mid(pre.size());

@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Test TimelineOps basic cases (pure functions on the model): overwriting (placeClip/clearRange), splitting,
-// ripple delete, insert gap, trimming (normal and trim mode ripple/roll/slip/slide), moving,
+// ripple delete, insert gap, trimming (normal, trimToPlayhead, and trim mode ripple/roll/slip/slide), moving,
 // effective transitions at edges, fade/transition curves
 #include "check.h"
 #include "timeline_guard.h"
 
+#include "core/Editor.h"
 #include "core/GradeWindows.h"
 #include "core/Keyframes.h"
+#include "core/Project.h"
+#include "core/Selection.h"
 #include "core/TimelineOps.h"
 
 #include <QCoreApplication>
+#include <QUndoStack>
 #include <random>
 
 using namespace TimelineOps;
@@ -840,6 +844,78 @@ int main(int argc, char** argv)
         rippleAnnotations(tl, {{50, 20}}, {{TrackKind::Video, 0}});
         CHECK_EQ(notesAt(tl), (QVector<QPair<int, int>>{{1, 60}}));
         CHECK_EQ(secs(tl), (Sec{{0, 80}}));
+    }
+
+    // --- Editor::trimToPlayhead: boundaries/outside = no-op + no undo, middle trims linked partner, locked partner stays
+    {
+        Project p;
+        TimelineGuard guard_p{p};
+        Selection sel;
+        Editor ed(&p, &sel);
+        p.addMedia({"/x/a.mp4", "a.mp4", 200, true, true, false});
+        int vId = 0, aId = 0;
+        p.edit("setup", [&](Timeline& tl) {
+            Clip v = mk(p.newClipId(), "a", 20, 80, 0, p.newLinkId()); // [20, 100)
+            Clip a = v;
+            a.id = p.newClipId();
+            vId = v.id;
+            aId = a.id;
+            tl.video[0].clips << v;
+            tl.audio[0].clips << a;
+        });
+        const QString baseDump = dump(p.timeline());
+        const int undo0 = p.undoStack()->index();
+
+        // First frame (start), end boundary, and outside -> nothing happens, no undo step
+        for (int f : {10, 20, 100, 120}) {
+            ed.trimToPlayhead(Edge::Start, f);
+            ed.trimToPlayhead(Edge::End, f);
+        }
+        CHECK_EQ(dump(p.timeline()), baseDump);
+        CHECK_EQ(p.undoStack()->index(), undo0);
+
+        // Middle of clip without selection: trims both V1 and linked A1 in one undo step
+        ed.trimToPlayhead(Edge::Start, 50);
+        CHECK_EQ(dump(p.timeline()), QString("V1: a[50-100|30-79]  V2:  A1: a[50-100|30-79]  A2:"));
+        CHECK_EQ(p.undoStack()->index(), undo0 + 1);
+        p.undoStack()->undo();
+        CHECK_EQ(dump(p.timeline()), baseDump);
+
+        // With only V1 selected: linked partner A1 follows via targetIds/withFollowers
+        sel.set({vId});
+        ed.trimToPlayhead(Edge::End, 60);
+        CHECK_EQ(dump(p.timeline()), QString("V1: a[20-60|0-39]  V2:  A1: a[20-60|0-39]  A2:"));
+        CHECK_EQ(p.undoStack()->index(), undo0 + 1);
+        p.undoStack()->undo();
+        CHECK_EQ(dump(p.timeline()), baseDump);
+
+        // Last frame (end - 1 = 99): Start leaves a 1-frame clip, End trims 1 frame off
+        ed.trimToPlayhead(Edge::Start, 99);
+        CHECK_EQ(dump(p.timeline()), QString("V1: a[99-100|79-79]  V2:  A1: a[99-100|79-79]  A2:"));
+        p.undoStack()->undo();
+        ed.trimToPlayhead(Edge::End, 99);
+        CHECK_EQ(dump(p.timeline()), QString("V1: a[20-99|0-78]  V2:  A1: a[20-99|0-78]  A2:"));
+        p.undoStack()->undo();
+
+        // Partner on locked A1 stays untouched while V1 is trimmed (both with selection and without)
+        ed.toggleTrackLock({TrackKind::Audio, 0});
+        const int undoLocked = p.undoStack()->index();
+        ed.trimToPlayhead(Edge::Start, 50);
+        CHECK_EQ(dump(p.timeline()), QString("V1: a[50-100|30-79]  V2:  A1: a[20-100|0-79]  A2:"));
+        CHECK_EQ(p.undoStack()->index(), undoLocked + 1);
+        sel.clear();
+        ed.trimToPlayhead(Edge::End, 70);
+        CHECK_EQ(dump(p.timeline()), QString("V1: a[50-70|30-49]  V2:  A1: a[20-100|0-79]  A2:"));
+        CHECK_EQ(p.undoStack()->index(), undoLocked + 2);
+        // Both tracks locked -> nothing happens, no undo step
+        ed.toggleTrackLock({TrackKind::Video, 0});
+        const int undoBoth = p.undoStack()->index();
+        const QString bothDump = dump(p.timeline());
+        ed.trimToPlayhead(Edge::Start, 60);
+        ed.trimToPlayhead(Edge::End, 60);
+        CHECK_EQ(dump(p.timeline()), bothDump);
+        CHECK_EQ(p.undoStack()->index(), undoBoth);
+        (void)aId;
     }
 
     CHECK_EQ(endFrame(Timeline{}), 0);

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Project files of every format version load (migration steps in ProjectFile.cpp) and are written back as the current
 // version without losing anything. Fixtures: tests/data/projects/v<format>-<schneidi version>.schneidi, media offline.
+// Also: unknown enum/id values from newer versions in the same format fall back cleanly, and hand-written format 4-8
+// files load with expected defaults and re-save at the lowest required version.
 // New format version -> add a fixture saved by the last release before it (docs/dev/konventionen.md).
 #include "check.h"
 
@@ -356,6 +358,363 @@ void testVersion7Tilt(const QString& tmp)
     });
 }
 
+// Unknown enum/id values written by a newer release in the same format: load succeeds, clips are kept (not dropped),
+// unknown enums fall back to their defaults, unknown effects stay as read, and save -> load -> save is stable.
+void testUnknownValues(const QString& tmp)
+{
+    const QByteArray json = R"({
+        "app": "schneidi",
+        "version": 8,
+        "format": {"width": 1920, "height": 1080, "fpsNum": 25, "fpsDen": 1},
+        "media": [
+            {"path": "/x/a.mp4", "name": "a.mp4", "length": 300, "hasVideo": true, "hasAudio": true,
+             "clipColor": "zzz_color", "flags": ["red", "zzz_flag"], "hdr": "ZZZ_HDR"}
+        ],
+        "timeline": {
+            "video": [
+                {
+                    "name": "V1",
+                    "color": "zzz_track_color",
+                    "clips": [
+                        {
+                            "id": 1, "media": 0, "start": 0, "in": 0, "out": 99,
+                            "transform": {"fill": "zzz_fit_fill"},
+                            "transIn": 10,
+                            "transInStyle": {"type": "zzz_trans", "align": "zzz_align", "ease": "zzz_ease",
+                                             "audioCurve": "zzz_curve"},
+                            "interpolate": "zzz_interp",
+                            "effects": [{"id": "zzz_future_fx", "enabled": true,
+                                         "params": {"amount": 42, "mode": "ultra"}}],
+                            "keys": {"zoomX": [[0, 1.2, "zzz_key_ease"], [20, 1.8, "easeIn"]],
+                                     "zzz_future_param": [[0, 1.0]]},
+                            "slot": {"id": "s1", "kind": "zzz_slot_kind", "length": "zzz_slot_len",
+                                     "fit": "zzz_slot_fit"}
+                        },
+                        {
+                            "id": 2, "start": 100, "in": 0, "out": 49,
+                            "title": {
+                                "text": "",
+                                "kind": "shape",
+                                "shape": {"kind": "zzz_shape", "fill": "zzz_shape_fill", "width": 200, "height": 150},
+                                "fill": "zzz_title_fill",
+                                "enter": "zzz_enter",
+                                "exit": "zzz_exit",
+                                "scroll": "zzz_scroll",
+                                "scrollHold": true
+                            }
+                        },
+                        {
+                            "id": 3, "start": 150, "in": 0, "out": 49,
+                            "title": {
+                                "text": "Kept",
+                                "kind": "zzz_title_kind",
+                                "numbers": "zzz_numbers",
+                                "countEase": "zzz_count_ease",
+                                "span": "zzz_span"
+                            }
+                        }
+                    ]
+                }
+            ],
+            "audio": [
+                {
+                    "name": "A1",
+                    "clips": [
+                        {
+                            "id": 4, "media": 0, "start": 0, "in": 0, "out": 99,
+                            "transIn": 12,
+                            "transInStyle": {"audioCurve": "zzz_audio_curve"}
+                        }
+                    ]
+                }
+            ],
+            "subtitles": [
+                {
+                    "captions": {"mode": "zzz_caption_mode"},
+                    "cues": [{"id": 5, "start": 0, "end": 25, "text": "Hi"}]
+                }
+            ]
+        },
+        "watchFolders": [
+            {"path": "/x/watch1", "types": ["video", "zzz_watch_type"]},
+            {"path": "/x/watch2", "types": ["zzz_only_unknown"]}
+        ]
+    })";
+
+    const QString path = tmp + "/unknown-values.schneidi";
+    ProjectData d;
+    QString err;
+    if (!CHECK(ProjectFile::fromJson(json, path, &d, &err))) {
+        std::printf("       err: %s\n", qPrintable(err));
+        return;
+    }
+
+    // Media & track unknown colors/flags/HDR
+    if (CHECK_EQ(d.media.size(), 1)) {
+        CHECK(d.media[0].clipColor.isEmpty());
+        CHECK_EQ(d.media[0].flags, QStringList{"red"});
+        CHECK(d.media[0].hdr.isEmpty());
+    }
+    if (CHECK_EQ(d.timeline.video.size(), 1)) {
+        CHECK(d.timeline.video[0].color.isEmpty());
+        CHECK_EQ(d.timeline.video[0].clips.size(), 3);
+    }
+
+    // Clip 1: transform fill, transition style, interpolation, unknown effect, keys, slot
+    if (const Clip* c = clip(d.timeline, 1); CHECK(c)) {
+        CHECK(c->transform.fill == FitFill::None);
+        CHECK(c->transInStyle.type == TransitionType::CrossDissolve);
+        CHECK(c->transInStyle.align == TransitionAlign::Center);
+        CHECK(c->transInStyle.ease == MotionEase::Linear);
+        CHECK(c->transInStyle.audio == AudioCurve::Plus3dB);
+        CHECK(c->interpolate == FrameInterp::Repeat);
+        if (CHECK_EQ(c->effects.size(), 1)) {
+            CHECK_EQ(c->effects[0].effectId, QString("zzz_future_fx"));
+            CHECK(c->effects[0].enabled);
+            CHECK_EQ(c->effects[0].params.value("amount").toDouble(), 42.0);
+            CHECK_EQ(c->effects[0].params.value("mode").toString(), QString("ultra"));
+        }
+        CHECK_EQ(c->keys.size(), 1); // unknown key param ignored
+        if (const KeyTrack k = c->keys.value(AnimParam::ZoomX); CHECK_EQ(k.size(), 2)) {
+            CHECK(k[0].ease == KeyEase::Linear);
+            CHECK(k[1].ease == KeyEase::EaseIn);
+        }
+        CHECK_EQ(c->slot.id, QString("s1"));
+        CHECK(c->slot.kind == SlotKind::Clip);
+        CHECK(c->slot.length == SlotLength::Fixed);
+        CHECK(c->slot.fit == SlotFit::Trim);
+    }
+
+    // Clip 2: shape title with unknown shape kind/fill, title look fill, enter/exit anim, scroll
+    if (const Clip* c = clip(d.timeline, 2); CHECK(c) && CHECK(c->isTitle())) {
+        CHECK(c->title.kind == TitleKind::Shape);
+        CHECK(c->title.shape.kind == ShapeKind::Ellipse);
+        CHECK(c->title.shape.fill == ShapeFill::Color);
+        CHECK_EQ(c->title.shape.width, 200.0);
+        CHECK_EQ(c->title.shape.height, 150.0);
+        CHECK(c->title.look.fill == TitleFill::Solid);
+        CHECK(c->title.enter == TitleAnim::None);
+        CHECK(c->title.exit == TitleAnim::None);
+        CHECK(c->title.scroll == TitleScroll::None);
+        CHECK(!c->title.scrollHold);
+    }
+
+    // Clip 3: unknown title kind -> text, unknown counter/progress enums -> defaults
+    if (const Clip* c = clip(d.timeline, 3); CHECK(c) && CHECK(c->isTitle())) {
+        CHECK(c->title.kind == TitleKind::Text);
+        CHECK_EQ(c->title.text, QString("Kept"));
+        CHECK(c->title.numbers == NumberStyle::CommaPoint);
+        CHECK(c->title.countEase == MotionEase::Out);
+        CHECK(c->title.span == ProgressSpan::Timeline);
+    }
+
+    // Clip 4: audio transition with unknown audioCurve
+    if (const Clip* c = clip(d.timeline, 4); CHECK(c)) CHECK(c->transInStyle.audio == AudioCurve::Plus3dB);
+
+    // Subtitle captions unknown mode -> Lines
+    if (CHECK_EQ(d.timeline.subtitles.size(), 1))
+        CHECK(d.timeline.subtitles[0].captions.mode == CaptionMode::Lines);
+
+    // Watch folders: unknown type dropped; folder with only unknown types skipped
+    if (CHECK_EQ(d.watchFolders.size(), 1)) {
+        CHECK_EQ(d.watchFolders[0].path, QString("/x/watch1"));
+        CHECK(d.watchFolders[0].video && !d.watchFolders[0].audio && !d.watchFolders[0].images);
+    }
+
+    // Round-trip stability: toJson -> fromJson -> toJson is identical and keeps unknown effect
+    const QByteArray first = ProjectFile::toJson(d, path);
+    ProjectData again;
+    CHECK(ProjectFile::fromJson(first, path, &again, &err));
+    CHECK_EQ(ProjectFile::toJson(again, path), first);
+    if (const Clip* c = clip(again.timeline, 1); CHECK(c) && CHECK_EQ(c->effects.size(), 1))
+        CHECK_EQ(c->effects[0].effectId, QString("zzz_future_fx"));
+}
+
+// Hand-written format 4, 5, 6, 7 and 8 files (without fields of newer versions): load with expected defaults,
+// no unintended re-migration (e.g. v4 pixelate stays unscaled), and re-saving writes the same lowest required version.
+void testVersions4To8(const QString& tmp)
+{
+    const auto loadWritten = [&](const char* name, const QByteArray& raw, ProjectData* out, QString* pathOut) {
+        *pathOut = tmp + "/" + name;
+        QFile f(*pathOut);
+        if (!CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(raw) == raw.size())) return false;
+        f.close();
+        QString err;
+        if (!CHECK(ProjectFile::load(*pathOut, out, &err))) {
+            std::printf("       %s: %s\n", name, qPrintable(err));
+            return false;
+        }
+        return true;
+    };
+    const auto checkSavedVersion = [&](const char* name, const ProjectData& d, const QString& path, int expected) {
+        const QByteArray saved = ProjectFile::toJson(d, path);
+        const int ver = QJsonDocument::fromJson(saved).object().value("version").toInt();
+        if (!CHECK_EQ(ver, expected)) std::printf("       %s saved as version %d\n", name, ver);
+        ProjectData again;
+        QString err;
+        CHECK(ProjectFile::fromJson(saved, path, &again, &err));
+        CHECK_EQ(ProjectFile::toJson(again, path), saved);
+    };
+
+    // Format 4 (0.14): pixelate already on 5x scale (250 stays 250), no seq width/height, no v6/v7/v8 fields
+    {
+        const QByteArray v4 = R"({
+            "app": "schneidi", "version": 4, "fps": 25,
+            "format": {"width": 1920, "height": 1080, "fpsNum": 25, "fpsDen": 1},
+            "media": [{"path": "/x/a.mp4", "name": "a.mp4", "length": 200, "hasVideo": true, "hasAudio": true}],
+            "currentSequence": 1,
+            "sequences": [{"id": 1, "name": "Timeline 1"}],
+            "timeline": {
+                "video": [{"name": "V1", "clips": [
+                    {"id": 1, "media": 0, "start": 0, "in": 0, "out": 99,
+                     "effects": [{"id": "grade", "enabled": true,
+                                  "params": {"w1.shape": "rectangle", "w1.fill": "pixelate", "w1.amount": 250.0}}]}
+                ]}],
+                "audio": [{"name": "A1", "clips": [{"id": 2, "media": 0, "start": 0, "in": 0, "out": 99}]}]
+            }
+        })";
+        ProjectData d;
+        QString path;
+        if (loadWritten("hand-v4.schneidi", v4, &d, &path)) {
+            CHECK_EQ(d.format.audioChannels, 2);
+            if (CHECK_EQ(d.sequences.size(), 1)) CHECK(!d.sequences[0].hasOwnSize());
+            if (const Clip* c = clip(d.timeline, 1); CHECK(c)) {
+                CHECK_EQ(GradeWindows::list(*c), QVector<int>{1});
+                CHECK_EQ(GradeWindows::fillAt(*c, 1, 0).amount, 250.0); // not multiplied by 5 again
+                CHECK_EQ(c->transform.tiltX, 0.0);
+                CHECK_EQ(c->transform.tiltY, 0.0);
+                CHECK(c->interpolate == FrameInterp::Repeat);
+                CHECK_EQ(c->pictureAspect, 0.0);
+                CHECK(c->keepRegion.isEmpty());
+            }
+            if (const Clip* a = clip(d.timeline, 2); CHECK(a)) CHECK(a->sourceChannels.isEmpty());
+            CHECK(d.timeline.audio[0].volumeAuto.isEmpty() && d.timeline.audio[0].panAuto.isEmpty());
+            checkSavedVersion("hand-v4", d, path, 4);
+        }
+    }
+
+    // Format 5 (0.16): second sequence with its own resolution, no v6/v7/v8 fields
+    {
+        const QByteArray v5 = R"({
+            "app": "schneidi", "version": 5, "fps": 25,
+            "format": {"width": 1920, "height": 1080, "fpsNum": 25, "fpsDen": 1},
+            "media": [{"path": "/x/a.mp4", "name": "a.mp4", "length": 200, "hasVideo": true, "hasAudio": true}],
+            "currentSequence": 1,
+            "sequences": [
+                {"id": 1, "name": "Timeline 1"},
+                {"id": 2, "name": "Shorts", "width": 1080, "height": 1920,
+                 "timeline": {"video": [{"name": "V1", "clips": []}], "audio": [{"name": "A1", "clips": []}]}}
+            ],
+            "timeline": {
+                "video": [{"name": "V1", "clips": [{"id": 1, "media": 0, "start": 0, "in": 0, "out": 49}]}],
+                "audio": [{"name": "A1", "clips": [{"id": 2, "media": 0, "start": 0, "in": 0, "out": 49}]}]
+            }
+        })";
+        ProjectData d;
+        QString path;
+        if (loadWritten("hand-v5.schneidi", v5, &d, &path)) {
+            CHECK_EQ(d.format.audioChannels, 2);
+            if (CHECK_EQ(d.sequences.size(), 2)) {
+                CHECK(!d.sequences[0].hasOwnSize());
+                CHECK(d.sequences[1].hasOwnSize() && d.sequences[1].width == 1080 && d.sequences[1].height == 1920);
+            }
+            if (const Clip* c = clip(d.timeline, 1); CHECK(c)) {
+                CHECK_EQ(c->transform.tiltX, 0.0);
+                CHECK_EQ(c->transform.tiltY, 0.0);
+                CHECK(GradeWindows::list(*c).isEmpty());
+                CHECK(c->interpolate == FrameInterp::Repeat);
+            }
+            checkSavedVersion("hand-v5", d, path, 5);
+        }
+    }
+
+    // Format 6 (0.16): window 5 + frame interpolation, no v7 tilt or v8 multichannel/automation
+    {
+        const QByteArray v6 = R"({
+            "app": "schneidi", "version": 6, "fps": 25,
+            "format": {"width": 1920, "height": 1080, "fpsNum": 25, "fpsDen": 1},
+            "media": [{"path": "/x/a.mp4", "name": "a.mp4", "length": 200, "hasVideo": true, "hasAudio": true}],
+            "timeline": {
+                "video": [{"name": "V1", "clips": [
+                    {"id": 1, "media": 0, "start": 0, "in": 0, "out": 49, "interpolate": "blend",
+                     "effects": [{"id": "grade", "enabled": true,
+                                  "params": {"w5.shape": "rectangle", "w5.fill": "blur", "w5.amount": 40.0}}]}
+                ]}],
+                "audio": [{"name": "A1", "clips": [{"id": 2, "media": 0, "start": 0, "in": 0, "out": 49}]}]
+            }
+        })";
+        ProjectData d;
+        QString path;
+        if (loadWritten("hand-v6.schneidi", v6, &d, &path)) {
+            CHECK_EQ(d.format.audioChannels, 2);
+            if (const Clip* c = clip(d.timeline, 1); CHECK(c)) {
+                CHECK_EQ(GradeWindows::list(*c), QVector<int>{5});
+                CHECK(GradeWindows::fillAt(*c, 5, 0).fill == GradeWindows::Fill::Blur);
+                CHECK_EQ(GradeWindows::fillAt(*c, 5, 0).amount, 40.0);
+                CHECK(c->interpolate == FrameInterp::Blend);
+                CHECK_EQ(c->transform.tiltX, 0.0);
+                CHECK_EQ(c->transform.tiltY, 0.0);
+            }
+            if (const Clip* a = clip(d.timeline, 2); CHECK(a)) CHECK(a->sourceChannels.isEmpty());
+            CHECK(d.timeline.audio[0].volumeAuto.isEmpty() && d.timeline.audio[0].panAuto.isEmpty());
+            checkSavedVersion("hand-v6", d, path, 6);
+        }
+    }
+
+    // Format 7 (0.20): tilt in depth, no v8 multichannel/automation
+    {
+        const QByteArray v7 = R"({
+            "app": "schneidi", "version": 7, "fps": 25,
+            "format": {"width": 1920, "height": 1080, "fpsNum": 25, "fpsDen": 1},
+            "media": [{"path": "/x/a.mp4", "name": "a.mp4", "length": 200, "hasVideo": true, "hasAudio": true}],
+            "timeline": {
+                "video": [{"name": "V1", "clips": [
+                    {"id": 1, "media": 0, "start": 0, "in": 0, "out": 49,
+                     "transform": {"tiltX": 18.5, "tiltY": -7.5, "fov": 55.0}}
+                ]}],
+                "audio": [{"name": "A1", "clips": [{"id": 2, "media": 0, "start": 0, "in": 0, "out": 49}]}]
+            }
+        })";
+        ProjectData d;
+        QString path;
+        if (loadWritten("hand-v7.schneidi", v7, &d, &path)) {
+            CHECK_EQ(d.format.audioChannels, 2);
+            if (const Clip* c = clip(d.timeline, 1); CHECK(c)) {
+                CHECK_EQ(c->transform.tiltX, 18.5);
+                CHECK_EQ(c->transform.tiltY, -7.5);
+                CHECK_EQ(c->transform.fov, 55.0);
+            }
+            if (const Clip* a = clip(d.timeline, 2); CHECK(a)) CHECK(a->sourceChannels.isEmpty());
+            CHECK(d.timeline.audio[0].volumeAuto.isEmpty() && d.timeline.audio[0].panAuto.isEmpty());
+            checkSavedVersion("hand-v7", d, path, 7);
+        }
+    }
+
+    // Format 8 (0.23): 5.1 mix, clip channel routing and track volume/pan automation
+    {
+        const QByteArray v8 = R"({
+            "app": "schneidi", "version": 8, "fps": 25,
+            "format": {"width": 1920, "height": 1080, "fpsNum": 25, "fpsDen": 1, "channels": 6},
+            "media": [{"path": "/x/a.mp4", "name": "a.mp4", "length": 200, "hasVideo": true, "hasAudio": true}],
+            "timeline": {
+                "video": [{"name": "V1", "clips": [{"id": 1, "media": 0, "start": 0, "in": 0, "out": 49}]}],
+                "audio": [{"name": "A1", "volumeAuto": [[0, -3.0], [50, 0.0]], "panAuto": [[0, -25.0]],
+                           "clips": [{"id": 2, "media": 0, "start": 0, "in": 0, "out": 49, "channels": [2, 3]}]}]
+            }
+        })";
+        ProjectData d;
+        QString path;
+        if (loadWritten("hand-v8.schneidi", v8, &d, &path)) {
+            CHECK_EQ(d.format.audioChannels, 6);
+            if (const Clip* a = clip(d.timeline, 2); CHECK(a))
+                CHECK_EQ(a->sourceChannels, (QVector<int>{2, 3}));
+            CHECK_EQ(d.timeline.audio[0].volumeAuto.size(), 2);
+            CHECK_EQ(d.timeline.audio[0].panAuto.size(), 1);
+            checkSavedVersion("hand-v8", d, path, 8);
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -372,5 +731,7 @@ int main(int argc, char** argv)
     testVersion6Windows(tmp.path());
     testVersion6Features(tmp.path());
     testVersion7Tilt(tmp.path());
+    testUnknownValues(tmp.path());
+    testVersions4To8(tmp.path());
     return Check::result();
 }

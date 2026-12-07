@@ -318,6 +318,28 @@ void testMainWindow(const QString& dir)
     CHECK(!modeText(viewer).contains("Proxy"));
     proxies->setEnabled(true);
 
+    // The proxy of a file only in the Media Pool deleted while the source view shows it: the original at once (the
+    // app resolves only the timeline's files again, the engine updates the source view's file itself)
+    {
+        const QString b = Check::makeMedia(dir + "/pool-only.mp4", {"-f", "lavfi", "-i",
+                                           "testsrc2=size=1920x1080:rate=25:duration=1", "-c:v", "libx264", "-preset",
+                                           "ultrafast", "-pix_fmt", "yuv420p"});
+        if (CHECK(!b.isEmpty())) {
+            w.importFiles({b});
+            proxies->generate({b});
+            waitDone(*proxies, b);
+            engine.showSource(b);
+            CHECK(engine.showsProxy());
+            proxies->remove({b});
+            QApplication::processEvents();
+            CHECK(!QFileInfo::exists(ProxyManager::proxyPath(b)));
+            CHECK(!engine.showsProxy());
+            CHECK(!modeText(viewer).contains("Proxy"));
+            engine.showSource(a);
+            CHECK(engine.showsProxy());
+        }
+    }
+
     // Level Medium: asked whether to make the one old proxy again; yes makes it at 720p
     QString asked;
     QTimer::singleShot(0, [&] {

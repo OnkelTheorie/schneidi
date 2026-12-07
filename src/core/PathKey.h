@@ -52,4 +52,13 @@ inline bool isInside(const QString& path, const QString& dir, bool foldCase = kF
     return p.size() > d.size() && p.startsWith(d, sensitivity(foldCase));
 }
 
+// Inside a copied template a shipped resource takes precedence over its saved
+// absolute path. Relative references outside the template retain the usual lookup.
+inline QString bundledFile(const QDir& base, const QString& relative, const QString& original)
+{
+    if (relative.isEmpty() || !QDir::isRelativePath(relative)) return original;
+    const QString here = QDir::cleanPath(base.absoluteFilePath(relative));
+    return isInside(here, base.absolutePath()) && QFileInfo(here).isFile() ? here : original;
+}
+
 } // namespace PathKey

@@ -10,6 +10,7 @@
 
 #include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
@@ -133,6 +134,7 @@ public:
     void hdrFound(const QString& original) { emit proxyChanged(original); }
 
 signals:
+    void releaseProxyFile(const QString& path); // close cached decoders before retrying a blocked removal
     void progress(const QString& original, int percent);
     // Proxy created, deleted or generation finished/canceled -> refresh display/preview
     void proxyChanged(const QString& original);
@@ -152,6 +154,7 @@ private:
     bool m_enabled = true;
     QStringList m_queue;
     QString m_current;               // original whose proxy is currently being created
+    QSet<QString> m_removing;        // originals whose proxy is deleted after a retry (file still open): not used meanwhile
     QString m_currentPart;           // half-finished file (only renamed at the end)
     QString m_currentHardwareCodec;  // non-empty when the running ffmpeg uses a hardware encoder
     QStringList m_currentSoftwareArgs; // fallback ffmpeg arguments if the hardware run fails

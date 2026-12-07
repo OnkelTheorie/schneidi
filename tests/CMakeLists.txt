@@ -43,6 +43,7 @@ schneidi_test(test_undo)
 schneidi_test(test_h264_encoder) # own H.264 encoder: bit-exact against FFmpeg's decoder (sources in schneidi_lib)
 schneidi_test(test_tracks)
 schneidi_test(test_source_edits)
+target_link_libraries(test_source_edits PRIVATE schneidi_cli_lib)
 schneidi_test(test_effects)
 # Effect order: Editor::moveEffect, op 'effect' move, Inspector (menu, dragging the header), render follows the order
 schneidi_test(test_effect_order)
@@ -220,6 +221,8 @@ add_dependencies(test_live_talk017 schneidi-cli)
 schneidi_test(test_edit_plan)
 target_link_libraries(test_edit_plan PRIVATE schneidi_cli_lib)
 add_dependencies(test_edit_plan schneidi-cli)
+schneidi_test(test_plan_selection)
+add_dependencies(test_plan_selection schneidi-cli)
 # Files handed to the running app (single instance over the live connection), videos opened as projects, `app open`,
 # the real program offscreen
 schneidi_test(test_open_in_app)
@@ -307,6 +310,10 @@ schneidi_test(test_stretch) # own time stretcher (keep pitch)
 schneidi_test(test_export_audio)
 schneidi_test(test_audio_analysis)
 schneidi_test(test_audio_player)
+if(WIN32)
+    target_link_libraries(test_audio_player PRIVATE winmm)
+    target_link_libraries(test_av_sync PRIVATE winmm)
+endif()
 schneidi_test(test_scrub_audio) # sound while scrubbing: slices from the right time, fades, newest wins, mute, setting
 schneidi_test(test_transcribe_gpu)
 schneidi_test(test_transcribe_pieces)
@@ -409,13 +416,14 @@ foreach(name test_stabilize_denoise test_retime test_effects_render test_effect_
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SCHNEIDI_AUDIO_DEVICE=null;SCHNEIDI_GPU=0;LC_ALL=de_DE.UTF-8;LANG=de_DE.UTF-8")
 endforeach()
 
-set_tests_properties(test_av_sync test_preview_audio test_play_end test_play_loop test_play_start PROPERTIES RUN_SERIAL TRUE) # preview timing
+set_tests_properties(test_av_sync test_preview_audio test_play_end test_play_loop test_play_start test_proxy_hint
+                     PROPERTIES RUN_SERIAL TRUE) # preview timing
 
 # Label "timing": tests that measure real time or wait for other processes. They fail when the machine is busy (other
 # builds, a game, a parallel ctest), not when the code is wrong. tools/run_tests.py runs everything else in parallel,
 # then these one by one, and once more what failed (ctest -LE timing / -L timing work by hand too).
 set_tests_properties(test_av_sync test_preview_audio test_play_end test_play_loop test_play_start test_audio_player test_speed test_serve
-                     test_watch_folders test_voiceover test_voiceover_app test_handover test_shape_drag_app
+                     test_watch_folders test_voiceover test_voiceover_app test_handover test_shape_drag_app test_proxy_hint
                      PROPERTIES LABELS timing)
 
 # Server/container without a display: titles (Qt's fonts) and the renderer still work
@@ -672,4 +680,6 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME site_figures COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/site_figures.py --check)
     set_tests_properties(site_figures PROPERTIES TIMEOUT 30)
+    add_test(NAME test_run_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_run_tests.py)
+    set_tests_properties(test_run_tests PROPERTIES TIMEOUT 30)
 endif()

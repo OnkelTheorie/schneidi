@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/audio/Capture.h"
+#include "engine/audio/CaptureWav.h"
 
 #include "engine/audio/DeviceDetail.h"
 #include "engine/audio/Miniaudio.h"
@@ -7,14 +8,12 @@
 
 #include <QFile>
 #include <QStringList>
-#include <QtEndian>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <cstring>
 #include <mutex>
 #include <cmath>
 #include <numbers>
@@ -22,33 +21,6 @@
 #include <utility>
 
 namespace Audio {
-
-namespace {
-
-// RIFF/WAVE header for 24-bit PCM; sizes are filled in when the recording stops. An odd data chunk (mono, an odd
-// number of samples) is followed by a pad byte that the RIFF size counts (RIFF chunks are word aligned)
-QByteArray wavHeader(int rate, int channels, quint32 dataBytes)
-{
-    QByteArray h(44, '\0');
-    auto u32 = [&](int at, quint32 v) { qToLittleEndian<quint32>(v, h.data() + at); };
-    auto u16 = [&](int at, quint16 v) { qToLittleEndian<quint16>(v, h.data() + at); };
-    const int block = channels * 3;
-    memcpy(h.data(), "RIFF", 4);
-    u32(4, 36 + dataBytes + (dataBytes & 1));
-    memcpy(h.data() + 8, "WAVEfmt ", 8);
-    u32(16, 16);
-    u16(20, 1); // PCM
-    u16(22, quint16(channels));
-    u32(24, quint32(rate));
-    u32(28, quint32(rate * block));
-    u16(32, quint16(block));
-    u16(34, 24);
-    memcpy(h.data() + 36, "data", 4);
-    u32(40, dataBytes);
-    return h;
-}
-
-} // namespace
 
 struct Capture::Impl {
     Config config;
@@ -173,10 +145,9 @@ struct Capture::Impl {
     {
         if (path.isEmpty() || writeFailed) return;
         const long long block = 3LL * config.channels;
-        const long long limit = 0xffffffffLL - 37;
-        const quint32 bytes = quint32(std::min(dataBytes - dataBytes % block, limit - limit % block));
         const qint64 end = file.pos();
-        if (!file.seek(0) || file.write(wavHeader(config.rate, config.channels, bytes)) != 44 || !file.seek(end)) {
+        const auto header = CaptureWav::header(config.rate, config.channels, dataBytes - dataBytes % block);
+        if (!file.seek(0) || file.write(header) != header.size() || !file.seek(end)) {
             writeFailed = true;
             return;
         }
@@ -364,7 +335,11 @@ std::unique_ptr<Capture> Capture::start(const Config& config, const QString& pat
             if (error) *error = impl->file.errorString();
             return nullptr;
         }
-        impl->file.write(wavHeader(impl->config.rate, impl->config.channels, 0));
+        const auto header = CaptureWav::header(impl->config.rate, impl->config.channels, 0);
+        if (impl->file.write(header) != header.size()) {
+            if (error) *error = impl->file.errorString();
+            return nullptr;
+        }
     }
     Impl* raw = impl.get();
 
@@ -398,19 +373,14 @@ bool Capture::stop(QString* error)
     d->stopInputs();
     d->endWriter();
     if (d->path.isEmpty()) return true; // a level meter: no file
-    // Whole sample frames only (a write cut short by a full disk can end inside one). WAV sizes are 32 bit: a
-    // longer recording keeps the maximum (readers take the rest from the file length)
+    // A write cut short by a full disk can end inside a sample frame.
     const long long block = 3LL * d->config.channels;
     const long long whole = d->dataBytes - d->dataBytes % block;
-    const long long limit = 0xffffffffLL - 37;
-    const quint32 bytes = quint32(std::min(whole, limit - limit % block));
-    if (whole <= limit) {
-        // Cut a partial frame off, then the pad byte after an odd data chunk
-        if (whole != d->dataBytes && !d->file.resize(44 + whole)) d->writeFailed = true;
-        if (whole % 2 && (!d->file.seek(44 + whole) || d->file.write("\0", 1) != 1)) d->writeFailed = true;
-    }
-    if (!d->file.seek(0) || d->file.write(wavHeader(d->config.rate, d->config.channels, bytes)) != 44)
-        d->writeFailed = true;
+    const qint64 end = CaptureWav::headerBytes + whole;
+    if (whole != d->dataBytes && !d->file.resize(end)) d->writeFailed = true;
+    if (whole % 2 && (!d->file.seek(end) || d->file.write("\0", 1) != 1)) d->writeFailed = true;
+    const auto header = CaptureWav::header(d->config.rate, d->config.channels, whole);
+    if (!d->file.seek(0) || d->file.write(header) != header.size() || !d->file.flush()) d->writeFailed = true;
     d->file.close();
     if (d->writeFailed && error) *error = d->file.errorString();
     return !d->writeFailed;
