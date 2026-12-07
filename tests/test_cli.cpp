@@ -713,6 +713,14 @@ int runTests(int argc, char** argv)
         CHECK(rst["changes"]["changed"][0].toObject()["style"].isNull());
         const QJsonObject info2 = run("info", {{"project", sp}})["timeline"]["subtitles"][0].toObject();
         CHECK(!info2["cues"][1].toObject().contains("style"));
+        // A cue on a locked track: an error, not "ok" with nothing changed
+        run("edit", {{"project", sp}, {"ops", R"([{"op":"track","track":"ST1","lock":true}])"}});
+        const QString locked = messageOf("edit", {{"project", sp},
+                                                  {"ops", QString(R"([{"op":"subtitle","id":%1,"style":{"bold":true}}])").arg(sid)}});
+        CHECK(locked.contains("locked"));
+        const QString lockedText = messageOf("edit", {{"project", sp},
+                                                      {"ops", QString(R"([{"op":"subtitle","id":%1,"text":"New"}])").arg(sid)}});
+        CHECK(lockedText.contains("locked"));
     }
     // Without ops / an empty list: says what came and shows an example (Qwen 4B repeated it 8 times, 26.11.)
     {

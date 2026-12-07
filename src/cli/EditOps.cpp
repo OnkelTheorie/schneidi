@@ -1036,7 +1036,12 @@ void opSubtitle(Session& s, const QJsonObject& op)
     Editor& ed = s.editor;
     int id = op.value("id").toInt();
     if (id) {
-        if (!Subtitles::find(s.project.timeline(), id)) fail("NOT_FOUND", QString("no subtitle with id %1").arg(id));
+        int track = -1;
+        if (!Subtitles::find(s.project.timeline(), id, &track))
+            fail("NOT_FOUND", QString("no subtitle with id %1").arg(id));
+        if (s.project.timeline().subtitles[track].locked) // the editor leaves it alone: say so instead of "ok"
+            fail("FAILED", QString("subtitle %1 is on a locked subtitle track (unlock it with {op:'track', track:'ST%2', "
+                                   "lock:false})").arg(id).arg(track + 1));
         if (op.contains("text")) ed.setSubtitleText(id, op.value("text").toString());
     } else {
         if (!op.contains("text")) fail("BAD_ARGUMENT", "missing 'text'");
