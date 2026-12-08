@@ -181,19 +181,21 @@ edges; never a default.
 | Studio page, automation | 0.23 | young | |
 | 5.1/7.1 surround | 0.23 | young | Checked with meters and test files, little real-world use yet |
 | Curves, qualifier, stills, master wheel | 0.24 | young | No curve keyframes; the qualifier has no spatial mask smoothing; with a qualifier or hue curves active a fine 65-point LUT is resampled to 33 points |
-| HDR → SDR, 10-bit export | 0.24 | young | PQ above 1000 nits goes to white; Dolby Vision only through its HLG/HDR10 base; no HDR export yet; VAAPI/Quick Sync 10-bit not checked on real hardware |
-| **s264** (own H.264 encoder) | 0.24 | experimental | In two-pass faster than x264 medium on game, calm and animation footage, slower on camera footage and in CRF mode; never the default, x264 stays the encoder to use |
+| HDR → SDR, 10-bit export | 0.24 | young | PQ above 1000 nits goes to white; Dolby Vision only through its HLG/HDR10 base; HDR export only passes HDR footage through (0.28: titles and graphics in SDR values, no HDR grading); VAAPI/Quick Sync 10-bit not checked on real hardware |
+| **s264** (own H.264 encoder) | 0.24 | experimental | Better quality per size than x264 medium on all seven test clips (game, animation, camera; 0.28); in two-pass faster than x264 medium on game, calm and animation footage, slower on camera footage and in CRF mode; never the default, x264 stays the encoder to use |
 | Touch input, phone and tablet layouts | 0.26 | experimental | Tried on one Android phone and in automated tests, not yet on a touch laptop or a Windows tablet; the Android app is a prototype without a download and without audio focus |
 | Sound while scrubbing, magnetic main track, Timeline settings | 0.26 | young | The magnetic main track is off on the desktop; with it on, linked copies on locked tracks block a move |
-| Render to a file size | 0.26 | young | Measured with the software encoders; NVENC may need a second try, VAAPI, Quick Sync and OpenH264 are untested with it |
+| Render to a file size | 0.26 | young | Fits on the first try with x264, NVENC and OpenH264 (0.28); VAAPI and Quick Sync are untested with it |
 | Groups, scene detection, chapter marks, collect project, slideshow, smart bins, credits roll | 0.27 | young | New in 0.27; checked by reviews and tests, not yet by many users |
 | Command search (Ctrl+K), AI changes app settings | 0.27 | young | The AI may change only switches, choices and numbers from an allowed list |
 | Cut by speaker, recipe "Conversation" | 0.27 | young | Needs one microphone per person; several speakers on one track are not recognised yet; not yet tried on a real podcast |
 | Translate and dub subtitles | 0.27 | experimental | Tried with test data only, not yet with every AI provider and Piper voice |
+| Separate audio tracks, HDR pass-through, proxies on the graphics card, "Fix" in the export check | 0.28 | young | Proxies with QSV, VAAPI and AMF only tested by their arguments, not on such a card |
+| Voice input in the AI chat, subtitle copy/paste and style per cue, automation Latch | 0.28 | young | Voice input tested with recordings, not yet with many microphones |
 | Windows build | 0.5 | young | No download yet, build it yourself; tested less than Linux and not in CI |
 | Translations | 0.6 – 0.21 | young | Most languages beyond English and German are translated by AI |
 
-**Tests:** about 340 test programs (editing, file formats, sound, picture on CPU and GPU, CLI, widgets) on synthetic
+**Tests:** about 360 test programs (editing, file formats, sound, picture on CPU and GPU, CLI, widgets) on synthetic
 footage, run by [CI](.github/workflows/ci.yml) on every push to main on Debian 13 – once with and once without the
 GPU picture path. Fuzzers for project files, subtitles, timeline exchange and the MCP/HTTP server run by hand
 (`tests/fuzz`). Before each release the whole suite runs and an AI review reads the changes; speed is tracked in
@@ -350,16 +352,13 @@ claude mcp add --transport http schneidi http://127.0.0.1:8642/mcp
 What comes next. Plans can still change, and there are no dates. What earlier versions brought is in the
 [release notes](https://github.com/OnkelTheorie/schneidi/releases).
 
-### Next: 0.28 – Export
-Render to a file size with every encoder (NVENC, VAAPI, Quick Sync, OpenH264), each audio track as its own stream in
-one file for a remix later, HDR export with its metadata – and small things users asked for: the mouse side buttons
-as back/forward, the microphone chosen in Settings, a visible gap at the start of the timeline.
+### Next: 0.29 – Color management
+A working color space per project (Rec.709, Rec.2020 or linear) with input and output transforms, your own matrices
+and LUTs, camera RAW starting with DNG, curve keyframes and a scope window with zoom.
 
 ### Ideas for later (no order, not promised)
 - More effects and transitions
 - Several speakers recognised on one track
-- Color management (a working color space per project)
-- Camera RAW, starting with DNG
 - s264 faster and ready to be more than an experiment
 - A Windows download and installer for 1.0
 
