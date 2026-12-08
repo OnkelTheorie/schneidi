@@ -578,11 +578,13 @@ void testPlayheadMoves(MainWindow& w, Engine& engine)
             // A jump key: Home
             if (prepare(playing)) {
                 home->trigger();
+                // The jump itself, read at once: a mode that plays on moves on from 0 while we wait, and a slow CI
+                // runner waits long enough for 5+ frames (failed there with "Home: position")
+                const int jumped = engine.position();
                 settle();
                 Check::report((engine.speed() != 0.0) == (playing ? c.key : c.keyP), "Home: after", __FILE__, __LINE__,
                               what);
-                Check::report(engine.position() < 5, "Home: position", __FILE__, __LINE__,
-                              what + QString(": %1").arg(engine.position()));
+                Check::report(jumped < 5, "Home: position", __FILE__, __LINE__, what + QString(": %1").arg(jumped));
             }
         }
     }
