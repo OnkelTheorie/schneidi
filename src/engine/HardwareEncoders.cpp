@@ -3,8 +3,11 @@
 
 #include "core/I18n.h"
 #include "engine/Bundle.h"
+#include "engine/CpuPath.h"
 #include "engine/ExportWriter.h"
+#include "engine/GpuAdapter.h"
 #include "engine/Extensions.h"
+#include "engine/video/Hardware.h"
 
 #include <QDateTime>
 #include <QDeadlineTimer>
@@ -25,6 +28,7 @@
 
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/pixdesc.h>
 }
 
@@ -42,6 +46,7 @@ struct State {
     QString vaapiDevice;         // render device chosen by the probe (empty = first one found)
     QHash<QString, QString> reasons; // codec -> driverHint() of its failed probe test
     QSet<QString> proxyBroken;   // hardware codecs that failed a real proxy encode this session
+    bool proxyDecodeBroken = false; // a hardware-decoded proxy failed where CPU decoding worked (this session)
 };
 
 State& state()
@@ -440,6 +445,52 @@ QStringList proxyVideoArguments(QSize size, bool full, const QString& hardwareCo
             "-allow_skip_frames", "0"};
 }
 
+QString proxyHardwareDecoder(const QString& encoder)
+{
+    if (encoder.isEmpty() || isProxyHardwareDecodeBroken()) return {};
+    // The preview's switch: off, or a device type by hand (one ffmpeg does not know - "1", "on" - is ignored there too)
+    const QByteArray env = qgetenv("SCHNEIDI_HWDEC").trimmed().toLower();
+    if (env == "off" || env == "0" || env == "none") return {};
+    if (!env.isEmpty() && av_hwdevice_find_type_by_name(env.constData()) != AV_HWDEVICE_TYPE_NONE)
+        return QString::fromLatin1(env);
+    if (!Video::Hardware::enabled() || CpuPath::on()) return {};
+#if defined(Q_OS_WIN)
+    // NVENC: NVDEC through CUDA. D3D11VA next to NVENC failed in the Windows test VM (GTX 1050 Ti: "Unable to lock
+    // D3D11VA surface", then NVENC's CreateInputBuffer failed); CUDA decoded bit-identical and NVENC ran.
+    // AMF / Quick Sync: D3D11VA, the card's own Windows decoding
+    return encoder == "h264_nvenc" ? QStringLiteral("cuda") : QStringLiteral("d3d11va");
+#elif defined(Q_OS_MACOS)
+    return QStringLiteral("videotoolbox");
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    return encoder == "h264_nvenc" ? QStringLiteral("cuda") : QStringLiteral("vaapi");
+#else
+    return {};
+#endif
+}
+
+QString proxyHardwareDecodeDevice(const QString& decoder)
+{
+    // VAAPI: the render node the encoder probe found working (a second card's node may come first, e.g. NVIDIA's);
+    // D3D11VA: the adapter the preview decodes on - ffmpeg's default is adapter 0, often the weaker one on a laptop
+    if (decoder == "vaapi") return vaapiDevice();
+    if (decoder == "d3d11va" && GpuAdapter::chosen().index >= 0) return QString::number(GpuAdapter::chosen().index);
+    return {};
+}
+
+void markProxyHardwareDecodeBroken()
+{
+    State& st = state();
+    std::lock_guard lock(st.mutex);
+    st.proxyDecodeBroken = true;
+}
+
+bool isProxyHardwareDecodeBroken()
+{
+    State& st = state();
+    std::lock_guard lock(st.mutex);
+    return st.proxyDecodeBroken;
+}
+
 QString proxyHardwareEncoder()
 {
     ensureProbed();
@@ -726,6 +777,7 @@ void resetForTests()
     st.vaapiDevice.clear();
     st.reasons.clear();
     st.proxyBroken.clear();
+    st.proxyDecodeBroken = false;
 }
 
 void fakeProbeForTests(const QStringList& working, const QString& nvencReason)
