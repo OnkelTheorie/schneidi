@@ -203,6 +203,60 @@ ja.Downgrade=注意: より新しいバージョン schneidi %1 がインスト�
 ko.Downgrade=주의: 더 새로운 버전 schneidi %1이(가) 설치되어 있어요. 이전 버전 %2(으)로 대체돼요.
 ptBR.Downgrade=Atenção: a versão mais recente schneidi %1 está instalada. Ela será substituída pela versão mais antiga %2.
 
+; An update (an older schneidi found): window title, the Ready page's heading and button, the last page
+de.UpdateCaption=schneidi aktualisieren
+UpdateCaption=Update schneidi
+uk.UpdateCaption=Оновлення schneidi
+ru.UpdateCaption=Обновление schneidi
+pl.UpdateCaption=Aktualizacja schneidi
+fr.UpdateCaption=Mise à jour de schneidi
+es.UpdateCaption=Actualizar schneidi
+it.UpdateCaption=Aggiorna schneidi
+nl.UpdateCaption=schneidi bijwerken
+tr.UpdateCaption=schneidi güncelle
+ja.UpdateCaption=schneidi の更新
+ko.UpdateCaption=schneidi 업데이트
+ptBR.UpdateCaption=Atualizar o schneidi
+de.UpdateButton=&Aktualisieren
+UpdateButton=&Update
+uk.UpdateButton=&Оновити
+ru.UpdateButton=&Обновить
+pl.UpdateButton=&Aktualizuj
+fr.UpdateButton=&Mettre à jour
+es.UpdateButton=&Actualizar
+it.UpdateButton=&Aggiorna
+nl.UpdateButton=&Bijwerken
+tr.UpdateButton=&Güncelle
+ja.UpdateButton=更新(&U)
+ko.UpdateButton=업데이트(&U)
+ptBR.UpdateButton=&Atualizar
+de.UpdateReady=Bereit zum Aktualisieren
+UpdateReady=Ready to update
+uk.UpdateReady=Готово до оновлення
+ru.UpdateReady=Всё готово к обновлению
+pl.UpdateReady=Gotowe do aktualizacji
+fr.UpdateReady=Prêt pour la mise à jour
+es.UpdateReady=Listo para actualizar
+it.UpdateReady=Pronto per l'aggiornamento
+nl.UpdateReady=Klaar om bij te werken
+tr.UpdateReady=Güncellemeye hazır
+ja.UpdateReady=更新の準備ができました
+ko.UpdateReady=업데이트 준비 완료
+ptBR.UpdateReady=Pronto para atualizar
+de.UpdateDone=schneidi wurde auf %1 aktualisiert. Einstellungen, Projekte und Erweiterungen sind erhalten geblieben.
+UpdateDone=schneidi has been updated to %1. Settings, projects and extensions are kept.
+uk.UpdateDone=schneidi оновлено до %1. Налаштування, проєкти та розширення збережено.
+ru.UpdateDone=schneidi обновлён до %1. Настройки, проекты и расширения сохранены.
+pl.UpdateDone=schneidi został zaktualizowany do %1. Ustawienia, projekty i rozszerzenia zostały zachowane.
+fr.UpdateDone=schneidi a été mis à jour vers %1. Les réglages, projets et extensions sont conservés.
+es.UpdateDone=schneidi se ha actualizado a %1. Se han conservado los ajustes, proyectos y extensiones.
+it.UpdateDone=schneidi è stato aggiornato alla %1. Impostazioni, progetti ed estensioni sono stati mantenuti.
+nl.UpdateDone=schneidi is bijgewerkt naar %1. Instellingen, projecten en extensies zijn behouden.
+tr.UpdateDone=schneidi %1 sürümüne güncellendi. Ayarlar, projeler ve uzantılar korundu.
+ja.UpdateDone=schneidi を %1 に更新しました。設定、プロジェクト、拡張機能はそのまま残っています。
+ko.UpdateDone=schneidi가 %1(으)로 업데이트되었습니다. 설정, 프로젝트, 확장 기능은 그대로 유지됩니다.
+ptBR.UpdateDone=O schneidi foi atualizado para %1. Configurações, projetos e extensões foram mantidos.
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "assoc"; Description: "{cm:AssocProjects}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -329,11 +383,30 @@ end;
 
 // Setup sets the Ready label's text again on every visit of the page (Back and Next again), so the sentence goes in
 // each time; the label and memo geometry is taken from the first visit, so repeated visits do not shift it further
+// An older schneidi is there: the wizard says "update" (title, Ready page, button, last page), not "install"
+function IsUpdate(): Boolean;
+begin
+  Result := (InstalledVersion <> '') and (CompareVersions(InstalledVersion, '{#Version}') < 0);
+end;
+
+procedure InitializeWizard();
+begin
+  if IsUpdate() then WizardForm.Caption := CustomMessage('UpdateCaption') + ' – ' + '{#Version}';
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 var
   Text: String;
   Delta: Integer;
 begin
+  if IsUpdate() then begin
+    if CurPageID = wpReady then begin
+      WizardForm.PageNameLabel.Caption := CustomMessage('UpdateReady');
+      WizardForm.NextButton.Caption := CustomMessage('UpdateButton');
+    end;
+    if CurPageID = wpFinished then
+      WizardForm.FinishedLabel.Caption := FmtMessage(CustomMessage('UpdateDone'), ['{#Version}']);
+  end;
   if (CurPageID <> wpReady) or (InstalledVersion = '') then Exit;
   if not ReadyGeometryKnown then begin
     ReadyLabelHeight := WizardForm.ReadyLabel.Height;
