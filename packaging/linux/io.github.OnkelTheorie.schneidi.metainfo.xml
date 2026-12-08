@@ -110,6 +110,16 @@
   </requires>
 
   <releases>
+    <release version="0.28.0" date="2026-12-08">
+      <description>
+        <p>Export: every audio track as a stream of its own next to the mix, HDR footage stays HDR in a 10-bit export,
+        a size limit that fits on the first try with the graphics card too, proxies made by the graphics card, and an
+        export check that fixes gaps, subtitles past the end and loud music with one click; speak to the AI chat instead
+        of typing; copy and paste subtitles with a style per cue; automation Latch; the mouse side buttons go back and
+        forward; optional downloads (face detection, person cutout) install again.</p>
+      </description>
+      <url type="details">https://github.com/OnkelTheorie/schneidi/releases/tag/v0.28.0</url>
+    </release>
     <release version="0.27.0" date="2026-12-01">
       <description>
         <p>Essentials: group clips, detect scenes with one click, chapter marks in the export, collect a project with
