@@ -143,8 +143,9 @@ Engine::Engine(QObject* parent)
       m_idleRelease(new IdleRelease([this] { return activity(); }, this)),
       m_loudness(std::make_unique<SharedLoudness>())
 {
-    // Render cache pauses during playback
+    // Render cache and proxy generation pause during playback (ffmpeg disk/network reads can starve the preview)
     connect(this, &Engine::speedChanged, m_renderCache, [this](double s) { m_renderCache->setPlaying(s != 0.0); });
+    connect(this, &Engine::speedChanged, m_proxies, [this](double s) { m_proxies->setPlaybackActive(s != 0.0); });
     // The picture pools and the heap keep what playback, rebuilds and rendered clips used: given back once all is idle
     connect(this, &Engine::speedChanged, m_idleRelease, [this](double s) {
         if (s == 0.0) m_idleRelease->request();

@@ -1796,6 +1796,7 @@ void MediaPool::updateProxyStatus()
     QString text = T("Proxy: %1 – %2 %").arg(QFileInfo(proxies->current()).fileName())
                        .arg(proxies->progressOf(proxies->current()));
     if (n > 1) text += " " + T("(+%1 wartend)").arg(n - 1);
+    if (proxies->isPaused()) text += QStringLiteral(" (") + T("pausiert") + QLatin1Char(')');
     m_proxyStatus->setText(text);
     m_proxyStatus->setToolTip(text);
 }
