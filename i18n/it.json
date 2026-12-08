@@ -4327,5 +4327,6 @@
  "Standbild bis %1 verlängern": "Allunga il fermo immagine fino a %1",
  "Untertitel kürzen": "Accorcia sottotitolo",
  "Untertitel liegt nach dem Ende: „%1“": "Il sottotitolo è dopo la fine: “%1”",
- "Untertitel nach Ende entfernen": "Rimuovi i sottotitoli dopo la fine"
+ "Untertitel nach Ende entfernen": "Rimuovi i sottotitoli dopo la fine",
+ "Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt.": "Non tutti i sottotitoli sono stati incollati: la loro traccia è bloccata."
 }

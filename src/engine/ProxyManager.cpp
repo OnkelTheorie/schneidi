@@ -702,6 +702,7 @@ void ProxyManager::stopCurrent()
     m_current.clear();
     m_currentPart.clear();
     m_currentHardwareCodec.clear();
+    m_failedHardwareCodec.clear();
     m_currentSoftwareArgs.clear();
     m_progress = 0;
 }
@@ -761,6 +762,7 @@ void ProxyManager::launch(const QString& original, const QStringList& args, cons
         m_current.clear();
         m_currentPart.clear();
         m_currentHardwareCodec.clear();
+        m_failedHardwareCodec.clear();
         m_currentSoftwareArgs.clear();
         emit failed(original, !error.isEmpty() ? error : T("ffmpeg wurde nicht gefunden. Bitte ffmpeg installieren."));
         if (ffmpeg.isEmpty()) m_queue.clear();
@@ -829,12 +831,21 @@ void ProxyManager::onFinished(int exitCode, bool crashed)
         QFile::remove(target);
         QFile::rename(part, target); // only now visible -> never half-finished proxies in the preview
         ProxyCleanup::writeNote(target, original, m_currentSize); // which file it is for (cleaning up tells why it goes)
+        // A software retry after a failed hardware run worked: so the hardware encoder was at fault (not the file,
+        // not the disk) - off for this session
+        if (!m_failedHardwareCodec.isEmpty()) {
+            qWarning("Proxy hardware encoder %s off for this session (software retry worked)",
+                     qPrintable(m_failedHardwareCodec));
+            HardwareEncoders::markProxyHardwareBroken(m_failedHardwareCodec);
+        }
+        m_failedHardwareCodec.clear();
     } else if (!hwCodec.isEmpty() && !swArgs.isEmpty()) {
-        // Hardware encode failed: remember for this session and retry this same proxy once with software
+        // Hardware encode failed: retry this same proxy once with software. Blamed on the hardware encoder (off for
+        // the session) only when that retry works - a damaged source or a full disk fails both ways
         QFile::remove(part);
         qWarning("Proxy hardware encoder %s failed (%s, Code %d), retrying with software: %s",
                  qPrintable(hwCodec), qPrintable(original), exitCode, qPrintable(tail));
-        HardwareEncoders::markProxyHardwareBroken(hwCodec);
+        m_failedHardwareCodec = hwCodec;
         m_currentHardwareCodec.clear();
         m_currentSoftwareArgs.clear();
         m_progress = 0;
@@ -847,6 +858,7 @@ void ProxyManager::onFinished(int exitCode, bool crashed)
         m_currentHardwareCodec.clear();
         m_currentSoftwareArgs.clear();
         m_progress = 0;
+        m_failedHardwareCodec.clear(); // failed with software too: not the hardware encoder's fault
         QFile::remove(part);
         qWarning("Proxy fehlgeschlagen (%s, Code %d): %s", qPrintable(original), exitCode, qPrintable(tail));
         emit failed(original, T("Proxy konnte nicht erzeugt werden:\n%1").arg(tail.section('\n', -3)));

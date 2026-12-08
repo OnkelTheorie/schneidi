@@ -4327,5 +4327,6 @@
  "Standbild bis %1 verlängern": "फ़्रीज़ फ़्रेम को %1 तक बढ़ाएँ",
  "Untertitel kürzen": "सबटाइटल छोटा करें",
  "Untertitel liegt nach dem Ende: „%1“": "सबटाइटल अंत के बाद है: “%1”",
- "Untertitel nach Ende entfernen": "अंत के बाद के सबटाइटल हटाएँ"
+ "Untertitel nach Ende entfernen": "अंत के बाद के सबटाइटल हटाएँ",
+ "Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt.": "सभी सबटाइटल पेस्ट नहीं हुए: उनका ट्रैक लॉक है।"
 }

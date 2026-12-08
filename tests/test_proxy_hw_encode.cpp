@@ -344,6 +344,94 @@ void testRuntimeFallback(const QString& dir)
     HardwareEncoders::resetForTests();
 }
 
+#ifdef Q_OS_UNIX
+// A fake "ffmpeg" first in PATH (Bundle::tool finds it there): writes a shell script, returns the old PATH
+QByteArray useFakeFfmpeg(const QString& dir, const QByteArray& body)
+{
+    QDir().mkpath(dir);
+    QFile f(dir + "/ffmpeg");
+    if (!CHECK(f.open(QIODevice::WriteOnly))) return {};
+    f.write("#!/bin/sh\n" + body);
+    f.close();
+    f.setPermissions(f.permissions() | QFileDevice::ExeOwner);
+    const QByteArray old = qgetenv("PATH");
+    qputenv("PATH", dir.toUtf8() + ':' + old);
+    return old;
+}
+
+// Runs one proxy job to its end, returns the failed() message (empty = success)
+QString runProxyJob(const QString& clip)
+{
+    QDir(ProxyManager::cacheDir()).removeRecursively();
+    ProxyManager pm;
+    QString error;
+    QObject::connect(&pm, &ProxyManager::failed, [&](const QString&, const QString& m) { error = m; });
+    pm.generate({clip});
+    QElapsedTimer t;
+    t.start();
+    while (pm.isPending(clip) && t.elapsed() < 60000) QApplication::processEvents(QEventLoop::AllEvents, 50);
+    QApplication::processEvents();
+    return error;
+}
+#endif
+
+// A hardware proxy run that fails is only blamed on the hardware encoder when the software retry of the same file
+// works: a file that fails both ways (damaged source, full disk) must not switch the GPU off for the session
+void testFallbackBlamesHardwareOnlyWhenSoftwareWorks(const QString& dir)
+{
+#ifdef Q_OS_UNIX
+    const QString clip = Check::makeMedia(
+        dir + "/blame.mp4",
+        {"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=1", "-c:v", "libx264", "-preset", "ultrafast",
+         "-pix_fmt", "yuv420p"});
+    if (!CHECK(!clip.isEmpty())) return;
+    ProxyManager::setEncoder(E::Auto);
+
+    // Every run fails (hardware and software): the hardware encoder stays usable
+    {
+        HardwareEncoders::fakeProbeForTests({"h264_nvenc"});
+        const QByteArray oldPath = useFakeFfmpeg(dir + "/fail-all", "echo 'Invalid data found' >&2\nexit 1\n");
+        const QString error = runProxyJob(clip);
+        qputenv("PATH", oldPath);
+        CHECK(!error.isEmpty());
+        CHECK(!HardwareEncoders::isProxyHardwareBroken("h264_nvenc"));
+        CHECK_EQ(HardwareEncoders::proxyHardwareEncoder(), QString("h264_nvenc"));
+    }
+    // Only the hardware run fails, software works: now the hardware encoder is off for the session
+    {
+        HardwareEncoders::fakeProbeForTests({"h264_nvenc"});
+        const QByteArray oldPath = useFakeFfmpeg(dir + "/fail-hw",
+                                                 "case \"$*\" in *h264_nvenc*) exit 1;; esac\n"
+                                                 "for last; do :; done\nprintf proxy > \"$last\"\nexit 0\n");
+        const QString error = runProxyJob(clip);
+        qputenv("PATH", oldPath);
+        CHECK(error.isEmpty());
+        CHECK(HardwareEncoders::isProxyHardwareBroken("h264_nvenc"));
+    }
+    HardwareEncoders::resetForTests();
+    QDir(ProxyManager::cacheDir()).removeRecursively();
+#else
+    Q_UNUSED(dir);
+#endif
+}
+
+// ffmpeg cannot list its encoders (timed out behind a virus scanner, crashed): "unknown", not "none" - the hardware
+// test encodes still run (as before the listing existed)
+void testProbeWhenListingFails(const QString& dir)
+{
+#ifdef Q_OS_UNIX
+    // Listing fails, every test encode works
+    const QByteArray oldPath = useFakeFfmpeg(dir + "/no-list", "case \"$*\" in *-encoders*) exit 1;; esac\nexit 0\n");
+    HardwareEncoders::resetForTests();
+    const QVector<VideoEncoder> found = HardwareEncoders::available("h264");
+    qputenv("PATH", oldPath);
+    CHECK(found.contains(VideoEncoder::Nvenc));
+    HardwareEncoders::resetForTests();
+#else
+    Q_UNUSED(dir);
+#endif
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -366,6 +454,8 @@ int main(int argc, char** argv)
     if (Check::haveFfmpeg()) {
         Check::initEngine();
         testRuntimeFallback(tmp.path());
+        testFallbackBlamesHardwareOnlyWhenSoftwareWorks(tmp.path());
+        testProbeWhenListingFails(tmp.path());
     }
 
     QSettings().remove("proxy/encoder");

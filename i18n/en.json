@@ -4309,6 +4309,7 @@
  "Eigener Stil": "Own style",
  "Spurstil bearbeiten": "Edit track style",
  "Nichts eingefügt: die Untertitelspur ist gesperrt.": "Nothing pasted: the subtitle track is locked.",
+ "Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt.": "Not all subtitles pasted: their track is locked.",
  "Schreibmodus: beim Abspielen schreiben Fader und Pan-Regler die Automation ihrer Spur. Touch: beim Loslassen gleitet der Wert zur alten Kurve zurück; Latch: hält den letzten Wert bis Stopp oder Sprung. Ein Durchlauf = ein Schritt zum Rückgängigmachen": "Write mode: while playing, faders and pan controls write their track's automation. Touch: on release the value glides back to the old curve; Latch: holds the last value until stop or jump. One pass = one undo step",
  "%1 Lücken schließen (nachrücken)": "Close %1 gaps (ripple)",
  "%1 Lücken schließen (nachrücken: %2)": "Close %1 gaps (ripple: %2)",

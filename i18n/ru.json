@@ -4327,5 +4327,6 @@
  "Standbild bis %1 verlängern": "Продлить стоп-кадр до %1",
  "Untertitel kürzen": "Сократить субтитр",
  "Untertitel liegt nach dem Ende: „%1“": "Субтитр находится после конца: «%1»",
- "Untertitel nach Ende entfernen": "Удалить субтитры после конца"
+ "Untertitel nach Ende entfernen": "Удалить субтитры после конца",
+ "Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt.": "Вставлены не все субтитры: их дорожка заблокирована."
 }

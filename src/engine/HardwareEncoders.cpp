@@ -169,8 +169,10 @@ void runProbe()
     State& st = state();
     // Ask the external ffmpeg program once which encoders it has (cached per file + mtime): skip test encodes for
     // codecs it does not even list (e.g. AMF on Linux, VAAPI on Windows, or a stripped ffmpeg binary)
+    // An empty list means the listing failed (timed out behind a virus scanner, crashed): unknown, not absent - then
+    // every test encode runs (as before the listing existed)
     const QStringList listed = programEncoders(Bundle::tool("ffmpeg"));
-    const auto hasEncoder = [&listed](const QString& codec) { return listed.contains(codec); };
+    const auto hasEncoder = [&listed](const QString& codec) { return listed.isEmpty() || listed.contains(codec); };
     // NVENC and Quick Sync: both formats at once; on Windows also AMD AMF for H.264 proxies
     QVector<QString> codecs;
     for (VideoEncoder e : {VideoEncoder::Nvenc, VideoEncoder::Qsv})

@@ -447,8 +447,12 @@ int main(int argc, char** argv)
         CHECK_EQ(Transcript::text(wordsOf({"Er", "sagte", "\"", "Hallo", "\""})), QString("Er sagte \" Hallo \""));
         CHECK_EQ(Transcript::text(wordsOf({"He", "said", QString::fromUtf8("“"), "hello", QString::fromUtf8("”")})),
                  QString::fromUtf8("He said “ hello”"));
-        CHECK_EQ(Transcript::text(wordsOf({"Bonjour", QString::fromUtf8("»")})), QString::fromUtf8("Bonjour»"));
-        CHECK_EQ(Transcript::text(wordsOf({"Test", QString::fromUtf8("›")})), QString::fromUtf8("Test›"));
+        // » and › open a German quote (»Zitat«, ›Zitat‹) and close a French one: ambiguous, so they never attach
+        CHECK_EQ(Transcript::text(wordsOf({"Er", "sagte:", QString::fromUtf8("»"), QString::fromUtf8("Hallo«")})),
+                 QString::fromUtf8("Er sagte: » Hallo«"));
+        CHECK_EQ(Transcript::text(wordsOf({"Er", "sagte:", QString::fromUtf8("›"), QString::fromUtf8("Hallo‹")})),
+                 QString::fromUtf8("Er sagte: › Hallo‹"));
+        CHECK_EQ(Transcript::text(wordsOf({"Bonjour", QString::fromUtf8("»")})), QString::fromUtf8("Bonjour »"));
         CHECK_EQ(Transcript::text(wordsOf({"Hallo", ",", "Welt", "!"})), QString("Hallo, Welt!"));
         CHECK_EQ(cueText(wordsOf({"Hallo", ",", "Welt", "!"})), QString("Hallo, Welt!"));
         CHECK_EQ(Transcript::text(wordsOf({"Warte", "...", "(ok", ")."})), QString("Warte... (ok)."));

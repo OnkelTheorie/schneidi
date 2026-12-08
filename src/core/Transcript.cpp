@@ -711,8 +711,9 @@ bool isNoSpaceScript(QChar c)
 bool isClosingPunct(const QString& s)
 {
     if (s.isEmpty()) return false;
-    // Pure closing punctuation / standalone closing quotes only (never opening or symmetric quotes like ", ', “)
-    static const QString kClosing = QStringLiteral(".,;:!?…)]}”’»›");
+    // Pure closing punctuation / standalone closing quotes only (never opening or symmetric quotes like ", ', “).
+    // Not » and ›: they open a German quote (»Zitat«) and close a French one - ambiguous, so they keep their space
+    static const QString kClosing = QStringLiteral(".,;:!?…)]}”’");
     return std::all_of(s.cbegin(), s.cend(), [](QChar c) { return kClosing.contains(c); });
 }
 } // namespace

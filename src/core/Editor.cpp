@@ -1541,10 +1541,19 @@ void Editor::paste(int frame)
                 }
         if (fallbackSub < 0 && !cur.subtitles.isEmpty()) fallbackSub = 0;
     }
+    // Chosen by the user (a clicked track or a selected cue), not just the first track: only then may cues of a locked
+    // track move there (Ctrl+V with nothing chosen never moves a locked speaker's cues onto ST1)
+    const bool fallbackChosen = fallbackSub >= 0
+                                && (m_selection->subtitleTrack() == fallbackSub
+                                    || std::any_of(cur.subtitles[fallbackSub].cues.cbegin(),
+                                                   cur.subtitles[fallbackSub].cues.cend(),
+                                                   [this](const SubtitleCue& c) { return m_selection->contains(c.id); }));
     // Each source track gets its own target, so cues of two tracks (two speakers, overlapping) never overwrite each
-    // other: an existing track itself; a missing one the fallback while no other source uses it, else a new track
+    // other: an existing unlocked track itself; a missing one the fallback while no other source uses it, else a new
+    // track; a locked one the fallback (the clicked track) while it is unlocked and unused, else its cues stay out
     const QVector<ClipboardCue> copied = clipboardCuesHere();
     const int existing = int(cur.subtitles.size());
+    const auto lockedTrack = [&cur, existing](int t) { return t >= 0 && t < existing && cur.subtitles[t].locked; };
     QList<int> sources;
     for (const ClipboardCue& it : copied)
         if (!sources.contains(it.track)) sources << it.track;
@@ -1552,14 +1561,22 @@ void Editor::paste(int frame)
     QHash<int, int> targetOf;
     QSet<int> used;
     for (int src : sources)
-        if (src >= 0 && src < existing) {
+        if (src >= 0 && src < existing && !lockedTrack(src)) {
             targetOf[src] = src;
             used.insert(src);
         }
     int subTracks = existing; // after the paste (new ones appended)
     for (int src : sources) {
         if (targetOf.contains(src)) continue;
-        if (fallbackSub >= 0 && !used.contains(fallbackSub)) {
+        const bool fallbackFree = fallbackSub >= 0 && !used.contains(fallbackSub);
+        if (lockedTrack(src)) {
+            if (fallbackFree && fallbackChosen && !lockedTrack(fallbackSub)) {
+                targetOf[src] = fallbackSub;
+                used.insert(fallbackSub);
+            } else {
+                targetOf[src] = src; // nowhere else to go: skipped below
+            }
+        } else if (fallbackFree) {
             targetOf[src] = fallbackSub;
             used.insert(fallbackSub);
         } else {
@@ -1569,13 +1586,15 @@ void Editor::paste(int frame)
     QVector<ClipboardCue> cues;
     for (ClipboardCue it : copied) {
         it.track = targetOf.value(it.track);
-        if (it.track < existing && cur.subtitles[it.track].locked) continue; // never onto a locked track
+        if (lockedTrack(it.track)) continue; // never onto a locked track
         cues << it;
     }
     if (items.isEmpty() && cues.isEmpty()) {
         if (!copied.isEmpty()) tell(T("Nichts eingefügt: die Untertitelspur ist gesperrt."), true);
         return;
     }
+    // Done in part: a note, not a refusal
+    if (cues.size() < copied.size()) tell(T("Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt."), false);
     Project* p = m_project;
     // Clips copied in another project: their files come into this Media Pool (like an import, not part of the step),
     // so that lengths, speed changes, missing media and relink know them
