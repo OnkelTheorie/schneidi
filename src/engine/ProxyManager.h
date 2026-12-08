@@ -158,6 +158,7 @@ private:
     QString m_currentPart;           // half-finished file (only renamed at the end)
     QString m_currentHardwareCodec;  // non-empty when the running ffmpeg uses a hardware encoder
     QStringList m_currentSoftwareArgs; // fallback ffmpeg arguments if the hardware run fails
+    QString m_failedHardwareCodec;   // the running ffmpeg is the software retry after this hardware encoder failed
     int m_currentSize = 0;           // longer edge the current proxy is made at (maxSize() when it started)
     double m_durationUs = 0;
     int m_progress = 0;
