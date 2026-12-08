@@ -4,7 +4,7 @@
 # Build:  makepkg -si      (see README.md next to this file; a local checkout: make-local-tarball.sh)
 
 pkgname=schneidi
-pkgver=0.27.0
+pkgver=0.28.0
 pkgrel=1
 pkgdesc='Fast, light video editor that an AI assistant can edit with'
 arch=('x86_64' 'aarch64')
@@ -39,7 +39,7 @@ source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         "https://media.xiph.org/rnnoise/models/rnnoise_data-$_rnnoise_model.tar.gz")
 # The model tarball is read by the build itself (checked by its SHA-256 there too)
 noextract=("rnnoise_data-$_rnnoise_model.tar.gz")
-sha256sums=('3137495b8754246943444e8b7e9d4b5ce4e560db8bda5e0931f6b9561ce76c0f'
+sha256sums=('53e03882206583f088bf3a0e122b0758a68cc1df80658a27f51b28a3889b24d6'
             '4ac81c5c0884ec4bd5907026aaae16209b7b76cd9d7f71af582094a2f98f4b43')
 
 _cmake_common=(
