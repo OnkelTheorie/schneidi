@@ -72,6 +72,11 @@ public:
     // Drops what was computed of `path` (overwritten under its name: FileStamp tells); its pictures come again
     void invalidateFile(const QString& path);
 
+    // Tests: the key frame pass of `path` waits after `after` pictures until released (empty path = none, release);
+    // how many exact frames were requested so far
+    void holdFinePassForTest(const QString& path, int after);
+    int exactRequestsForTest() const { return m_exactRequests.load(); }
+
     // Filmstrip tiles with each clip's Color page grade (engine/GradedThumbs); its updates come as updated()
     GradedThumbs* graded() const { return m_graded; }
 
@@ -113,6 +118,10 @@ private:
     QHash<QString, KeyIndex> m_keys;
     std::deque<QString> m_stripJobs;
     QWaitCondition m_stripCond;
+
+    QString m_holdPath; // holdFinePassForTest
+    int m_holdAfter = 0;
+    std::atomic<int> m_exactRequests{0};
 
     std::atomic<int> m_waveDecodes{0};
     std::atomic<qint64> m_channelBytesRead{0};

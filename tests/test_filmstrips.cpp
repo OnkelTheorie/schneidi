@@ -19,6 +19,7 @@
 
 #include <cmath>
 #include <ctime>
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -109,6 +110,70 @@ void compare(const char* name, const QString& path, const QSize& box, int keys)
                           .arg(diff)
                           .arg(brightness(own[i].second)));
     }
+}
+
+void waitFor(const std::function<bool()>& done, int ms = 10000)
+{
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < ms && !done()) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+}
+
+// A long file (a film from a network server, zoomed far out): MediaCache shows pictures over the whole file before its
+// key frame pass has got there (coarse key frames first), asks for no exact frames ahead of that pass, and a short clip
+// asked for meanwhile does not wait for the film's pass
+void coarseFirst(const QString& film, const QString& shortClip, const QSize& box)
+{
+    const Strip keys = ownStrip(film, box); // every key frame: its time and picture
+    CHECK(keys.size() >= 70);
+    // The time of the key frame `img` is (-1: none)
+    const auto keyTime = [&](const QImage& img) {
+        double best = 1e9, at = -1;
+        for (const auto& [t, k] : keys)
+            if (const double d = difference(img, k); d < best) {
+                best = d;
+                at = t;
+            }
+        return img.isNull() || best >= 1 ? -1.0 : at;
+    };
+    constexpr int fps = 25;
+    const auto frameOf = [](double seconds) { return int(std::lround(seconds * fps)); };
+
+    MediaCache cache;
+    cache.setFormat(ProjectFormat{640, 360, {fps, 1}});
+    cache.holdFinePassForTest(film, 5); // the key frame pass stops after 5 pictures (0 to 12 s) until released
+    cache.thumbnail(film, 0);
+    const int end = frameOf(235);
+    double late = -1;
+    waitFor([&] { return (late = keyTime(cache.thumbnail(film, end, 4096))) >= 220; });
+    Check::report(late >= 220 && late <= 235, "coarse: a picture near the end at once", __FILE__, __LINE__,
+                  QString("the picture at 235 s comes from the key frame at %1 s").arg(late));
+    waitFor([&] { return !cache.cachedThumbnail(film, frameOf(12)).isNull(); }); // the pass got to 12 s
+    CHECK(!cache.cachedThumbnail(film, frameOf(12)).isNull());
+
+    // Ahead of the key frame pass: the key frame before stands in, no exact frame (slow) is asked for
+    const int before = cache.exactRequestsForTest();
+    for (int f = frameOf(30); f <= end; f += frameOf(5)) cache.thumbnail(film, f, 1);
+    CHECK_EQ(cache.exactRequestsForTest(), before);
+    // Behind it, as before: the exact frame when the key frame before is further away than the tile spacing
+    cache.thumbnail(film, frameOf(10), 1);
+    CHECK_EQ(cache.exactRequestsForTest(), before + 1);
+
+    // A short clip asked for now gets its pictures while the film's pass is still under way
+    cache.thumbnail(shortClip, 0);
+    waitFor([&] { return !cache.cachedThumbnail(shortClip, 75).isNull(); });
+    CHECK(!cache.cachedThumbnail(shortClip, 75).isNull());
+    CHECK(cache.cachedThumbnail(film, frameOf(keys.back().first)).isNull()); // the film's pass is not at its end yet
+
+    // Released: the pass goes on to the end, every key frame lands at its frame
+    cache.holdFinePassForTest({}, 0);
+    const auto all = [&] {
+        for (const auto& [t, k] : keys)
+            if (cache.cachedThumbnail(film, frameOf(t)).isNull()) return false;
+        return true;
+    };
+    waitFor(all, 30000);
+    CHECK(all());
 }
 
 } // namespace
@@ -280,5 +345,10 @@ int main(int argc, char** argv)
         // between key frames: the one before stands in when it is close enough
         CHECK(cache.thumbnail(h264, 30, 10).size() == box);
     }
+
+    // A long file: 4 minutes, a key frame every 3 s
+    const QString film = Check::makeMedia(file("film.mp4"), {"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=5", "-t", "240",
+                                                             "-c:v", "libx264", "-g", "15", "-sc_threshold", "0", "-pix_fmt", "yuv420p"});
+    if (CHECK(!film.isEmpty())) coarseFirst(film, h264, box);
     return Check::result();
 }

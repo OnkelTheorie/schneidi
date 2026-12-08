@@ -287,6 +287,7 @@ void MediaCache::queueThumb(const QString& path, int frame)
     const QString key = thumbKey(path, frame);
     if (m_thumbPending.contains(key)) return;
     m_thumbPending.insert(key);
+    ++m_exactRequests;
     m_thumbJobs.push_front({path, frame});
     // Discard old requests (e.g. from spots one has long scrolled past)
     while (m_thumbJobs.size() > kMaxThumbJobs) {
@@ -294,6 +295,16 @@ void MediaCache::queueThumb(const QString& path, int frame)
         m_thumbJobs.pop_back();
     }
     m_thumbCond.wakeOne();
+}
+
+void MediaCache::holdFinePassForTest(const QString& path, int after)
+{
+    {
+        QMutexLocker lock(&m_mutex);
+        m_holdPath = path;
+        m_holdAfter = after;
+    }
+    m_stripCond.wakeAll();
 }
 
 void MediaCache::setFormat(const ProjectFormat& format)
@@ -438,6 +449,9 @@ void MediaCache::stripLoop()
                 const auto pos = std::lower_bound(ki.frames.begin(), ki.frames.end(), frame);
                 if (pos == ki.frames.end() || *pos != frame) ki.frames.insert(pos, frame);
                 m_thumbs.insert(thumbKey(path, frame), new QImage(img), int(img.sizeInBytes() / 1024) + 1);
+                while (!m_quit && !stale(gen, path, fileGen) && !m_holdPath.isEmpty() && path == m_holdPath
+                       && count + 1 >= m_holdAfter)
+                    m_stripCond.wait(&m_mutex);
             }
             // The first picture at once, then at most ten times a second (each update repaints the timeline)
             if (count++ == 0 || sinceUpdate.elapsed() >= 100) {
