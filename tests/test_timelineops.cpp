@@ -942,8 +942,10 @@ int main(int argc, char** argv)
         // A staying clip that reaches over `from` counts with its end (b starts at 80, a now ends at 70)
         tl.video[0].clips[0].out = 69;
         CHECK_EQ(rippleRoom(tl, 60, {{TrackKind::Audio, 0}}), 10);
-        // The first clip from `from` on limits, not one further back (b moved to 100: room 70..100)
+        // The first clip from `from` on limits, not a later one: b moved to 100 (room 70..100), a third clip at 160
+        // would give 90 if it were taken instead
         tl.video[0].clips[1].start = 100;
+        tl.video[0].clips << mk(5, "e", 160, 20);
         CHECK_EQ(rippleRoom(tl, 100, {{TrackKind::Audio, 0}}), 30);
         CHECK_EQ(rippleRoom(tl, 60, {{TrackKind::Audio, 0}}), 30);
         // Subtitles never limit (Subtitles::ripple shortens them)
@@ -951,7 +953,8 @@ int main(int argc, char** argv)
         st.cues << SubtitleCue{50, 60, 140, "x"};
         tl.subtitles << st;
         CHECK_EQ(rippleRoom(tl, 100, {{TrackKind::Audio, 0}}), 30);
-        // Single clip timeline: from its start it has no room (frame 0), behind it unlimited
+        // Single clip timeline at 10: from its start (or before it) the room is the empty 10 frames before it,
+        // behind it unlimited
         Timeline one = tracks(1, 0);
         one.video[0].clips << mk(1, "a", 10, 40);
         CHECK_EQ(rippleRoom(one, 10, {}), 10);
@@ -1006,7 +1009,9 @@ int main(int argc, char** argv)
         SubtitleTrack st;
         st.cues << SubtitleCue{50, 55, 65, "x"};
         tl.subtitles << st;
+        why.clear();
         CHECK(!canCloseGap(tl, v1, 50, 80, false, &why));
+        CHECK(!why.isEmpty());
         tl.subtitles[0].locked = true;
         CHECK(canCloseGap(tl, v1, 50, 80));
         CHECK(!canCloseGap(tl, v1, 50, 80, true));
@@ -1018,7 +1023,9 @@ int main(int argc, char** argv)
         tl.video[0].clips[1].linkId = tl.audio[0].clips[1].linkId = 5;
         CHECK(canCloseGap(tl, v1, 50, 80, true));
         tl.audio[0].locked = true;
+        why.clear();
         CHECK(!canCloseGap(tl, v1, 50, 80, false, &why));
+        CHECK(!why.isEmpty());
         // ... and so would one linked to a clip that stays before the gap on an unlocked track
         tl.audio[0].locked = false;
         tl.audio[0].clips[1].linkId = 0;
@@ -1326,9 +1333,11 @@ int main(int argc, char** argv)
         one.video[0].clips << mk(1, "a", 0, 50);
         one.video[0].clips[0].transIn = one.video[0].clips[0].transOut = 10;
         one.video[0].clips[0].transInAlone = one.video[0].clips[0].transOutAlone = true;
-        keepFadesApart(one, one);
-        CHECK_EQ(flags(one, 1), QString("--"));
-        CHECK_EQ(one.video[0].clips[0].transIn, 10); // the fades themselves stay
+        Timeline oneAfter = one; // a separate `after`: the result must not depend on both being the same object
+        keepFadesApart(one, oneAfter);
+        CHECK_EQ(flags(oneAfter, 1), QString("--"));
+        CHECK_EQ(oneAfter.video[0].clips[0].transIn, 10); // the fades themselves stay
+        CHECK_EQ(flags(one, 1), QString("IO"));            // `before` is left alone
         // Fades longer than the clips bumped together: standalone the same way
         Timeline longer = before;
         longer.video[0].clips[0].transOut = longer.video[0].clips[1].transIn = 500;
