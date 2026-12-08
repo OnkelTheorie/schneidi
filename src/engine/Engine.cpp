@@ -1197,6 +1197,8 @@ void Engine::seek(int frame)
     frame = std::max(0, frame);
     const int at = std::max(0, frame - m_offset); // frame of the producer (multicam grid: of the sequence)
     const bool playing = m_speed != 0.0;
+    // Before the pump is told: its thread may show the new frame (and set m_position to it) before this call ends
+    const int from = m_position;
     // Stopped and the last seek moments ago: scrubbing (dragging, a held arrow key)
     const bool scrub = !playing && m_lastSeek.isValid() && m_lastSeek.elapsed() < kScrubMs;
     retryLostSources(); // before the pump renders the new frame
@@ -1214,6 +1216,7 @@ void Engine::seek(int frame)
         releaseIfShown(shown);
     }
     m_lastSeek.start();
+    m_jumpedFrom = from;
     m_position = frame;
     emit positionChanged(frame);
     emit seeked(frame);

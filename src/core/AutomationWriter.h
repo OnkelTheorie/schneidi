@@ -36,7 +36,8 @@ public:
     // jump ends latched runs at their last recorded frame before the jump.
     void hold(int frame);
     // The playhead jumped (Engine::seeked: a seek, a loop wrap): every open touch/latch ends at its last recorded
-    // frame; a control still held starts a new run with its next move
+    // frame (the mixer first holds up to the frame played when the jump came, Engine::jumpedFrom); a control still
+    // held starts a new run with its next move
     void jumped();
     // A jump from `last` to `frame`: backwards (more than a frame), or forward by more than kJumpSeconds and more than
     // three times the playing time since `last` was recorded (a stalled UI that misses a few ticks is no jump)
