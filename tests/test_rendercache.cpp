@@ -20,6 +20,7 @@
 
 #include <QApplication>
 #include <QDateTime>
+#include <QSettings>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -559,6 +560,61 @@ void testBackground()
     rc.clear();
 }
 
+// Testlücke 9 (Dec 2026): lowering the limit trims at once, oldest first, but never a file the timeline uses; 0 means
+// no limit; the limit is saved
+void testLimit()
+{
+    QSettings().remove("playback/renderCacheLimit");
+    RenderCache rc;
+    rc.setFormat(kFmt);
+    rc.setMode(RenderCache::Mode::User);
+    rc.clear();
+    const QString dir = RenderCache::cacheDir();
+    QDir().mkpath(dir);
+    const QByteArray mb(1024 * 1024, 'x');
+    const auto put = [&](const QString& path, int minutesAgo) {
+        QFile f(path);
+        CHECK(f.open(QIODevice::WriteOnly));
+        f.write(mb);
+        f.close();
+        CHECK(f.open(QIODevice::ReadWrite));
+        CHECK(f.setFileTime(QDateTime::currentDateTime().addSecs(-60 * minutesAgo), QFileDevice::FileModificationTime));
+    };
+    Clip used = baseClip();
+    used.renderCache = true;
+    EffectRegistry::add(used, "blur");
+    put(rc.path(used), 300); // the oldest of all, but the timeline uses it
+    put(dir + "/old.mov", 200);
+    put(dir + "/middle.mov", 100);
+    put(dir + "/new.mov", 10);
+    rc.sync(one(used)); // done already: nothing to render, the file is in use
+    CHECK_EQ(rc.pendingCount(), 0);
+    CHECK_EQ(rc.usedBytes(), 4LL * mb.size());
+
+    int changed = 0;
+    QObject::connect(&rc, &RenderCache::cacheChanged, [&] { ++changed; });
+    rc.setLimit(0); // unlimited: nothing goes
+    CHECK_EQ(rc.limit(), 0);
+    CHECK_EQ(rc.usedBytes(), 4LL * mb.size());
+    rc.setLimit(2LL * mb.size() + 10); // room for two: the two oldest unused ones go
+    CHECK(QFileInfo::exists(rc.path(used)));
+    CHECK(!QFileInfo::exists(dir + "/old.mov"));
+    CHECK(!QFileInfo::exists(dir + "/middle.mov"));
+    CHECK(QFileInfo::exists(dir + "/new.mov"));
+    CHECK_EQ(rc.usedBytes(), 2LL * mb.size());
+    CHECK(changed >= 1);
+    CHECK_EQ(QSettings().value("playback/renderCacheLimit").toLongLong(), 2LL * mb.size() + 10);
+    rc.setLimit(1); // below what is in use: the used file stays even then
+    CHECK(QFileInfo::exists(rc.path(used)));
+    CHECK(!QFileInfo::exists(dir + "/new.mov"));
+    { // a new instance reads the saved limit
+        RenderCache again;
+        CHECK_EQ(again.limit(), 1);
+    }
+    QSettings().remove("playback/renderCacheLimit");
+    rc.clear();
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -586,5 +642,6 @@ int main(int argc, char** argv)
     testRender(tmp.path());
     testBuilderUsesCacheOnlyForPreview(red);
     testBackground();
+    testLimit();
     return Check::result();
 }
