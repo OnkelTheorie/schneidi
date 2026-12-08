@@ -13,12 +13,13 @@
 #include <mutex>
 
 #if defined(Q_OS_LINUX)
-#include <csignal>
+#include <signal.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #elif defined(Q_OS_UNIX)
+#include <signal.h>
 #include <unistd.h>
 #elif defined(Q_OS_WIN)
 #include <windows.h>
@@ -89,6 +90,56 @@ void lowerProcess(QProcess& process, Level level, bool dieWithParent)
     Q_UNUSED(process);
     Q_UNUSED(level);
     Q_UNUSED(dieWithParent);
+#endif
+}
+
+#if defined(Q_OS_WIN)
+namespace {
+// NtSuspendProcess / NtResumeProcess are not in the public Win32 headers, only exported by ntdll.dll
+using NtProcessFn = LONG(NTAPI*)(HANDLE);
+
+void callNtProcess(QProcess& process, const char* name)
+{
+    if (process.state() != QProcess::Running) return;
+    const qint64 pid = process.processId();
+    if (pid <= 0) return;
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll) return;
+    const auto fn = reinterpret_cast<NtProcessFn>(reinterpret_cast<void*>(GetProcAddress(ntdll, name)));
+    if (!fn) return;
+    const HANDLE handle = OpenProcess(PROCESS_SUSPEND_RESUME, FALSE, static_cast<DWORD>(pid));
+    if (!handle) return;
+    fn(handle);
+    CloseHandle(handle);
+}
+} // namespace
+#endif
+
+void suspendProcess(QProcess& process)
+{
+#if defined(Q_OS_WIN)
+    callNtProcess(process, "NtSuspendProcess");
+#elif defined(Q_OS_UNIX)
+    if (process.state() != QProcess::Running) return;
+    const qint64 pid = process.processId();
+    if (pid <= 0) return;
+    ::kill(static_cast<pid_t>(pid), SIGSTOP);
+#else
+    Q_UNUSED(process);
+#endif
+}
+
+void resumeProcess(QProcess& process)
+{
+#if defined(Q_OS_WIN)
+    callNtProcess(process, "NtResumeProcess");
+#elif defined(Q_OS_UNIX)
+    if (process.state() != QProcess::Running) return;
+    const qint64 pid = process.processId();
+    if (pid <= 0) return;
+    ::kill(static_cast<pid_t>(pid), SIGCONT);
+#else
+    Q_UNUSED(process);
 #endif
 }
 

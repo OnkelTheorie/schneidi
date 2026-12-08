@@ -24,6 +24,12 @@ void lowerThisThread(Level level);
 // live no longer than the thread starting them.
 void lowerProcess(QProcess& process, Level level = Level::Low, bool dieWithParent = false);
 
+// Suspends / resumes a running child process (e.g. proxy ffmpeg while playback runs so its disk/network reads do not
+// starve the preview). No-op when the process is not running or on unsupported platforms. Callers must pair suspend
+// and resume: Windows counts nested suspends (NtSuspendProcess / NtResumeProcess).
+void suspendProcess(QProcess& process);
+void resumeProcess(QProcess& process);
+
 // Processor threads for background work: transcription, analyses, proxies, reading files on import (Settings ›
 // General › Performance, setting "performance/threads"). 0 = automatic: each kind of work keeps its own default.
 // Rendering has its own choice on the Deliver page.
