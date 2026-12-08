@@ -56,8 +56,14 @@ QString proxyHardwareEncoder();
 // ffmpeg's -hwaccel to decode the source with while `encoder` (a hardware H.264 encoder) makes the proxy: the card that
 // encodes also decodes (Linux: cuda for NVENC, else vaapi; Windows: d3d11va; macOS: videotoolbox). Empty = CPU: a
 // software encoder, hardware decoding off (Playback setting, SCHNEIDI_HWDEC=off, the CPU path). SCHNEIDI_HWDEC=<name>
-// picks one by hand, as for the preview. Pictures come back to memory, so the CPU filters and colors stay the same.
+// picks one by hand, as for the preview (a name ffmpeg does not know is ignored like there). Pictures come back to
+// memory, so the CPU filters and colors stay the same. Empty for the rest of the session once a hardware-decoded proxy
+// failed and the same encoder with CPU decoding worked (markProxyHardwareDecodeBroken).
 QString proxyHardwareDecoder(const QString& encoder);
+// -hwaccel_device for that decoder: VAAPI's render node, D3D11VA's adapter (the one the preview decodes on), else empty
+QString proxyHardwareDecodeDevice(const QString& decoder);
+void markProxyHardwareDecodeBroken();
+bool isProxyHardwareDecodeBroken();
 // Remember for this session that a hardware encoder failed while encoding a proxy (so subsequent proxies skip it)
 void markProxyHardwareBroken(const QString& codec);
 bool isProxyHardwareBroken(const QString& codec);

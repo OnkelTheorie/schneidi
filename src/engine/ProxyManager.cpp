@@ -260,6 +260,7 @@ ProxyJob prepareJob(const QString& original, const QString& part, int maxSize)
         spec.hardwareCodec = HardwareEncoders::proxyHardwareEncoder();
         if (spec.hardwareCodec == "h264_vaapi") spec.vaapiDevice = HardwareEncoders::vaapiDevice();
         spec.hardwareDecoder = HardwareEncoders::proxyHardwareDecoder(spec.hardwareCodec);
+        spec.hardwareDecodeDevice = HardwareEncoders::proxyHardwareDecodeDevice(spec.hardwareDecoder);
     }
 
     job.args = ProxyManager::buildArguments(spec);
@@ -323,7 +324,7 @@ QStringList ProxyManager::buildArguments(const ProxySpec& spec)
     // Interlaced sources stay on the CPU (field order into the deinterlacer as before).
     if (!hw.isEmpty() && !spec.hardwareDecoder.isEmpty() && spec.deinterlaceFilter.isEmpty()) {
         args << "-hwaccel" << spec.hardwareDecoder;
-        if (spec.hardwareDecoder == "vaapi" && vaapi) args << "-hwaccel_device" << spec.vaapiDevice;
+        if (!spec.hardwareDecodeDevice.isEmpty()) args << "-hwaccel_device" << spec.hardwareDecodeDevice;
     }
     if (spec.threads > 0) args << "-threads" << QString::number(spec.threads);
     // VP8/VP9 alpha: ffmpeg's own decoders drop it, libvpx reads it (as the reader does)
@@ -369,6 +370,20 @@ QStringList ProxyManager::buildArguments(const ProxySpec& spec)
         args << "-c:a" << "libvorbis" << "-f" << "webm";
     args << "-progress" << "pipe:1" << "-nostats" << spec.output;
     return args;
+}
+
+QStringList ProxyManager::withoutHardwareDecode(const QStringList& args)
+{
+    QStringList out;
+    const qsizetype input = args.indexOf("-i");
+    for (qsizetype i = 0; i < args.size(); ++i) {
+        if (i < input && (args[i] == "-hwaccel" || args[i] == "-hwaccel_device") && i + 1 < args.size()) {
+            ++i; // its value
+            continue;
+        }
+        out << args[i];
+    }
+    return out;
 }
 
 QStringList ProxyManager::proxyArguments(const QString& original, int maxSize)
@@ -749,6 +764,8 @@ void ProxyManager::stopCurrent()
     m_currentPart.clear();
     m_currentHardwareCodec.clear();
     m_failedHardwareCodec.clear();
+    m_failedHardwareDecode = false;
+    m_currentArgs.clear();
     m_currentSoftwareArgs.clear();
     m_progress = 0;
 }
@@ -809,6 +826,7 @@ void ProxyManager::launch(const QString& original, const QStringList& args, cons
         m_currentPart.clear();
         m_currentHardwareCodec.clear();
         m_failedHardwareCodec.clear();
+        m_failedHardwareDecode = false;
         m_currentSoftwareArgs.clear();
         emit failed(original, !error.isEmpty() ? error : T("ffmpeg wurde nicht gefunden. Bitte ffmpeg installieren."));
         if (ffmpeg.isEmpty()) m_queue.clear();
@@ -825,6 +843,7 @@ void ProxyManager::launch(const QString& original, const QStringList& args, cons
         return;
     }
     QDir().mkpath(cacheDir());
+    m_currentArgs = args;
     m_currentHardwareCodec = hardwareCodec;
     m_currentSoftwareArgs = softwareArgs;
     m_durationUs = durationUs;
@@ -893,6 +912,13 @@ void ProxyManager::onFinished(int exitCode, bool crashed)
         QFile::remove(target);
         QFile::rename(part, target); // only now visible -> never half-finished proxies in the preview
         ProxyCleanup::writeNote(target, original, m_currentSize); // which file it is for (cleaning up tells why it goes)
+        // The same encoder decoding on the CPU worked after a hardware-decoded run failed: the card's decoding was at
+        // fault (a driver, a device that does not open) - CPU decoding for this session, the encoder stays
+        if (m_failedHardwareDecode) {
+            qWarning("Proxy hardware decoding off for this session (CPU decoding worked)");
+            HardwareEncoders::markProxyHardwareDecodeBroken();
+        }
+        m_failedHardwareDecode = false;
         // A software retry after a failed hardware run worked: so the hardware encoder was at fault (not the file,
         // not the disk) - off for this session
         if (!m_failedHardwareCodec.isEmpty()) {
@@ -901,6 +927,18 @@ void ProxyManager::onFinished(int exitCode, bool crashed)
             HardwareEncoders::markProxyHardwareBroken(m_failedHardwareCodec);
         }
         m_failedHardwareCodec.clear();
+    } else if (const QStringList cpuDecode = withoutHardwareDecode(m_currentArgs); cpuDecode != m_currentArgs) {
+        // Decoding on the card failed (a format it cannot decode falls back inside ffmpeg; this is a device that
+        // does not open, a driver failing): first the same encoder with CPU decoding, so the hardware encoder is not
+        // blamed for it; the software retry stays as the next step
+        QFile::remove(part);
+        qWarning("Proxy hardware decoding failed (%s, Code %d), retrying with CPU decoding: %s", qPrintable(original),
+                 exitCode, qPrintable(tail));
+        m_failedHardwareDecode = true;
+        m_progress = 0;
+        m_errorTail.clear();
+        launch(original, cpuDecode, hwCodec, swArgs, m_durationUs, {});
+        return;
     } else if (!hwCodec.isEmpty() && !swArgs.isEmpty()) {
         // Hardware encode failed: retry this same proxy once with software. Blamed on the hardware encoder (off for
         // the session) only when that retry works - a damaged source or a full disk fails both ways
@@ -908,6 +946,7 @@ void ProxyManager::onFinished(int exitCode, bool crashed)
         qWarning("Proxy hardware encoder %s failed (%s, Code %d), retrying with software: %s",
                  qPrintable(hwCodec), qPrintable(original), exitCode, qPrintable(tail));
         m_failedHardwareCodec = hwCodec;
+        m_failedHardwareDecode = false; // the encoder fails with CPU decoding too: not the decoding's fault
         m_currentHardwareCodec.clear();
         m_currentSoftwareArgs.clear();
         m_progress = 0;
@@ -921,6 +960,7 @@ void ProxyManager::onFinished(int exitCode, bool crashed)
         m_currentSoftwareArgs.clear();
         m_progress = 0;
         m_failedHardwareCodec.clear(); // failed with software too: not the hardware encoder's fault
+        m_failedHardwareDecode = false;
         QFile::remove(part);
         qWarning("Proxy fehlgeschlagen (%s, Code %d): %s", qPrintable(original), exitCode, qPrintable(tail));
         emit failed(original, T("Proxy konnte nicht erzeugt werden:\n%1").arg(tail.section('\n', -3)));

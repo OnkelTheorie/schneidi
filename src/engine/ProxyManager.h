@@ -67,10 +67,13 @@ public:
         QString hardwareCodec; // available hardware H.264 encoder, empty = none
         QString vaapiDevice;   // render device for h264_vaapi (e.g. "/dev/dri/renderD128")
         QString hardwareDecoder; // ffmpeg -hwaccel for the source while the hardware encoder runs, empty = CPU
+        QString hardwareDecodeDevice; // its -hwaccel_device (VAAPI render node, D3D11 adapter), empty = default
         bool hardwareBroken = false;
     };
     // Pure assembly of the ffmpeg command line for `spec`
     static QStringList buildArguments(const ProxySpec& spec);
+    // The same call decoding on the CPU (-hwaccel and its device removed); unchanged when it has none
+    static QStringList withoutHardwareDecode(const QStringList& args);
     // The ffmpeg call that makes the proxy of `original` (output "-"), for tests; empty when none can be made
     static QStringList proxyArguments(const QString& original, int maxSize);
     // Filters an ffmpeg program lists (`ffmpeg -filters`), kept per file and modification time once listing worked
@@ -166,6 +169,8 @@ private:
     QString m_currentHardwareCodec;  // non-empty when the running ffmpeg uses a hardware encoder
     QStringList m_currentSoftwareArgs; // fallback ffmpeg arguments if the hardware run fails
     QString m_failedHardwareCodec;   // the running ffmpeg is the software retry after this hardware encoder failed
+    QStringList m_currentArgs;        // the running ffmpeg's arguments
+    bool m_failedHardwareDecode = false; // the running ffmpeg is the CPU-decoding retry after a hardware-decoded run
     int m_currentSize = 0;           // longer edge the current proxy is made at (maxSize() when it started)
     double m_durationUs = 0;
     int m_progress = 0;
