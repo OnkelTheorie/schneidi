@@ -4309,5 +4309,22 @@
  "Eigener Stil": "Own style",
  "Spurstil bearbeiten": "Edit track style",
  "Nichts eingefügt: die Untertitelspur ist gesperrt.": "Nothing pasted: the subtitle track is locked.",
- "Schreibmodus: beim Abspielen schreiben Fader und Pan-Regler die Automation ihrer Spur. Touch: beim Loslassen gleitet der Wert zur alten Kurve zurück; Latch: hält den letzten Wert bis Stopp oder Sprung. Ein Durchlauf = ein Schritt zum Rückgängigmachen": "Write mode: while playing, faders and pan controls write their track's automation. Touch: on release the value glides back to the old curve; Latch: holds the last value until stop or jump. One pass = one undo step"
+ "Schreibmodus: beim Abspielen schreiben Fader und Pan-Regler die Automation ihrer Spur. Touch: beim Loslassen gleitet der Wert zur alten Kurve zurück; Latch: hält den letzten Wert bis Stopp oder Sprung. Ein Durchlauf = ein Schritt zum Rückgängigmachen": "Write mode: while playing, faders and pan controls write their track's automation. Touch: on release the value glides back to the old curve; Latch: holds the last value until stop or jump. One pass = one undo step",
+ "%1 Lücken schließen (nachrücken)": "Close %1 gaps (ripple)",
+ "%1 Lücken schließen (nachrücken: %2)": "Close %1 gaps (ripple: %2)",
+ "%1 Standbilder verlängern": "Extend %1 stills",
+ "%1 Standbilder verlängern (%2)": "Extend %1 stills (%2)",
+ "Automatisch (Grafikkarte, wenn möglich)": "Automatic (GPU if possible)",
+ "Ein Rückgängig-Schritt: %1. Danach wird neu geprüft.": "One undo step: %1. Checks run again afterwards.",
+ "Lücke bei %1 schließen (nachrücken)": "Close gap at %1 (ripple)",
+ "Musik %1 %2 dB": "Music %1 %2 dB",
+ "Musik %1 dB": "Music %1 dB",
+ "Nur Software (x264)": "Software only (x264)",
+ "Proxy-Encoder": "Proxy encoder",
+ "Prüfung: %1": "Check: %1",
+ "Prüfung: Probleme behoben": "Check: problems fixed",
+ "Standbild bis %1 verlängern": "Extend still to %1",
+ "Untertitel kürzen": "Shorten subtitle",
+ "Untertitel liegt nach dem Ende: „%1“": "Subtitle is after the end: “%1”",
+ "Untertitel nach Ende entfernen": "Remove subtitles after the end"
 }
