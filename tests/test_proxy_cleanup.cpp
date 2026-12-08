@@ -6,6 +6,12 @@
 // the plan and reports the bytes. The proxy's note names its original; deleting a proxy deletes its note too.
 // The dialog: Cancel deletes nothing, confirming deletes the plan, nothing to do is said. Needs no ffmpeg: a proxy's
 // name only depends on path, size and modification time of its original.
+// ProxyManager's own deleting: a removal the system refuses at first (Windows: a decoder still holds the file; here a
+// read-only folder) tells the decoders to let go (releaseProxyFile), counts the proxy as gone meanwhile and deletes it
+// on the retry - or keeps it and says why when it stays blocked, and leaves a proxy made anew meanwhile alone. Removing
+// or canceling a proxy being made (stopCurrent) stops its ffmpeg, deletes the half-written file and goes on with the
+// next one; a cancel while the source is still probed never starts ffmpeg (these parts need ffmpeg for a test video and
+// use a shell script as the fake ffmpeg, Unix only).
 #include "check.h"
 
 #include "app/ProxyCleanupDialog.h"
@@ -20,13 +26,16 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QTimer>
 #include <QTreeWidget>
 #include <functional>
@@ -194,6 +203,256 @@ void testDialog(const QString& folder)
         QFile::remove(saved);
     }
 }
+
+
+bool waitFor(int timeoutMs, const std::function<bool()>& pred)
+{
+    QElapsedTimer t;
+    t.start();
+    while (!pred() && t.elapsed() < timeoutMs) QApplication::processEvents(QEventLoop::AllEvents, 20);
+    QApplication::processEvents();
+    return pred();
+}
+
+#ifdef Q_OS_UNIX
+// The cache folder made read-only: deleting a proxy in it fails like a file a Windows decoder still holds open.
+// Unlocked again on destruction (or by hand: the decoders let go)
+struct LockedFolder {
+    QString dir;
+    QFileDevice::Permissions was;
+    explicit LockedFolder(const QString& d) : dir(d), was(QFileInfo(d).permissions())
+    {
+        QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+    }
+    ~LockedFolder() { unlock(); }
+    void unlock() { QFile::setPermissions(dir, was); }
+    // Root (a container) deletes in read-only folders anyway: nothing to simulate then
+    bool blocks() const
+    {
+        const QString probe = dir + "/lock-probe";
+        QFile::setPermissions(dir, was);
+        writeFile(probe, 1);
+        QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+        return !QFile::remove(probe);
+    }
+};
+
+// A removal blocked at first: the proxy counts as gone right away (the preview reads the original and does not open
+// the proxy again), the decoders are told to let go, and the retry deletes proxy and note
+void testBlockedRemoval(const QString& folder)
+{
+    QDir(ProxyManager::cacheDir()).removeRecursively();
+    QDir().mkpath(ProxyManager::cacheDir());
+    const QString original = folder + "/blocked.mp4";
+    writeFile(original, 100);
+
+    // Released by the decoders: the retry deletes it
+    {
+        const QString proxy = makeProxy(original, 2000);
+        ProxyManager pm;
+        LockedFolder lock(ProxyManager::cacheDir());
+        if (!lock.blocks()) {
+            std::printf("       blocked removal: skipped (deleting in a read-only folder works here, root?)\n");
+            return;
+        }
+        QStringList released;
+        QObject::connect(&pm, &ProxyManager::releaseProxyFile, [&](const QString& path) {
+            released << path;
+            lock.unlock(); // the engine's decoders closed the file
+        });
+        QSignalSpy changed(&pm, &ProxyManager::proxyChanged);
+        QSignalSpy failed(&pm, &ProxyManager::failed);
+        CHECK(pm.hasProxy(original));
+        pm.remove({original});
+        CHECK_EQ(released, QStringList{proxy}); // right away
+        CHECK(QFileInfo::exists(proxy));       // still blocked
+        CHECK(!pm.hasProxy(original));
+        CHECK_EQ(pm.resolve(original), original);
+        CHECK_EQ(changed.count(), 1); // the preview resolves to the original now
+        CHECK(waitFor(3000, [&] { return !QFileInfo::exists(proxy); }));
+        CHECK(waitFor(1000, [&] { return changed.count() == 2; }));
+        CHECK_EQ(released, (QStringList{proxy, proxy})); // again right before the retry
+        CHECK(!QFileInfo::exists(ProxyCleanup::notePath(proxy)));
+        CHECK_EQ(failed.count(), 0);
+        CHECK(!pm.hasProxy(original));
+        // A later removal of the gone proxy is quiet
+        pm.remove({original});
+        CHECK_EQ(released.size(), 2);
+        CHECK_EQ(failed.count(), 0);
+    }
+
+    // Still blocked on the retry: kept with its note, said why, used again
+    {
+        const QString proxy = makeProxy(original, 2000);
+        ProxyManager pm;
+        LockedFolder lock(ProxyManager::cacheDir());
+        int released = 0;
+        QObject::connect(&pm, &ProxyManager::releaseProxyFile, [&](const QString&) { ++released; });
+        QString why;
+        QObject::connect(&pm, &ProxyManager::failed, [&](const QString& p, const QString& m) {
+            if (p == original) why = m;
+        });
+        pm.remove({original, original}); // twice: the second waits for the first one's retry
+        CHECK_EQ(released, 1);
+        CHECK(!pm.hasProxy(original));
+        CHECK(waitFor(3000, [&] { return !why.isEmpty(); }));
+        CHECK_EQ(released, 2); // once more before the one retry
+        CHECK(QFileInfo::exists(proxy));
+        CHECK(QFileInfo::exists(ProxyCleanup::notePath(proxy)));
+        CHECK(pm.hasProxy(original));
+        lock.unlock();
+        pm.remove({original});
+        CHECK(!QFileInfo::exists(proxy));
+    }
+
+    // A new proxy was made while the retry waited (another file under the same name): the retry leaves it alone
+    {
+        const QString proxy = makeProxy(original, 2000);
+        ProxyManager pm;
+        LockedFolder lock(ProxyManager::cacheDir());
+        bool remade = false;
+        QObject::connect(&pm, &ProxyManager::releaseProxyFile, [&](const QString&) {
+            if (std::exchange(remade, true)) return;
+            lock.unlock();
+            writeFile(proxy, 3000); // another schneidi made it again meanwhile
+        });
+        QSignalSpy failed(&pm, &ProxyManager::failed);
+        QSignalSpy changed(&pm, &ProxyManager::proxyChanged);
+        pm.remove({original});
+        CHECK(waitFor(3000, [&] { return changed.count() == 2; }));
+        QTest::qWait(100);
+        CHECK(QFileInfo::exists(proxy));
+        CHECK_EQ(QFileInfo(proxy).size(), 3000);
+        CHECK(pm.hasProxy(original)); // resolved again: the new proxy is used
+        CHECK_EQ(failed.count(), 0);
+        pm.remove({original});
+    }
+    QFile::remove(original);
+}
+
+// Scoped fake "ffmpeg" first in PATH (Bundle::tool finds it there)
+struct FakeFfmpeg {
+    QByteArray oldPath;
+    FakeFfmpeg(const QString& dir, const QByteArray& body)
+    {
+        QDir().mkpath(dir);
+        QFile f(dir + "/ffmpeg");
+        if (CHECK(f.open(QIODevice::WriteOnly))) {
+            f.write("#!/bin/sh\n" + body);
+            f.close();
+            f.setPermissions(f.permissions() | QFileDevice::ExeOwner);
+        }
+        oldPath = qgetenv("PATH");
+        qputenv("PATH", dir.toUtf8() + ':' + oldPath);
+    }
+    ~FakeFfmpeg() { qputenv("PATH", oldPath); }
+};
+
+QStringList partFiles()
+{
+    return QDir(ProxyManager::cacheDir()).entryList({"*.part.mp4"}, QDir::Files);
+}
+
+// Stopping the proxy being made (stopCurrent): by remove, cancel, before ffmpeg started and on destruction
+void testStopRunning(const QString& folder, const QString& slow, const QString& fast)
+{
+    QSettings().setValue("proxy/encoder", "software");
+    const QString started = folder + "/stop-started";
+    // Writes its part file at once, then takes ~10 s for `slow`; `fast` is done right away. Logs each encoding start
+    FakeFfmpeg fake(folder + "/fake-stop",
+                    "case \"$*\" in *-filters*) exit 0;; esac\n"
+                    "echo x >> '" + started.toUtf8() + "'\n"
+                    "for last; do :; done\n"
+                    "printf part > \"$last\"\n"
+                    "case \"$*\" in\n"
+                    "  *slow.mp4*) i=0; while [ \"$i\" -lt 400 ]; do i=$((i + 1)); "
+                    "echo \"out_time_us=$((i * 12500))\"; sleep 0.025; done;;\n"
+                    "esac\n"
+                    "printf proxy > \"$last\"\n"
+                    "exit 0\n");
+    auto starts = [&] {
+        QFile f(started);
+        return f.open(QIODevice::ReadOnly) ? int(f.readAll().count('\n')) : 0;
+    };
+
+    // remove() while it is made: ffmpeg stops, the half-written file goes, the next one is made
+    {
+        QDir(ProxyManager::cacheDir()).removeRecursively();
+        ProxyManager pm;
+        QSignalSpy queue(&pm, &ProxyManager::queueChanged);
+        QSignalSpy changed(&pm, &ProxyManager::proxyChanged);
+        QString error;
+        QObject::connect(&pm, &ProxyManager::failed, [&](const QString&, const QString& m) { error = m; });
+        pm.generate({slow, fast});
+        if (!CHECK(waitFor(5000, [&] { return pm.progressOf(slow) > 0; }))) return;
+        const QString part = pm.writing();
+        CHECK(QFileInfo::exists(part));
+        CHECK_EQ(pm.current(), slow);
+        queue.clear();
+        changed.clear();
+        pm.remove({slow});
+        CHECK(!QFileInfo::exists(part));
+        CHECK(!pm.isPending(slow));
+        CHECK_EQ(pm.progressOf(slow), -1);
+        CHECK(queue.count() >= 1); // the status display updates
+        bool slowChanged = false;
+        for (const QList<QVariant>& args : changed) slowChanged |= args.value(0).toString() == slow;
+        CHECK(slowChanged);
+        CHECK_EQ(pm.current(), fast); // the next one goes on
+        CHECK(waitFor(10000, [&] { return pm.pendingCount() == 0; }));
+        CHECK(pm.hasProxy(fast));
+        CHECK(!pm.hasProxy(slow));
+        QTest::qWait(150); // a killed ffmpeg would write its proxy by now
+        CHECK(!QFileInfo::exists(ProxyManager::proxyPath(slow)));
+        CHECK(partFiles().isEmpty());
+        CHECK(error.isEmpty());
+    }
+
+    // cancel() while it is made: the same, nothing left in the folder
+    {
+        QDir(ProxyManager::cacheDir()).removeRecursively();
+        ProxyManager pm;
+        pm.generate({slow});
+        if (!CHECK(waitFor(5000, [&] { return pm.progressOf(slow) > 0; }))) return;
+        CHECK_EQ(partFiles().size(), 1);
+        pm.cancel({slow});
+        CHECK(pm.writing().isEmpty());
+        CHECK_EQ(pm.pendingCount(), 0);
+        CHECK(partFiles().isEmpty());
+        CHECK(!pm.hasProxy(slow));
+    }
+
+    // Canceled while its source is still probed: ffmpeg never starts (the probe's result expires)
+    {
+        QDir(ProxyManager::cacheDir()).removeRecursively();
+        ProxyManager pm;
+        const int before = starts();
+        pm.generate({fast});
+        CHECK(pm.isPending(fast));
+        pm.cancel({fast});
+        CHECK(!pm.isPending(fast));
+        QTest::qWait(500);
+        QApplication::processEvents();
+        CHECK_EQ(starts(), before);
+        CHECK(!pm.hasProxy(fast));
+        CHECK(partFiles().isEmpty());
+    }
+
+    // Destroyed while it is made (the app closes): no half-written file stays behind
+    {
+        QDir(ProxyManager::cacheDir()).removeRecursively();
+        QString part;
+        {
+            ProxyManager pm;
+            pm.generate({slow});
+            if (CHECK(waitFor(5000, [&] { return pm.progressOf(slow) > 0; }))) part = pm.writing();
+        }
+        CHECK(!part.isEmpty() && !QFileInfo::exists(part));
+        CHECK(partFiles().isEmpty());
+    }
+    QSettings().remove("proxy/encoder");
+}
+#endif
 
 } // namespace
 
@@ -409,6 +668,19 @@ int main(int argc, char** argv)
     }
 
     testDialog(tmp.path());
+#ifdef Q_OS_UNIX
+    testBlockedRemoval(tmp.path());
+    if (Check::haveFfmpeg()) {
+        Check::initEngine();
+        const QStringList video{"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=25:duration=5", "-c:v", "libx264",
+                                "-preset", "ultrafast", "-pix_fmt", "yuv420p"};
+        const QString slow = Check::makeMedia(tmp.filePath("slow.mp4"), video);
+        const QString fast = Check::makeMedia(tmp.filePath("fast.mp4"), video);
+        if (CHECK(!slow.isEmpty() && !fast.isEmpty())) testStopRunning(tmp.path(), slow, fast);
+    } else {
+        std::printf("       stopping a running proxy: skipped (no ffmpeg for the test video)\n");
+    }
+#endif
     QDir(ProxyManager::cacheDir()).removeRecursively();
     return Check::result();
 }
