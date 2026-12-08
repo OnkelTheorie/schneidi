@@ -455,7 +455,10 @@ QString proxyHardwareDecoder(const QString& encoder)
         return QString::fromLatin1(env);
     if (!Video::Hardware::enabled() || CpuPath::on()) return {};
 #if defined(Q_OS_WIN)
-    return QStringLiteral("d3d11va"); // every vendor's encoder (NVENC, AMF, Quick Sync)
+    // NVENC: NVDEC through CUDA. D3D11VA next to NVENC failed in the Windows test VM (GTX 1050 Ti: "Unable to lock
+    // D3D11VA surface", then NVENC's CreateInputBuffer failed); CUDA decoded bit-identical and NVENC ran.
+    // AMF / Quick Sync: D3D11VA, the card's own Windows decoding
+    return encoder == "h264_nvenc" ? QStringLiteral("cuda") : QStringLiteral("d3d11va");
 #elif defined(Q_OS_MACOS)
     return QStringLiteral("videotoolbox");
 #elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)

@@ -278,7 +278,7 @@ void testHardwareDecodeArguments()
     // Which decoder goes with which encoder (this platform), and the switches that turn it off
     qunsetenv("SCHNEIDI_HWDEC");
 #if defined(Q_OS_WIN)
-    CHECK_EQ(HardwareEncoders::proxyHardwareDecoder("h264_nvenc"), QString("d3d11va"));
+    CHECK_EQ(HardwareEncoders::proxyHardwareDecoder("h264_nvenc"), QString("cuda")); // D3D11VA + NVENC failed (VM)
     CHECK_EQ(HardwareEncoders::proxyHardwareDecoder("h264_amf"), QString("d3d11va"));
     CHECK_EQ(HardwareEncoders::proxyHardwareDecoder("h264_qsv"), QString("d3d11va"));
 #elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)

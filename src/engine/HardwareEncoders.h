@@ -54,7 +54,7 @@ QStringList proxyVideoArguments(QSize size = QSize(960, 540), bool full = false,
 // encoder that failed a real proxy encode in this session. Reuses the session hardware probe; empty = use software.
 QString proxyHardwareEncoder();
 // ffmpeg's -hwaccel to decode the source with while `encoder` (a hardware H.264 encoder) makes the proxy: the card that
-// encodes also decodes (Linux: cuda for NVENC, else vaapi; Windows: d3d11va; macOS: videotoolbox). Empty = CPU: a
+// encodes also decodes (NVENC: cuda; else Linux vaapi, Windows d3d11va; macOS: videotoolbox). Empty = CPU: a
 // software encoder, hardware decoding off (Playback setting, SCHNEIDI_HWDEC=off, the CPU path). SCHNEIDI_HWDEC=<name>
 // picks one by hand, as for the preview (a name ffmpeg does not know is ignored like there). Pictures come back to
 // memory, so the CPU filters and colors stay the same. Empty for the rest of the session once a hardware-decoded proxy
