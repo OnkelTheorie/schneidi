@@ -2482,6 +2482,33 @@ void testLatchUi(Engine& engine, const QString& musicFile)
             undo->undo();
         }
         engine.pause();
+
+        // (4) A short jump forward (within a second, often already read ahead by the pump): the stretch jumped over
+        // keeps its old curve - the run ends before the jump, never at its target
+        engine.seek(10);
+        engine.play();
+        if (CHECK(waitFor([&] { return !std::isnan(engine.soundFrame()); }, 4000))) {
+            AutomationWriter& writer = page->mixer()->writer();
+            const int released = engine.position();
+            writer.move(0, AutoTarget::Volume, released, -10.0);
+            writer.release(0, AutoTarget::Volume, released);
+            tick->stop();
+            CHECK(waitFor([&] { return engine.position() >= released + 3; }, 4000));
+            const int target = engine.position() + 15;
+            engine.seek(target);
+            tick->start();
+            const int from = engine.jumpedFrom();
+            CHECK(from < target);
+            CHECK(!writer.touching());
+            engine.pause();
+            CHECK(waitFor([&] { return !writer.inPass(); }, 2000));
+            const Track& a0 = p->timeline().audio[0];
+            CHECK(std::abs(Automation::levelAt(a0, from) - (-10.0)) < 0.15);
+            for (int f = from + 1; f <= target + 5; ++f)
+                CHECK(std::abs(Automation::levelAt(a0, f) - Automation::valueAt(oldCurve, f)) < 0.05);
+            undo->undo();
+        }
+        engine.pause();
     }
 }
 
