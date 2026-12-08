@@ -3,6 +3,8 @@
 //   bench_filmstrips ffmpeg|own[:threads] <file>...   (one file after another, as MediaCache's strip thread works)
 //   bench_filmstrips still-ffmpeg|still-own <file>...  Media Storage previews (the picture at 1 s, 144×81)
 //   bench_filmstrips compare <file>...                 same pictures as the ffmpeg pass?
+//   bench_filmstrips late <file>...                    a long file zoomed out: time to the first picture in its last
+//                                                      tenth, by the key frame pass and by the coarse key frames first
 // Prints the time, the pictures and the peak memory of this process (VmHWM) and of the largest child (ffmpeg).
 #include "engine/video/Thumbnails.h"
 
@@ -29,6 +31,16 @@ long vmHwmKB()
     if (!f.open(QIODevice::ReadOnly)) return -1;
     for (const QByteArray& line : f.readAll().split('\n'))
         if (line.startsWith("VmHWM:")) return line.mid(6).trimmed().split(' ').value(0).toLong();
+    return -1;
+}
+
+// Bytes this process has read so far (Linux; -1 elsewhere): what a network share has to send
+long long readBytes()
+{
+    QFile f("/proc/self/io");
+    if (!f.open(QIODevice::ReadOnly)) return -1;
+    for (const QByteArray& line : f.readAll().split('\n'))
+        if (line.startsWith("rchar:")) return line.mid(6).trimmed().toLongLong();
     return -1;
 }
 
@@ -94,6 +106,45 @@ int main(int argc, char** argv)
             }
             std::printf("%s: ffmpeg %d, own %d pictures, worst mean difference %.2f\n", qPrintable(path), n, int(own.size()),
                         worst);
+        }
+        return 0;
+    }
+    if (args[0] == "late") {
+        const QSize size(160, 90);
+        const int threads = std::clamp(QThread::idealThreadCount() / 2, 1, 4); // as MediaCache
+        for (const QString& path : args.mid(1)) {
+            double duration = 0;
+            // The coarse key frames as MediaCache asks for them: one about every 20 s, 32 to 128
+            QElapsedTimer t;
+            t.start();
+            const long long read0 = readBytes();
+            double coarseLate = -1;
+            const int coarse = Video::keyFramesAt(
+                path,
+                [&](double d) {
+                    duration = d;
+                    const int n = std::clamp(int(d / 20), 32, 128);
+                    std::vector<double> at;
+                    for (int i = 0; i < n; ++i) at.push_back(d * i / n);
+                    return at;
+                },
+                {size, threads}, [&](double s, const QImage&) {
+                    if (coarseLate < 0 && s >= 0.9 * duration) coarseLate = t.elapsed() / 1000.0;
+                    return true;
+                });
+            const double coarseAll = t.elapsed() / 1000.0;
+            const long long read1 = readBytes();
+            t.restart();
+            double passLate = -1;
+            const int keys = Video::keyFrames(path, {size, threads}, [&](double s, const QImage&) {
+                if (passLate < 0 && s >= 0.9 * duration) passLate = t.elapsed() / 1000.0;
+                return true;
+            });
+            const long long read2 = readBytes();
+            std::printf("%s (%.0f s): key frame pass %d pictures %.2f s (%lld MB read), first picture in the last tenth "
+                        "after %.2f s; coarse %d pictures %.2f s (%lld MB read), the last tenth after %.2f s\n",
+                        qPrintable(path), duration, keys, t.elapsed() / 1000.0, (read2 - read1) >> 20, passLate, coarse,
+                        coarseAll, (read1 - read0) >> 20, coarseLate);
         }
         return 0;
     }

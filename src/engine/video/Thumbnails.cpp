@@ -47,10 +47,24 @@ struct Source {
         avformat_close_input(&fmt);
     }
 
-    bool open(const QString& path, int threads, bool keysOnly)
+    bool open(const QString& path, int threads, bool keysOnly) { return openInput(path) && openVideo(threads, keysOnly); }
+
+    // The container alone (its header: the duration where it tells it)
+    bool openInput(const QString& path)
     {
         const QByteArray file = path.toUtf8();
-        if (OpenMedia::input(&fmt, file.constData()) < 0) return false;
+        return OpenMedia::input(&fmt, file.constData()) >= 0;
+    }
+
+    // Seconds from the container (0: unknown)
+    double duration() const
+    {
+        return fmt && fmt->duration != AV_NOPTS_VALUE && fmt->duration > 0 ? double(fmt->duration) / AV_TIME_BASE : 0;
+    }
+
+    // After openInput: the stream analysis, the video stream and its decoder
+    bool openVideo(int threads, bool keysOnly)
+    {
         if (avformat_find_stream_info(fmt, nullptr) < 0) return false;
         // First video stream with a decoder that is no cover picture (as the preview's reader picks it)
         for (unsigned i = 0; i < fmt->nb_streams; ++i) {
@@ -175,6 +189,10 @@ int keyFramePass(const QString& path, const KeyFrameOptions& options, bool keyPa
 {
     Source src;
     if (!src.open(path, options.threads, true)) return -1;
+    if (options.from > 0) { // goes on where an earlier pass stopped (from the start if the file cannot seek)
+        const int64_t target = int64_t(std::floor((options.from + src.startSeconds) / av_q2d(src.st->time_base)));
+        av_seek_frame(src.fmt, src.st->index, target, AVSEEK_FLAG_BACKWARD);
+    }
     int count = 0;
     bool stop = false;
     auto drain = [&] {
@@ -213,6 +231,65 @@ int keyFrames(const QString& path, const KeyFrameOptions& options, const std::fu
     const int count = keyFramePass(path, options, true, sawKeys, onPicture);
     // A container that marks no packet as a key frame: all packets to the decoder, which still skips the other frames
     if (count == 0 && !sawKeys) return keyFramePass(path, options, false, sawKeys, onPicture);
+    return count;
+}
+
+int keyFramesAt(const QString& path, const std::function<std::vector<double>(double duration)>& spots,
+                const KeyFrameOptions& options, const std::function<bool(double, const QImage&)>& onPicture)
+{
+    Source src;
+    // One picture at a time: frame threads would only add their start-up; slices still decode in parallel
+    src.threadType = FF_THREAD_SLICE;
+    if (!src.openInput(path)) return -1;
+    std::vector<double> at;
+    const bool known = src.duration() > 0; // from the header: a short file is not analysed at all
+    if (known) {
+        at = spots(src.duration());
+        if (at.empty()) return 0;
+    }
+    if (!src.openVideo(options.threads, true)) return -1;
+    if (!known) {
+        at = spots(src.duration());
+        if (at.empty()) return 0;
+    }
+    // Only the one key packet reaches the decoder: nothing to skip, both fields of a field-coded key frame decode
+    src.dec->skip_frame = AVDISCARD_DEFAULT;
+    const double tb = av_q2d(src.st->time_base);
+    int64_t last = AV_NOPTS_VALUE;
+    int count = 0;
+    for (const double spot : at) {
+        const int64_t target = int64_t(std::floor((std::max(0.0, spot) + src.startSeconds) / tb));
+        if (av_seek_frame(src.fmt, src.st->index, target, AVSEEK_FLAG_BACKWARD) < 0) continue;
+        // The first key packet from where the seek landed (packets only)
+        bool found = false;
+        for (int n = 0; n < 1000 && !found && av_read_frame(src.fmt, src.pkt) >= 0; ++n) {
+            found = src.pkt->stream_index == src.st->index && (src.pkt->flags & AV_PKT_FLAG_KEY);
+            if (!found) av_packet_unref(src.pkt);
+        }
+        if (!found) continue;
+        const int64_t ts = src.pkt->pts != AV_NOPTS_VALUE ? src.pkt->pts : src.pkt->dts;
+        if (ts != AV_NOPTS_VALUE && ts == last) { // the same key frame as the spot before
+            av_packet_unref(src.pkt);
+            continue;
+        }
+        last = ts;
+        QImage img;
+        double t = std::nan("");
+        if (avcodec_send_packet(src.dec, src.pkt) >= 0) {
+            avcodec_send_packet(src.dec, nullptr); // the picture out now
+            if (avcodec_receive_frame(src.dec, src.frame) >= 0) {
+                img = src.picture(src.frame, options.box, true);
+                t = src.seconds(src.frame);
+                av_frame_unref(src.frame);
+            }
+        }
+        av_packet_unref(src.pkt);
+        avcodec_flush_buffers(src.dec); // ready for the next packet
+        if (img.isNull()) continue;
+        if (std::isnan(t)) t = ts != AV_NOPTS_VALUE ? double(ts) * tb - src.startSeconds : 0;
+        ++count;
+        if (!onPicture(t, img)) break;
+    }
     return count;
 }
 
