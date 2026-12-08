@@ -4,6 +4,8 @@
 // other proxy files (the old ones stay, cleaning up calls them "other size"); a proxy being made when the level
 // changes is made again at the new size; the main window offers to make the project's old proxies again; the viewer
 // says "Proxy 540p" while its picture comes from proxy files and nothing while it plays originals.
+// A level stored by another process (the app, while a schneidi-cli/MCP runs) counts after reloadQuality: proxies started
+// afterwards are made at it, the one being made keeps the size it started at (and its name).
 #include "check.h"
 
 #include "app/MainWindow.h"
@@ -18,9 +20,12 @@
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
 #include <QLabel>
 #include <QMessageBox>
 #include <QSettings>
+#include <QTest>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <clocale>
@@ -377,6 +382,96 @@ void testMainWindow(const QString& dir)
     w.close();
 }
 
+
+#ifdef Q_OS_UNIX
+// Scoped fake "ffmpeg" first in PATH (Bundle::tool finds it there)
+struct FakeFfmpeg {
+    QByteArray oldPath;
+    FakeFfmpeg(const QString& dir, const QByteArray& body)
+    {
+        QDir().mkpath(dir);
+        QFile f(dir + "/ffmpeg");
+        if (CHECK(f.open(QIODevice::WriteOnly))) {
+            f.write("#!/bin/sh\n" + body);
+            f.close();
+            f.setPermissions(f.permissions() | QFileDevice::ExeOwner);
+        }
+        oldPath = qgetenv("PATH");
+        qputenv("PATH", dir.toUtf8() + ':' + oldPath);
+    }
+    ~FakeFfmpeg() { qputenv("PATH", oldPath); }
+};
+
+// Another process stored another level: this one keeps its cached level until reloadQuality; then the next proxy is
+// made at the new size, while the one being made finishes at (and under the name of) the size it started at
+void testReloadQuality(const QString& dir)
+{
+    const QStringList video{"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=1", "-c:v", "libx264",
+                            "-preset", "ultrafast", "-pix_fmt", "yuv420p"};
+    const QString first = Check::makeMedia(dir + "/reload-first.mp4", video);
+    const QString second = Check::makeMedia(dir + "/reload-second.mp4", video);
+    if (!CHECK(!first.isEmpty() && !second.isEmpty())) return;
+    QDir(ProxyManager::cacheDir()).removeRecursively();
+    QSettings().setValue("proxy/encoder", "software");
+    // Logs each encoding call; the first file takes ~1 s (time to change the level while it is made)
+    const QString log = dir + "/reload-calls.txt";
+    FakeFfmpeg fake(dir + "/fake-reload",
+                    "case \"$*\" in *-filters*) exit 0;; esac\n"
+                    "echo \"$*\" >> '" + log.toUtf8() + "'\n"
+                    "for last; do :; done\n"
+                    "case \"$*\" in\n"
+                    "  *reload-first.mp4*) i=0; while [ \"$i\" -lt 40 ]; do i=$((i + 1)); "
+                    "echo \"out_time_us=$((i * 25000))\"; sleep 0.025; done;;\n"
+                    "esac\n"
+                    "printf proxy > \"$last\"\n"
+                    "exit 0\n");
+
+    ProxyManager pm;
+    pm.setQuality(Q::Small);
+    int qualitySignals = 0;
+    QObject::connect(&pm, &ProxyManager::qualityChanged, [&] { ++qualitySignals; });
+
+    // Stored behind this process' back: the cached level stays until it is read again
+    QSettings().setValue("proxy/quality", "large");
+    CHECK(ProxyManager::quality() == Q::Small);
+    ProxyManager::reloadQuality();
+    CHECK(ProxyManager::quality() == Q::Large);
+    CHECK_EQ(ProxyManager::maxSize(), 1920);
+    QSettings().setValue("proxy/quality", "small");
+    ProxyManager::reloadQuality();
+    CHECK(ProxyManager::quality() == Q::Small);
+
+    pm.generate({first, second});
+    QElapsedTimer t;
+    t.start();
+    while (pm.progressOf(first) <= 0 && t.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+    if (!CHECK(pm.progressOf(first) > 0)) return;
+    QSettings().setValue("proxy/quality", "medium");
+    ProxyManager::reloadQuality();
+    CHECK(ProxyManager::quality() == Q::Medium);
+    CHECK_EQ(pm.current(), first); // not started again (unlike setQuality in this process)
+    waitDone(pm, second);
+    waitDone(pm, first);
+
+    QStringList calls;
+    if (QFile f(log); f.open(QIODevice::ReadOnly | QIODevice::Text))
+        calls = QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
+    if (CHECK_EQ(calls.size(), 2)) {
+        CHECK(calls[0].contains("reload-first.mp4") && calls[0].contains("min(1,960/"));
+        CHECK(calls[1].contains("reload-second.mp4") && calls[1].contains("min(1,1280/"));
+    }
+    CHECK(QFileInfo::exists(ProxyManager::proxyPath(first, 960)));   // the size it was made at
+    CHECK(!QFileInfo::exists(ProxyManager::proxyPath(first, 1280)));
+    CHECK(QFileInfo::exists(ProxyManager::proxyPath(second, 1280)));
+    CHECK(!pm.hasProxy(first)); // not at the level stored now
+    CHECK(pm.hasProxy(second));
+    CHECK_EQ(qualitySignals, 0); // only setQuality says so
+    QSettings().remove("proxy/encoder");
+    QSettings().setValue("proxy/quality", "small");
+    ProxyManager::reloadQuality();
+}
+#endif
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -396,6 +491,9 @@ int main(int argc, char** argv)
     testInterlaced(tmp.path());
     testDeinterlaceArguments(tmp.path());
     testProgramFiltersRetry(tmp.path());
+#ifdef Q_OS_UNIX
+    testReloadQuality(tmp.path()); // a shell script as the fake ffmpeg
+#endif
     QSettings().remove("proxy/quality");
     QDir(ProxyManager::cacheDir()).removeRecursively();
     return Check::result();
