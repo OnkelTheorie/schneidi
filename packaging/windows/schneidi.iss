@@ -97,9 +97,11 @@ Name: "ptBR"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
 [CustomMessages]
 ; Unprefixed = English default for every language without its own text (en); de./uk./ru./pl./fr./es./it./nl./tr./ja./ko./ptBR.
-; have their own (language names as in [Languages]); Inno picks the one for the setup language and falls back to the unprefixed text
-de.AssocProjects=.schneidi-Projekte mit schneidi öffnen
+; have their own (language names as in [Languages]). The unprefixed line must come FIRST in each group: it sets the text
+; for all languages, and a later line wins - after the translations it overwrote them all (setup showed English texts
+; in a German wizard up to 0.28.0)
 AssocProjects=Open .schneidi projects with schneidi
+de.AssocProjects=.schneidi-Projekte mit schneidi öffnen
 uk.AssocProjects=Відкривати проєкти .schneidi у schneidi
 ru.AssocProjects=Открывать проекты .schneidi в schneidi
 pl.AssocProjects=Otwieraj projekty .schneidi w schneidi
@@ -111,8 +113,8 @@ tr.AssocProjects=schneidi ile .schneidi projelerini aç
 ja.AssocProjects=.schneidi プロジェクトを schneidi で開く
 ko.AssocProjects=.schneidi 프로젝트를 schneidi로 열기
 ptBR.AssocProjects=Abrir projetos .schneidi com o schneidi
-de.ProjectFile=schneidi-Projekt
 ProjectFile=schneidi project
+de.ProjectFile=schneidi-Projekt
 uk.ProjectFile=Проєкт schneidi
 ru.ProjectFile=Проект schneidi
 pl.ProjectFile=Projekt schneidi
@@ -124,8 +126,8 @@ tr.ProjectFile=schneidi projesi
 ja.ProjectFile=schneidi プロジェクト
 ko.ProjectFile=schneidi 프로젝트
 ptBR.ProjectFile=Projeto do schneidi
-de.ExtraComponents=Zusätzliche Komponenten (optional – schneidi funktioniert auch ohne):
 ExtraComponents=Additional components (optional – schneidi works without them):
+de.ExtraComponents=Zusätzliche Komponenten (optional – schneidi funktioniert auch ohne):
 uk.ExtraComponents=Додаткові компоненти (необов’язково – schneidi працює і без них):
 ru.ExtraComponents=Дополнительные компоненты (необязательно – schneidi работает и без них):
 pl.ExtraComponents=Dodatkowe składniki (opcjonalne – schneidi działa także bez nich):
@@ -137,8 +139,8 @@ tr.ExtraComponents=Ek bileşenler (isteğe bağlı – schneidi bunlar olmadan d
 ja.ExtraComponents=追加コンポーネント(任意 – schneidi はなくても動作します):
 ko.ExtraComponents=추가 구성 요소 (선택 사항 – schneidi는 없어도 작동해요):
 ptBR.ExtraComponents=Componentes adicionais (opcional – o schneidi funciona também sem eles):
-de.EncoderExtension=Bessere Export-Qualität ohne Grafikkarte (x264/x265, GPL-Lizenz, etwa 90 MB Download)
 EncoderExtension=Better export quality without a graphics card (x264/x265, GPL license, about 90 MB download)
+de.EncoderExtension=Bessere Export-Qualität ohne Grafikkarte (x264/x265, GPL-Lizenz, etwa 90 MB Download)
 uk.EncoderExtension=Краща якість експорту без відеокарти (x264/x265, ліцензія GPL, завантаження близько 90 МБ)
 ru.EncoderExtension=Лучшее качество экспорта без видеокарты (x264/x265, лицензия GPL, загрузка около 90 МБ)
 pl.EncoderExtension=Lepsza jakość eksportu bez karty graficznej (x264/x265, licencja GPL, pobieranie ok. 90 MB)
@@ -150,8 +152,8 @@ tr.EncoderExtension=Ekran kartı olmadan daha iyi dışa aktarma kalitesi (x264/
 ja.EncoderExtension=グラフィックスカードなしで書き出し品質を向上(x264/x265、GPL ライセンス、約 90 MB をダウンロード)
 ko.EncoderExtension=그래픽 카드 없이 더 나은 내보내기 품질 (x264/x265, GPL 라이선스, 약 90MB 다운로드)
 ptBR.EncoderExtension=Melhor qualidade de exportação sem placa de vídeo (x264/x265, licença GPL, cerca de 90 MB para baixar)
-de.EncoderDownload=Lade x264/x265 herunter …
 EncoderDownload=Downloading x264/x265 …
+de.EncoderDownload=Lade x264/x265 herunter …
 uk.EncoderDownload=Завантаження x264/x265 …
 ru.EncoderDownload=Загрузка x264/x265 …
 pl.EncoderDownload=Pobieranie x264/x265 …
@@ -163,8 +165,8 @@ tr.EncoderDownload=x264/x265 indiriliyor …
 ja.EncoderDownload=x264/x265 をダウンロードしています …
 ko.EncoderDownload=x264/x265 다운로드 중 …
 ptBR.EncoderDownload=Baixando x264/x265 …
-de.UpdateFrom=schneidi %1 ist installiert und wird auf %2 aktualisiert. Einstellungen, Projekte und Erweiterungen bleiben erhalten.
 UpdateFrom=schneidi %1 is installed and will be updated to %2. Settings, projects and extensions are kept.
+de.UpdateFrom=schneidi %1 ist installiert und wird auf %2 aktualisiert. Einstellungen, Projekte und Erweiterungen bleiben erhalten.
 uk.UpdateFrom=schneidi %1 уже встановлено, його буде оновлено до %2. Налаштування, проєкти та розширення збережуться.
 ru.UpdateFrom=schneidi %1 уже установлен и будет обновлён до %2. Настройки, проекты и расширения сохранятся.
 pl.UpdateFrom=schneidi %1 jest zainstalowany i zostanie zaktualizowany do %2. Ustawienia, projekty i rozszerzenia zostaną zachowane.
@@ -176,8 +178,8 @@ tr.UpdateFrom=schneidi %1 yüklü ve %2 sürümüne güncellenecek. Ayarlar, pro
 ja.UpdateFrom=schneidi %1 がインストールされており、%2 に更新されます。設定、プロジェクト、拡張機能はそのまま残ります。
 ko.UpdateFrom=schneidi %1이(가) 설치되어 있으며 %2(으)로 업데이트돼요. 설정, 프로젝트, 확장 기능은 그대로 유지돼요.
 ptBR.UpdateFrom=O schneidi %1 está instalado e será atualizado para %2. Configurações, projetos e extensões são mantidos.
-de.Reinstall=schneidi %1 ist bereits installiert und wird neu installiert. Einstellungen, Projekte und Erweiterungen bleiben erhalten.
 Reinstall=schneidi %1 is already installed and will be installed again. Settings, projects and extensions are kept.
+de.Reinstall=schneidi %1 ist bereits installiert und wird neu installiert. Einstellungen, Projekte und Erweiterungen bleiben erhalten.
 uk.Reinstall=schneidi %1 уже встановлено, його буде встановлено повторно. Налаштування, проєкти та розширення збережуться.
 ru.Reinstall=schneidi %1 уже установлен и будет установлен заново. Настройки, проекты и расширения сохранятся.
 pl.Reinstall=schneidi %1 jest już zainstalowany i zostanie zainstalowany ponownie. Ustawienia, projekty i rozszerzenia zostaną zachowane.
@@ -189,8 +191,8 @@ tr.Reinstall=schneidi %1 zaten yüklü ve yeniden yüklenecek. Ayarlar, projeler
 ja.Reinstall=schneidi %1 は既にインストールされており、再インストールされます。設定、プロジェクト、拡張機能はそのまま残ります。
 ko.Reinstall=schneidi %1이(가) 이미 설치되어 있으며 다시 설치돼요. 설정, 프로젝트, 확장 기능은 그대로 유지돼요.
 ptBR.Reinstall=O schneidi %1 já está instalado e será instalado novamente. Configurações, projetos e extensões são mantidos.
-de.Downgrade=Achtung: Installiert ist die neuere Version schneidi %1. Sie wird durch die ältere Version %2 ersetzt.
 Downgrade=Note: the newer version schneidi %1 is installed. It will be replaced by the older version %2.
+de.Downgrade=Achtung: Installiert ist die neuere Version schneidi %1. Sie wird durch die ältere Version %2 ersetzt.
 uk.Downgrade=Увага: встановлено новішу версію schneidi %1. Її буде замінено старішою версією %2.
 ru.Downgrade=Внимание: установлена более новая версия schneidi %1. Она будет заменена более старой версией %2.
 pl.Downgrade=Uwaga: zainstalowana jest nowsza wersja schneidi %1. Zostanie zastąpiona starszą wersją %2.
@@ -204,8 +206,8 @@ ko.Downgrade=주의: 더 새로운 버전 schneidi %1이(가) 설치되어 있�
 ptBR.Downgrade=Atenção: a versão mais recente schneidi %1 está instalada. Ela será substituída pela versão mais antiga %2.
 
 ; An update (an older schneidi found): window title, the Ready page's heading and button, the last page
-de.UpdateCaption=schneidi aktualisieren
 UpdateCaption=Update schneidi
+de.UpdateCaption=schneidi aktualisieren
 uk.UpdateCaption=Оновлення schneidi
 ru.UpdateCaption=Обновление schneidi
 pl.UpdateCaption=Aktualizacja schneidi
@@ -217,8 +219,8 @@ tr.UpdateCaption=schneidi güncelle
 ja.UpdateCaption=schneidi の更新
 ko.UpdateCaption=schneidi 업데이트
 ptBR.UpdateCaption=Atualizar o schneidi
-de.UpdateButton=&Aktualisieren
 UpdateButton=&Update
+de.UpdateButton=&Aktualisieren
 uk.UpdateButton=&Оновити
 ru.UpdateButton=&Обновить
 pl.UpdateButton=&Aktualizuj
@@ -230,8 +232,8 @@ tr.UpdateButton=&Güncelle
 ja.UpdateButton=更新(&U)
 ko.UpdateButton=업데이트(&U)
 ptBR.UpdateButton=&Atualizar
-de.UpdateReady=Bereit zum Aktualisieren
 UpdateReady=Ready to update
+de.UpdateReady=Bereit zum Aktualisieren
 uk.UpdateReady=Готово до оновлення
 ru.UpdateReady=Всё готово к обновлению
 pl.UpdateReady=Gotowe do aktualizacji
@@ -243,8 +245,8 @@ tr.UpdateReady=Güncellemeye hazır
 ja.UpdateReady=更新の準備ができました
 ko.UpdateReady=업데이트 준비 완료
 ptBR.UpdateReady=Pronto para atualizar
-de.UpdateDone=schneidi wurde auf %1 aktualisiert. Einstellungen, Projekte und Erweiterungen sind erhalten geblieben.
 UpdateDone=schneidi has been updated to %1. Settings, projects and extensions are kept.
+de.UpdateDone=schneidi wurde auf %1 aktualisiert. Einstellungen, Projekte und Erweiterungen sind erhalten geblieben.
 uk.UpdateDone=schneidi оновлено до %1. Налаштування, проєкти та розширення збережено.
 ru.UpdateDone=schneidi обновлён до %1. Настройки, проекты и расширения сохранены.
 pl.UpdateDone=schneidi został zaktualizowany do %1. Ustawienia, projekty i rozszerzenia zostały zachowane.
@@ -257,6 +259,32 @@ ja.UpdateDone=schneidi を %1 に更新しました。設定、プロジェク�
 ko.UpdateDone=schneidi가 %1(으)로 업데이트되었습니다. 설정, 프로젝트, 확장 기능은 그대로 유지됩니다.
 ptBR.UpdateDone=O schneidi foi atualizado para %1. Configurações, projetos e extensões foram mantidos.
 
+UpdateReadyDesc=Setup is now ready to update schneidi on your computer.
+de.UpdateReadyDesc=Das Setup ist jetzt bereit, schneidi auf Ihrem Computer zu aktualisieren.
+uk.UpdateReadyDesc=Усе готово до оновлення schneidi на вашому комп’ютері.
+ru.UpdateReadyDesc=Всё готово к обновлению schneidi на вашем компьютере.
+pl.UpdateReadyDesc=Instalator jest gotowy do aktualizacji schneidi na tym komputerze.
+fr.UpdateReadyDesc=L'assistant est prêt à mettre à jour schneidi sur votre ordinateur.
+es.UpdateReadyDesc=El programa está listo para actualizar schneidi en su equipo.
+it.UpdateReadyDesc=Il programma è pronto ad aggiornare schneidi sul computer.
+nl.UpdateReadyDesc=Setup is nu gereed om schneidi op uw computer bij te werken.
+tr.UpdateReadyDesc=Kurulum, schneidi uygulamasını bilgisayarınızda güncellemeye hazır.
+ja.UpdateReadyDesc=schneidi をこのコンピューターで更新する準備ができました。
+ko.UpdateReadyDesc=이 컴퓨터에서 schneidi를 업데이트할 준비가 되었습니다.
+ptBR.UpdateReadyDesc=O instalador está pronto para atualizar o schneidi no seu computador.
+UpdateReadyClick=Click Update to continue, or click Back to review or change any settings.
+de.UpdateReadyClick=Klicken Sie auf "Aktualisieren", um fortzufahren, oder auf "Zurück", um Ihre Einstellungen zu überprüfen oder zu ändern.
+uk.UpdateReadyClick=Натисніть «Оновити», щоб продовжити, або «Назад», щоб переглянути чи змінити налаштування.
+ru.UpdateReadyClick=Нажмите «Обновить», чтобы продолжить, или «Назад», чтобы просмотреть или изменить настройки.
+pl.UpdateReadyClick=Kliknij „Aktualizuj”, aby kontynuować, lub „Wstecz”, aby przejrzeć lub zmienić ustawienia.
+fr.UpdateReadyClick=Cliquez sur « Mettre à jour » pour continuer, ou sur « Précédent » pour revoir ou modifier les réglages.
+es.UpdateReadyClick=Haga clic en «Actualizar» para continuar o en «Atrás» para revisar o cambiar la configuración.
+it.UpdateReadyClick=Fai clic su «Aggiorna» per continuare o su «Indietro» per rivedere o modificare le impostazioni.
+nl.UpdateReadyClick=Klik op "Bijwerken" om door te gaan, of op "Vorige" om instellingen te bekijken of te wijzigen.
+tr.UpdateReadyClick=Devam etmek için "Güncelle"ye, ayarları gözden geçirmek ya da değiştirmek için "Geri"ye tıklayın.
+ja.UpdateReadyClick=続行するには「更新」を、設定を確認または変更するには「戻る」をクリックしてください。
+ko.UpdateReadyClick=계속하려면 [업데이트]를, 설정을 확인하거나 바꾸려면 [뒤로]를 클릭하세요.
+ptBR.UpdateReadyClick=Clique em "Atualizar" para continuar ou em "Voltar" para revisar ou alterar as configurações.
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "assoc"; Description: "{cm:AssocProjects}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -402,6 +430,7 @@ begin
   if IsUpdate() then begin
     if CurPageID = wpReady then begin
       WizardForm.PageNameLabel.Caption := CustomMessage('UpdateReady');
+      WizardForm.PageDescriptionLabel.Caption := CustomMessage('UpdateReadyDesc');
       WizardForm.NextButton.Caption := CustomMessage('UpdateButton');
     end;
     if CurPageID = wpFinished then
@@ -415,7 +444,9 @@ begin
     ReadyGeometryKnown := True;
   end;
   Text := UpdateText();
-  if Pos(Text, WizardForm.ReadyLabel.Caption) <> 1 then
+  // An update: its own "click Update" sentence instead of setup's "click Install"
+  if IsUpdate() then WizardForm.ReadyLabel.Caption := Text + #13#10#13#10 + CustomMessage('UpdateReadyClick')
+  else if Pos(Text, WizardForm.ReadyLabel.Caption) <> 1 then
     WizardForm.ReadyLabel.Caption := Text + #13#10#13#10 + WizardForm.ReadyLabel.Caption;
   // The label is only as high as the original two lines: grow it to the new text and move the memo below down,
   // otherwise "Click Install to continue ..." disappears behind the memo
