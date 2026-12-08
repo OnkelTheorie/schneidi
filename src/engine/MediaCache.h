@@ -7,6 +7,10 @@
 // Filmstrips fast: one pass per file that only decodes the keyframes (engine/video/Thumbnails, inside the program: no
 // process per file; one image per keyframe, ~20 ms instead of ~150–700 ms for an exactly sought 4K frame). One file at a
 // time. Exact frames are only loaded afterwards if the keyframe is further away than the tile spacing (zoomed in far).
+// Coarse first: a file of 2 minutes or more first gets 32 to 128 key frames spread over its length (Video::keyFramesAt,
+// a seek each), so a film zoomed out shows a picture on every tile at once instead of filling in from the left over its
+// whole pass. Every newly asked file gets that (or, when short, its whole pass) before the long passes run; a long pass
+// pauses for a file asked for meanwhile and goes on where it stopped.
 
 #include "core/ProjectFormat.h"
 
@@ -89,7 +93,11 @@ private:
         int frame;
     };
     struct KeyIndex {
-        QVector<int> frames; // source frames of the already decoded keyframes (ascending)
+        QVector<int> frames; // source frames of the already decoded keyframes (ascending; coarse ones too)
+        // The pass in file order has reported every key frame before this frame (coarse key frames say nothing about
+        // what lies between them): exact frames are asked for only behind it, ahead of it the pass brings the key frames
+        int passedFrame = -1;
+        double passedSeconds = 0; // the time of that key frame: where a paused pass goes on
         bool done = false;
         bool failed = false; // no key frame pictures (no video, unreadable) -> exact frames only
     };
@@ -97,6 +105,9 @@ private:
     void queueThumb(const QString& path, int frame);
     void thumbLoop();
     void stripLoop();
+    // A key frame picture into the index and the cache (m_mutex held); inOrder: from the pass in file order. false: the
+    // result is stale (quit, new format or file)
+    bool keepKeyFrame(const QString& path, int gen, int fileGen, int frame, double seconds, const QImage& img, bool inOrder);
     void waveLoop();
 
     QMutex m_mutex;
@@ -116,7 +127,8 @@ private:
     QSet<QString> m_thumbPending;
 
     QHash<QString, KeyIndex> m_keys;
-    std::deque<QString> m_stripJobs;
+    std::deque<QString> m_stripJobs; // newly asked files: coarse key frames (a short file: its whole pass) first
+    std::deque<QString> m_fineJobs;  // then the whole key frame pass of the long ones
     QWaitCondition m_stripCond;
 
     QString m_holdPath; // holdFinePassForTest

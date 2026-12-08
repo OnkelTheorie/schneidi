@@ -136,6 +136,41 @@ void coarseFirst(const QString& film, const QString& shortClip, const QSize& box
             }
         return img.isNull() || best >= 1 ? -1.0 : at;
     };
+    // Video::keyFramesAt: the key frame before each spot, the same picture keyFrames gives for it, each once
+    {
+        double told = -1;
+        Strip coarse;
+        const int n = Video::keyFramesAt(
+            film,
+            [&](double duration) {
+                told = duration;
+                return std::vector<double>{0, 1, 60, 61.5, 64, 120, 239};
+            },
+            {box, 2}, [&](double t, const QImage& img) {
+                coarse.emplace_back(t, img);
+                return true;
+            });
+        CHECK(std::abs(told - 240) < 0.5);
+        CHECK_EQ(n, 5); // 0 and 1 s, 60 and 61.5 s: the same key frame, once
+        const std::vector<double> want{0, 60, 63, 120, 237}; // key frames every 3 s
+        for (size_t i = 0; i < coarse.size() && i < 5; ++i)
+            Check::report(std::abs(coarse[i].first - want[i]) < 0.01 && keyTime(coarse[i].second) == coarse[i].first,
+                          "keyFramesAt", __FILE__, __LINE__,
+                          QString("picture %1 at %2 s, is the key frame at %3 s").arg(i).arg(coarse[i].first).arg(keyTime(coarse[i].second)));
+        CHECK_EQ(Video::keyFramesAt(film, [](double) { return std::vector<double>{}; }, {box, 2},
+                                    [](double, const QImage&) { return true; }),
+                 0);
+        const auto any = [](double) { return std::vector<double>{0, 1}; };
+        CHECK_EQ(Video::keyFramesAt(film + ".missing", any, {box, 2}, [](double, const QImage&) { return true; }), -1);
+        // Going on where a pass stopped: from the key frame at or before that time
+        std::vector<double> times;
+        Video::keyFrames(film, {box, 2, 121.0}, [&](double t, const QImage&) {
+            times.push_back(t);
+            return true;
+        });
+        CHECK(!times.empty() && std::abs(times.front() - 120) < 0.01 && std::abs(times.back() - 237) < 0.01);
+    }
+
     constexpr int fps = 25;
     const auto frameOf = [](double seconds) { return int(std::lround(seconds * fps)); };
 

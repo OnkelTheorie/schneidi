@@ -25,10 +25,24 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <vector>
 
 namespace {
 
 constexpr size_t kMaxThumbJobs = 96;
+
+// Coarse key frames for files of this length or more (a shorter one's key frame pass is quick)
+constexpr double kCoarseMinSeconds = 120;
+
+// Spots of the coarse pass over a file of `seconds`: one about every 20 s, 32 to 128; none for a short file
+std::vector<double> coarseSpots(double seconds)
+{
+    if (!(seconds >= kCoarseMinSeconds)) return {};
+    const int n = std::clamp(int(seconds / 20), 32, 128);
+    std::vector<double> at(size_t(n), 0.0);
+    for (int i = 0; i < n; ++i) at[size_t(i)] = seconds * i / n;
+    return at;
+}
 constexpr int kThumbCacheKB = 160 * 1024;
 
 QVector<QVector<quint8>> buildLevels(QVector<quint8> base)
@@ -276,8 +290,9 @@ QImage MediaCache::thumbnail(const QString& path, int frame, int tolerance, int 
             enough = frame - key < tolerance; // error smaller than the tile spacing -> not visible
         }
     }
-    // Exact frame only if the keyframe pass has already passed this spot (or failed)
-    const bool passed = ki.done || next != ki.frames.cend();
+    // Exact frame only if the keyframe pass in file order has already passed this spot (or failed): ahead of it a
+    // coarse key frame stands in, the pass brings the ones between
+    const bool passed = ki.done || frame < ki.passedFrame;
     if (!enough && (ki.failed || passed)) queueThumb(path, frame);
     return approx;
 }
@@ -322,6 +337,7 @@ void MediaCache::setFormat(const ProjectFormat& format)
         m_thumbPending.clear();
         m_keys.clear();
         m_stripJobs.clear();
+        m_fineJobs.clear();
         m_waves.clear();
         m_waveJobs.clear();
         m_waveRequested.clear();
@@ -344,6 +360,7 @@ void MediaCache::invalidateFile(const QString& path)
             it = it->startsWith(thumbPrefix) ? m_thumbPending.erase(it) : std::next(it);
         m_keys.remove(path);
         std::erase(m_stripJobs, path);
+        std::erase(m_fineJobs, path);
         const auto ofFile = [&](const QString& k) { return k == path || k.startsWith(path + QChar(0)); };
         for (auto it = m_waves.begin(); it != m_waves.end();) it = ofFile(it.key()) ? m_waves.erase(it) : std::next(it);
         std::erase_if(m_waveJobs, ofFile);
@@ -412,6 +429,21 @@ void MediaCache::thumbLoop()
     }
 }
 
+bool MediaCache::keepKeyFrame(const QString& path, int gen, int fileGen, int frame, double seconds, const QImage& img,
+                              bool inOrder)
+{
+    if (m_quit || stale(gen, path, fileGen)) return false;
+    KeyIndex& ki = m_keys[path];
+    const auto pos = std::lower_bound(ki.frames.begin(), ki.frames.end(), frame);
+    if (pos == ki.frames.end() || *pos != frame) ki.frames.insert(pos, frame);
+    m_thumbs.insert(thumbKey(path, frame), new QImage(img), int(img.sizeInBytes() / 1024) + 1);
+    if (inOrder && frame > ki.passedFrame) {
+        ki.passedFrame = frame;
+        ki.passedSeconds = seconds;
+    }
+    return true;
+}
+
 void MediaCache::stripLoop()
 {
     // Decoder threads: independent key frames decode in parallel; more would only hold more pictures in memory
@@ -420,54 +452,95 @@ void MediaCache::stripLoop()
         QString path;
         ProjectFormat format;
         int gen = 0, fileGen = 0;
+        bool fresh = false; // newly asked (coarse key frames first), else the whole pass of a long file
+        double from = 0;    // where that pass goes on
         {
             QMutexLocker lock(&m_mutex);
-            while (!m_quit && m_stripJobs.empty()) m_stripCond.wait(&m_mutex);
+            while (!m_quit && m_stripJobs.empty() && m_fineJobs.empty()) m_stripCond.wait(&m_mutex);
             if (m_quit) return;
-            path = m_stripJobs.front();
-            m_stripJobs.pop_front();
+            fresh = !m_stripJobs.empty();
+            std::deque<QString>& jobs = fresh ? m_stripJobs : m_fineJobs;
+            path = jobs.front();
+            jobs.pop_front();
             format = m_format;
             gen = m_generation;
             fileGen = m_fileGeneration.value(path);
+            if (!fresh) from = m_keys.value(path).passedSeconds;
         }
         Background::yieldToForeground();
         const double fps = format.rate.fps();
+        const auto frameOf = [fps](double seconds) { return std::max(0, int(std::lround(seconds * fps))); };
+        const QString source = ProxyManager::decodeSource(path);
         // Only key frames, upright, square pixels, fitted into the project format centered with black borders like the timeline
-        int count = 0;
-        bool aborted = false;
+        const QSize box = thumbSize(format);
         QElapsedTimer sinceUpdate;
         sinceUpdate.start();
-        Video::keyFrames(ProxyManager::decodeSource(path), {thumbSize(format), threads}, [&](double seconds, const QImage& img) {
-            const int frame = std::max(0, int(std::lround(seconds * fps)));
-            {
-                QMutexLocker lock(&m_mutex);
-                if (m_quit || stale(gen, path, fileGen)) {
-                    aborted = true;
-                    return false;
-                }
-                KeyIndex& ki = m_keys[path];
-                const auto pos = std::lower_bound(ki.frames.begin(), ki.frames.end(), frame);
-                if (pos == ki.frames.end() || *pos != frame) ki.frames.insert(pos, frame);
-                m_thumbs.insert(thumbKey(path, frame), new QImage(img), int(img.sizeInBytes() / 1024) + 1);
-                while (!m_quit && !stale(gen, path, fileGen) && !m_holdPath.isEmpty() && path == m_holdPath
-                       && count + 1 >= m_holdAfter)
-                    m_stripCond.wait(&m_mutex);
-            }
-            // The first picture at once, then at most ten times a second (each update repaints the timeline)
+        int count = 0;
+        // The first picture at once, then at most ten times a second (each update repaints the timeline)
+        const auto shown = [&] {
             if (count++ == 0 || sinceUpdate.elapsed() >= 100) {
                 emit updated();
                 sinceUpdate.restart();
             }
             Background::yieldToForeground();
+        };
+        bool aborted = false;
+
+        if (fresh) {
+            // A long file: key frames spread over it first (a short one: nothing read, its whole pass right away)
+            Video::keyFramesAt(source, coarseSpots, {box, threads}, [&](double seconds, const QImage& img) {
+                {
+                    QMutexLocker lock(&m_mutex);
+                    if (!keepKeyFrame(path, gen, fileGen, frameOf(seconds), seconds, img, false)) {
+                        aborted = true;
+                        return false;
+                    }
+                }
+                shown();
+                return true;
+            });
+            if (aborted) continue;
+            if (count > 0) {
+                emit updated();
+                // Its whole pass after the other newly asked files' first pictures
+                QMutexLocker lock(&m_mutex);
+                if (!stale(gen, path, fileGen)) m_fineJobs.push_back(path);
+                continue;
+            }
+        }
+
+        bool paused = false;
+        Video::keyFrames(source, {box, threads, from}, [&](double seconds, const QImage& img) {
+            {
+                QMutexLocker lock(&m_mutex);
+                if (!keepKeyFrame(path, gen, fileGen, frameOf(seconds), seconds, img, true)) {
+                    aborted = true;
+                    return false;
+                }
+                while (!m_quit && !stale(gen, path, fileGen) && !m_holdPath.isEmpty() && path == m_holdPath
+                       && count + 1 >= m_holdAfter && (fresh || m_stripJobs.empty()))
+                    m_stripCond.wait(&m_mutex);
+                // A long pass makes way for a file asked for meanwhile and goes on here afterwards
+                if (!fresh && !m_stripJobs.empty() && !m_quit && !stale(gen, path, fileGen)) {
+                    m_fineJobs.push_front(path);
+                    paused = true;
+                    return false;
+                }
+            }
+            shown();
             return true;
         });
         if (aborted) continue;
+        if (paused) {
+            emit updated();
+            continue;
+        }
         {
             QMutexLocker lock(&m_mutex);
             if (stale(gen, path, fileGen)) continue;
             KeyIndex& ki = m_keys[path];
             ki.done = true;
-            ki.failed = count == 0; // no video / unreadable -> exact frames through the decoder
+            ki.failed = ki.frames.isEmpty(); // no video / unreadable -> exact frames through the decoder
         }
         emit updated();
     }

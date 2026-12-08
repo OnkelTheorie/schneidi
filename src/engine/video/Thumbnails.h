@@ -21,6 +21,7 @@ namespace Video {
 struct KeyFrameOptions {
     QSize box;        // pictures fitted into this size, centered on black (the project frame's borders)
     int threads = 0;  // decoder threads (0 = FFmpeg's choice); independent key frames decode in parallel
+    double from = 0;  // keyFrames: start at the key frame at or before this time (seconds; the start if it cannot seek)
 };
 
 // One picture per key frame of the first video stream (no cover pictures), in file order. onPicture gets the time in
@@ -28,6 +29,16 @@ struct KeyFrameOptions {
 // picture (Format_RGB32, `box` large); returning false stops. Returns the number of pictures, -1 if the file has no
 // readable video stream.
 int keyFrames(const QString& path, const KeyFrameOptions& options, const std::function<bool(double, const QImage&)>& onPicture);
+
+// A few key frames spread over the file, fast also for a long file far away (a network share): for each spot the key
+// frame a seek back from it lands on (the first key frame after it where the seek lands there), its packet decoded alone.
+// The same pictures as keyFrames gives for those key frames (box, upright, square pixels, stream colors) at the same
+// times; a key frame two spots land on comes once. `spots` gets the file's duration in seconds (0: unknown) and returns
+// the spots in seconds (ascending); none: nothing more is read (the stream analysis is skipped where the container's
+// header tells the duration). onPicture as keyFrames. Returns the number of pictures, 0 without spots, -1 if the file
+// has no readable video stream.
+int keyFramesAt(const QString& path, const std::function<std::vector<double>(double duration)>& spots,
+                const KeyFrameOptions& options, const std::function<bool(double, const QImage&)>& onPicture);
 
 // The picture shown at `seconds` (exact: decoded from the key frame before), fitted into `box` without borders; the
 // first picture if the file is shorter. Null if the file has no readable video.
