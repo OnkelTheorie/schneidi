@@ -32,10 +32,17 @@ void testBackgroundSuspendResume()
         CHECK_EQ(idle.state(), QProcess::NotRunning);
     }
 
-#if defined(Q_OS_UNIX)
+#if defined(Q_OS_UNIX) || defined(Q_OS_WIN)
     QProcess proc;
+#if defined(Q_OS_WIN)
+    // NtSuspendProcess (the colleague's platform): a cmd counting loop as the busy child
+    proc.setProgram(QStringLiteral("cmd.exe"));
+    proc.setNativeArguments(QStringLiteral("/c \"for /L %i in (1,1,100000000) do @echo %i\""));
+    proc.start();
+#else
     proc.start(QStringLiteral("/bin/sh"),
                {QStringLiteral("-c"), QStringLiteral("i=0; while true; do i=$((i+1)); echo $i; sleep 0.02; done")});
+#endif
     if (!CHECK(proc.waitForStarted(5000))) return;
 
     // Wait until the child has produced at least one line so we know it is actively running
@@ -399,8 +406,8 @@ int main(int argc, char** argv)
     QDir(ProxyManager::cacheDir()).removeRecursively();
 
 #if !defined(Q_OS_UNIX)
-    testBackgroundSuspendResume();
-    return Check::skip("process suspend/resume test runs on Unix/Linux");
+    testBackgroundSuspendResume(); // the proxy cases below use a shell script as a fake ffmpeg
+    return Check::result();
 #else
     testBackgroundSuspendResume();
 
