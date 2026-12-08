@@ -128,7 +128,8 @@ void endWithProgram(QProcess& process)
         if (!job) return;
         const HANDLE h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, DWORD(p->processId()));
         if (!h) return;
-        AssignProcessToJobObject(job, h); // fails only on old Windows inside a foreign job: then as before
+        if (!AssignProcessToJobObject(job, h)) // (only old Windows inside a foreign job: then as before 0.28.1)
+            qWarning("Background: child %lld not tied to the program (error %lu)", p->processId(), GetLastError());
         CloseHandle(h);
     }, Qt::DirectConnection);
 #else
