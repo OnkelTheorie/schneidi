@@ -66,7 +66,8 @@ void lowerThisThread(Level level)
 void lowerProcess(QProcess& process, Level level, bool dieWithParent)
 {
 #if defined(Q_OS_WIN)
-    Q_UNUSED(dieWithParent); // (Windows: Ctrl+C reaches the whole console process group)
+    Q_UNUSED(dieWithParent); // the job object of endWithProgram covers it, for every lowered child
+    endWithProgram(process);
     const DWORD flag = level == Level::Low ? BELOW_NORMAL_PRIORITY_CLASS : IDLE_PRIORITY_CLASS;
     process.setCreateProcessArgumentsModifier([flag](QProcess::CreateProcessArguments* a) { a->flags |= flag; });
 #elif defined(Q_OS_UNIX)
@@ -89,6 +90,67 @@ void lowerProcess(QProcess& process, Level level, bool dieWithParent)
     Q_UNUSED(process);
     Q_UNUSED(level);
     Q_UNUSED(dieWithParent);
+#endif
+}
+
+#if defined(Q_OS_WIN)
+namespace {
+// Never closed on purpose: Windows closes it when this process ends, and that kills every child in the job
+HANDLE programJob()
+{
+    static const HANDLE job = [] {
+        HANDLE h = CreateJobObjectW(nullptr, nullptr);
+        if (!h) return HANDLE(nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(h, JobObjectExtendedLimitInformation, &info, sizeof info)) {
+            CloseHandle(h);
+            return HANDLE(nullptr);
+        }
+        return h;
+    }();
+    return job;
+}
+} // namespace
+#endif
+
+void endWithProgram(QProcess& process)
+{
+#if defined(Q_OS_WIN)
+    static const char* const kTied = "schneidiEndsWithProgram";
+    if (process.property(kTied).toBool()) return; // a reused QProcess: one connection is enough
+    process.setProperty(kTied, true);
+    // After CreateProcess there is a short window before the assignment; ffmpeg/whisper/piper start no children of
+    // their own in it, so that is fine (CREATE_SUSPENDED would need the thread handle QProcess keeps to itself).
+    QObject::connect(&process, &QProcess::started, &process, [p = &process] {
+        const HANDLE job = programJob();
+        if (!job) return;
+        const HANDLE h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, DWORD(p->processId()));
+        if (!h) return;
+        AssignProcessToJobObject(job, h); // fails only on old Windows inside a foreign job: then as before
+        CloseHandle(h);
+    }, Qt::DirectConnection);
+#else
+    Q_UNUSED(process);
+#endif
+}
+
+bool inProgramJob(qint64 pid)
+{
+#if defined(Q_OS_WIN)
+    const HANDLE job = programJob();
+    const HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(pid));
+    if (!job || !h) {
+        if (h) CloseHandle(h);
+        return false;
+    }
+    BOOL in = FALSE;
+    IsProcessInJob(h, job, &in);
+    CloseHandle(h);
+    return in;
+#else
+    Q_UNUSED(pid);
+    return false;
 #endif
 }
 

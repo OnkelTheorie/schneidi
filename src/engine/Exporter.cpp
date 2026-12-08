@@ -14,6 +14,7 @@
 #include "core/Subtitles.h"
 #include "core/SystemMemory.h"
 #include "core/TimelineOps.h"
+#include "engine/Background.h"
 #include "engine/Bundle.h"
 #include "engine/ClipFormat.h"
 #include "engine/ColorGrade.h"
@@ -1333,6 +1334,7 @@ void Exporter::convertToGif()
         if (e == QProcess::FailedToStart) finishGif(false, T("ffmpeg nicht gefunden."));
     });
     ++g_running; // the render cache keeps waiting
+    Background::endWithProgram(*m_gif);
     m_gif->start(Bundle::tool("ffmpeg"),
                  {"-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-progress", "pipe:1", "-i", m_path, "-vf",
                   "split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle",
