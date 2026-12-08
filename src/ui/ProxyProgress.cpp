@@ -58,11 +58,13 @@ QString ProxyProgress::text() const
 {
     if (!active()) return {};
     const QString current = m_proxies->current().isEmpty() ? m_batch.pending.value(0) : m_proxies->current();
-    return T("Proxy %1/%2 – %3 – %4 %")
-        .arg(m_batch.done + 1)
-        .arg(m_batch.total())
-        .arg(QFileInfo(current).fileName())
-        .arg(currentPercent());
+    QString out = T("Proxy %1/%2 – %3 – %4 %")
+                      .arg(m_batch.done + 1)
+                      .arg(m_batch.total())
+                      .arg(QFileInfo(current).fileName())
+                      .arg(currentPercent());
+    if (m_proxies->isPaused()) out += QStringLiteral(" (") + T("pausiert") + QLatin1Char(')');
+    return out;
 }
 
 QString ProxyProgress::waitingText() const
