@@ -918,6 +918,427 @@ int main(int argc, char** argv)
         (void)aId;
     }
 
+    // --- rippleRoom: how far the other tracks can move up from a frame (test gap 15)
+    {
+        // Nothing on the timeline limits: "unlimited" (INT_MAX / 2), never negative, no crash
+        CHECK_EQ(rippleRoom(Timeline{}, 0, {}), INT_MAX / 2);
+        CHECK_EQ(rippleRoom(tracks(2, 2), 50, {}), INT_MAX / 2);
+        Timeline tl = tracks(1, 1);
+        tl.video[0].clips << mk(1, "a", 0, 50) << mk(2, "b", 80, 40);
+        tl.audio[0].clips << mk(3, "c", 0, 70) << mk(4, "d", 90, 40);
+        // From 80: V1 has 30 frames of room (50..80), A1 only 20 (70..90) - the narrowest track decides
+        CHECK_EQ(rippleRoom(tl, 80, {}), 20);
+        // A frame inside the gap counts the same (the staying clips end, the first moving one starts)
+        CHECK_EQ(rippleRoom(tl, 85, {{TrackKind::Video, 0}}), 20);
+        // A skipped or locked track does not limit
+        CHECK_EQ(rippleRoom(tl, 80, {{TrackKind::Audio, 0}}), 30);
+        tl.audio[0].locked = true;
+        CHECK_EQ(rippleRoom(tl, 80, {}), 30);
+        tl.audio[0].locked = false;
+        // From frame 0 everything moves and nothing stays: no room at all
+        CHECK_EQ(rippleRoom(tl, 0, {}), 0);
+        // Behind the end nothing moves: unlimited
+        CHECK_EQ(rippleRoom(tl, 500, {}), INT_MAX / 2);
+        // A staying clip that reaches over `from` counts with its end (b starts at 80, a now ends at 70)
+        tl.video[0].clips[0].out = 69;
+        CHECK_EQ(rippleRoom(tl, 60, {{TrackKind::Audio, 0}}), 10);
+        // The first clip from `from` on limits, not one further back (b moved to 100: room 70..100)
+        tl.video[0].clips[1].start = 100;
+        CHECK_EQ(rippleRoom(tl, 100, {{TrackKind::Audio, 0}}), 30);
+        CHECK_EQ(rippleRoom(tl, 60, {{TrackKind::Audio, 0}}), 30);
+        // Subtitles never limit (Subtitles::ripple shortens them)
+        SubtitleTrack st;
+        st.cues << SubtitleCue{50, 60, 140, "x"};
+        tl.subtitles << st;
+        CHECK_EQ(rippleRoom(tl, 100, {{TrackKind::Audio, 0}}), 30);
+        // Single clip timeline: from its start it has no room (frame 0), behind it unlimited
+        Timeline one = tracks(1, 0);
+        one.video[0].clips << mk(1, "a", 10, 40);
+        CHECK_EQ(rippleRoom(one, 10, {}), 10);
+        CHECK_EQ(rippleRoom(one, 0, {}), 10);
+        CHECK_EQ(rippleRoom(one, 50, {}), INT_MAX / 2);
+    }
+
+    // --- canCloseGap: may the empty gap [from, to) on a track be closed by rippling (test gap 15)
+    {
+        const TrackRef v1{TrackKind::Video, 0}, a1{TrackKind::Audio, 0};
+        // No such track / empty or reversed range: refused, no crash
+        CHECK(!canCloseGap(Timeline{}, v1, 0, 10));
+        CHECK(!canCloseGap(tracks(1, 0), {TrackKind::Video, 1}, 0, 10));
+        CHECK(!canCloseGap(tracks(1, 0), {TrackKind::Video, -1}, 0, 10));
+        CHECK(!canCloseGap(tracks(1, 0), v1, 10, 10));
+        CHECK(!canCloseGap(tracks(1, 0), v1, 20, 10));
+        CHECK(!canCloseGap(tracks(1, 0), v1, -10, 0)); // from clamped to 0: nothing left
+        // An empty track has nothing in the way
+        CHECK(canCloseGap(tracks(1, 0), v1, 0, 10, true));
+
+        Timeline tl = tracks(1, 1);
+        tl.video[0].clips << mk(1, "a", 0, 50) << mk(2, "b", 80, 40);
+        tl.audio[0].clips << mk(3, "c", 0, 50) << mk(4, "d", 80, 40);
+        QString why;
+        CHECK(canCloseGap(tl, v1, 50, 80, false, &why));
+        CHECK(why.isEmpty());
+        // A gap behind the end is empty: nothing in the way (closing it moves nothing)
+        CHECK(canCloseGap(tl, v1, 120, 300));
+        // A clip in the range on any unlocked track: refused with a reason
+        CHECK(!canCloseGap(tl, v1, 40, 80, false, &why));
+        CHECK(!why.isEmpty());
+        tl.audio[0].clips[0].out = 59; // c now reaches into the gap on A1
+        why.clear();
+        CHECK(!canCloseGap(tl, v1, 50, 80, false, &why));
+        CHECK(!why.isEmpty());
+        // A locked A1 does not move, so its clip in the gap does not block - unless every track has to move
+        tl.audio[0].locked = true;
+        CHECK(canCloseGap(tl, v1, 50, 80));
+        why.clear();
+        CHECK(!canCloseGap(tl, v1, 50, 80, true, &why));
+        CHECK(!why.isEmpty());
+        // The gap's own track locked: refused (the others would move, it would not)
+        CHECK(!canCloseGap(tl, a1, 60, 80));
+        tl.audio[0].locked = false;
+        tl.audio[0].clips[0].out = 49;
+        // A locked but empty track never blocks, also not with allUnlocked
+        Timeline withEmpty = tl;
+        ensureTracks(withEmpty, TrackKind::Video, 2);
+        withEmpty.video[1].locked = true;
+        CHECK(canCloseGap(withEmpty, v1, 50, 80, true));
+        // Subtitle in the gap blocks; locked it does not move (fine) unless allUnlocked
+        SubtitleTrack st;
+        st.cues << SubtitleCue{50, 55, 65, "x"};
+        tl.subtitles << st;
+        CHECK(!canCloseGap(tl, v1, 50, 80, false, &why));
+        tl.subtitles[0].locked = true;
+        CHECK(canCloseGap(tl, v1, 50, 80));
+        CHECK(!canCloseGap(tl, v1, 50, 80, true));
+        // A locked subtitle track without cues does not block
+        tl.subtitles[0].cues.clear();
+        CHECK(canCloseGap(tl, v1, 50, 80, true));
+        tl.subtitles.clear();
+        // A clip behind the gap linked to one that stays on a locked track would come apart: refused
+        tl.video[0].clips[1].linkId = tl.audio[0].clips[1].linkId = 5;
+        CHECK(canCloseGap(tl, v1, 50, 80, true));
+        tl.audio[0].locked = true;
+        CHECK(!canCloseGap(tl, v1, 50, 80, false, &why));
+        // ... and so would one linked to a clip that stays before the gap on an unlocked track
+        tl.audio[0].locked = false;
+        tl.audio[0].clips[1].linkId = 0;
+        tl.audio[0].clips[0].linkId = 5;
+        CHECK(!canCloseGap(tl, v1, 50, 80));
+    }
+
+    // --- insertSubtitleGap: insert on all unlocked subtitle tracks (test gap 15)
+    {
+        Ids ids;
+        Timeline empty;
+        insertSubtitleGap(empty, 10, 20, ids.gen()); // no subtitle tracks: nothing, no crash
+        CHECK(empty.subtitles.isEmpty());
+        CHECK_EQ(ids.next, 100);
+
+        const auto cues = [](const SubtitleTrack& st) {
+            QString s;
+            for (const SubtitleCue& c : st.cues) s += QString("%1:%2[%3-%4] ").arg(c.id).arg(c.text).arg(c.start).arg(c.end);
+            return s.trimmed();
+        };
+        Timeline tl;
+        SubtitleTrack st;
+        st.cues << SubtitleCue{1, 10, 30, "a"} << SubtitleCue{2, 40, 60, "b"};
+        tl.subtitles << st << st;
+        tl.subtitles[1].locked = true;
+        const QString base = cues(st);
+        // Zero or negative length, or a frame behind the last cue: nothing changes (no split, no new id)
+        insertSubtitleGap(tl, 20, 0, ids.gen());
+        insertSubtitleGap(tl, 20, -5, ids.gen());
+        insertSubtitleGap(tl, 60, 15, ids.gen());
+        insertSubtitleGap(tl, 500, 15, ids.gen());
+        CHECK_EQ(cues(tl.subtitles[0]), base);
+        CHECK_EQ(ids.next, 100);
+        // Inside a cue: it is split (plain text stays on both halves, right half gets a new id), the rest moves
+        insertSubtitleGap(tl, 20, 15, ids.gen());
+        CHECK_EQ(cues(tl.subtitles[0]), QString("1:a[10-20] 101:a[35-45] 2:b[55-75]"));
+        CHECK_EQ(cues(tl.subtitles[1]), base); // locked track stays
+        // At a cue's start: no split, the cue moves whole; at a cue's end: the cue stays
+        Timeline edge;
+        edge.subtitles << st;
+        insertSubtitleGap(edge, 40, 5, ids.gen());
+        CHECK_EQ(cues(edge.subtitles[0]), QString("1:a[10-30] 2:b[45-65]"));
+        insertSubtitleGap(edge, 30, 5, ids.gen());
+        CHECK_EQ(cues(edge.subtitles[0]), QString("1:a[10-30] 2:b[50-70]"));
+        // At frame 0 everything moves
+        insertSubtitleGap(edge, 0, 10, ids.gen());
+        CHECK_EQ(cues(edge.subtitles[0]), QString("1:a[20-40] 2:b[60-80]"));
+        CHECK_EQ(ids.next, 101);
+    }
+
+    // --- dropLoneGroups: a group with one clip is none, names without clips go (test gap 15)
+    {
+        Timeline empty;
+        empty.groupNames.insert(3, "Ghost");
+        dropLoneGroups(empty);
+        CHECK(empty.groupNames.isEmpty());
+        Timeline none;
+        dropLoneGroups(none); // nothing at all: no crash
+        CHECK(none == Timeline{});
+
+        Timeline tl = tracks(1, 2);
+        tl.video[0].clips << mk(1, "a", 0, 50) << mk(2, "b", 50, 50);
+        tl.audio[0].clips << mk(3, "c", 0, 50) << mk(4, "d", 50, 50);
+        tl.audio[1].clips << mk(5, "e", 0, 50);
+        tl.video[0].clips[0].groupId = tl.video[0].clips[1].groupId = 1; // pair on one track
+        tl.audio[0].clips[0].groupId = 2;                                // lone
+        tl.audio[0].clips[1].groupId = 4;                                // across a locked track
+        tl.audio[1].clips[0].groupId = 4;
+        tl.audio[1].locked = true;
+        tl.groupNames = {{1, "Pair"}, {2, "Lone"}, {4, "Locked"}, {9, "Ghost"}};
+        dropLoneGroups(tl);
+        CHECK_EQ(findClip(tl, 1)->groupId, 1);
+        CHECK_EQ(findClip(tl, 2)->groupId, 1);
+        CHECK_EQ(findClip(tl, 3)->groupId, 0);
+        // A clip on a locked track still counts as a member (Editor keeps such a group's name, see Editor.cpp)
+        CHECK_EQ(findClip(tl, 4)->groupId, 4);
+        CHECK_EQ(findClip(tl, 5)->groupId, 4);
+        CHECK(tl.groupNames == (QMap<int, QString>{{1, "Pair"}, {4, "Locked"}}));
+        // Running it again changes nothing
+        const Timeline once = tl;
+        dropLoneGroups(tl);
+        CHECK(tl == once);
+        // Single clip timeline: its group is none
+        Timeline one = tracks(1, 0);
+        one.video[0].clips << mk(1, "a", 0, 50);
+        one.video[0].clips[0].groupId = 7;
+        one.groupNames.insert(7, "Solo");
+        dropLoneGroups(one);
+        CHECK_EQ(one.video[0].clips[0].groupId, 0);
+        CHECK(one.groupNames.isEmpty());
+    }
+
+    // --- trimClipsOver: an edge may run over its neighbors, they are shortened or removed (test gap 15)
+    {
+        Ids ids;
+        // Empty timeline, no ids, unknown id, delta 0: nothing happens, no crash
+        Timeline empty;
+        trimClipsOver(empty, {1}, Edge::End, 10, kSrc, ids.gen());
+        CHECK(empty == Timeline{});
+        Timeline base = tracks(1, 0);
+        base.video[0].clips << mk(1, "a", 0, 50) << mk(2, "b", 50, 50, 30);
+        base.frameRate = 25; // a cut head keeps its comp graph in place (Comp::followHead needs the rate)
+        const QString baseDump = QString("V1: a[0-50|0-49] b[50-100|30-79]");
+        Timeline tl = base;
+        trimClipsOver(tl, {}, Edge::End, 10, kSrc, ids.gen());
+        trimClipsOver(tl, {99}, Edge::End, 10, kSrc, ids.gen());
+        trimClipsOver(tl, {1}, Edge::End, 0, kSrc, ids.gen());
+        trimClipsOver(tl, {1}, Edge::Start, 0, kSrc, ids.gen());
+        CHECK_EQ(dump(tl), baseDump);
+        // End over the neighbor's head: b loses its first 20 frames (in moves along), nothing moves up
+        trimClipsOver(tl, {1}, Edge::End, 20, kSrc, ids.gen());
+        CHECK_EQ(dump(tl), QString("V1: a[0-70|0-69] b[70-100|50-79]"));
+        CHECK_TIMELINE(tl);
+        // Start over the neighbor's tail
+        tl = base;
+        trimClipsOver(tl, {2}, Edge::Start, -20, kSrc, ids.gen());
+        CHECK_EQ(dump(tl), QString("V1: a[0-30|0-29] b[30-100|10-79]"));
+        // ... only as far as b's material reaches (in 30)
+        tl = base;
+        trimClipsOver(tl, {2}, Edge::Start, -100, kSrc, ids.gen());
+        CHECK_EQ(dump(tl), QString("V1: a[0-20|0-19] b[20-100|0-79]"));
+        // Over the whole neighbor: it is removed; past the source (200 frames) the trim stops at its end
+        tl = base;
+        trimClipsOver(tl, {1}, Edge::End, 60, kSrc, ids.gen());
+        CHECK_EQ(dump(tl), QString("V1: a[0-110|0-109]"));
+        tl = base;
+        trimClipsOver(tl, {1}, Edge::End, 500, kSrc, ids.gen());
+        CHECK_EQ(dump(tl), QString("V1: a[0-200|0-199]"));
+        CHECK_TIMELINE(tl);
+        // Shortening: at least 1 frame stays, the neighbor stays where it is (no ripple)
+        tl = base;
+        trimClipsOver(tl, {1}, Edge::End, -100, kSrc, ids.gen());
+        CHECK_EQ(dump(tl), QString("V1: a[0-1|0-0] b[50-100|30-79]"));
+        tl = base;
+        trimClipsOver(tl, {2}, Edge::Start, 100, kSrc, ids.gen());
+        CHECK_EQ(dump(tl), QString("V1: a[0-50|0-49] b[99-100|79-79]"));
+        // Single clip: never before frame 0 (material would allow 50 more frames)
+        Timeline one = tracks(1, 0);
+        one.video[0].clips << mk(3, "c", 10, 40, 50);
+        one.frameRate = 25; // a cut head keeps its comp graph in place (Comp::followHead needs the rate)
+        trimClipsOver(one, {3}, Edge::Start, -100, kSrc, ids.gen());
+        CHECK_EQ(dump(one), QString("V1: c[0-50|40-89]"));
+        // Several clips: the most limited one decides for all (A1's copy has only 10 frames of material left)
+        Timeline two = tracks(1, 1);
+        two.frameRate = 25; // a cut head keeps its comp graph in place (Comp::followHead needs the rate)
+        two.video[0].clips << mk(1, "a", 0, 50) << mk(2, "b", 50, 50);
+        two.audio[0].clips << mk(3, "a", 0, 50, 140) << mk(4, "b", 50, 50);
+        trimClipsOver(two, {1, 3}, Edge::End, 50, kSrc, ids.gen());
+        CHECK_EQ(dump(two), QString("V1: a[0-60|0-59] b[60-100|10-49]  A1: a[0-60|140-199] b[60-100|10-49]"));
+        CHECK_EQ(ids.next, 100); // no piece was split off
+        // A neighbor whose head is cut loses its side of a dissolve (clearRange); unpairBrokenDissolves then releases
+        // the other side (Project::edit runs it after every edit), so it does not fade out over black
+        tl = base;
+        tl.video[0].clips[0].transOut = tl.video[0].clips[1].transIn = 10;
+        const Timeline before = tl;
+        trimClipsOver(tl, {1}, Edge::End, 20, kSrc, ids.gen());
+        CHECK_EQ(findClip(tl, 2)->transIn, 0);
+        CHECK_EQ(findClip(tl, 1)->transOut, 10);
+        unpairBrokenDissolves(before, tl);
+        CHECK_EQ(findClip(tl, 1)->transOut, 0);
+    }
+
+    // --- unpairBrokenDissolves: a dissolve side without its partner after an edit loses its transition (test gap 15)
+    {
+        Timeline none;
+        unpairBrokenDissolves(Timeline{}, none); // nothing before, nothing after: no crash
+        CHECK(none == Timeline{});
+
+        // a fades in (first clip, no partner), a|b dissolve, c fades out (last clip); A1 has its own a|b dissolve
+        Timeline before = tracks(1, 1);
+        before.video[0].clips << mk(1, "a", 0, 50) << mk(2, "b", 50, 50) << mk(3, "c", 100, 50);
+        before.video[0].clips[0].transIn = 12;
+        before.video[0].clips[0].transOut = before.video[0].clips[1].transIn = 10;
+        before.video[0].clips[2].transOut = 8;
+        before.audio[0].clips << mk(4, "a", 0, 50) << mk(5, "b", 50, 50);
+        before.audio[0].clips[0].transOut = before.audio[0].clips[1].transIn = 10;
+
+        // Nothing changed: nothing changes
+        Timeline tl = before;
+        unpairBrokenDissolves(before, tl);
+        CHECK(tl == before);
+        // Nothing before had a dissolve: after stays as it is (even with a broken looking pair)
+        Timeline noDissolve = tracks(1, 0);
+        noDissolve.video[0].clips << mk(1, "a", 0, 50);
+        noDissolve.video[0].clips[0].transOut = 10;
+        tl = noDissolve;
+        unpairBrokenDissolves(noDissolve, tl);
+        CHECK(tl == noDissolve);
+        // Pushed apart (b and c moved 5 frames right): both sides of a|b go, the fades at the first and last clip
+        // and the dissolve on A1 stay
+        tl = before;
+        tl.video[0].clips[1].start = 55;
+        tl.video[0].clips[2].start = 105;
+        unpairBrokenDissolves(before, tl);
+        CHECK_EQ(findClip(tl, 1)->transOut, 0);
+        CHECK_EQ(findClip(tl, 2)->transIn, 0);
+        CHECK_EQ(findClip(tl, 1)->transIn, 12);
+        CHECK_EQ(findClip(tl, 3)->transOut, 8);
+        CHECK(findClip(tl, 4)->transOut == 10 && findClip(tl, 5)->transIn == 10);
+        // Partner deleted (and the last clip too): the left side goes
+        tl = before;
+        tl.video[0].clips.remove(1, 2);
+        unpairBrokenDissolves(before, tl);
+        CHECK_EQ(findClip(tl, 1)->transOut, 0);
+        CHECK_EQ(findClip(tl, 1)->transIn, 12);
+        // Partner replaced by a new clip that forms a dissolve with it: stays (a still has a partner)
+        tl = before;
+        tl.video[0].clips[1].id = 9;
+        unpairBrokenDissolves(before, tl);
+        CHECK(findClip(tl, 1)->transOut == 10 && findClip(tl, 9)->transIn == 10);
+        // A new clip (unknown before) is never touched, even without a partner
+        tl = before;
+        tl.video[0].clips[1].id = 9;
+        tl.video[0].clips[1].start = 55;
+        tl.video[0].clips[2].start = 105;
+        unpairBrokenDissolves(before, tl);
+        CHECK_EQ(findClip(tl, 1)->transOut, 0);
+        CHECK_EQ(findClip(tl, 9)->transIn, 10);
+        // A standalone fade out + fade in (not a dissolve) stays when pushed apart
+        Timeline alone = before;
+        alone.video[0].clips[0].transOutAlone = alone.video[0].clips[1].transInAlone = true;
+        tl = alone;
+        tl.video[0].clips[1].start = 55;
+        tl.video[0].clips[2].start = 105;
+        unpairBrokenDissolves(alone, tl);
+        CHECK(findClip(tl, 1)->transOut == 10 && findClip(tl, 2)->transIn == 10);
+        // A dissolve longer than both clips: kept while they touch, released when pushed apart
+        Timeline longer = before;
+        longer.video[0].clips[0].transOut = longer.video[0].clips[1].transIn = 500;
+        tl = longer;
+        unpairBrokenDissolves(longer, tl);
+        CHECK(findClip(tl, 1)->transOut == 500 && findClip(tl, 2)->transIn == 500);
+        tl.video[0].clips[1].start = 55;
+        tl.video[0].clips[2].start = 105;
+        unpairBrokenDissolves(longer, tl);
+        CHECK(findClip(tl, 1)->transOut == 0 && findClip(tl, 2)->transIn == 0);
+    }
+
+    // --- keepFadesApart: a fade out and a fade in that bump together stay two fades (test gap 15)
+    {
+        Timeline none;
+        keepFadesApart(Timeline{}, none); // no crash
+        CHECK(none == Timeline{});
+
+        // a fades out, gap, b fades in
+        Timeline before = tracks(1, 0);
+        before.video[0].clips << mk(1, "a", 0, 50) << mk(2, "b", 70, 50);
+        before.video[0].clips[0].transOut = before.video[0].clips[1].transIn = 10;
+        const auto flags = [](const Timeline& tl, int id) {
+            const Clip* c = findClip(tl, id);
+            return QString("%1%2").arg(c->transInAlone ? "I" : "-").arg(c->transOutAlone ? "O" : "-");
+        };
+        // Gap closed: both fades marked standalone, so they are not a dissolve
+        Timeline tl = before;
+        tl.video[0].clips[1].start = 50;
+        keepFadesApart(before, tl);
+        CHECK_EQ(flags(tl, 1), QString("-O"));
+        CHECK_EQ(flags(tl, 2), QString("I-"));
+        CHECK(!isDissolve(tl.video[0].clips[0], tl.video[0].clips[1]));
+        // Run again with the bumped timeline as `before`: stays standalone
+        const Timeline bumped = tl;
+        keepFadesApart(bumped, tl);
+        CHECK(tl == bumped);
+        // Pulled apart again: the marks go (the edges no longer touch)
+        tl.video[0].clips[1].start = 80;
+        keepFadesApart(bumped, tl);
+        CHECK_EQ(flags(tl, 1), QString("--"));
+        CHECK_EQ(flags(tl, 2), QString("--"));
+        // A dissolve that already was one stays one
+        Timeline dissolve = before;
+        dissolve.video[0].clips[1].start = 50;
+        tl = dissolve;
+        keepFadesApart(dissolve, tl);
+        CHECK(tl == dissolve);
+        CHECK(isDissolve(tl.video[0].clips[0], tl.video[0].clips[1]));
+        // b had no fade in before and got one at the cut: a dissolve made on purpose, not standalone
+        Timeline noFadeIn = before;
+        noFadeIn.video[0].clips[1].transIn = 0;
+        tl = before;
+        tl.video[0].clips[1].start = 50;
+        keepFadesApart(noFadeIn, tl);
+        CHECK_EQ(flags(tl, 1), QString("--"));
+        CHECK_EQ(flags(tl, 2), QString("--"));
+        // A new clip (unknown before) bumping into a fade: a dissolve
+        tl = before;
+        tl.video[0].clips[1].start = 50;
+        tl.video[0].clips[1].id = 9;
+        keepFadesApart(before, tl);
+        CHECK_EQ(flags(tl, 1), QString("--"));
+        CHECK_EQ(flags(tl, 9), QString("--"));
+        // One side standalone while touching: both sides are marked the same
+        tl = dissolve;
+        tl.video[0].clips[0].transOutAlone = true;
+        keepFadesApart(dissolve, tl);
+        CHECK_EQ(flags(tl, 1), QString("-O"));
+        CHECK_EQ(flags(tl, 2), QString("I-"));
+        // First clip's fade in and last clip's fade out are never standalone (no neighbor); single clip too
+        tl = before;
+        tl.video[0].clips[0].transIn = tl.video[0].clips[1].transOut = 10;
+        tl.video[0].clips[0].transInAlone = tl.video[0].clips[1].transOutAlone = true;
+        keepFadesApart(before, tl);
+        CHECK_EQ(flags(tl, 1), QString("--"));
+        CHECK_EQ(flags(tl, 2), QString("--"));
+        Timeline one = tracks(1, 0);
+        one.video[0].clips << mk(1, "a", 0, 50);
+        one.video[0].clips[0].transIn = one.video[0].clips[0].transOut = 10;
+        one.video[0].clips[0].transInAlone = one.video[0].clips[0].transOutAlone = true;
+        keepFadesApart(one, one);
+        CHECK_EQ(flags(one, 1), QString("--"));
+        CHECK_EQ(one.video[0].clips[0].transIn, 10); // the fades themselves stay
+        // Fades longer than the clips bumped together: standalone the same way
+        Timeline longer = before;
+        longer.video[0].clips[0].transOut = longer.video[0].clips[1].transIn = 500;
+        tl = longer;
+        tl.video[0].clips[1].start = 50;
+        keepFadesApart(longer, tl);
+        CHECK_EQ(flags(tl, 1), QString("-O"));
+        CHECK_EQ(flags(tl, 2), QString("I-"));
+    }
+
     CHECK_EQ(endFrame(Timeline{}), 0);
     return Check::result();
 }
