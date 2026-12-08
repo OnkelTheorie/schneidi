@@ -36,6 +36,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QTimer>
 #include <QTreeWidget>
 #include <functional>
@@ -233,7 +234,11 @@ struct LockedFolder {
         QFile::setPermissions(dir, was);
         writeFile(probe, 1);
         QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
-        return !QFile::remove(probe);
+        if (QFile::remove(probe)) return false;
+        QFile::setPermissions(dir, was);
+        QFile::remove(probe); // no leftover in the cache folder
+        QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+        return true;
     }
 };
 
@@ -348,6 +353,12 @@ struct FakeFfmpeg {
     ~FakeFfmpeg() { qputenv("PATH", oldPath); }
 };
 
+// The software encoder for one test, reset even when a failed check returns early (no leak into later runs)
+struct SoftwareEncoder {
+    SoftwareEncoder() { QSettings().setValue("proxy/encoder", "software"); }
+    ~SoftwareEncoder() { QSettings().remove("proxy/encoder"); }
+};
+
 QStringList partFiles()
 {
     return QDir(ProxyManager::cacheDir()).entryList({"*.part.mp4"}, QDir::Files);
@@ -356,7 +367,7 @@ QStringList partFiles()
 // Stopping the proxy being made (stopCurrent): by remove, cancel, before ffmpeg started and on destruction
 void testStopRunning(const QString& folder, const QString& slow, const QString& fast)
 {
-    QSettings().setValue("proxy/encoder", "software");
+    const SoftwareEncoder software;
     const QString started = folder + "/stop-started";
     // Writes its part file at once, then takes ~10 s for `slow`; `fast` is done right away. Logs each encoding start
     FakeFfmpeg fake(folder + "/fake-stop",
@@ -402,7 +413,6 @@ void testStopRunning(const QString& folder, const QString& slow, const QString& 
         CHECK(waitFor(10000, [&] { return pm.pendingCount() == 0; }));
         CHECK(pm.hasProxy(fast));
         CHECK(!pm.hasProxy(slow));
-        QTest::qWait(150); // a killed ffmpeg would write its proxy by now
         CHECK(!QFileInfo::exists(ProxyManager::proxyPath(slow)));
         CHECK(partFiles().isEmpty());
         CHECK(error.isEmpty());
@@ -431,8 +441,14 @@ void testStopRunning(const QString& folder, const QString& slow, const QString& 
         CHECK(pm.isPending(fast));
         pm.cancel({fast});
         CHECK(!pm.isPending(fast));
-        QTest::qWait(500);
-        QApplication::processEvents();
+        // Until the probe thread is done (its result arrived and expired), not just a while: a slow probe would
+        // otherwise still be running when the manager goes, and the expiry never be exercised
+        CHECK(waitFor(5000, [&] {
+            for (const QThread* t : pm.findChildren<QThread*>(Qt::FindDirectChildrenOnly))
+                if (!t->isFinished()) return false;
+            return true;
+        }));
+        QTest::qWait(200); // its queued result is handled; an ffmpeg started by mistake has logged itself by now
         CHECK_EQ(starts(), before);
         CHECK(!pm.hasProxy(fast));
         CHECK(partFiles().isEmpty());
@@ -450,7 +466,6 @@ void testStopRunning(const QString& folder, const QString& slow, const QString& 
         CHECK(!part.isEmpty() && !QFileInfo::exists(part));
         CHECK(partFiles().isEmpty());
     }
-    QSettings().remove("proxy/encoder");
 }
 #endif
 

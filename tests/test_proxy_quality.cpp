@@ -25,7 +25,6 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QSettings>
-#include <QTest>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <clocale>
@@ -412,16 +411,27 @@ void testReloadQuality(const QString& dir)
     const QString second = Check::makeMedia(dir + "/reload-second.mp4", video);
     if (!CHECK(!first.isEmpty() && !second.isEmpty())) return;
     QDir(ProxyManager::cacheDir()).removeRecursively();
-    QSettings().setValue("proxy/encoder", "software");
-    // Logs each encoding call; the first file takes ~1 s (time to change the level while it is made)
+    // The software encoder and the default level again, even when a failed check returns early
+    struct Restore {
+        Restore() { QSettings().setValue("proxy/encoder", "software"); }
+        ~Restore()
+        {
+            QSettings().remove("proxy/encoder");
+            QSettings().setValue("proxy/quality", "small");
+            ProxyManager::reloadQuality();
+        }
+    } restore;
+    // Logs each encoding call; the first file runs until the test changed the level (the trigger file; at most ~10 s)
     const QString log = dir + "/reload-calls.txt";
+    const QString trigger = dir + "/reload-go";
+    QFile::remove(trigger);
     FakeFfmpeg fake(dir + "/fake-reload",
                     "case \"$*\" in *-filters*) exit 0;; esac\n"
                     "echo \"$*\" >> '" + log.toUtf8() + "'\n"
                     "for last; do :; done\n"
                     "case \"$*\" in\n"
-                    "  *reload-first.mp4*) i=0; while [ \"$i\" -lt 40 ]; do i=$((i + 1)); "
-                    "echo \"out_time_us=$((i * 25000))\"; sleep 0.025; done;;\n"
+                    "  *reload-first.mp4*) i=0; while [ ! -e '" + trigger.toUtf8() + "' ] && [ \"$i\" -lt 400 ]; do "
+                    "i=$((i + 1)); echo \"out_time_us=$((i * 2000))\"; sleep 0.025; done;;\n"
                     "esac\n"
                     "printf proxy > \"$last\"\n"
                     "exit 0\n");
@@ -450,6 +460,7 @@ void testReloadQuality(const QString& dir)
     ProxyManager::reloadQuality();
     CHECK(ProxyManager::quality() == Q::Medium);
     CHECK_EQ(pm.current(), first); // not started again (unlike setQuality in this process)
+    if (QFile go(trigger); go.open(QIODevice::WriteOnly)) go.close(); // the first proxy may finish now
     waitDone(pm, second);
     waitDone(pm, first);
 
@@ -466,9 +477,6 @@ void testReloadQuality(const QString& dir)
     CHECK(!pm.hasProxy(first)); // not at the level stored now
     CHECK(pm.hasProxy(second));
     CHECK_EQ(qualitySignals, 0); // only setQuality says so
-    QSettings().remove("proxy/encoder");
-    QSettings().setValue("proxy/quality", "small");
-    ProxyManager::reloadQuality();
 }
 #endif
 
