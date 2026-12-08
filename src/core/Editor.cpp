@@ -1541,6 +1541,13 @@ void Editor::paste(int frame)
                 }
         if (fallbackSub < 0 && !cur.subtitles.isEmpty()) fallbackSub = 0;
     }
+    // Chosen by the user (a clicked track or a selected cue), not just the first track: only then may cues of a locked
+    // track move there (Ctrl+V with nothing chosen never moves a locked speaker's cues onto ST1)
+    const bool fallbackChosen = fallbackSub >= 0
+                                && (m_selection->subtitleTrack() == fallbackSub
+                                    || std::any_of(cur.subtitles[fallbackSub].cues.cbegin(),
+                                                   cur.subtitles[fallbackSub].cues.cend(),
+                                                   [this](const SubtitleCue& c) { return m_selection->contains(c.id); }));
     // Each source track gets its own target, so cues of two tracks (two speakers, overlapping) never overwrite each
     // other: an existing unlocked track itself; a missing one the fallback while no other source uses it, else a new
     // track; a locked one the fallback (the clicked track) while it is unlocked and unused, else its cues stay out
@@ -1563,7 +1570,7 @@ void Editor::paste(int frame)
         if (targetOf.contains(src)) continue;
         const bool fallbackFree = fallbackSub >= 0 && !used.contains(fallbackSub);
         if (lockedTrack(src)) {
-            if (fallbackFree && !lockedTrack(fallbackSub)) {
+            if (fallbackFree && fallbackChosen && !lockedTrack(fallbackSub)) {
                 targetOf[src] = fallbackSub;
                 used.insert(fallbackSub);
             } else {

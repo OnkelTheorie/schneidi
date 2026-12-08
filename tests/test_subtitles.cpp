@@ -1438,6 +1438,23 @@ void testPasteLockedSourceTrack()
     CHECK(!track(p, 1).contains("1000-1075:Anna"));
     CHECK_EQ(track(p, 0), st1);
     CHECK_EQ(said, T("Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt."));
+    ed.toggleSubtitleTrackLock(0);
+
+    // Nothing chosen (Ctrl+V, no subtitle track or cue selected): a cue of the locked ST2 never slips onto ST1
+    const int c = ed.addSubtitle(2000, 1, "Cleo");
+    sel.set({c});
+    ed.copySelection();
+    ed.toggleSubtitleTrackLock(1);
+    sel.set({});
+    sel.setSubtitleTrack(-1);
+    const QString st1Now = track(p, 0), st2Now = track(p, 1);
+    said.clear();
+    steps = undo->index();
+    ed.paste(3000);
+    CHECK_EQ(undo->index(), steps);
+    CHECK_EQ(track(p, 0), st1Now);
+    CHECK_EQ(track(p, 1), st2Now);
+    CHECK_EQ(said, T("Nichts eingefügt: die Untertitelspur ist gesperrt."));
     QObject::disconnect(conn);
 }
 
