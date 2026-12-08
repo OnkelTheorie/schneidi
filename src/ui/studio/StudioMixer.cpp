@@ -985,9 +985,15 @@ StudioMixer::StudioMixer(Editor* editor, Engine* engine, QWidget* parent)
     // A seek or a loop wrap while a control is held: the touches end where they were played (the stretch jumped over
     // keeps its curve); the next move starts a new touch
     connect(m_engine, &Engine::seeked, this, [this] {
-        if (m_writer.touching()) m_writer.jumped();
+        if (!m_writer.touching()) return;
+        // First up to the frame played when the jump came: the tick (every 30 ms) recorded up to ~2 frames before it
+        // at 60 fps, and a latched value is meant to hold until the jump. (Not playing(): the sound restarts at the
+        // new place and has no frame yet.)
+        if (m_engine->speed() != 0.0 && m_engine->timelinePositions()) m_writer.hold(m_engine->jumpedFrom());
+        m_writer.jumped();
     });
     m_timer = new QTimer(this);
+    m_timer->setObjectName("studio_mixer_tick");
     m_timer->setInterval(30);
     connect(m_timer, &QTimer::timeout, this, &StudioMixer::tick);
     connect(m_project, &Project::loaded, this, [this] { setWriteEnabled(false); });

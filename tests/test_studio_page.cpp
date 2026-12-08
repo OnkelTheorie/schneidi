@@ -2453,6 +2453,35 @@ void testLatchUi(Engine& engine, const QString& musicFile)
             CHECK(p->timeline().audio[0].volumeAuto == oldCurve);
         }
         engine.pause();
+
+        // (3) 0.28.1: the latched run ends at the frame played when the jump came, not at the mixer's last tick (it
+        // runs every 30 ms: up to ~2 frames short at 60 fps). The tick is held off so the gap is several frames.
+        auto* tick = page->mixer()->findChild<QTimer*>("studio_mixer_tick");
+        if (!CHECK(tick)) return;
+        engine.seek(10);
+        engine.play();
+        if (CHECK(waitFor([&] { return !std::isnan(engine.soundFrame()); }, 4000))) {
+            AutomationWriter& writer = page->mixer()->writer();
+            const int released = engine.position();
+            writer.move(0, AutoTarget::Volume, released, -10.0);
+            writer.release(0, AutoTarget::Volume, released);
+            CHECK(writer.latched(0, AutoTarget::Volume));
+            tick->stop();
+            CHECK(waitFor([&] { return engine.position() >= released + 6; }, 4000));
+            engine.seek(250);
+            tick->start();
+            const int from = engine.jumpedFrom();
+            CHECK(from >= released + 6);
+            CHECK(!writer.touching() && !writer.latched());
+            engine.pause();
+            CHECK(waitFor([&] { return !writer.inPass(); }, 2000));
+            const Track& a0 = p->timeline().audio[0];
+            CHECK(std::abs(Automation::levelAt(a0, from - 1) - (-10.0)) < 0.15);
+            CHECK(std::abs(Automation::levelAt(a0, from) - (-10.0)) < 0.15);
+            CHECK(std::abs(Automation::levelAt(a0, from + 1) - Automation::valueAt(oldCurve, from + 1)) < 0.05);
+            undo->undo();
+        }
+        engine.pause();
     }
 }
 

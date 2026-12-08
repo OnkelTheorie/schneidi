@@ -178,6 +178,8 @@ public:
     void togglePlay();
     void setSpeed(double speed);
     double speed() const { return m_speed; }
+    // The position the last seek() left: while playing, the frame shown when the jump came (a Latch run ends there)
+    int jumpedFrom() const { return m_jumpedFrom; }
     // At (or behind) the last frame of what is shown: playing forward from here would start from the front
     bool atPlayEnd() const { return atEnd(1.0); }
     // Paused: an edit handed over whose picture is not shown yet (editShown() follows)
@@ -325,6 +327,7 @@ private:
     // Atomic: onPumpShown reads them on the pump's thread while the UI thread switches mode/speed
     std::atomic<Mode> m_mode{Mode::Timeline};
     std::atomic<double> m_speed{0.0};
+    int m_jumpedFrom = 0; // jumpedFrom()
     int m_playStart = -1; // playStart()
     std::atomic<int> m_position{0};
     // Jump during playback: no longer report positions from before the jump

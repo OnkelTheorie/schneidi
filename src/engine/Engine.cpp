@@ -1214,6 +1214,7 @@ void Engine::seek(int frame)
         releaseIfShown(shown);
     }
     m_lastSeek.start();
+    m_jumpedFrom = m_position;
     m_position = frame;
     emit positionChanged(frame);
     emit seeked(frame);
