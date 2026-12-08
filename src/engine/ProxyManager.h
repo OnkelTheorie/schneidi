@@ -15,6 +15,7 @@
 #include <QStringList>
 
 #include <functional>
+#include <optional>
 
 class QProcess;
 
@@ -122,6 +123,11 @@ public:
     void cancel(const QStringList& originals);
     void cancelAll();
 
+    // Preview playback takes precedence over proxy encoding (ffmpeg's disk/network reads can starve playback):
+    // while playing, a running ffmpeg is suspended and a newly probed job waits to launch until playback stops.
+    void setPlaybackActive(bool playing);
+    bool isPaused() const;
+
     bool isPending(const QString& original) const; // waiting or currently running
     int progressOf(const QString& original) const; // 0..100, -1 = not in progress
     int pendingCount() const { return m_queue.size() + (m_current.isEmpty() ? 0 : 1); }
@@ -167,4 +173,15 @@ private:
     class QThread* m_probeThread = nullptr; // probes the next source
     int m_job = 0;                          // counted up on start/cancel; stale probes expire
     int m_importRun = 0;                    // counted up by cancelAll/dropImports: import probes running expire
+
+    struct PendingLaunch {
+        QString original;
+        QStringList args;
+        QString hardwareCodec;
+        QStringList softwareArgs;
+        double durationUs = 0;
+    };
+    bool m_playbackActive = false;
+    bool m_suspended = false;
+    std::optional<PendingLaunch> m_pendingLaunch; // probed while playing: waits until playback ends
 };

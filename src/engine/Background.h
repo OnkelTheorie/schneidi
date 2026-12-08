@@ -4,6 +4,8 @@
 // the window. QThread priorities do nothing on Linux: threads run as SCHED_OTHER, which has no thread priority
 // (only IdlePriority switches to SCHED_IDLE). There the nice value of the thread is what counts.
 
+#include <QtGlobal>
+
 class QProcess;
 
 namespace Background {
@@ -22,7 +24,22 @@ void lowerThisThread(Level level);
 // dieWithParent (Linux): the child is killed when the thread that starts it ends - also when this program is killed
 // without a chance to stop it (SIGKILL), so a whisper run does not go on alone for minutes. Only for children that
 // live no longer than the thread starting them.
+// Windows: the child also ends with this program (see endWithProgram).
 void lowerProcess(QProcess& process, Level level = Level::Low, bool dieWithParent = false);
+
+// Windows: puts the child (once started) into a job object of this program that kills its members when the program
+// ends in any way - also when it crashes or is ended in the task manager. Windows has no parent-death signal, so an
+// ffmpeg making a proxy otherwise went on alone, reading a network drive at full speed. Call before start(); calling
+// it again for the same QProcess does nothing. Elsewhere a no-op (Linux uses dieWithParent above).
+void endWithProgram(QProcess& process);
+// Tests: whether the process with this id is in that job (always false outside Windows)
+bool inProgramJob(qint64 pid);
+
+// Suspends / resumes a running child process (e.g. proxy ffmpeg while playback runs so its disk/network reads do not
+// starve the preview). No-op when the process is not running or on unsupported platforms. Callers must pair suspend
+// and resume: Windows counts nested suspends (NtSuspendProcess / NtResumeProcess).
+void suspendProcess(QProcess& process);
+void resumeProcess(QProcess& process);
 
 // Processor threads for background work: transcription, analyses, proxies, reading files on import (Settings ›
 // General › Performance, setting "performance/threads"). 0 = automatic: each kind of work keeps its own default.

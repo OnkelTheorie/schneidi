@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/ExternalEncoder.h"
 
+#include "engine/Background.h"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QProcess>
@@ -103,6 +105,7 @@ bool ExternalEncoder::start(QString* error)
     m_buffer.resize(size_t(m_frameBytes));
     m_process = std::make_unique<QProcess>();
     m_process->setStandardOutputFile(QProcess::nullDevice());
+    Background::endWithProgram(*m_process); // Windows: no encoder left running after a crash
     m_process->start(m_p.program, arguments(m_p));
     if (!m_process->waitForStarted(kStartMs)) {
         if (error) *error = QStringLiteral("%1 (x264/x265 extension) does not start: %2").arg(m_p.program, m_process->errorString());

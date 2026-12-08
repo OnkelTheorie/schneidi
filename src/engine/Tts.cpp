@@ -2,6 +2,7 @@
 #include "engine/Tts.h"
 
 #include "core/I18n.h"
+#include "engine/Background.h"
 #include "engine/Extensions.h"
 #include "engine/Transcriber.h"
 
@@ -239,6 +240,7 @@ bool Speaker::start(const Request& request, QString* error)
     m_part = m_result.path.chopped(4) + "." + QUuid::createUuid().toString(QUuid::Id128).left(8) + ".part.wav";
     const QString model = Extensions::voiceModelPath(m_request.options.voice);
     m_process.setProcessChannelMode(QProcess::SeparateChannels);
+    Background::endWithProgram(m_process);
     // The part file by its name in the folder (piper's working directory): its ASCII name passes through piper's
     // ANSI arguments whatever the project folder is called; the model by a path piper can open. Its config by name
     // too: piper looks for "<model path>.json", and the short name of "x.onnx" is "X~1.ONN" (Windows test: piper

@@ -688,16 +688,52 @@ void ProxyManager::cancelAll()
     cancel(all);
 }
 
+void ProxyManager::setPlaybackActive(bool playing)
+{
+    if (playing == m_playbackActive) return;
+    m_playbackActive = playing;
+    if (playing) {
+        if (m_process && m_process->state() == QProcess::Running && !m_suspended) {
+            Background::suspendProcess(*m_process);
+            m_suspended = true;
+            emit queueChanged();
+        }
+        return;
+    }
+    if (m_process && m_suspended) {
+        Background::resumeProcess(*m_process);
+        m_suspended = false;
+        emit queueChanged();
+    } else if (m_pendingLaunch) {
+        PendingLaunch pending = std::move(*m_pendingLaunch);
+        m_pendingLaunch.reset();
+        launch(pending.original, pending.args, pending.hardwareCodec, pending.softwareArgs, pending.durationUs, {});
+        emit queueChanged();
+    }
+}
+
+bool ProxyManager::isPaused() const
+{
+    return m_suspended || m_pendingLaunch.has_value();
+}
+
 void ProxyManager::stopCurrent()
 {
     ++m_job; // a running probe expires
+    m_pendingLaunch.reset();
     if (m_process) {
         m_process->disconnect(this);
+        // Resume before killing so no platform or future clean-exit path can stall on a suspended child
+        if (m_suspended) {
+            Background::resumeProcess(*m_process);
+            m_suspended = false;
+        }
         m_process->kill();
         m_process->waitForFinished(3000);
         m_process->deleteLater();
         m_process = nullptr;
     }
+    m_suspended = false;
     if (!m_currentPart.isEmpty()) QFile::remove(m_currentPart); // half-finished file gone
     m_current.clear();
     m_currentPart.clear();
@@ -771,11 +807,25 @@ void ProxyManager::launch(const QString& original, const QStringList& args, cons
         startNext();
         return;
     }
+    // Playback started while probing (or right as a hardware attempt failed): hold the launch until playback ends so
+    // ffmpeg never starts competing for disk/network I/O or GPU init while the preview plays
+    if (m_playbackActive) {
+        m_pendingLaunch = PendingLaunch{original, args, hardwareCodec, softwareArgs, durationUs};
+        emit queueChanged();
+        return;
+    }
     QDir().mkpath(cacheDir());
     m_currentHardwareCodec = hardwareCodec;
     m_currentSoftwareArgs = softwareArgs;
     m_durationUs = durationUs;
     m_process = new QProcess(this);
+    connect(m_process, &QProcess::started, this, [this] {
+        if (m_playbackActive && m_process && !m_suspended) {
+            Background::suspendProcess(*m_process);
+            m_suspended = true;
+            emit queueChanged();
+        }
+    });
     connect(m_process, &QProcess::readyReadStandardOutput, this, &ProxyManager::onOutput);
     connect(m_process, &QProcess::readyReadStandardError, this, [this] {
         m_errorTail = (m_errorTail + QString::fromUtf8(m_process->readAllStandardError())).right(600);
@@ -815,6 +865,8 @@ void ProxyManager::onFinished(int exitCode, bool crashed)
     const QString tail = m_errorTail.trimmed();
     const QString hwCodec = m_currentHardwareCodec;
     const QStringList swArgs = m_currentSoftwareArgs;
+    m_suspended = false;
+    m_pendingLaunch.reset();
     if (m_process) {
         m_process->disconnect(this);
         m_process->deleteLater();

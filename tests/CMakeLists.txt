@@ -340,6 +340,7 @@ schneidi_test(test_media_timing) # proxy frame k = original frame k, shorter sou
 schneidi_test(test_proxy_cleanup) # which proxy files cleaning up deletes, which stay, dry run
 schneidi_test(test_proxy_quality) # proxy size per quality level, changing it, cleanup, the viewer note
 schneidi_test(test_proxy_hw_encode) # proxy hardware encoder args (NVENC/QSV/VAAPI/AMF), setting, session fallback
+schneidi_test(test_proxy_pause) # suspend/resume child processes and pause proxy ffmpeg during preview playback
 schneidi_test(test_memory_release) # picture pools and the heap given back while idle, never during playback
 schneidi_test(test_settings) # app settings (File › Settings…), AI page, indicator modes
 schneidi_test(test_update_check) # update hint against a local HTTP server
@@ -597,6 +598,7 @@ target_link_libraries(test_smart_bins PRIVATE schneidi_cli_lib)
 schneidi_test(test_subtitles_readable) # readable subtitle cues (0.19): lines, cps, pauses, word times, check, op subtitles readable/words/track; cue lengths short/very short (0.26)
 target_link_libraries(test_subtitles_readable PRIVATE schneidi_cli_lib)
 schneidi_test(test_settings_isolation) # SCHNEIDI_TEST_SETTINGS: a spawned schneidi-cli reads the test's settings, never the user's
+schneidi_test(test_end_with_program) # 0.28.1: Windows job object - a child (proxy ffmpeg) ends when schneidi is killed
 schneidi_test(test_cli_cancel) # 0.25: Context::cancel, Live::runInBackground (cancel, queue, UI thread), AnalysisCache
 target_link_libraries(test_cli_cancel PRIVATE schneidi_cli_lib)
 add_dependencies(test_cli_cancel schneidi-cli)
