@@ -4327,5 +4327,6 @@
  "Standbild bis %1 verlängern": "Alargar la imagen fija hasta %1",
  "Untertitel kürzen": "Acortar subtítulo",
  "Untertitel liegt nach dem Ende: „%1“": "El subtítulo queda después del final: «%1»",
- "Untertitel nach Ende entfernen": "Quitar subtítulos posteriores al final"
+ "Untertitel nach Ende entfernen": "Quitar subtítulos posteriores al final",
+ "Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt.": "No se pegaron todos los subtítulos: su pista está bloqueada."
 }

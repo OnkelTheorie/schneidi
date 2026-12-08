@@ -4327,5 +4327,6 @@
  "Standbild bis %1 verlängern": "将定格画面延长到 %1",
  "Untertitel kürzen": "缩短字幕",
  "Untertitel liegt nach dem Ende: „%1“": "字幕位于结尾之后:“%1”",
- "Untertitel nach Ende entfernen": "移除结尾之后的字幕"
+ "Untertitel nach Ende entfernen": "移除结尾之后的字幕",
+ "Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt.": "未粘贴全部字幕：其轨道已锁定。"
 }

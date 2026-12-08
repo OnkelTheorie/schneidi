@@ -4327,5 +4327,6 @@
  "Standbild bis %1 verlängern": "フリーズフレームを %1 まで延長",
  "Untertitel kürzen": "字幕を短くする",
  "Untertitel liegt nach dem Ende: „%1“": "字幕が終了後にあります: 「%1」",
- "Untertitel nach Ende entfernen": "終了後の字幕を削除"
+ "Untertitel nach Ende entfernen": "終了後の字幕を削除",
+ "Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt.": "一部の字幕は貼り付けられませんでした: トラックがロックされています。"
 }

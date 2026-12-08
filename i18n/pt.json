@@ -4327,5 +4327,6 @@
  "Standbild bis %1 verlängern": "Estender a imagem estática até %1",
  "Untertitel kürzen": "Encurtar legenda",
  "Untertitel liegt nach dem Ende: „%1“": "A legenda fica depois do fim: “%1”",
- "Untertitel nach Ende entfernen": "Remover legendas após o fim"
+ "Untertitel nach Ende entfernen": "Remover legendas após o fim",
+ "Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt.": "Nem todas as legendas foram coladas: a faixa delas está bloqueada."
 }

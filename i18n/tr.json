@@ -4327,5 +4327,6 @@
  "Standbild bis %1 verlängern": "Dondurulmuş kareyi %1 konumuna kadar uzat",
  "Untertitel kürzen": "Altyazıyı kısalt",
  "Untertitel liegt nach dem Ende: „%1“": "Altyazı bitişten sonra: “%1”",
- "Untertitel nach Ende entfernen": "Bitişten sonraki altyazıları kaldır"
+ "Untertitel nach Ende entfernen": "Bitişten sonraki altyazıları kaldır",
+ "Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt.": "Altyazıların tümü yapıştırılmadı: parçaları kilitli."
 }

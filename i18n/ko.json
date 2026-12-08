@@ -4327,5 +4327,6 @@
  "Standbild bis %1 verlängern": "프리즈 프레임을 %1까지 늘리기",
  "Untertitel kürzen": "자막 줄이기",
  "Untertitel liegt nach dem Ende: „%1“": "자막이 끝 뒤에 있어요: “%1”",
- "Untertitel nach Ende entfernen": "끝 뒤의 자막 제거"
+ "Untertitel nach Ende entfernen": "끝 뒤의 자막 제거",
+ "Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt.": "일부 자막을 붙여넣지 못했어요: 해당 트랙이 잠겨 있어요."
 }

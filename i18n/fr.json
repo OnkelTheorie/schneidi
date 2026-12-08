@@ -4327,5 +4327,6 @@
  "Standbild bis %1 verlängern": "Prolonger l’image figée jusqu’à %1",
  "Untertitel kürzen": "Raccourcir le sous-titre",
  "Untertitel liegt nach dem Ende: „%1“": "Le sous-titre est après la fin : « %1 »",
- "Untertitel nach Ende entfernen": "Supprimer les sous-titres après la fin"
+ "Untertitel nach Ende entfernen": "Supprimer les sous-titres après la fin",
+ "Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt.": "Tous les sous-titres n’ont pas été collés : leur piste est verrouillée."
 }

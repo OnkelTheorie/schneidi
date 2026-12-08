@@ -4327,5 +4327,6 @@
  "Standbild bis %1 verlängern": "Wydłuż zatrzymaną klatkę do %1",
  "Untertitel kürzen": "Skróć napis",
  "Untertitel liegt nach dem Ende: „%1“": "Napis jest po końcu: „%1”",
- "Untertitel nach Ende entfernen": "Usuń napisy po końcu"
+ "Untertitel nach Ende entfernen": "Usuń napisy po końcu",
+ "Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt.": "Nie wklejono wszystkich napisów: ich ścieżka jest zablokowana."
 }
