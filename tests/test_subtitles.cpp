@@ -1396,6 +1396,51 @@ void testPasteTwoTracks()
     }
 }
 
+// Cues whose own track is locked go to the clicked (selected) subtitle track when that one is unlocked; when only some
+// cues cannot be pasted because of a lock, the user is told instead of losing them silently
+void testPasteLockedSourceTrack()
+{
+    Project p;
+    TimelineGuard guard_p{p};
+    Selection sel;
+    Editor ed(&p, &sel);
+    QUndoStack* undo = p.undoStack();
+    ed.addSubtitleTrack();
+    ed.addSubtitleTrack();
+    const int a = ed.addSubtitle(0, 0, "Anna");
+    sel.set({a});
+    ed.copySelection();
+    // ST1 locked, right-click Einfügen on unlocked ST2: the cue lands on ST2, nothing refused
+    ed.toggleSubtitleTrackLock(0);
+    const QString st1 = track(p, 0);
+    sel.setSubtitleTrack(1);
+    QString said;
+    auto conn = QObject::connect(&ed, &Editor::notice, [&](const QString& t) { said = t; });
+    int steps = undo->index();
+    ed.paste(200);
+    CHECK_EQ(undo->index(), steps + 1);
+    CHECK_EQ(track(p, 1), QString("200-275:Anna"));
+    CHECK_EQ(track(p, 0), st1);
+    CHECK(said.isEmpty());
+    ed.toggleSubtitleTrackLock(0);
+
+    // Cues of ST1 and ST2 copied, ST1 locked: ST2 keeps its own cue, the ST1 cue cannot go anywhere -> told
+    const int b = ed.addSubtitle(500, 1, "Ben");
+    sel.set({a, b});
+    ed.copySelection();
+    ed.toggleSubtitleTrackLock(0);
+    sel.setSubtitleTrack(1);
+    said.clear();
+    steps = undo->index();
+    ed.paste(1000);
+    CHECK_EQ(undo->index(), steps + 1);
+    CHECK(track(p, 1).contains("1500-1575:Ben"));
+    CHECK(!track(p, 1).contains("1000-1075:Anna"));
+    CHECK_EQ(track(p, 0), st1);
+    CHECK_EQ(said, T("Nicht alle Untertitel eingefügt: ihre Spur ist gesperrt."));
+    QObject::disconnect(conn);
+}
+
 // The selected subtitle track (header clicked: the Inspector edits its style) stays the same track over undo/redo of
 // removing another one; a track that is gone is no longer selected
 void testSelectedTrackFollows()
@@ -1567,6 +1612,7 @@ int main(int argc, char** argv)
     testCueStyleOverride();
     testCopyCutPaste();
     testPasteTwoTracks();
+    testPasteLockedSourceTrack();
     testSelectedTrackFollows();
     testOverrideBackToTrack();
     testInspectorCueOverride();
