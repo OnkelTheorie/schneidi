@@ -66,6 +66,7 @@ public:
         Encoder encoderMode = Encoder::Auto;
         QString hardwareCodec; // available hardware H.264 encoder, empty = none
         QString vaapiDevice;   // render device for h264_vaapi (e.g. "/dev/dri/renderD128")
+        QString hardwareDecoder; // ffmpeg -hwaccel for the source while the hardware encoder runs, empty = CPU
         bool hardwareBroken = false;
     };
     // Pure assembly of the ffmpeg command line for `spec`

@@ -3,8 +3,10 @@
 
 #include "core/I18n.h"
 #include "engine/Bundle.h"
+#include "engine/CpuPath.h"
 #include "engine/ExportWriter.h"
 #include "engine/Extensions.h"
+#include "engine/video/Hardware.h"
 
 #include <QDateTime>
 #include <QDeadlineTimer>
@@ -438,6 +440,25 @@ QStringList proxyVideoArguments(QSize size, bool full, const QString& hardwareCo
     const double mbit = std::clamp(6.0 * pixels / (960.0 * 540.0) * (full ? 1.25 : 1.0), 6.0, 100.0);
     return {"-c:v", "libopenh264", "-rc_mode", "quality", "-b:v", QString("%1M").arg(int(std::lround(mbit))),
             "-allow_skip_frames", "0"};
+}
+
+QString proxyHardwareDecoder(const QString& encoder)
+{
+    if (encoder.isEmpty()) return {};
+    // The preview's switch: off / a name by hand
+    const QString env = qEnvironmentVariable("SCHNEIDI_HWDEC").trimmed().toLower();
+    if (env == "off" || env == "0" || env == "none") return {};
+    if (!env.isEmpty()) return env;
+    if (!Video::Hardware::enabled() || CpuPath::on()) return {};
+#if defined(Q_OS_WIN)
+    return QStringLiteral("d3d11va"); // every vendor's encoder (NVENC, AMF, Quick Sync) on the same card
+#elif defined(Q_OS_MACOS)
+    return QStringLiteral("videotoolbox");
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    return encoder == "h264_nvenc" ? QStringLiteral("cuda") : QStringLiteral("vaapi");
+#else
+    return {};
+#endif
 }
 
 QString proxyHardwareEncoder()

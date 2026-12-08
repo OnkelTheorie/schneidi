@@ -10,6 +10,7 @@
 #include "core/I18n.h"
 #include "engine/HardwareEncoders.h"
 #include "engine/ProxyManager.h"
+#include "engine/video/Hardware.h"
 
 #include <QApplication>
 #include <QComboBox>
@@ -219,6 +220,76 @@ void testArgumentAssembly()
     }
 }
 
+// 0.28.1: the source is decoded on the graphics card when a hardware encoder makes the proxy (colleague's films: CPU
+// decoding was the load left). Frames come back to memory, so the CPU filter chain and its colors stay the same.
+void testHardwareDecodeArguments()
+{
+    const auto before = [](const QStringList& args, const QString& flag) {
+        const qsizetype i = args.indexOf(flag);
+        return i >= 0 && i < args.indexOf("-i");
+    };
+    auto s = baseSpec(Q::Small);
+    s.hardwareCodec = QStringLiteral("h264_nvenc");
+    s.hardwareDecoder = QStringLiteral("cuda");
+    QStringList args = ProxyManager::buildArguments(s);
+    CHECK(before(args, "-hwaccel"));
+    CHECK_EQ(args.at(args.indexOf("-hwaccel") + 1), QString("cuda"));
+    CHECK(!args.contains("-hwaccel_output_format")); // frames back in memory: same filters, same colors
+    CHECK(!args.contains("-hwaccel_device"));
+    CHECK_EQ(outputOpt(args, "-c:v"), QString("h264_nvenc"));
+
+    // VAAPI decodes on the encoder's render device
+    s.hardwareCodec = QStringLiteral("h264_vaapi");
+    s.vaapiDevice = QStringLiteral("/dev/dri/renderD129");
+    s.hardwareDecoder = QStringLiteral("vaapi");
+    args = ProxyManager::buildArguments(s);
+    CHECK(before(args, "-hwaccel"));
+    CHECK(before(args, "-hwaccel_device"));
+    CHECK_EQ(args.at(args.indexOf("-hwaccel_device") + 1), QString("/dev/dri/renderD129"));
+
+    // The software attempt (fallback, setting "Software", hardware broken this session) decodes on the CPU too:
+    // a failing GPU must not break the retry
+    s.hardwareCodec = QStringLiteral("h264_nvenc");
+    s.hardwareDecoder = QStringLiteral("cuda");
+    s.encoderMode = E::Software;
+    CHECK(!ProxyManager::buildArguments(s).contains("-hwaccel"));
+    s.encoderMode = E::Auto;
+    s.hardwareBroken = true;
+    CHECK(!ProxyManager::buildArguments(s).contains("-hwaccel"));
+    s.hardwareBroken = false;
+
+    // Interlaced sources stay on the CPU (field order through the deinterlacer as before); alpha has no hardware path
+    s.deinterlaceFilter = QStringLiteral("bwdif=mode=send_frame:parity=tff:deint=all");
+    CHECK(!ProxyManager::buildArguments(s).contains("-hwaccel"));
+    s.deinterlaceFilter.clear();
+    s.alpha = true;
+    CHECK(!ProxyManager::buildArguments(s).contains("-hwaccel"));
+    s.alpha = false;
+    s.hardwareDecoder.clear();
+    CHECK(!ProxyManager::buildArguments(s).contains("-hwaccel"));
+
+    // Which decoder goes with which encoder (this platform), and the switches that turn it off
+    qunsetenv("SCHNEIDI_HWDEC");
+#if defined(Q_OS_WIN)
+    CHECK_EQ(HardwareEncoders::proxyHardwareDecoder("h264_nvenc"), QString("d3d11va"));
+    CHECK_EQ(HardwareEncoders::proxyHardwareDecoder("h264_amf"), QString("d3d11va"));
+    CHECK_EQ(HardwareEncoders::proxyHardwareDecoder("h264_qsv"), QString("d3d11va"));
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    CHECK_EQ(HardwareEncoders::proxyHardwareDecoder("h264_nvenc"), QString("cuda"));
+    CHECK_EQ(HardwareEncoders::proxyHardwareDecoder("h264_vaapi"), QString("vaapi"));
+    CHECK_EQ(HardwareEncoders::proxyHardwareDecoder("h264_qsv"), QString("vaapi"));
+#endif
+    CHECK(HardwareEncoders::proxyHardwareDecoder({}).isEmpty()); // software encoder: CPU decoding as before
+    qputenv("SCHNEIDI_HWDEC", "off");
+    CHECK(HardwareEncoders::proxyHardwareDecoder("h264_nvenc").isEmpty());
+    qputenv("SCHNEIDI_HWDEC", "vaapi"); // chosen by hand
+    CHECK_EQ(HardwareEncoders::proxyHardwareDecoder("h264_nvenc"), QString("vaapi"));
+    qunsetenv("SCHNEIDI_HWDEC");
+    Video::Hardware::setEnabled(false); // Playback › use the graphics card for decoding: off
+    CHECK(HardwareEncoders::proxyHardwareDecoder("h264_nvenc").isEmpty());
+    Video::Hardware::setEnabled(true);
+}
+
 void testSelectionAndSessionBroken()
 {
     HardwareEncoders::fakeProbeForTests({"h264_nvenc", "h264_qsv"});
@@ -417,6 +488,61 @@ void testFallbackBlamesHardwareOnlyWhenSoftwareWorks(const QString& dir)
 
 // ffmpeg cannot list its encoders (timed out behind a virus scanner, crashed): "unknown", not "none" - the hardware
 // test encodes still run (as before the listing existed)
+// A card that cannot decode (driver trouble, -hwaccel fails at once): the software retry decodes on the CPU and the
+// proxy is made
+void testHardwareDecodeFailsSoftwareRetry(const QString& dir)
+{
+#ifdef Q_OS_UNIX
+    const QString clip = Check::makeMedia(
+        dir + "/hwdec-fail.mp4",
+        {"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=1", "-c:v", "libx264", "-preset", "ultrafast",
+         "-pix_fmt", "yuv420p"});
+    if (!CHECK(!clip.isEmpty())) return;
+    ProxyManager::setEncoder(E::Auto);
+    HardwareEncoders::fakeProbeForTests({"h264_nvenc"});
+    qputenv("SCHNEIDI_HWDEC", "cuda");
+    const QString log = dir + "/hwdec-fail.args";
+    const QByteArray oldPath = useFakeFfmpeg(dir + "/fail-hwdec",
+                                             "echo \"$*\" >> '" + log.toUtf8() + "'\n"
+                                             "case \"$*\" in *-hwaccel*) exit 1;; esac\n"
+                                             "for last; do :; done\nprintf proxy > \"$last\"\nexit 0\n");
+    const QString error = runProxyJob(clip);
+    qputenv("PATH", oldPath);
+    qunsetenv("SCHNEIDI_HWDEC");
+    CHECK(error.isEmpty());
+    QFile f(log);
+    CHECK(f.open(QIODevice::ReadOnly));
+    const QList<QByteArray> runs = f.readAll().trimmed().split('\n');
+    CHECK_EQ(runs.size(), 2);
+    CHECK(runs.value(0).contains("-hwaccel cuda"));
+    CHECK(!runs.value(1).contains("-hwaccel"));
+    HardwareEncoders::resetForTests();
+    QDir(ProxyManager::cacheDir()).removeRecursively();
+#else
+    Q_UNUSED(dir);
+#endif
+}
+
+// With a real card (skipped without one): the proxy is decoded on it and made by its encoder without falling back
+void testRealHardwareDecode(const QString& dir)
+{
+    ProxyManager::setEncoder(E::Auto);
+    const QString encoder = HardwareEncoders::proxyHardwareEncoder();
+    if (encoder.isEmpty() || HardwareEncoders::proxyHardwareDecoder(encoder).isEmpty()) {
+        qInfo("no hardware encoder/decoder here: real hardware decoding not tested");
+        return;
+    }
+    const QString clip = Check::makeMedia(
+        dir + "/hwdec-real.mp4",
+        {"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=2", "-c:v", "libx264", "-preset", "ultrafast",
+         "-pix_fmt", "yuv420p"});
+    if (!CHECK(!clip.isEmpty())) return;
+    CHECK(ProxyManager::proxyArguments(clip, ProxyManager::maxSizeOf(Q::Small)).contains("-hwaccel"));
+    CHECK(runProxyJob(clip).isEmpty());
+    CHECK(!HardwareEncoders::isProxyHardwareBroken(encoder)); // no fallback to software happened
+    QDir(ProxyManager::cacheDir()).removeRecursively();
+}
+
 void testProbeWhenListingFails(const QString& dir)
 {
 #ifdef Q_OS_UNIX
@@ -444,6 +570,7 @@ int main(int argc, char** argv)
     QDir(ProxyManager::cacheDir()).removeRecursively();
 
     testArgumentAssembly();
+    testHardwareDecodeArguments();
     testSelectionAndSessionBroken();
     testSettingsAndDialog();
 
@@ -456,6 +583,8 @@ int main(int argc, char** argv)
         testRuntimeFallback(tmp.path());
         testFallbackBlamesHardwareOnlyWhenSoftwareWorks(tmp.path());
         testProbeWhenListingFails(tmp.path());
+        testHardwareDecodeFailsSoftwareRetry(tmp.path());
+        testRealHardwareDecode(tmp.path());
     }
 
     QSettings().remove("proxy/encoder");
