@@ -452,6 +452,7 @@ std::function<QImage(int, int)> clipFrames(const ProjectFormat& format, const Cl
     plain.start = 0;
     plain.effects.clear();
     plain.keys.clear();
+    plain.curveKeys.clear();
     plain.transform = ClipTransform{};
     plain.transIn = plain.transOut = plain.fadeIn = plain.fadeOut = 0;
     plain.renderCache = false;

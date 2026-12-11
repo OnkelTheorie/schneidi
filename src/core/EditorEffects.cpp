@@ -298,6 +298,7 @@ void syncCopyGrade(Clip& copy, const Clip& lead)
     const bool hasOwn = !own.isEmpty() || ownKeys;
     const bool on = from && from->enabled;
     copy.keys.removeIf([](const auto& it) { return correctionParam(it.key()); });
+    copy.curveKeys.clear();
     if (!from && !hasOwn) {
         if (at >= 0) copy.effects.removeAt(at);
         return;
@@ -308,13 +309,19 @@ void syncCopyGrade(Clip& copy, const Clip& lead)
         it = ownGradeKey(it.key()) || (!on && hasOwn) ? g.params.erase(it) : std::next(it);
     for (auto it = own.cbegin(); it != own.cend(); ++it) g.params.insert(it.key(), it.value());
     g.enabled = hasOwn || on;
-    if (on || !hasOwn)
+    if (on || !hasOwn) {
         for (auto it = lead.keys.cbegin(); it != lead.keys.cend(); ++it)
             if (correctionParam(it.key())) {
                 KeyTrack k = it.value();
                 for (Keyframe& f : k) f.frame += copy.in - lead.in;
                 copy.keys.insert(it.key(), k);
             }
+        for (auto it = lead.curveKeys.cbegin(); it != lead.curveKeys.cend(); ++it) {
+            CurveKeyTrack k = it.value();
+            for (CurveKeyframe& f : k) f.frame += copy.in - lead.in;
+            copy.curveKeys.insert(it.key(), k);
+        }
+    }
     if (at >= 0) copy.effects[at] = g;
     else copy.effects << g;
 }
@@ -448,16 +455,34 @@ void Editor::removeGradeWindow(const QVector<int>& ids, int n)
 }
 
 void Editor::setGradeCurve(const QVector<int>& ids, GradeCurves::Kind kind, const QVector<QPointF>& points,
-                           const QString& mergeKey)
+                           const QString& mergeKey, int frame)
 {
-    const QString text = GradeCurves::format(points);
-    const QString key = GradeCurves::key(kind);
     modifyGrade(ids, T("Kurve"), [&](Clip& c) {
         EffectRegistry::add(c, kGrade);
-        EffectInstance* e = EffectRegistry::instance(c, kGrade);
-        if (GradeCurves::isIdentity(GradeCurves::parse(text), kind)) e->params.remove(key); // straight: as never set
-        else e->params[key] = text;
+        GradeCurves::setValue(c, kind, localFrame(c, frame), points);
     }, mergeKey);
+}
+
+void Editor::setGradeCurveKeyframe(const QVector<int>& ids, GradeCurves::Kind kind, int frame, bool on,
+                                   const std::optional<QVector<QPointF>>& points)
+{
+    modifyGrade(ids, on ? T("Keyframe setzen") : T("Keyframe entfernen"), [&](Clip& c) {
+        EffectRegistry::add(c, kGrade);
+        const int t = localFrame(c, frame);
+        if (on) {
+            const GradeCurves::Points pts = points ? *points : GradeCurves::sampled(GradeCurves::at(c, kind, t), kind);
+            GradeCurves::setKey(c, kind, t, pts);
+        } else {
+            GradeCurves::removeKey(c, kind, t);
+        }
+    });
+}
+
+void Editor::setGradeCurveEase(const QVector<int>& ids, GradeCurves::Kind kind, int frame, KeyEase ease)
+{
+    modifyGrade(ids, T("Keyframe-Verlauf"), [&](Clip& c) {
+        GradeCurves::setEase(c, kind, localFrame(c, frame), ease);
+    });
 }
 
 void Editor::addGradeQualifier(const QVector<int>& ids)

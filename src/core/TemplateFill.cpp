@@ -128,6 +128,8 @@ void shiftKeys(Clip& c, int delta)
     if (!delta) return;
     for (KeyTrack& k : c.keys)
         for (Keyframe& f : k) f.frame += delta;
+    for (CurveKeyTrack& k : c.curveKeys)
+        for (CurveKeyframe& f : k) f.frame += delta;
 }
 
 void scaleKeys(Clip& c, AnimParam p, double f)

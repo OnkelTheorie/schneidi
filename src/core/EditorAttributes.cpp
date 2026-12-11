@@ -88,6 +88,12 @@ void pasteColor(Clip& c, const Clip& src)
     c.keys.removeIf([](const auto& it) { return isGradeParam(it.key()); }); // windows
     for (auto it = src.keys.cbegin(); it != src.keys.cend(); ++it)
         if (isGradeParam(it.key())) c.keys.insert(it.key(), keysFor(c, src, it.value()));
+    c.curveKeys.clear();
+    for (auto it = src.curveKeys.cbegin(); it != src.curveKeys.cend(); ++it) {
+        CurveKeyTrack track = it.value();
+        for (CurveKeyframe& k : track) k.frame += c.in - src.in;
+        c.curveKeys.insert(it.key(), track);
+    }
 }
 
 } // namespace

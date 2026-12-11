@@ -15,6 +15,7 @@
 #include "core/EffectFolders.h"
 #include "core/EffectRegistry.h"
 #include "core/Equalizer.h"
+#include "core/GradeCurves.h"
 #include "core/GradeWindows.h"
 #include "core/Keyframes.h"
 #include "core/Shapes.h"
@@ -178,7 +179,18 @@ TrackDynamics dynamicsFromJson(const QJsonObject& o)
 //     Also track volume automation (track "volumeAuto", same 0.23 cycle, version 8 was not released without it):
 //     older versions would play the fader alone - the music that was drawn down under the speech at full level.
 //     And track pan automation (track "panAuto", same cycle): older versions would play the knob alone.
-constexpr int kFormatVersion = 8;
+//  9: animatable Color page curves (0.29, clip "curveKeys"). Older versions ignore "curveKeys" and silently show and
+//     export the static (or untouched) curve instead of the animation. Written only when a clip or still has curve
+//     keyframes (writtenVersion): projects without curve keyframes stay on versions 4..8.
+constexpr int kFormatVersion = 9;
+
+bool usesVersion9(const Timeline& t)
+{
+    for (const Track& track : t.video)
+        for (const Clip& c : track.clips)
+            if (GradeCurves::anyAnimated(c)) return true;
+    return false;
+}
 
 bool usesVersion8(const Timeline& t)
 {
@@ -245,6 +257,10 @@ bool usesVersion6(const Timeline& t)
 // The version a file is written with: the newest one only when it uses what needs it
 int writtenVersion(const ProjectData& d)
 {
+    if (usesVersion9(d.timeline)
+        || std::any_of(d.sequences.begin(), d.sequences.end(), [](const Sequence& s) { return usesVersion9(s.timeline); })
+        || std::any_of(d.stills.begin(), d.stills.end(), [](const GradeStill& s) { return GradeCurves::anyAnimated(s.grade); }))
+        return 9;
     if (d.format.audioChannels != 2 || usesVersion8(d.timeline)
         || std::any_of(d.sequences.begin(), d.sequences.end(), [](const Sequence& s) { return usesVersion8(s.timeline); }))
         return 8;
@@ -273,6 +289,7 @@ const std::array<Migration, kFormatVersion - 1> kMigrations = {
     [](QJsonObject&) {}, // 5 -> 6: nothing to convert (windows 5 to 8 are new)
     [](QJsonObject&) {}, // 6 -> 7: nothing to convert (tilt in depth is new)
     [](QJsonObject&) {}, // 7 -> 8: nothing to convert (a stereo mix and clips with all channels are the defaults)
+    [](QJsonObject&) {}, // 8 -> 9: nothing to convert (clips without "curveKeys" use their static curves)
 };
 
 // Format 4: pixelate windows have a finer scale (GradeWindows::pixelBlock: amount 100 = 1/50 of the picture height,
@@ -759,6 +776,46 @@ void keysFromJson(Clip& c, const QJsonObject& o)
     }
 }
 
+// Curve keyframes: {"curveY": [[source frame, "0,0 0.5,0.7 1,1"], [frame, "", "easeInOut"]], ...}; ease omitted when linear
+QJsonObject curveKeysToJson(const Clip& c)
+{
+    QJsonObject o;
+    for (auto it = c.curveKeys.cbegin(); it != c.curveKeys.cend(); ++it) {
+        if (it->isEmpty()) continue;
+        QJsonArray list;
+        for (const CurveKeyframe& k : *it) {
+            QJsonArray e{k.frame, k.value};
+            if (k.ease != KeyEase::Linear && k.ease != KeyEase::Bezier) e << kEaseIds[int(k.ease)];
+            list << e;
+        }
+        o[it.key()] = list;
+    }
+    return o;
+}
+
+void curveKeysFromJson(Clip& c, const QJsonObject& o)
+{
+    for (auto it = o.begin(); it != o.end(); ++it) {
+        GradeCurves::Kind kind;
+        if (!GradeCurves::fromKey(it.key(), &kind)) continue; // unknown (newer version) -> ignore
+        CurveKeyTrack track;
+        for (const QJsonValue& v : it.value().toArray()) {
+            const QJsonArray e = v.toArray();
+            if (e.size() < 2) continue;
+            const GradeCurves::Points pts = GradeCurves::parse(e.at(1).toString());
+            const QString text = GradeCurves::isIdentity(pts, kind) ? QString() : GradeCurves::format(pts);
+            CurveKeyframe k{intOf(e.at(0)), text, KeyEase::Linear};
+            const QString ease = e.at(2).toString();
+            for (int i = 0; i < 4; ++i) // Bezier -> Linear
+                if (ease == QLatin1String(kEaseIds[i])) k.ease = KeyEase(i);
+            track << k;
+        }
+        std::sort(track.begin(), track.end(),
+                  [](const CurveKeyframe& a, const CurveKeyframe& b) { return a.frame < b.frame; });
+        if (!track.isEmpty()) c.curveKeys.insert(it.key(), track);
+    }
+}
+
 // Path parameter of an effect (e.g. LUT of the Color page) relative to the project file
 QJsonObject pathParamsRelative(const EffectInstance& e, const QDir& projectDir)
 {
@@ -973,7 +1030,8 @@ QJsonObject clipToJson(const Clip& c, int mediaIndex, const QDir& projectDir)
         }
         o["effects"] = fx;
     }
-    if (Keys::hasKeys(c)) o["keys"] = keysToJson(c);
+    if (const QJsonObject k = keysToJson(c); !k.isEmpty()) o["keys"] = k;
+    if (const QJsonObject ck = curveKeysToJson(c); !ck.isEmpty()) o["curveKeys"] = ck;
     if (c.slot.isSet()) o["slot"] = writeSlot(c.slot); // optional: a template's placeholder
     return o;
 }
@@ -1072,6 +1130,7 @@ Clip clipFromJson(const QJsonObject& o, const QVector<MediaInfo>& media, const R
         c.effects << inst;
     }
     keysFromJson(c, o.value("keys").toObject()); // missing in older files
+    curveKeysFromJson(c, o.value("curveKeys").toObject()); // format 9 (missing in older files)
     if (o.value("slot").isObject()) c.slot = readSlot(o.value("slot").toObject());
     return c;
 }
