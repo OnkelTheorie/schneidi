@@ -42,26 +42,29 @@ QString format(const Points& points);
 Points normalized(Points points);
 inline constexpr double kMinGap = 0.004;
 
+class Shape;
+
 // Evaluated curve at a clip frame: either one point list (weight == 0) or the output blend of two (0 < weight < 1)
 struct Blend {
     Points a, b;
     double weight = 0;
     bool blended() const { return weight > 0.0 && weight < 1.0; }
+    bool isIdentity(Kind k) const;
+    double eval(Kind k, double x) const;
+    Shape shape(Kind k) const;
+    std::vector<float> table(Kind k, int n) const;
     bool operator==(const Blend&) const = default;
 };
 
 // The curve does nothing (no points, or every point on the neutral line)
 bool isIdentity(const Points& points, Kind k);
-bool isIdentity(const Blend& blend, Kind k);
 // Curve value at x (0..1); identity: neutral(k, x). Prepares the curve each call: for many values use Shape
 double eval(const Points& points, Kind k, double x);
-double eval(const Blend& blend, Kind k, double x);
 // A curve prepared once for many values (single curve or output blend of two)
 class Shape {
 public:
     Shape(const Points& points, Kind k);
     Shape(const Points& a, const Points& b, double weight, Kind k);
-    Shape(const Blend& blend, Kind k);
     double operator()(double x) const;
     bool identity() const { return m_identity; }
 
@@ -76,7 +79,6 @@ private:
 // n + 1 samples over 0..1 (eval at i / n), for the pixel loops
 std::vector<float> table(const Points& points, Kind k, int n);
 std::vector<float> table(const Shape& shape, int n);
-std::vector<float> table(const Blend& blend, Kind k, int n);
 
 // Keyframes on Clip::curveKeys (pure functions, times are clip frames t, source frame Clip::in + t stored, like Keys)
 Points staticPoints(const Clip& c, Kind k);

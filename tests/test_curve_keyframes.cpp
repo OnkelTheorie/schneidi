@@ -15,12 +15,17 @@
 #include "engine/ColorGrade.h"
 #include "engine/GradedThumbs.h"
 #include "engine/picture/Renderer.h"
+#include "ui/ColorPanel.h"
+#include "ui/CurveEditor.h"
 
 #include <QApplication>
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMouseEvent>
+#include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <QUndoStack>
 
 #include <cmath>
@@ -63,14 +68,14 @@ void testBlending()
         const GradeCurves::Blend b = GradeCurves::at(c, K::Y, 0);
         CHECK(!b.blended());
         for (double x : {0.0, 0.25, 0.5, 0.75, 1.0})
-            CHECK(std::abs(GradeCurves::eval(b, K::Y, x) - GradeCurves::eval(curveA, K::Y, x)) < 1e-9);
+            CHECK(std::abs(b.eval(K::Y, x) - GradeCurves::eval(curveA, K::Y, x)) < 1e-9);
     }
     // Hold after last keyframe
     {
         const GradeCurves::Blend b = GradeCurves::at(c, K::Y, 50);
         CHECK(!b.blended());
         for (double x : {0.0, 0.25, 0.5, 0.75, 1.0})
-            CHECK(std::abs(GradeCurves::eval(b, K::Y, x) - GradeCurves::eval(curveB, K::Y, x)) < 1e-9);
+            CHECK(std::abs(b.eval(K::Y, x) - GradeCurves::eval(curveB, K::Y, x)) < 1e-9);
     }
     // Midpoint (t = 20): exact mean of both curve outputs (NOT point interpolation)
     {
@@ -82,7 +87,7 @@ void testBlending()
             const double x = i / 20.0;
             const double want = 0.5 * GradeCurves::eval(curveA, K::Y, x) + 0.5 * GradeCurves::eval(curveB, K::Y, x);
             CHECK(std::abs(s(x) - want) < 1e-9);
-            CHECK(std::abs(GradeCurves::eval(b, K::Y, x) - want) < 1e-9);
+            CHECK(std::abs(b.eval(K::Y, x) - want) < 1e-9);
         }
     }
 
@@ -99,7 +104,7 @@ void testBlending()
         CHECK(std::abs(b.weight - w) < 1e-9);
         for (double x : {0.1, 0.4, 0.7}) {
             const double want = (1.0 - w) * GradeCurves::eval(curveA, K::Y, x) + w * GradeCurves::eval(curveB, K::Y, x);
-            CHECK(std::abs(GradeCurves::eval(b, K::Y, x) - want) < 1e-9);
+            CHECK(std::abs(b.eval(K::Y, x) - want) < 1e-9);
         }
     }
 
@@ -111,9 +116,9 @@ void testBlending()
         const GradeCurves::Blend mid = GradeCurves::at(c, K::HueSat, 10);
         CHECK(mid.blended());
         // At x = 0.5: mean of 0.5 and 0.9 = 0.7
-        CHECK(std::abs(GradeCurves::eval(mid, K::HueSat, 0.5) - 0.7) < 1e-9);
+        CHECK(std::abs(mid.eval(K::HueSat, 0.5) - 0.7) < 1e-9);
         // At x = 0.2: mean of 0.5 and 0.5 = 0.5
-        CHECK(std::abs(GradeCurves::eval(mid, K::HueSat, 0.2) - 0.5) < 1e-9);
+        CHECK(std::abs(mid.eval(K::HueSat, 0.2) - 0.5) < 1e-9);
     }
 
     // Removing the last keyframe keeps its value as the static curve (like numeric keyframes)
@@ -209,7 +214,7 @@ void testStorageAndRoundTrip(const QString& dir)
         // At frame 20 (clip frame 20 of left, clip frame 0 of right): both evaluate the exact same curve
         const GradeCurves::Blend leftB = GradeCurves::at(clips[0], K::Y, 19);
         const GradeCurves::Blend rightB = GradeCurves::at(clips[1], K::Y, 0);
-        CHECK(std::abs(GradeCurves::eval(rightB, K::Y, 0.5) - GradeCurves::eval(GradeCurves::at(clips[0], K::Y, 20), K::Y, 0.5)) < 1e-9);
+        CHECK(std::abs(rightB.eval(K::Y, 0.5) - GradeCurves::at(clips[0], K::Y, 20).eval(K::Y, 0.5)) < 1e-9);
         CHECK(!leftB.a.isEmpty());
     }
     p.undoStack()->undo(); // undo blade
@@ -292,6 +297,101 @@ void testRender(const QString& dir)
     CHECK(c10 > 60 && c10 < 120); // midway between full red and gray (no stale bakeMixed table)
 }
 
+void testPanelUi()
+{
+    Project p;
+    Selection sel;
+    Editor ed(&p, &sel);
+    p.addMedia({"/x/a.mp4", "a.mp4", 100, true, true, false});
+    ed.addMediaAt({"/x/a.mp4"}, 0, 0);
+    const int id = p.timeline().video[0].clips[0].id;
+    const auto clip = [&] { return TimelineOps::findClip(p.timeline(), id); };
+
+    ColorPanel panel(&ed);
+    panel.resize(1000, 320);
+    panel.setPlayhead(10);
+    panel.show();
+    panel.setPalette(ColorPanel::CurvesPalette, false);
+    QApplication::processEvents();
+
+    auto* curve = panel.findChild<CurveEditor*>("color_curve");
+    auto* prev = panel.findChild<QToolButton*>("color_curve_key_prev");
+    auto* diamond = panel.findChild<QToolButton*>("color_curve_key_diamond");
+    auto* next = panel.findChild<QToolButton*>("color_curve_key_next");
+    if (!CHECK(curve && prev && diamond && next)) return;
+
+    CHECK_EQ(diamond->text(), QString("◇"));
+    CHECK(!prev->isEnabled() && !next->isEnabled());
+
+    // Click diamond at frame 10 -> adds keyframe (one undo step)
+    const int u0 = p.undoStack()->index();
+    diamond->click();
+    CHECK_EQ(p.undoStack()->index(), u0 + 1);
+    CHECK_EQ(GradeCurves::keyTimes(*clip(), K::Y), QVector<int>{10});
+    CHECK_EQ(diamond->text(), QString("◆"));
+
+    // Drag curve up while on keyframe 10 -> modifies keyframe 10 in one undo step
+    const auto dragMid = [&](double dyFrac) {
+        const QPointF mid = curve->toWidget({0.5, ColorGrade::at(*clip(), 10).curves.blend(K::Y).eval(K::Y, 0.5)});
+        QMouseEvent press(QEvent::MouseButtonPress, mid, curve->mapToGlobal(mid), Qt::LeftButton, Qt::LeftButton, {});
+        QApplication::sendEvent(curve, &press);
+        const QPointF end = mid - QPointF(0, curve->area().height() * dyFrac);
+        QMouseEvent move(QEvent::MouseMove, end, curve->mapToGlobal(end), Qt::NoButton, Qt::LeftButton, {});
+        QApplication::sendEvent(curve, &move);
+        QMouseEvent release(QEvent::MouseButtonRelease, end, curve->mapToGlobal(end), Qt::LeftButton, Qt::NoButton, {});
+        QApplication::sendEvent(curve, &release);
+    };
+    const int u1 = p.undoStack()->index();
+    dragMid(0.25);
+    CHECK_EQ(p.undoStack()->index(), u1 + 1);
+    CHECK_EQ(GradeCurves::keyTimes(*clip(), K::Y), QVector<int>{10});
+    const double yAt10 = GradeCurves::at(*clip(), K::Y, 10).eval(K::Y, 0.5);
+    CHECK(yAt10 > 0.65);
+
+    // Move playhead to 30: off keyframe, prev enabled, next disabled; editing creates a keyframe at 30
+    panel.setPlayhead(30);
+    CHECK_EQ(diamond->text(), QString("◇"));
+    CHECK(prev->isEnabled() && !next->isEnabled());
+    {
+        const QPointF mid = curve->toWidget({0.5, yAt10});
+        QMouseEvent press(QEvent::MouseButtonPress, mid, curve->mapToGlobal(mid), Qt::LeftButton, Qt::LeftButton, {});
+        QApplication::sendEvent(curve, &press);
+        const QPointF end = mid + QPointF(0, curve->area().height() * 0.4);
+        QMouseEvent move(QEvent::MouseMove, end, curve->mapToGlobal(end), Qt::NoButton, Qt::LeftButton, {});
+        QApplication::sendEvent(curve, &move);
+        QMouseEvent release(QEvent::MouseButtonRelease, end, curve->mapToGlobal(end), Qt::LeftButton, Qt::NoButton, {});
+        QApplication::sendEvent(curve, &release);
+    }
+    CHECK_EQ(GradeCurves::keyTimes(*clip(), K::Y), (QVector<int>{10, 30}));
+    CHECK_EQ(diamond->text(), QString("◆"));
+    const double yAt30 = GradeCurves::at(*clip(), K::Y, 30).eval(K::Y, 0.5);
+    CHECK(yAt30 < 0.45);
+
+    // Jump prev / next
+    QSignalSpy seek(&panel, &ColorPanel::seekRequested);
+    prev->click();
+    if (CHECK_EQ(seek.size(), 1)) CHECK_EQ(seek.last().value(0).toInt(), 10);
+    panel.setPlayhead(10);
+    CHECK(!prev->isEnabled() && next->isEnabled());
+    next->click();
+    if (CHECK_EQ(seek.size(), 2)) CHECK_EQ(seek.last().value(0).toInt(), 30);
+
+    // Midpoint (20): both arrows enabled, diamond adds blended keyframe and removes it again
+    panel.setPlayhead(20);
+    CHECK(prev->isEnabled() && next->isEnabled());
+    CHECK_EQ(diamond->text(), QString("◇"));
+    const int u2 = p.undoStack()->index();
+    diamond->click();
+    CHECK_EQ(p.undoStack()->index(), u2 + 1);
+    CHECK_EQ(GradeCurves::keyTimes(*clip(), K::Y), (QVector<int>{10, 20, 30}));
+    CHECK_EQ(diamond->text(), QString("◆"));
+    CHECK(std::abs(GradeCurves::at(*clip(), K::Y, 20).eval(K::Y, 0.5) - (yAt10 + yAt30) / 2) < 0.02);
+    diamond->click();
+    CHECK_EQ(p.undoStack()->index(), u2 + 2);
+    CHECK_EQ(GradeCurves::keyTimes(*clip(), K::Y), (QVector<int>{10, 30}));
+    CHECK_EQ(diamond->text(), QString("◇"));
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -305,6 +405,7 @@ int main(int argc, char** argv)
 
     testBlending();
     testStorageAndRoundTrip(tmp.path());
+    testPanelUi();
     Check::initEngine();
     testRender(tmp.path());
     return Check::result();

@@ -520,9 +520,9 @@ GradeCurves::Blend Curves::blend(GradeCurves::Kind k) const
     return {points[i], blendTo[i], blendWeight[i]};
 }
 
-GradeCurves::Shape Curves::shape(GradeCurves::Kind k) const { return GradeCurves::Shape(blend(k), k); }
+GradeCurves::Shape Curves::shape(GradeCurves::Kind k) const { return blend(k).shape(k); }
 
-bool Curves::isIdentity(GradeCurves::Kind k) const { return GradeCurves::isIdentity(blend(k), k); }
+bool Curves::isIdentity(GradeCurves::Kind k) const { return blend(k).isIdentity(k); }
 
 bool Curves::isIdentity() const
 {

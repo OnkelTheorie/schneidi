@@ -37,6 +37,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
+#include <QMenu>
 #include <QSignalBlocker>
 #include <QPushButton>
 #include <QScrollArea>
@@ -1416,9 +1417,57 @@ QWidget* ColorPanel::buildCurves()
         m_curveButtons[int(k.kind)] = b;
         row->addWidget(b);
     }
+    m_curveKeyPrev = smallButton("◀", T("Voriger Keyframe"));
+    m_curveKeyPrev->setObjectName("color_curve_key_prev");
+    m_curveKeyDiamond = smallButton("◇", T("Keyframe setzen/entfernen (Rechtsklick: Verlauf)"));
+    m_curveKeyDiamond->setObjectName("color_curve_key_diamond");
+    m_curveKeyNext = smallButton("▶", T("Nächster Keyframe"));
+    m_curveKeyNext->setObjectName("color_curve_key_next");
+    auto jumpCurveKey = [this](bool forward) {
+        const Clip* c = current();
+        if (!c) return;
+        const int t = localFrame(*c);
+        std::optional<int> best;
+        for (int k : GradeCurves::keyTimes(*c, m_curve->kind())) {
+            if (k < 0 || k >= c->length()) continue;
+            if (forward ? k > t && (!best || k < *best) : k < t && (!best || k > *best)) best = k;
+        }
+        if (best) emit seekRequested(c->start + *best);
+    };
+    connect(m_curveKeyPrev, &QToolButton::clicked, this, [jumpCurveKey] { jumpCurveKey(false); });
+    connect(m_curveKeyNext, &QToolButton::clicked, this, [jumpCurveKey] { jumpCurveKey(true); });
+    connect(m_curveKeyDiamond, &QToolButton::clicked, this, [this] {
+        const Clip* c = current();
+        if (!c) return;
+        const GradeCurves::Kind kind = m_curve->kind();
+        const bool here = GradeCurves::keyAt(*c, kind, localFrame(*c)) != nullptr;
+        m_editor->setGradeCurveKeyframe(targets(), kind, m_playhead, !here);
+    });
+    m_curveKeyDiamond->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_curveKeyDiamond, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        const Clip* c = current();
+        if (!c) return;
+        const GradeCurves::Kind kind = m_curve->kind();
+        const CurveKeyframe* kf = GradeCurves::keyAt(*c, kind, localFrame(*c));
+        if (!kf) return;
+        QMenu menu(this);
+        for (const auto& e : kKeyEases) {
+            if (e.ease == KeyEase::Bezier) continue; // curves blend outputs without per-point Bezier handles
+            QAction* a = menu.addAction(T(e.name));
+            a->setCheckable(true);
+            a->setChecked(kf->ease == e.ease);
+            connect(a, &QAction::triggered, this,
+                    [this, kind, ease = e.ease] { m_editor->setGradeCurveEase(targets(), kind, m_playhead, ease); });
+        }
+        menu.exec(m_curveKeyDiamond->mapToGlobal(pos));
+    });
+    row->addWidget(m_curveKeyPrev);
+    row->addWidget(m_curveKeyDiamond);
+    row->addWidget(m_curveKeyNext);
+
     m_curveReset = smallButton("↺", T("Diese Kurve zurücksetzen"));
     connect(m_curveReset, &QToolButton::clicked, this,
-            [this] { m_editor->setGradeCurve(targets(), m_curve->kind(), {}); });
+            [this] { m_editor->setGradeCurve(targets(), m_curve->kind(), {}, {}, m_playhead); });
     row->addWidget(m_curveReset);
     lay->addWidget(rowBox);
     m_curve = new CurveEditor;
@@ -1426,7 +1475,7 @@ QWidget* ColorPanel::buildCurves()
     m_curveButtons[int(K::Y)]->setChecked(true);
     connect(m_curve, &CurveEditor::changed, this, [this](const QVector<QPointF>& points) {
         m_editor->setGradeCurve(targets(), m_curve->kind(), points,
-                                QString("color:curve:%1").arg(GradeCurves::key(m_curve->kind())));
+                                QString("color:curve:%1").arg(GradeCurves::key(m_curve->kind())), m_playhead);
     });
     connect(m_curve, &CurveEditor::finished, this, [this] {
         finish();
@@ -1457,17 +1506,34 @@ void ColorPanel::setFrame(const QImage& frame)
 
 void ColorPanel::refreshCurves(const Clip* c)
 {
-    const ColorGrade::Params p = ColorGrade::at(*c, localFrame(*c));
+    const int t = localFrame(*c);
+    const ColorGrade::Params p = ColorGrade::at(*c, t);
     for (int k = 0; k < GradeCurves::kCount; ++k) {
-        // A bent curve: its button marked (the wheels page shows the same with its moved points)
-        const bool bent = !GradeCurves::isIdentity(p.curves.points[k], GradeCurves::Kind(k));
+        const auto kind = GradeCurves::Kind(k);
+        // A bent or animated curve: its button marked (the wheels page shows the same with its moved points)
+        const bool active = !p.curves.isIdentity(kind) || GradeCurves::animated(*c, kind);
         QFont f = m_curveButtons[k]->font();
-        f.setUnderline(bent);
+        f.setUnderline(active);
         m_curveButtons[k]->setFont(f);
     }
-    const QVector<QPointF>& pts = p.curves.points[int(m_curve->kind())];
-    m_curve->setPoints(pts);
-    m_curveReset->setEnabled(!pts.isEmpty());
+    const GradeCurves::Kind kind = m_curve->kind();
+    m_curve->setCurve(p.curves.blend(kind));
+    m_curveReset->setEnabled(!p.curves.isIdentity(kind));
+    // Keyframe control for the shown curve (same style as the header's keyframe control)
+    const bool animated = GradeCurves::animated(*c, kind);
+    const bool here = animated && GradeCurves::keyAt(*c, kind, t) != nullptr;
+    m_curveKeyDiamond->setText(here ? "◆" : "◇");
+    m_curveKeyDiamond->setStyleSheet(
+        QString("QToolButton { color: %1; border: none; padding: 0 3px; font-size: 11pt; }")
+            .arg((here ? Theme::warning : animated ? Theme::text : Theme::textDim).name()));
+    bool before = false, after = false;
+    for (int k : GradeCurves::keyTimes(*c, kind)) {
+        if (k < 0 || k >= c->length()) continue;
+        before |= k < t;
+        after |= k > t;
+    }
+    m_curveKeyPrev->setEnabled(before);
+    m_curveKeyNext->setEnabled(after);
     m_curveNote->setVisible(m_layer != 0);
 }
 

@@ -233,15 +233,19 @@ bool isIdentity(const Points& points, Kind k)
     return std::all_of(points.begin(), points.end(), [](const QPointF& p) { return std::abs(p.y() - 0.5) < 1e-6; });
 }
 
-bool isIdentity(const Blend& blend, Kind k)
+bool Blend::isIdentity(Kind k) const
 {
-    if (!blend.blended()) return isIdentity(blend.a, k);
-    return isIdentity(blend.a, k) && isIdentity(blend.b, k);
+    if (!blended()) return GradeCurves::isIdentity(a, k);
+    return GradeCurves::isIdentity(a, k) && GradeCurves::isIdentity(b, k);
 }
 
-double eval(const Points& points, Kind k, double x) { return Shape(points, k)(x); }
+double Blend::eval(Kind k, double x) const { return shape(k)(x); }
 
-double eval(const Blend& blend, Kind k, double x) { return Shape(blend, k)(x); }
+Shape Blend::shape(Kind k) const { return Shape(a, b, weight, k); }
+
+std::vector<float> Blend::table(Kind k, int n) const { return GradeCurves::table(shape(k), n); }
+
+double eval(const Points& points, Kind k, double x) { return Shape(points, k)(x); }
 
 struct Shape::Impl : Spline {
     using Spline::Spline;
@@ -273,8 +277,6 @@ Shape::Shape(const Points& a, const Points& b, double weight, Kind k) : m_kind(k
     if (!idB) m_other = std::make_shared<const Impl>(b, k);
 }
 
-Shape::Shape(const Blend& blend, Kind k) : Shape(blend.a, blend.b, blend.weight, k) {}
-
 double Shape::operator()(double x) const
 {
     if (m_identity) return neutral(m_kind, x);
@@ -295,11 +297,6 @@ std::vector<float> table(const Shape& shape, int n)
 std::vector<float> table(const Points& points, Kind k, int n)
 {
     return table(Shape(points, k), n);
-}
-
-std::vector<float> table(const Blend& blend, Kind k, int n)
-{
-    return table(Shape(blend, k), n);
 }
 
 namespace {
@@ -375,7 +372,7 @@ Blend at(const Clip& c, Kind k, double t)
 Points sampled(const Blend& blend, Kind k)
 {
     if (!blend.blended()) return blend.a;
-    const Shape s(blend, k);
+    const Shape s = blend.shape(k);
     if (s.identity()) return {};
     QVector<double> xs;
     xs.reserve(blend.a.size() + blend.b.size() + 2);
