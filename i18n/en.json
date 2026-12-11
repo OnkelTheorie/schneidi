@@ -4327,5 +4327,12 @@
  "Standbild bis %1 verlängern": "Extend still to %1",
  "Untertitel kürzen": "Shorten subtitle",
  "Untertitel liegt nach dem Ende: „%1“": "Subtitle is after the end: “%1”",
- "Untertitel nach Ende entfernen": "Remove subtitles after the end"
+ "Untertitel nach Ende entfernen": "Remove subtitles after the end",
+ "Mausrad: Zoom · Ziehen: Verschieben · Doppelklick: Zurücksetzen": "Mouse wheel: zoom · Drag: pan · Double click: reset",
+ "Messanzeigen im eigenen Fenster": "Scopes in a separate window",
+ "Messanzeigen in eigenem Fenster öffnen": "Open the scopes in a separate window",
+ "Messanzeigen sind im eigenen Fenster geöffnet.": "The scopes are open in a separate window.",
+ "Messanzeigen wieder andocken": "Dock the scopes again",
+ "Zurückholen": "Bring back",
+ "schneidi – Messanzeigen": "schneidi – Scopes"
 }
