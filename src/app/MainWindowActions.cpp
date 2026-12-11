@@ -1015,10 +1015,23 @@ void MainWindow::buildActions()
     // DaVinci: Workspace > Video Scopes (Ctrl+Shift+W); here the scope panel of the Color page
     makeAction(workspace, "toggle_scopes", T("Messanzeigen ein/aus"), QKeySequence("Ctrl+Shift+W"), [this] {
         ensureColorPage();
-        m_scopes->setVisible(!m_scopes->isVisibleTo(m_colorBottom));
-        QSettings().setValue("color/scopesVisible", m_scopes->isVisibleTo(m_colorBottom));
-        if (m_scopes->isVisibleTo(m_colorBottom)) showPage(Page::Color);
+        if (m_scopesWindow) {
+            setScopesDetached(false);
+            m_scopes->hide();
+            m_scopesSlot->hide();
+            QSettings().setValue("color/scopesVisible", false);
+            return;
+        }
+        const bool show = !m_scopesSlot->isVisibleTo(m_colorBottom);
+        m_scopes->setVisible(show);
+        m_scopesSlot->setVisible(show);
+        QSettings().setValue("color/scopesVisible", show);
+        if (show) showPage(Page::Color);
     });
+    m_scopesWindowAction = makeAction(workspace, "scopes_window", T("Messanzeigen im eigenen Fenster"), QKeySequence(),
+                                      [this] { setScopesDetached(m_scopesWindowAction->isChecked()); });
+    m_scopesWindowAction->setCheckable(true);
+    m_scopesWindowAction->setChecked(m_scopesWindow != nullptr);
     workspace->addSeparator();
     // Large viewer (DaVinci: Enhanced Viewer, Premiere: Maximize Frame): the side panels hide, the viewer takes their
     // room. No default key: DaVinci's Alt+F opens the File menu where it is "&File" (English, French)

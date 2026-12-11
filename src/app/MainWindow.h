@@ -47,6 +47,7 @@ class ColorPanel;
 class ShapeOverlay;
 class TranscriptPanel;
 class ScopesPanel;
+class ScopesWindow;
 class Mixer;
 class TimelinePanel;
 class QKeyEvent;
@@ -416,6 +417,11 @@ public:
     {
         return target == PreviewResolution::Target::Viewer ? m_viewerRes : m_monitorRes;
     }
+    // Detach/reattach the Color page's scopes into their own top-level window (one ScopesPanel, one worker)
+    void setScopesDetached(bool detached, bool saveSetting = true, bool activate = true);
+    bool scopesDetached() const;
+    ScopesPanel* scopesPanel() const { return m_scopes; }
+    ScopesWindow* scopesWindow() const;
 
 protected:
     bool eventFilter(QObject* obj, QEvent* event) override;
@@ -716,6 +722,11 @@ private:
     QPointer<class KeyPickWindow> m_keyPickWindow; // its large picture, while the pipette is on
     TranscriptPanel* m_transcript = nullptr;
     ScopesPanel* m_scopes = nullptr; // Color page, right of the wheels (like DaVinci)
+    QStackedWidget* m_scopesSlot = nullptr; // holds m_scopes when docked, m_scopesPlaceholder when detached
+    QWidget* m_scopesPlaceholder = nullptr;
+    QPointer<ScopesWindow> m_scopesWindow; // non-null while scopes are in their own top-level window
+    QAction* m_scopesWindowAction = nullptr;
+    bool m_scopesRestored = false; // startup restore of detached scopes ran once
     Mixer* m_mixer = nullptr;
     TimelinePanel* m_timeline = nullptr;
     DeliverPanel* m_deliver = nullptr;
@@ -1037,6 +1048,7 @@ private:
         bool large = false;
         QVector<bool> toggles; // tourToggles(), in that order
         bool scopes = true;
+        bool scopesDetached = false;
         QVector<QPair<QPointer<QSplitter>, QList<int>>> sizes;
         QSize window; // the window's size (a page's minimum could have grown it during the tour)
         int tool = 0; // the timeline tool (TimelineView::Tool): a step may switch it

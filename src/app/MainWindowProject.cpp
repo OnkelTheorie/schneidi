@@ -822,5 +822,12 @@ void MainWindow::closeEvent(QCloseEvent* event)
     if (!m_resumeQuit) removeAutosave();
     // The preview on the second monitor goes with the main window (its window is a top-level of its own)
     if (m_output) showPreviewOn(nullptr);
+    // Detached scopes window goes with the main window, keeping color/scopesDetached = true for the next start
+    if (m_scopesWindow) {
+        m_scopesWindow->savePlacement();
+        m_scopesWindow->setClosingForHost(true);
+        m_scopesWindow->close();
+        delete m_scopesWindow.data();
+    }
     event->accept();
 }

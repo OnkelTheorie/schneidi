@@ -17,6 +17,7 @@
 #include "engine/Extensions.h"
 #include "ui/FullScreenViewer.h"
 #include "ui/PreviewOutput.h"
+#include "ui/ScopesPanel.h"
 
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -64,6 +65,10 @@ MainWindow::~MainWindow()
     delete std::exchange(m_ui, nullptr); // the UI's connections to the engine and the model end before the widgets go
     delete m_fullScreen; // a window without a parent (FullScreenViewer.h)
     delete m_output;     // its window has no parent either
+    if (m_scopesWindow) {
+        m_scopesWindow->setClosingForHost(true);
+        delete m_scopesWindow.data();
+    }
 }
 
 void MainWindow::buildChat()

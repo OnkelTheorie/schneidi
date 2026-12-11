@@ -18,9 +18,11 @@
 #include <QElapsedTimer>
 #include <QImage>
 #include <QMouseEvent>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QToolButton>
 #include <QWheelEvent>
 #include <clocale>
 #include <cmath>
@@ -487,6 +489,126 @@ void testHighResAnalysis()
     CHECK(msBig < 10 * 100); // generous CI budget
 }
 
+void testDetachAndGeometry()
+{
+    // 1. Placement logic: saved screen present vs gone (fallback to main window's screen) vs never saved
+    const QVector<ScopesWindow::ScreenInfo> two{{"DP-1", {0, 0, 1920, 1040}}, {"DP-2", {1920, 0, 1920, 1040}}};
+    const QRect savedOnSecond(2100, 120, 900, 600);
+    const QRect kept = ScopesWindow::placeGeometry(savedOnSecond, "DP-2", two, two[0].available);
+    CHECK_EQ(kept, savedOnSecond);
+
+    // Saved screen unplugged -> placed on main window's screen, size preserved
+    const QVector<ScopesWindow::ScreenInfo> one{two[0]};
+    const QRect fallback = ScopesWindow::placeGeometry(savedOnSecond, "DP-2", one, two[0].available);
+    CHECK(two[0].available.contains(fallback));
+    CHECK_EQ(fallback.size(), savedOnSecond.size());
+
+    // Never saved -> sensible default size inside main window's screen
+    const QRect initial = ScopesWindow::placeGeometry({}, {}, one, two[0].available);
+    CHECK(two[0].available.contains(initial));
+    CHECK(initial.width() >= 600 && initial.height() >= 400);
+
+    // 2. Full MainWindow detach/reattach lifecycle: one ScopesPanel instance, placeholder, analysis keeps delivering,
+    //    geometry & detached state persisted and restored on next start
+    QSettings().remove("color");
+    Engine engine;
+    QString err;
+    if (!CHECK(engine.init(&err))) return;
+    std::setlocale(LC_NUMERIC, "C");
+    {
+        MainWindow w(&engine);
+        w.disableAutosave();
+        w.resize(1600, 950);
+        w.show();
+        for (const auto& e : InputBindings::instance().entries())
+            if (e.id == "page_color" && e.action) e.action->trigger();
+        QCoreApplication::processEvents();
+
+        ScopesPanel* scopes = w.scopesPanel();
+        if (!CHECK(scopes)) return;
+        CHECK(!w.scopesDetached());
+        auto* detachBtn = scopes->findChild<QToolButton*>("scopes_detach");
+        if (!CHECK(detachBtn)) return;
+
+        // Detach via header button -> same single ScopesPanel moves into top-level ScopesWindow
+        detachBtn->click();
+        QCoreApplication::processEvents();
+        CHECK(w.scopesDetached());
+        CHECK(w.scopesPanel() == scopes);
+        CHECK(scopes->isDetached());
+        ScopesWindow* win = w.scopesWindow();
+        if (!CHECK(win && win->isVisible() && win->panel() == scopes)) return;
+        CHECK_EQ(w.findChildren<ScopesPanel*>().size(), qsizetype(0)); // moved out, not duplicated
+
+        // Placeholder with back button is visible on the Color page while detached
+        auto* backBtn = w.findChild<QToolButton*>("scopes_reattach");
+        CHECK(backBtn && backBtn->isVisible());
+
+        // Analysis still delivers results while detached
+        scopes->setFrame(solid(320, 180, QColor(0, 255, 0)));
+        CHECK(waitFor(*scopes));
+        CHECK_EQ(scopes->data().hist[1][255], quint32(scopes->data().samples));
+
+        // Clicking placeholder "back" button reattaches the same ScopesPanel
+        backBtn->click();
+        QCoreApplication::processEvents();
+        CHECK(!w.scopesDetached());
+        CHECK(w.scopesPanel() == scopes);
+        CHECK(!scopes->isDetached());
+        CHECK_EQ(w.findChildren<ScopesPanel*>().size(), qsizetype(1));
+        CHECK(scopes->isVisible());
+
+        // Analysis still delivers results after reattaching
+        scopes->setFrame(solid(320, 180, QColor(0, 0, 255)));
+        CHECK(waitFor(*scopes));
+        CHECK_EQ(scopes->data().hist[2][255], quint32(scopes->data().samples));
+
+        // Detach again, close the scope window -> reattaches cleanly
+        detachBtn->click();
+        QCoreApplication::processEvents();
+        if (!CHECK(w.scopesWindow())) return;
+        w.scopesWindow()->close();
+        QCoreApplication::processEvents();
+        CHECK(!w.scopesDetached());
+        CHECK(w.scopesPanel() == scopes);
+        CHECK(scopes->isVisible());
+
+        // Detach, move/resize, then close MainWindow -> geometry & detached flag saved for next start
+        detachBtn->click();
+        QCoreApplication::processEvents();
+        if (!CHECK(w.scopesWindow())) return;
+        w.scopesWindow()->setGeometry(60, 70, 640, 440);
+        QCoreApplication::processEvents();
+        w.close();
+        QCoreApplication::processEvents();
+    }
+
+    CHECK(QSettings().value("color/scopesDetached", false).toBool());
+    const QRect savedRect = ScopesWindow::loadSavedRect();
+    CHECK(savedRect.isValid());
+    CHECK_EQ(savedRect.size(), QSize(640, 440));
+
+    // Next start restores scopes detached with saved size and working analysis
+    {
+        MainWindow w2(&engine);
+        w2.disableAutosave();
+        w2.resize(1600, 950);
+        w2.show();
+        QCoreApplication::processEvents();
+        CHECK(w2.scopesDetached());
+        ScopesWindow* win2 = w2.scopesWindow();
+        ScopesPanel* scopes2 = w2.scopesPanel();
+        if (CHECK(win2 && scopes2 && win2->isVisible())) {
+            CHECK_EQ(win2->size(), QSize(640, 440));
+            scopes2->setFrame(solid(320, 180, QColor(200, 100, 50)));
+            CHECK(waitFor(*scopes2));
+            CHECK_EQ(scopes2->data().hist[0][200], quint32(scopes2->data().samples));
+        }
+        w2.close();
+    }
+    QSettings().remove("color");
+}
+
 // Offscreen screenshot of the whole Color page: scopes sit right of the wheels and show the real preview frame
 void testColorPage(const QString& dir)
 {
@@ -546,6 +668,7 @@ int main(int argc, char** argv)
     testPanel();
     testZoomAndGraticule();
     testHighResAnalysis();
+    testDetachAndGeometry();
     if (!Check::haveFfmpeg()) {
         std::printf("Hinweis: ffmpeg fehlt, Color-Seite übersprungen\n");
         return Check::result();

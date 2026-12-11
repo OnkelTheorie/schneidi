@@ -5,15 +5,21 @@
 #include "core/I18n.h"
 #include "engine/Background.h"
 
+#include <QCloseEvent>
 #include <QComboBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
+#include <QScreen>
 #include <QSettings>
 #include <QThread>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <algorithm>
@@ -36,6 +42,41 @@ bool zoomsX(Scopes::Type t)
 bool zoomsY(Scopes::Type t)
 {
     return t != Scopes::Type::Histogram;
+}
+
+// Line icon for the detach/reattach header button (same 36x36 DPR=2 style as Viewer::addViewAction):
+// off = pop out into own window (dim), on = dock back into Color page (primary)
+QIcon detachIcon()
+{
+    QIcon icon;
+    for (const auto& [state, color] : {std::pair{QIcon::Off, Theme::textDim}, std::pair{QIcon::On, Theme::primary}}) {
+        QPixmap pm(36, 36);
+        pm.setDevicePixelRatio(2);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(color, 1.4, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+        // Frame with open top-right corner
+        p.drawPolyline(QPolygonF({{9.5, 4.5}, {3.0, 4.5}, {3.0, 14.5}, {13.5, 14.5}, {13.5, 9.5}}));
+        if (state == QIcon::Off) {
+            // Arrow pointing out (top-right)
+            p.drawLine(QPointF(8.5, 9.5), QPointF(15.0, 3.0));
+            p.drawPolyline(QPolygonF({{11.5, 3.0}, {15.0, 3.0}, {15.0, 6.5}}));
+        } else {
+            // Arrow pointing back in (bottom-left)
+            p.drawLine(QPointF(15.0, 3.0), QPointF(8.5, 9.5));
+            p.drawPolyline(QPolygonF({{8.5, 6.0}, {8.5, 9.5}, {12.0, 9.5}}));
+        }
+        p.end();
+        icon.addPixmap(pm, QIcon::Normal, state);
+    }
+    return icon;
+}
+
+QString screenKey(const QScreen* s)
+{
+    if (!s) return {};
+    return s->name().isEmpty() ? QString("@%1,%2").arg(s->geometry().x()).arg(s->geometry().y()) : s->name();
 }
 } // namespace
 
@@ -545,12 +586,28 @@ ScopesPanel::ScopesPanel(QWidget* parent) : QWidget(parent)
     m_combo->addItem(T("Histogramm"), int(Scopes::Type::Histogram));
     m_combo->setToolTip(T("Art der Messanzeige (berechnet aus dem Vorschaubild nach der Farbkorrektur)"));
     m_combo->setFocusPolicy(Qt::NoFocus);
+    m_detachBtn = new QToolButton;
+    m_detachBtn->setObjectName("scopes_detach");
+    m_detachBtn->setIcon(detachIcon());
+    m_detachBtn->setIconSize(QSize(18, 18));
+    m_detachBtn->setStyleSheet("QToolButton { padding: 2px 3px; }");
+    m_detachBtn->setCheckable(true);
+    m_detachBtn->setChecked(false);
+    m_detachBtn->setAutoRaise(true);
+    m_detachBtn->setFocusPolicy(Qt::NoFocus);
+    m_detachBtn->setToolTip(T("Messanzeigen in eigenem Fenster öffnen"));
+    connect(m_detachBtn, &QToolButton::clicked, this, [this] {
+        // Keep the button reflecting actual host state until setDetached() confirms
+        m_detachBtn->setChecked(m_detached);
+        emit detachRequested(!m_detached);
+    });
     auto* head = new QHBoxLayout;
     head->setContentsMargins(0, 0, 8, 0);
     head->setSpacing(6);
     head->addWidget(title);
     head->addStretch(1);
     head->addWidget(m_combo);
+    head->addWidget(m_detachBtn);
 
     m_view = new ScopeView;
     m_view->onViewChange = [this] {
@@ -622,6 +679,145 @@ QPointF ScopesPanel::valueAt(const QPointF& viewPos) const { return m_view->valu
 QVector<int> ScopesPanel::graticuleLabels() const { return m_view->graticuleLabels(); }
 QString ScopesPanel::zoomIndicatorText() const { return m_view->zoomIndicatorText(); }
 QWidget* ScopesPanel::viewWidget() const { return m_view; }
+
+void ScopesPanel::setDetached(bool detached)
+{
+    m_detached = detached;
+    if (m_detachBtn) {
+        m_detachBtn->setChecked(detached);
+        m_detachBtn->setToolTip(detached ? T("Messanzeigen wieder andocken")
+                                         : T("Messanzeigen in eigenem Fenster öffnen"));
+    }
+}
+
+ScopesWindow::ScopesWindow(QWidget* parent) : QWidget(parent, Qt::Window)
+{
+    setObjectName("ScopesWindow");
+    setWindowTitle(T("schneidi – Messanzeigen"));
+    setAttribute(Qt::WA_QuitOnClose, false);
+    setMinimumSize(320, 220);
+    auto* lay = new QVBoxLayout(this);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(0);
+}
+
+void ScopesWindow::setPanel(ScopesPanel* panel)
+{
+    if (m_panel == panel) return;
+    if (m_panel) takePanel();
+    m_panel = panel;
+    if (m_panel) {
+        layout()->addWidget(m_panel);
+        m_panel->show();
+    }
+}
+
+ScopesPanel* ScopesWindow::takePanel()
+{
+    ScopesPanel* p = m_panel;
+    m_panel = nullptr;
+    if (p) {
+        layout()->removeWidget(p);
+        p->setParent(nullptr);
+    }
+    return p;
+}
+
+QRect ScopesWindow::placeGeometry(const QRect& savedRect, const QString& savedScreen,
+                                  const QVector<ScreenInfo>& screens, const QRect& fallbackAvailable)
+{
+    constexpr QSize kDefaultSize(720, 480);
+    constexpr QMargins kFrame(16, 40, 16, 16);
+
+    auto fitIn = [&](const QRect& wanted, const QRect& available, bool keepPosIfInside) {
+        if (!available.isValid()) return wanted.isValid() ? wanted : QRect(QPoint(100, 100), kDefaultSize);
+        QRect room = available.marginsRemoved(kFrame);
+        if (room.width() < 240 || room.height() < 180) room = available;
+        const QSize base = wanted.isValid() ? wanted.size() : kDefaultSize;
+        const QSize size(std::clamp(base.width(), std::min(320, room.width()), room.width()),
+                         std::clamp(base.height(), std::min(220, room.height()), room.height()));
+        QRect r(QPoint(0, 0), size);
+        if (keepPosIfInside && wanted.isValid() && wanted.intersects(available)) {
+            r.moveLeft(std::clamp(wanted.left(), room.left(), room.right() - size.width() + 1));
+            r.moveTop(std::clamp(wanted.top(), room.top(), room.bottom() - size.height() + 1));
+        } else {
+            r.moveCenter(room.center());
+        }
+        return r;
+    };
+
+    if (!savedScreen.isEmpty()) {
+        for (const ScreenInfo& sc : screens) {
+            if (sc.name == savedScreen) return fitIn(savedRect, sc.available, true);
+        }
+        // Saved screen is gone: fall back to the main window's screen, keeping the saved size if it fits
+        return fitIn(savedRect, fallbackAvailable, false);
+    }
+    return fitIn(savedRect, fallbackAvailable, savedRect.isValid());
+}
+
+QRect ScopesWindow::loadSavedRect()
+{
+    const QVariant v = QSettings().value("color/scopesRect");
+    return v.canConvert<QRect>() ? v.toRect() : QRect();
+}
+
+QString ScopesWindow::loadSavedScreen()
+{
+    return QSettings().value("color/scopesScreen").toString();
+}
+
+void ScopesWindow::restorePlacement(QScreen* fallbackScreen)
+{
+    const QRect savedRect = loadSavedRect();
+    const QString savedScreen = loadSavedScreen();
+    QVector<ScreenInfo> infos;
+    QScreen* matched = nullptr;
+    for (QScreen* s : QGuiApplication::screens()) {
+        const QString name = screenKey(s);
+        infos.append({name, s->availableGeometry()});
+        if (!savedScreen.isEmpty() && name == savedScreen) matched = s;
+    }
+    QScreen* target = matched ? matched : (fallbackScreen ? fallbackScreen : QGuiApplication::primaryScreen());
+    const QRect fallbackAvail = target ? target->availableGeometry() : QRect(0, 0, 1280, 800);
+    const QRect rect = placeGeometry(savedRect, savedScreen, infos, fallbackAvail);
+    if (target) setScreen(target); // setScreen without winId(): avoids turning main window children native
+    setGeometry(rect);
+    m_placed = true;
+}
+
+void ScopesWindow::savePlacement() const
+{
+    const QRect r = isMaximized() ? normalGeometry() : geometry();
+    if (!r.isValid() || r.width() < 100 || r.height() < 100) return;
+    QSettings s;
+    s.setValue("color/scopesRect", r);
+    if (QScreen* sc = screen()) s.setValue("color/scopesScreen", screenKey(sc));
+}
+
+void ScopesWindow::closeEvent(QCloseEvent* e)
+{
+    savePlacement();
+    if (m_closingForHost) {
+        QWidget::closeEvent(e);
+        return;
+    }
+    // User closed the detached window: reattach the existing ScopesPanel back into the Color page
+    e->ignore();
+    emit reattachRequested();
+}
+
+void ScopesWindow::moveEvent(QMoveEvent* e)
+{
+    QWidget::moveEvent(e);
+    if (m_placed && isVisible() && !m_closingForHost) savePlacement();
+}
+
+void ScopesWindow::resizeEvent(QResizeEvent* e)
+{
+    QWidget::resizeEvent(e);
+    if (m_placed && isVisible() && !m_closingForHost) savePlacement();
+}
 
 void ScopesPanel::setFrame(const QImage& frame)
 {

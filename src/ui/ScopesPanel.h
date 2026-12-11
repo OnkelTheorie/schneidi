@@ -4,11 +4,16 @@
 
 #include <QElapsedTimer>
 #include <QImage>
+#include <QRect>
+#include <QString>
+#include <QVector>
 #include <QWidget>
 
 class QComboBox;
+class QScreen;
 class QThread;
 class QTimer;
+class QToolButton;
 
 // Scopes on the Color page (like DaVinci's scope panel): one scope at a time, chosen in the header
 // (Waveform, Parade, Vectorscope, Histogram; remembered in QSettings). Fed with every preview frame (after the
@@ -42,11 +47,16 @@ public:
     QString zoomIndicatorText() const;
     QWidget* viewWidget() const;
 
+    // Detached window state reflected by the header button (owned by the host window)
+    bool isDetached() const { return m_detached; }
+    void setDetached(bool detached);
+
 public slots:
     void setFrame(const QImage& frame);
 
 signals:
     void analysed(); // a result arrived (tests)
+    void detachRequested(bool detached);
 
 protected:
     void showEvent(QShowEvent* e) override;
@@ -58,6 +68,7 @@ private:
 
     class ScopeView* m_view;
     QComboBox* m_combo;
+    QToolButton* m_detachBtn;
     QThread* m_thread;
     QObject* m_worker; // lives in m_thread, runs the analysis
     QTimer* m_throttle;
@@ -67,5 +78,45 @@ private:
     QImage m_frame;         // newest frame
     bool m_pending = false; // m_frame not analysed yet
     bool m_busy = false;
+    bool m_detached = false;
     Scopes::Data m_data;
+};
+
+// Top-level host window for a detached ScopesPanel. Remembers its geometry and screen in QSettings and falls back to
+// the main window's screen when the saved monitor is gone. Closing the window asks the host to reattach the panel.
+class ScopesWindow : public QWidget {
+    Q_OBJECT
+public:
+    struct ScreenInfo {
+        QString name;
+        QRect available;
+    };
+
+    explicit ScopesWindow(QWidget* parent = nullptr);
+    ~ScopesWindow() override = default;
+
+    void setPanel(ScopesPanel* panel);
+    ScopesPanel* takePanel();
+    ScopesPanel* panel() const { return m_panel; }
+
+    static QRect placeGeometry(const QRect& savedRect, const QString& savedScreen,
+                               const QVector<ScreenInfo>& screens, const QRect& fallbackAvailable);
+    static QRect loadSavedRect();
+    static QString loadSavedScreen();
+    void restorePlacement(QScreen* fallbackScreen);
+    void savePlacement() const;
+    void setClosingForHost(bool on) { m_closingForHost = on; }
+
+signals:
+    void reattachRequested();
+
+protected:
+    void closeEvent(QCloseEvent* e) override;
+    void moveEvent(QMoveEvent* e) override;
+    void resizeEvent(QResizeEvent* e) override;
+
+private:
+    ScopesPanel* m_panel = nullptr;
+    bool m_closingForHost = false;
+    bool m_placed = false;
 };
