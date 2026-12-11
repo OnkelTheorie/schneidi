@@ -203,6 +203,21 @@ bool waitFor(ScopesPanel& panel, int ms = 3000)
     return false;
 }
 
+// In a real MainWindow the engine may send its own preview frame at any time, and the newest frame wins: feed the test
+// frame until its analysis is the one shown (under load an engine frame can land right after ours)
+bool showsHist(ScopesPanel& panel, const QImage& frame, int channel, int level, int ms = 15000)
+{
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < ms) {
+        panel.setFrame(frame);
+        if (waitFor(panel) && panel.data().samples > 0
+            && panel.data().hist[channel][level] == quint32(panel.data().samples))
+            return true;
+    }
+    return false;
+}
+
 void testPanel()
 {
     const QString dump = qEnvironmentVariable("SCOPES_DUMP");
@@ -546,9 +561,7 @@ void testDetachAndGeometry()
         CHECK(backBtn && backBtn->isVisible());
 
         // Analysis still delivers results while detached
-        scopes->setFrame(solid(320, 180, QColor(0, 255, 0)));
-        CHECK(waitFor(*scopes));
-        CHECK_EQ(scopes->data().hist[1][255], quint32(scopes->data().samples));
+        CHECK(showsHist(*scopes, solid(320, 180, QColor(0, 255, 0)), 1, 255));
 
         // Clicking placeholder "back" button reattaches the same ScopesPanel
         backBtn->click();
@@ -560,9 +573,7 @@ void testDetachAndGeometry()
         CHECK(scopes->isVisible());
 
         // Analysis still delivers results after reattaching
-        scopes->setFrame(solid(320, 180, QColor(0, 0, 255)));
-        CHECK(waitFor(*scopes));
-        CHECK_EQ(scopes->data().hist[2][255], quint32(scopes->data().samples));
+        CHECK(showsHist(*scopes, solid(320, 180, QColor(0, 0, 255)), 2, 255));
 
         // Detach again, close the scope window -> reattaches cleanly
         detachBtn->click();
@@ -601,9 +612,7 @@ void testDetachAndGeometry()
         ScopesPanel* scopes2 = w2.scopesPanel();
         if (CHECK(win2 && scopes2 && win2->isVisible())) {
             CHECK_EQ(win2->size(), QSize(640, 440));
-            scopes2->setFrame(solid(320, 180, QColor(200, 100, 50)));
-            CHECK(waitFor(*scopes2));
-            CHECK_EQ(scopes2->data().hist[0][200], quint32(scopes2->data().samples));
+            CHECK(showsHist(*scopes2, solid(320, 180, QColor(200, 100, 50)), 0, 200));
         }
         w2.close();
     }
