@@ -688,7 +688,7 @@ void testProjectFile(const QTemporaryDir& tmp)
 
     // An older schneidi (format 7 at most) refuses it instead of mixing it in stereo; this one refuses a newer one
     QJsonObject newer = root;
-    newer["version"] = 9;
+    newer["version"] = 99; // far beyond the current format (9 became a real version in 0.29)
     CHECK(!ProjectFile::fromJson(QJsonDocument(newer).toJson(), path, &back, &error) && !error.isEmpty());
     // Hand-edited values are brought inside
     QJsonObject odd = root;
