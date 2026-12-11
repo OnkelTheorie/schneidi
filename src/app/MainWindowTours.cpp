@@ -566,7 +566,9 @@ void MainWindow::enterTourMode(const Tour& tour)
     s.page = m_page;
     s.large = m_large.active;
     for (QToolButton* b : tourToggles()) s.toggles << b->isChecked();
-    s.scopes = m_scopes ? !m_scopes->isHidden() : QSettings().value("color/scopesVisible", true).toBool();
+    s.scopesDetached = m_scopesWindow != nullptr;
+    s.scopes = m_scopesWindow ? true
+                              : (m_scopes ? !m_scopes->isHidden() : QSettings().value("color/scopesVisible", true).toBool());
     for (QSplitter* sp : findChildren<QSplitter*>()) s.sizes.push_back({sp, sp->sizes()});
     s.window = size();
     s.tool = int(m_timeline->view()->tool());
@@ -586,8 +588,10 @@ void MainWindow::enterTourMode(const Tour& tour)
     const bool defaults[] = {true, false, false, true, false, false, false}; // tourToggles() order
     const QVector<QToolButton*> toggles = tourToggles();
     for (int i = 0; i < toggles.size(); ++i) toggles[i]->setChecked(defaults[i]);
+    if (m_scopesWindow) setScopesDetached(false, false);
     if (m_scopes) { // not built yet: ensureColorPage shows them during a tour
         m_scopes->setVisible(true);
+        if (m_scopesSlot) m_scopesSlot->setVisible(true);
         applySizes(m_colorBottom, {1100, 420});
     }
     updatePageButtons();
@@ -685,7 +689,13 @@ void MainWindow::leaveTourMode()
     m_tourSaved.active = true;
     const QVector<QToolButton*> toggles = tourToggles();
     for (int i = 0; i < toggles.size() && i < s.toggles.size(); ++i) toggles[i]->setChecked(s.toggles[i]);
-    if (m_scopes) m_scopes->setVisible(s.scopes);
+    if (s.scopesDetached) {
+        ensureColorPage();
+        setScopesDetached(true, false, false);
+    } else if (m_scopes) {
+        m_scopes->setVisible(s.scopes);
+        if (m_scopesSlot) m_scopesSlot->setVisible(s.scopes);
+    }
     m_tourSaved.active = false;
     if (m_colorBottom) applySizes(m_colorBottom, {1100, 420});
     m_tourSwap = true; // the page as it was: no page entry moves the user's playhead or changes the Comp clip

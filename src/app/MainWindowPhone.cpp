@@ -370,6 +370,13 @@ void MainWindow::showEvent(QShowEvent* event)
     });
     // A silent restore reached a running window: the next one may be silent again (offerAutosaveRestore)
     QTimer::singleShot(2000, this, [] { QSettings().remove(kRestoreStartKey); });
+    if (!m_scopesRestored && !m_rebuilding) {
+        m_scopesRestored = true;
+        if (!m_tourSaved.active && QSettings().value("color/scopesDetached", false).toBool()) {
+            ensureColorPage();
+            setScopesDetached(true, false, false);
+        }
+    }
 }
 
 void MainWindow::checkLayoutForm()

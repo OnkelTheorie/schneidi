@@ -61,6 +61,7 @@
 #include <QScopedValueRollback>
 #include <QShortcut>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStatusBar>
 #include <QTimer>
 #include <QToolButton>
@@ -173,6 +174,8 @@ bool MainWindow::rebuildUi(bool retry)
     QVector<bool> toggles;
     for (QToolButton* b : tourToggles()) toggles << (b && b->isChecked());
     const std::optional<bool> scopes = m_scopes ? std::optional<bool>(!m_scopes->isHidden()) : std::nullopt;
+    const bool scopesDetached = m_scopesWindow != nullptr;
+    if (m_scopesWindow) m_scopesWindow->savePlacement();
     const QHash<QString, QList<int>> sizes = splitterSizes(this);
     TimelineView* tv = m_timeline->view();
     const ViewState view = tv->view();
@@ -223,7 +226,10 @@ bool MainWindow::rebuildUi(bool retry)
     const QVector<QToolButton*> buttons = tourToggles();
     for (int i = 0; i < buttons.size() && i < toggles.size(); ++i)
         if (buttons[i] && buttons[i]->isChecked() != toggles[i]) buttons[i]->setChecked(toggles[i]);
-    if (m_scopes && scopes) m_scopes->setVisible(*scopes);
+    if (m_scopes && scopes && !scopesDetached) {
+        m_scopes->setVisible(*scopes);
+        if (m_scopesSlot) m_scopesSlot->setVisible(*scopes);
+    }
     showPage(page); // the same page: nothing of a page entry (playhead, Comp clip) happens
     applySplitterSizes(this, sizes);
     tv = m_timeline->view();
@@ -269,7 +275,7 @@ bool MainWindow::rebuildUi(bool retry)
     if (!picture.isNull()) { // the picture as it was until the engine sends the next one
         m_viewer->screen()->setFrameSize(m_engine->frameSize());
         m_viewer->screen()->setFrame(picture);
-        if (m_scopes && m_page == Page::Color) m_scopes->setFrame(picture);
+        if (m_scopes && (m_page == Page::Color || m_scopesWindow)) m_scopes->setFrame(picture);
     }
     // The new widgets learn where the playhead is (paused, the engine says nothing until it moves): the viewer's time
     // and bar, the Inspector's keyframe values, the transcript, ... - a display, nothing moves
@@ -277,6 +283,10 @@ bool MainWindow::rebuildUi(bool retry)
     else emit m_engine->speedChanged(m_engine->speed()); // playing: the viewer's ⏸, the timeline and multicam grid follow
     emit m_engine->loopChanged(m_engine->looping());
     if (outputScreen) showPreviewOn(outputScreen);
+    if (scopesDetached) {
+        ensureColorPage();
+        setScopesDetached(true, false, false);
+    }
     if (drawing && m_page == Page::Edit) setDrawTool(true);
     if (large) setViewerLarge(true);
     if (fullScreenViewer) setViewerFullScreen(true);
@@ -303,6 +313,10 @@ void MainWindow::tearDownUi()
     m_backgroundJobs->hide();
     m_backgroundJobs->setParent(nullptr);
     if (m_keyTrainer) delete m_keyTrainer.data();
+    if (m_scopesWindow) {
+        m_scopesWindow->setClosingForHost(true);
+        delete m_scopesWindow.data();
+    }
     delete m_drawBar; // a window of its own
     // The widget tree with every page, the menus, the actions and shortcuts of the window (all made by buildUi)
     delete takeCentralWidget();
@@ -342,6 +356,9 @@ void MainWindow::tearDownUi()
     m_drawAction = nullptr;
     m_transcript = nullptr;
     m_scopes = nullptr;
+    m_scopesSlot = nullptr;
+    m_scopesPlaceholder = nullptr;
+    m_scopesWindowAction = nullptr;
     m_mixer = nullptr;
     m_timeline = nullptr;
     m_deliver = nullptr;

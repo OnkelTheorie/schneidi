@@ -787,16 +787,51 @@ void MainWindow::ensureColorPage()
     m_colorPanel = new ColorPanel(m_editor);
     m_scopes = new ScopesPanel;
     m_scopes->setProperty("tourTarget", "scopes");
+    connect(m_scopes, &ScopesPanel::detachRequested, this, [this](bool on) { setScopesDetached(on); });
+    // Placeholder shown in the Color page slot while the scopes live in their own window (same style as Viewer::m_awayPage)
+    m_scopesPlaceholder = new QWidget;
+    m_scopesPlaceholder->setObjectName("scopes_placeholder");
+    m_scopesPlaceholder->setAttribute(Qt::WA_StyledBackground);
+    m_scopesPlaceholder->setStyleSheet(QString("#scopes_placeholder { background: %1; }").arg(Theme::viewerBg.name()));
+    {
+        auto* lay = new QVBoxLayout(m_scopesPlaceholder);
+        lay->setContentsMargins(16, 16, 16, 16);
+        lay->addStretch(1);
+        auto* text = new QLabel(T("Messanzeigen sind im eigenen Fenster geöffnet."));
+        text->setAlignment(Qt::AlignCenter);
+        text->setWordWrap(true);
+        text->setStyleSheet(QString("color: %1;").arg(Theme::textDim.name()));
+        lay->addWidget(text);
+        auto* back = new CompactButton;
+        back->setObjectName("scopes_reattach");
+        back->setText(T("Zurückholen"));
+        back->setFocusPolicy(Qt::NoFocus);
+        connect(back, &QToolButton::clicked, this, [this] { setScopesDetached(false); });
+        auto* row = new QHBoxLayout;
+        row->addStretch(1);
+        row->addWidget(back);
+        row->addStretch(1);
+        lay->addLayout(row);
+        lay->addStretch(1);
+    }
+    m_scopesSlot = new QStackedWidget;
+    m_scopesSlot->addWidget(m_scopes);
+    m_scopesSlot->addWidget(m_scopesPlaceholder);
+    m_scopesSlot->setCurrentWidget(m_scopes);
     // Color page (slimmed down): viewer on top, timeline in the middle, color wheels below and the scopes right of
     // them; the scopes analyse each preview frame after the grade
     m_colorPage = new QSplitter(Qt::Vertical);
     m_colorBottom = new QSplitter(Qt::Horizontal);
     m_colorBottom->addWidget(m_colorPanel);
-    m_colorBottom->addWidget(m_scopes);
+    m_colorBottom->addWidget(m_scopesSlot);
     m_colorBottom->setStretchFactor(0, 1);
     // A tour shows them (its steps point at them); otherwise as the user left them. Hidden only once in the splitter:
     // setVisible on the parentless panel would show it as a window of its own and take the activation from this one
-    if (!m_tourSaved.active && !QSettings().value("color/scopesVisible", true).toBool()) m_scopes->hide();
+    if (!m_tourSaved.active && !QSettings().value("color/scopesVisible", true).toBool()
+        && !QSettings().value("color/scopesDetached", false).toBool()) {
+        m_scopes->hide();
+        m_scopesSlot->hide();
+    }
     m_colorPage->addWidget(m_colorBottom);
     m_pages->addWidget(m_colorPage);
     watchSizes(m_colorPage, "colorPage");
@@ -1314,6 +1349,93 @@ void MainWindow::showPreviewOn(QScreen* screen)
     updatePreviewEdge();
     if (m_secondScreenAction) m_secondScreenAction->setChecked(m_output != nullptr);
     if (m_viewerScreenModeMenu) m_viewerScreenModeMenu->menuAction()->setVisible(m_output != nullptr);
+}
+
+bool MainWindow::scopesDetached() const
+{
+    return m_scopesWindow != nullptr;
+}
+
+ScopesWindow* MainWindow::scopesWindow() const
+{
+    return m_scopesWindow;
+}
+
+void MainWindow::setScopesDetached(bool detached, bool saveSetting, bool activate)
+{
+    if (detached) {
+        ensureColorPage();
+        if (m_scopesWindow) {
+            if (activate) {
+                m_scopesWindow->raise();
+                m_scopesWindow->activateWindow();
+            }
+            return;
+        }
+        auto* win = new ScopesWindow;
+        // Playback, grade bypass, undo/redo and scope toggle keys keep working while the scope window has focus
+        win->addActions(previewWindowActions());
+        for (const char* id : {"color_bypass", "undo", "redo", "toggle_scopes", "scopes_window"})
+            if (QAction* a = InputBindings::instance().action(id)) win->addAction(a);
+        connect(win, &ScopesWindow::reattachRequested, this, [this] { setScopesDetached(false); });
+
+        // Move the single ScopesPanel instance (and its single analysis worker) from the Color page slot to the window
+        m_scopesSlot->removeWidget(m_scopes);
+        m_scopesSlot->setCurrentWidget(m_scopesPlaceholder);
+        m_scopesSlot->show();
+        win->setPanel(m_scopes);
+        m_scopesWindow = win;
+        m_scopes->setDetached(true);
+        if (m_scopesWindowAction) {
+            const QSignalBlocker b(m_scopesWindowAction);
+            m_scopesWindowAction->setChecked(true);
+        }
+        QScreen* mainScreen = isVisible() && screen() ? screen() : startScreen();
+        win->restorePlacement(mainScreen);
+        if (!activate) win->setAttribute(Qt::WA_ShowWithoutActivating);
+        win->show();
+        if (activate) {
+            win->raise();
+            win->activateWindow();
+        }
+        if (m_viewer && !m_viewer->picture().isNull()) m_scopes->setFrame(m_viewer->picture());
+        if (saveSetting && !m_tourSaved.active) QSettings().setValue("color/scopesDetached", true);
+        return;
+    }
+
+    if (!m_scopesWindow) {
+        if (m_scopes) m_scopes->setDetached(false);
+        if (m_scopesWindowAction) {
+            const QSignalBlocker b(m_scopesWindowAction);
+            m_scopesWindowAction->setChecked(false);
+        }
+        if (saveSetting && !m_tourSaved.active) QSettings().setValue("color/scopesDetached", false);
+        return;
+    }
+
+    ScopesWindow* win = m_scopesWindow;
+    m_scopesWindow = nullptr;
+    if (!m_tourSaved.active) win->savePlacement();
+    win->disconnect(this);
+    win->setClosingForHost(true);
+    ScopesPanel* panel = win->takePanel();
+    if (panel && m_scopesSlot) {
+        m_scopesSlot->insertWidget(0, panel);
+        m_scopesSlot->setCurrentWidget(panel);
+        panel->show();
+        m_scopesSlot->show();
+        panel->setDetached(false);
+    }
+    win->hide();
+    win->deleteLater();
+    if (m_scopesWindowAction) {
+        const QSignalBlocker b(m_scopesWindowAction);
+        m_scopesWindowAction->setChecked(false);
+    }
+    if (saveSetting && !m_tourSaved.active) {
+        QSettings().setValue("color/scopesDetached", false);
+        QSettings().setValue("color/scopesVisible", true);
+    }
 }
 
 void MainWindow::screensChanged(QScreen* removed)

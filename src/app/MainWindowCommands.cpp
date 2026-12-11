@@ -36,6 +36,7 @@ const QSet<QString>& aiActions()
         "scrub_audio", "loop_inout", "use_proxy", "color_bypass", "gpu_decode", "magnetic_main", "linked_selection",
         "leave_out_sound", "split_on_tracks", "show_clip_names", "show_clip_durations", "show_graded_thumbnails",
         "show_timeline_overview", "viewer_large", "viewer_full_screen", "app_full_screen", "viewer_second_screen",
+        "scopes_window",
         // commands that flip something (undo: the same again)
         "snapping", "toggle_effects", "toggle_media_storage", "toggle_mixer", "toggle_transcript", "toggle_scopes",
         // the app's pages (undo: the page before)

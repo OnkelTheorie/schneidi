@@ -8,6 +8,7 @@
 #include "app/InputBindings.h"
 #include "app/MainWindow.h"
 #include "app/Theme.h"
+#include "core/I18n.h"
 #include "engine/Engine.h"
 #include "ui/Scopes.h"
 #include "ui/ScopesPanel.h"
@@ -16,9 +17,15 @@
 #include <QComboBox>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QMouseEvent>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTest>
+#include <QToolButton>
+#include <QWheelEvent>
 #include <clocale>
+#include <cmath>
 
 namespace {
 
@@ -254,6 +261,355 @@ void testPanel()
     }
 }
 
+void sendWheel(QWidget* w, const QPointF& pos, int angleY)
+{
+    QWheelEvent ev(pos, w->mapToGlobal(pos), QPoint(), QPoint(0, angleY), Qt::NoButton, Qt::NoModifier,
+                   Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(w, &ev);
+}
+
+void sendDrag(QWidget* w, const QPointF& from, const QPointF& to)
+{
+    QMouseEvent press(QEvent::MouseButtonPress, from, w->mapToGlobal(from), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent move(QEvent::MouseMove, to, w->mapToGlobal(to), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, to, w->mapToGlobal(to), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(w, &press);
+    QCoreApplication::sendEvent(w, &move);
+    QCoreApplication::sendEvent(w, &release);
+}
+
+void sendDoubleClick(QWidget* w, const QPointF& pos)
+{
+    QMouseEvent dbl(QEvent::MouseButtonDblClick, pos, w->mapToGlobal(pos), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(w, &dbl);
+}
+
+void testZoomAndGraticule()
+{
+    // 1. Graticule ticks at 1x and 2x (bottom half, middle, top half) and 4x
+    auto majorLevels = [](double lo, double hi) {
+        QVector<int> out;
+        for (const Scopes::GraticuleTick& t : Scopes::graticuleTicks(lo, hi))
+            if (t.major) out << t.level;
+        return out;
+    };
+    CHECK_EQ(majorLevels(0.0, 1.0), (QVector<int>{0, 256, 512, 768, 1023}));
+    CHECK_EQ(majorLevels(0.0, 0.5), (QVector<int>{0, 128, 256, 384, 512}));
+    CHECK_EQ(majorLevels(0.25, 0.75), (QVector<int>{256, 384, 512, 640, 768}));
+    CHECK_EQ(majorLevels(0.5, 1.0), (QVector<int>{512, 640, 768, 896, 1023}));
+    CHECK_EQ(majorLevels(0.0, 0.25), (QVector<int>{0, 64, 128, 192, 256}));
+
+    ScopesPanel panel;
+    panel.resize(520, 360);
+    panel.show();
+    QCoreApplication::processEvents();
+    QWidget* view = panel.viewWidget();
+    if (!CHECK(view)) return;
+
+    // 2. Waveform: vertical zoom around cursor, full width kept, pan, limits 1..8, double-click reset
+    panel.setType(Type::Waveform);
+    CHECK_EQ(panel.zoom(), 1.0);
+    CHECK(panel.zoomIndicatorText().isEmpty());
+    const QPointF waveCursor(view->width() * 0.4, view->height() * 0.72);
+    const QPointF waveBefore = panel.valueAt(waveCursor);
+    sendWheel(view, waveCursor, 120);
+    CHECK(panel.zoom() > 1.0 && panel.zoom() < 8.0);
+    CHECK(!panel.zoomIndicatorText().isEmpty());
+    const QPointF waveAfter = panel.valueAt(waveCursor);
+    CHECK(std::abs(waveAfter.y() - waveBefore.y()) < 1e-4); // value under cursor stayed under cursor
+    CHECK_EQ(panel.visibleNormRect().x(), 0.0);
+    CHECK_EQ(panel.visibleNormRect().width(), 1.0); // full picture width stays visible
+
+    // Pan vertically while zoomed
+    const double yMinBeforePan = panel.visibleNormRect().y();
+    sendDrag(view, QPointF(view->width() * 0.5, view->height() * 0.4), QPointF(view->width() * 0.5, view->height() * 0.65));
+    CHECK(panel.visibleNormRect().y() > yMinBeforePan);
+
+    // Limits 1x..8x
+    for (int i = 0; i < 40; ++i) sendWheel(view, waveCursor, 120);
+    CHECK(std::abs(panel.zoom() - Scopes::kMaxZoom) < 1e-6);
+    for (int i = 0; i < 60; ++i) sendWheel(view, waveCursor, -120);
+    CHECK(std::abs(panel.zoom() - Scopes::kMinZoom) < 1e-6);
+    CHECK(panel.zoomIndicatorText().isEmpty());
+
+    // Graticule labels at 2x on shadows (0..0.5)
+    panel.setZoom(2.0, 0.5, 0.25);
+    CHECK_EQ(panel.zoomIndicatorText(), QString("x2") + I18n::decimalPoint() + "0");
+    const QVector<int> labels2x = panel.graticuleLabels();
+    CHECK_EQ(labels2x, (QVector<int>{0, 128, 256, 384, 512}));
+
+    // Double click resets zoom
+    sendDoubleClick(view, waveCursor);
+    CHECK_EQ(panel.zoom(), 1.0);
+    CHECK_EQ(panel.visibleNormRect(), QRectF(0, 0, 1, 1));
+    CHECK(panel.zoomIndicatorText().isEmpty());
+
+    // 3. Parade: vertical zoom only, full width kept
+    panel.setType(Type::Parade);
+    const QPointF paradeCursor(view->width() * 0.6, view->height() * 0.35);
+    const QPointF paradeBefore = panel.valueAt(paradeCursor);
+    sendWheel(view, paradeCursor, 240);
+    CHECK(panel.zoom() > 1.0);
+    CHECK(std::abs(panel.valueAt(paradeCursor).y() - paradeBefore.y()) < 1e-4);
+    CHECK_EQ(panel.visibleNormRect().width(), 1.0);
+
+    // 4. Vectorscope: 2D zoom around cursor; center stays neutral when zooming at center
+    panel.setType(Type::Vectorscope);
+    CHECK_EQ(panel.zoom(), 1.0); // per-scope-type zoom: Parade's zoom did not carry over
+    const QPointF vecCenter(view->width() * 0.5, view->height() * 0.5);
+    const QPointF neutralBefore = panel.valueAt(vecCenter);
+    CHECK(std::abs(neutralBefore.x()) < 1e-2 && std::abs(neutralBefore.y()) < 1e-2);
+    sendWheel(view, vecCenter, 240);
+    const QPointF neutralAfter = panel.valueAt(vecCenter);
+    CHECK(std::abs(neutralAfter.x() - neutralBefore.x()) < 1e-4);
+    CHECK(std::abs(neutralAfter.y() - neutralBefore.y()) < 1e-4);
+
+    // Off-center cursor zoom keeps the chroma point under the cursor
+    panel.resetZoom();
+    const QPointF skinPos(view->width() * 0.5 - 30.0, view->height() * 0.5 - 40.0);
+    const QPointF chromaBefore = panel.valueAt(skinPos);
+    sendWheel(view, skinPos, 240);
+    const QPointF chromaAfter = panel.valueAt(skinPos);
+    CHECK(std::abs(chromaAfter.x() - chromaBefore.x()) < 1e-4);
+    CHECK(std::abs(chromaAfter.y() - chromaBefore.y()) < 1e-4);
+    CHECK(panel.visibleNormRect().width() < 1.0 && panel.visibleNormRect().height() < 1.0);
+
+    // Vectorscope drag pans in both axes
+    const QRectF vecBeforePan = panel.visibleNormRect();
+    sendDrag(view, vecCenter, vecCenter + QPointF(30, 25));
+    const QRectF vecAfterPan = panel.visibleNormRect();
+    CHECK(vecAfterPan.x() != vecBeforePan.x() && vecAfterPan.y() != vecBeforePan.y());
+    sendDoubleClick(view, vecCenter);
+    CHECK_EQ(panel.zoom(), 1.0);
+
+    // 5. Histogram: horizontal zoom around cursor, graticule follows visible range
+    panel.setType(Type::Histogram);
+    const QPointF histCursor(view->width() * 0.3, view->height() * 0.5);
+    const QPointF histBefore = panel.valueAt(histCursor);
+    sendWheel(view, histCursor, 240);
+    CHECK(panel.zoom() > 1.0);
+    CHECK(std::abs(panel.valueAt(histCursor).x() - histBefore.x()) < 1e-4);
+    CHECK_EQ(panel.visibleNormRect().y(), 0.0);
+    CHECK_EQ(panel.visibleNormRect().height(), 1.0);
+    panel.setZoom(2.0, 0.75, 0.5);
+    CHECK_EQ(panel.graticuleLabels(), (QVector<int>{512, 640, 768, 896, 1023}));
+
+    // 6. Per-type persistence in session, not saved across instances
+    panel.setType(Type::Parade);
+    CHECK(panel.zoom() > 1.0); // Parade kept its zoom while we worked on Vectorscope & Histogram
+    ScopesPanel fresh;
+    fresh.setType(Type::Parade);
+    CHECK_EQ(fresh.zoom(), 1.0); // not saved in QSettings
+}
+
+void testHighResAnalysis()
+{
+    // 1. analysisSizeFor scales with view size and zoom, capped for playback speed
+    const Scopes::AnalysisSize smallW = Scopes::analysisSizeFor(Type::Waveform, {400, 260}, 1.0);
+    CHECK_EQ(smallW.maxColumns, 480);
+    CHECK_EQ(smallW.maxRows, 270);
+    CHECK_EQ(smallW.vectorSize, 256);
+
+    const Scopes::AnalysisSize bigW = Scopes::analysisSizeFor(Type::Waveform, {1400, 800}, 1.0);
+    CHECK_EQ(bigW.maxColumns, Scopes::kMaxAnalysisColumns);
+    CHECK_EQ(bigW.maxRows, Scopes::kMaxAnalysisRows);
+    // Capped even on a 4K display
+    const Scopes::AnalysisSize hugeW = Scopes::analysisSizeFor(Type::Waveform, {3840, 2160}, 1.0);
+    CHECK_EQ(hugeW.maxColumns, Scopes::kMaxAnalysisColumns);
+    CHECK_EQ(hugeW.maxRows, Scopes::kMaxAnalysisRows);
+
+    const Scopes::AnalysisSize smallV = Scopes::analysisSizeFor(Type::Vectorscope, {260, 260}, 1.0);
+    CHECK_EQ(smallV.vectorSize, 256);
+    const Scopes::AnalysisSize bigV = Scopes::analysisSizeFor(Type::Vectorscope, {800, 800}, 1.0);
+    CHECK_EQ(bigV.vectorSize, Scopes::kMaxVectorSize);
+    const Scopes::AnalysisSize zoomedV = Scopes::analysisSizeFor(Type::Vectorscope, {260, 260}, 2.0);
+    CHECK_EQ(zoomedV.vectorSize, Scopes::kMaxVectorSize);
+
+    // 2. High-res vectorscope compute + trace produces 512x512 grid with accurate colour placement
+    const QImage frame = solid(1920, 1080, QColor(128, 128, 128));
+    const Scopes::Data hi = Scopes::compute(frame, 960, 540, 512);
+    CHECK_EQ(hi.columns, 960);
+    CHECK_EQ(hi.rows, 540);
+    CHECK_EQ(hi.vectorSize, 512);
+    CHECK_EQ(hi.vec(Scopes::vectorCell(0, 0, 512)), quint32(hi.samples));
+    const QImage hiTrace = Scopes::trace(hi, Type::Vectorscope);
+    CHECK_EQ(hiTrace.size(), QSize(512, 512));
+    CHECK_EQ(qAlpha(hiTrace.pixel(Scopes::vectorCell(0, 0, 512))), 255);
+
+    // Pure red lands at the expected 512x512 vectorCell
+    double cb, cr;
+    Scopes::chroma(1, 0, 0, &cb, &cr);
+    const Scopes::Data hiRed = Scopes::compute(solid(320, 180, QColor(255, 0, 0)), 480, 270, 512);
+    CHECK_EQ(hiRed.vec(Scopes::vectorCell(cb, cr, 512)), quint32(hiRed.samples));
+
+    // 3. Panel re-analyses at higher resolution when resized big (and keeps the throttle)
+    ScopesPanel panel;
+    panel.setType(Type::Waveform);
+    panel.resize(420, 280);
+    panel.show();
+    panel.setFrame(frame);
+    CHECK(waitFor(panel));
+    CHECK_EQ(panel.data().columns, 480);
+
+    panel.resize(1200, 760);
+    QCoreApplication::processEvents();
+    CHECK(waitFor(panel));
+    CHECK_EQ(panel.data().columns, Scopes::kMaxAnalysisColumns);
+
+    panel.setType(Type::Vectorscope);
+    CHECK(waitFor(panel));
+    CHECK_EQ(panel.data().vectorSize, Scopes::kMaxVectorSize);
+
+    // 4. Performance check & measurement printout: 1080p at default vs max cap
+    QImage grad(1920, 1080, QImage::Format_RGBA8888);
+    for (int y = 0; y < 1080; ++y) {
+        uchar* p = grad.scanLine(y);
+        for (int x = 0; x < 1920; ++x) {
+            p[x * 4 + 0] = uchar(x * 255 / 1919);
+            p[x * 4 + 1] = uchar(y * 255 / 1079);
+            p[x * 4 + 2] = uchar(((x + y) * 127) / 1919);
+            p[x * 4 + 3] = 255;
+        }
+    }
+    QElapsedTimer t;
+    t.start();
+    for (int i = 0; i < 10; ++i) {
+        const Scopes::Data d = Scopes::compute(grad, 480, 270, 256);
+        (void)Scopes::trace(d, Type::Waveform);
+    }
+    const qint64 msSmall = t.elapsed();
+    t.restart();
+    for (int i = 0; i < 10; ++i) {
+        const Scopes::Data d = Scopes::compute(grad, 960, 540, 512);
+        (void)Scopes::trace(d, Type::Vectorscope);
+    }
+    const qint64 msBig = t.elapsed();
+    std::printf("scopes 1080p bench (10x): 480x270/256 wave=%lld ms (%.1f ms/frame), 960x540/512 vec=%lld ms (%.1f ms/frame)\n",
+                (long long)msSmall, msSmall / 10.0, (long long)msBig, msBig / 10.0);
+    // Only reported, not checked: a wall-clock limit fails on a loaded machine or slow CI runner (the bench measures it)
+    (void)msBig;
+}
+
+void testDetachAndGeometry()
+{
+    // 1. Placement logic: saved screen present vs gone (fallback to main window's screen) vs never saved
+    const QVector<ScopesWindow::ScreenInfo> two{{"DP-1", {0, 0, 1920, 1040}}, {"DP-2", {1920, 0, 1920, 1040}}};
+    const QRect savedOnSecond(2100, 120, 900, 600);
+    const QRect kept = ScopesWindow::placeGeometry(savedOnSecond, "DP-2", two, two[0].available);
+    CHECK_EQ(kept, savedOnSecond);
+
+    // Saved screen unplugged -> placed on main window's screen, size preserved
+    const QVector<ScopesWindow::ScreenInfo> one{two[0]};
+    const QRect fallback = ScopesWindow::placeGeometry(savedOnSecond, "DP-2", one, two[0].available);
+    CHECK(two[0].available.contains(fallback));
+    CHECK_EQ(fallback.size(), savedOnSecond.size());
+
+    // Never saved -> sensible default size inside main window's screen
+    const QRect initial = ScopesWindow::placeGeometry({}, {}, one, two[0].available);
+    CHECK(two[0].available.contains(initial));
+    CHECK(initial.width() >= 600 && initial.height() >= 400);
+
+    // 2. Full MainWindow detach/reattach lifecycle: one ScopesPanel instance, placeholder, analysis keeps delivering,
+    //    geometry & detached state persisted and restored on next start
+    QSettings().remove("color");
+    Engine engine;
+    QString err;
+    if (!CHECK(engine.init(&err))) return;
+    std::setlocale(LC_NUMERIC, "C");
+    {
+        MainWindow w(&engine);
+        w.disableAutosave();
+        w.resize(1600, 950);
+        w.show();
+        for (const auto& e : InputBindings::instance().entries())
+            if (e.id == "page_color" && e.action) e.action->trigger();
+        QCoreApplication::processEvents();
+
+        ScopesPanel* scopes = w.scopesPanel();
+        if (!CHECK(scopes)) return;
+        CHECK(!w.scopesDetached());
+        auto* detachBtn = scopes->findChild<QToolButton*>("scopes_detach");
+        if (!CHECK(detachBtn)) return;
+
+        // Detach via header button -> same single ScopesPanel moves into top-level ScopesWindow
+        detachBtn->click();
+        QCoreApplication::processEvents();
+        CHECK(w.scopesDetached());
+        CHECK(w.scopesPanel() == scopes);
+        CHECK(scopes->isDetached());
+        ScopesWindow* win = w.scopesWindow();
+        if (!CHECK(win && win->isVisible() && win->panel() == scopes)) return;
+        CHECK_EQ(w.findChildren<ScopesPanel*>().size(), qsizetype(0)); // moved out, not duplicated
+
+        // Placeholder with back button is visible on the Color page while detached
+        auto* backBtn = w.findChild<QToolButton*>("scopes_reattach");
+        CHECK(backBtn && backBtn->isVisible());
+
+        // Analysis still delivers results while detached
+        scopes->setFrame(solid(320, 180, QColor(0, 255, 0)));
+        CHECK(waitFor(*scopes));
+        CHECK_EQ(scopes->data().hist[1][255], quint32(scopes->data().samples));
+
+        // Clicking placeholder "back" button reattaches the same ScopesPanel
+        backBtn->click();
+        QCoreApplication::processEvents();
+        CHECK(!w.scopesDetached());
+        CHECK(w.scopesPanel() == scopes);
+        CHECK(!scopes->isDetached());
+        CHECK_EQ(w.findChildren<ScopesPanel*>().size(), qsizetype(1));
+        CHECK(scopes->isVisible());
+
+        // Analysis still delivers results after reattaching
+        scopes->setFrame(solid(320, 180, QColor(0, 0, 255)));
+        CHECK(waitFor(*scopes));
+        CHECK_EQ(scopes->data().hist[2][255], quint32(scopes->data().samples));
+
+        // Detach again, close the scope window -> reattaches cleanly
+        detachBtn->click();
+        QCoreApplication::processEvents();
+        if (!CHECK(w.scopesWindow())) return;
+        w.scopesWindow()->close();
+        QCoreApplication::processEvents();
+        CHECK(!w.scopesDetached());
+        CHECK(w.scopesPanel() == scopes);
+        CHECK(scopes->isVisible());
+
+        // Detach, move/resize, then close MainWindow -> geometry & detached flag saved for next start
+        detachBtn->click();
+        QCoreApplication::processEvents();
+        if (!CHECK(w.scopesWindow())) return;
+        w.scopesWindow()->setGeometry(60, 70, 640, 440);
+        QCoreApplication::processEvents();
+        w.close();
+        QCoreApplication::processEvents();
+    }
+
+    CHECK(QSettings().value("color/scopesDetached", false).toBool());
+    const QRect savedRect = ScopesWindow::loadSavedRect();
+    CHECK(savedRect.isValid());
+    CHECK_EQ(savedRect.size(), QSize(640, 440));
+
+    // Next start restores scopes detached with saved size and working analysis
+    {
+        MainWindow w2(&engine);
+        w2.disableAutosave();
+        w2.resize(1600, 950);
+        w2.show();
+        QCoreApplication::processEvents();
+        CHECK(w2.scopesDetached());
+        ScopesWindow* win2 = w2.scopesWindow();
+        ScopesPanel* scopes2 = w2.scopesPanel();
+        if (CHECK(win2 && scopes2 && win2->isVisible())) {
+            CHECK_EQ(win2->size(), QSize(640, 440));
+            scopes2->setFrame(solid(320, 180, QColor(200, 100, 50)));
+            CHECK(waitFor(*scopes2));
+            CHECK_EQ(scopes2->data().hist[0][200], quint32(scopes2->data().samples));
+        }
+        w2.close();
+    }
+    QSettings().remove("color");
+}
+
 // Offscreen screenshot of the whole Color page: scopes sit right of the wheels and show the real preview frame
 void testColorPage(const QString& dir)
 {
@@ -311,6 +667,9 @@ int main(int argc, char** argv)
     testFormatsAndDownsampling();
     testTraces();
     testPanel();
+    testZoomAndGraticule();
+    testHighResAnalysis();
+    testDetachAndGeometry();
     if (!Check::haveFfmpeg()) {
         std::printf("Hinweis: ffmpeg fehlt, Color-Seite übersprungen\n");
         return Check::result();
