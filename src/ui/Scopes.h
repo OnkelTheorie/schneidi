@@ -15,6 +15,19 @@ enum class Type { Waveform, Parade, Vectorscope, Histogram, Overlay };
 
 constexpr int kLevels = 256;     // vertical resolution of waveform/parade, bins of the histogram
 constexpr int kVectorSize = 256; // vectorscope grid (kVectorSize x kVectorSize)
+constexpr int kMaxLevel = 1023;  // graticule labels in 10-bit code values like DaVinci
+constexpr double kMinZoom = 1.0;
+constexpr double kMaxZoom = 8.0;
+
+struct GraticuleTick {
+    int level = 0;       // 10-bit code value 0..kMaxLevel
+    double norm = 0.0;   // position in the visible range 0..1
+    bool major = false;  // major grid line (gets a label)
+};
+
+// Grid lines and labels for a visible normalized value range [vMin, vMax] in [0, 1].
+// Step size adapts to the zoom so zoomed views show finer 10-bit subdivisions.
+QVector<GraticuleTick> graticuleTicks(double vMin, double vMax);
 
 // BT.709 luma (full range 0..255) of an 8-bit RGB pixel, rounded
 int luma(int r, int g, int b);

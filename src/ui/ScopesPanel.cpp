@@ -8,34 +8,136 @@
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QSettings>
 #include <QThread>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace {
 constexpr int kMinIntervalMs = 40; // at most ~25 analyses per second
-constexpr int kMaxLevel = 1023;    // graticule labels in 10-bit code values like DaVinci
+constexpr double kZoomStep = 1.25; // per 120-unit wheel notch (~3 notches = 2x, ~9 = 8x)
+using Scopes::kMaxLevel;
+using Scopes::kMaxZoom;
+using Scopes::kMinZoom;
+
+bool zoomsX(Scopes::Type t)
+{
+    return t == Scopes::Type::Vectorscope || t == Scopes::Type::Histogram;
+}
+
+bool zoomsY(Scopes::Type t)
+{
+    return t != Scopes::Type::Histogram;
+}
 } // namespace
 
-// Drawing area: background, trace (scaled up with smoothing), graticule with labels in Theme colours
+// Drawing area: background, trace (scaled up with smoothing), graticule with labels in Theme colours,
+// per-type wheel zoom around cursor (1x..8x), drag pan when zoomed, double click to reset.
 class ScopeView : public QWidget {
 public:
     explicit ScopeView(QWidget* parent = nullptr) : QWidget(parent)
     {
         setMinimumSize(220, 160);
         setAttribute(Qt::WA_OpaquePaintEvent);
+        setToolTip(T("Mausrad: Zoom · Ziehen: Verschieben · Doppelklick: Zurücksetzen"));
     }
     void set(Scopes::Type type, const Scopes::Data* data, const QImage& trace)
     {
         m_type = type;
         m_data = data;
         m_trace = trace;
+        m_panning = false;
+        updateCursor();
         update();
+    }
+    double zoom() const { return state().zoom; }
+    void setZoom(double z, double centerX, double centerY)
+    {
+        ZoomState& s = state();
+        s.zoom = std::clamp(z, kMinZoom, kMaxZoom);
+        const double span = 1.0 / s.zoom;
+        s.minX = zoomsX(m_type) ? centerX - span * 0.5 : 0.0;
+        s.minY = zoomsY(m_type) ? centerY - span * 0.5 : 0.0;
+        clamp(s, m_type);
+        updateCursor();
+        update();
+    }
+    void resetZoom()
+    {
+        state() = {};
+        m_panning = false;
+        updateCursor();
+        update();
+    }
+    QRectF visibleNormRect() const
+    {
+        const ZoomState& s = state();
+        const double span = 1.0 / s.zoom;
+        switch (m_type) {
+        case Scopes::Type::Waveform:
+        case Scopes::Type::Parade:
+        case Scopes::Type::Overlay:
+            return QRectF(0.0, s.minY, 1.0, span);
+        case Scopes::Type::Histogram:
+            return QRectF(s.minX, 0.0, span, 1.0);
+        case Scopes::Type::Vectorscope:
+            return QRectF(s.minX, s.minY, span, span);
+        }
+        return QRectF(0.0, 0.0, 1.0, 1.0);
+    }
+    QPointF valueAt(const QPointF& pos) const
+    {
+        const ZoomState& s = state();
+        const double span = 1.0 / s.zoom;
+        switch (m_type) {
+        case Scopes::Type::Waveform:
+        case Scopes::Type::Parade:
+        case Scopes::Type::Overlay: {
+            const QRectF r = wavePlotRect();
+            const double fx = (pos.x() - r.left()) / r.width();
+            const double fy = (r.bottom() - pos.y()) / r.height();
+            return {fx, s.minY + fy * span};
+        }
+        case Scopes::Type::Histogram: {
+            const QRectF r = histPlotRect();
+            const double fx = (pos.x() - r.left()) / r.width();
+            const double fy = (r.bottom() - pos.y()) / r.height();
+            return {s.minX + fx * span, fy};
+        }
+        case Scopes::Type::Vectorscope: {
+            const QRectF r = vectorPlotRect();
+            const double fx = (pos.x() - r.left()) / r.width();
+            const double fy = (pos.y() - r.top()) / r.height();
+            const double u = s.minX + fx * span;
+            const double v = s.minY + fy * span;
+            return {u - 0.5, 0.5 - v};
+        }
+        }
+        return {};
+    }
+    QVector<int> graticuleLabels() const
+    {
+        if (m_type == Scopes::Type::Vectorscope) return {};
+        const ZoomState& s = state();
+        const double lo = m_type == Scopes::Type::Histogram ? s.minX : s.minY;
+        const double hi = lo + 1.0 / s.zoom;
+        QVector<int> out;
+        for (const Scopes::GraticuleTick& t : Scopes::graticuleTicks(lo, hi))
+            if (t.major) out << t.level;
+        return out;
+    }
+    QString zoomIndicatorText() const
+    {
+        const double z = state().zoom;
+        if (z <= kMinZoom + 1e-3) return {};
+        return QString("x%1").arg(QString::number(z, 'f', 1).replace('.', I18n::decimalPoint()));
     }
 
 protected:
@@ -46,59 +148,231 @@ protected:
         QFont f = font();
         f.setPointSizeF(std::max(6.5, f.pointSizeF() * 0.8));
         p.setFont(f);
+        QRectF indicatorArea;
         switch (m_type) {
         case Scopes::Type::Waveform:
         case Scopes::Type::Parade:
         case Scopes::Type::Overlay:
-            paintWave(p);
+            indicatorArea = wavePlotRect();
+            paintWave(p, indicatorArea);
             break;
         case Scopes::Type::Vectorscope:
-            paintVector(p);
+            indicatorArea = vectorPlotRect();
+            paintVector(p, indicatorArea);
             break;
         case Scopes::Type::Histogram:
-            paintHistogram(p);
+            indicatorArea = histPlotRect();
+            paintHistogram(p, indicatorArea);
             break;
         }
+        paintZoomIndicator(p, indicatorArea);
+    }
+    void wheelEvent(QWheelEvent* e) override
+    {
+        const double notches = e->angleDelta().y() / 120.0;
+        if (notches == 0.0) {
+            e->ignore();
+            return;
+        }
+        ZoomState& s = state();
+        const double oldSpan = 1.0 / s.zoom;
+        const double nextZoom = std::clamp(s.zoom * std::pow(kZoomStep, notches), kMinZoom, kMaxZoom);
+        const double newSpan = 1.0 / nextZoom;
+        const QPointF pos = e->position();
+        switch (m_type) {
+        case Scopes::Type::Waveform:
+        case Scopes::Type::Parade:
+        case Scopes::Type::Overlay: {
+            const QRectF r = wavePlotRect();
+            const double fy = std::clamp((r.bottom() - pos.y()) / r.height(), 0.0, 1.0);
+            const double anchor = s.minY + fy * oldSpan;
+            s.zoom = nextZoom;
+            s.minY = anchor - fy * newSpan;
+            break;
+        }
+        case Scopes::Type::Histogram: {
+            const QRectF r = histPlotRect();
+            const double fx = std::clamp((pos.x() - r.left()) / r.width(), 0.0, 1.0);
+            const double anchor = s.minX + fx * oldSpan;
+            s.zoom = nextZoom;
+            s.minX = anchor - fx * newSpan;
+            break;
+        }
+        case Scopes::Type::Vectorscope: {
+            const QRectF r = vectorPlotRect();
+            const double fx = std::clamp((pos.x() - r.left()) / r.width(), 0.0, 1.0);
+            const double fy = std::clamp((pos.y() - r.top()) / r.height(), 0.0, 1.0);
+            const double anchorX = s.minX + fx * oldSpan;
+            const double anchorY = s.minY + fy * oldSpan;
+            s.zoom = nextZoom;
+            s.minX = anchorX - fx * newSpan;
+            s.minY = anchorY - fy * newSpan;
+            break;
+        }
+        }
+        clamp(s, m_type);
+        updateCursor();
+        update();
+        e->accept();
+    }
+    void mousePressEvent(QMouseEvent* e) override
+    {
+        if (e->button() == Qt::LeftButton && state().zoom > kMinZoom + 1e-3) {
+            m_panning = true;
+            m_panPress = e->position();
+            m_panStartX = state().minX;
+            m_panStartY = state().minY;
+            setCursor(Qt::ClosedHandCursor);
+            e->accept();
+            return;
+        }
+        QWidget::mousePressEvent(e);
+    }
+    void mouseMoveEvent(QMouseEvent* e) override
+    {
+        if (!m_panning) {
+            QWidget::mouseMoveEvent(e);
+            return;
+        }
+        if (!(e->buttons() & Qt::LeftButton)) {
+            m_panning = false;
+            updateCursor();
+            return;
+        }
+        ZoomState& s = state();
+        const double span = 1.0 / s.zoom;
+        const QPointF delta = e->position() - m_panPress;
+        switch (m_type) {
+        case Scopes::Type::Waveform:
+        case Scopes::Type::Parade:
+        case Scopes::Type::Overlay:
+            s.minY = m_panStartY + (delta.y() / wavePlotRect().height()) * span;
+            break;
+        case Scopes::Type::Histogram:
+            s.minX = m_panStartX - (delta.x() / histPlotRect().width()) * span;
+            break;
+        case Scopes::Type::Vectorscope: {
+            const QRectF r = vectorPlotRect();
+            s.minX = m_panStartX - (delta.x() / r.width()) * span;
+            s.minY = m_panStartY - (delta.y() / r.height()) * span;
+            break;
+        }
+        }
+        clamp(s, m_type);
+        update();
+        e->accept();
+    }
+    void mouseReleaseEvent(QMouseEvent* e) override
+    {
+        if (m_panning && e->button() == Qt::LeftButton) {
+            m_panning = false;
+            updateCursor();
+            e->accept();
+            return;
+        }
+        QWidget::mouseReleaseEvent(e);
+    }
+    void mouseDoubleClickEvent(QMouseEvent* e) override
+    {
+        if (e->button() == Qt::LeftButton) {
+            resetZoom();
+            e->accept();
+            return;
+        }
+        QWidget::mouseDoubleClickEvent(e);
     }
 
 private:
-    QRectF plotRect() const
+    struct ZoomState {
+        double zoom = kMinZoom;
+        double minX = 0.0;
+        double minY = 0.0;
+    };
+    static int typeIndex(Scopes::Type t) { return std::clamp(int(t), 0, 4); }
+    ZoomState& state() { return m_zooms[typeIndex(m_type)]; }
+    const ZoomState& state() const { return m_zooms[typeIndex(m_type)]; }
+    static void clamp(ZoomState& s, Scopes::Type t)
+    {
+        s.zoom = std::clamp(s.zoom, kMinZoom, kMaxZoom);
+        const double span = 1.0 / s.zoom;
+        s.minX = zoomsX(t) ? std::clamp(s.minX, 0.0, 1.0 - span) : 0.0;
+        s.minY = zoomsY(t) ? std::clamp(s.minY, 0.0, 1.0 - span) : 0.0;
+    }
+    void updateCursor()
+    {
+        if (m_panning) setCursor(Qt::ClosedHandCursor);
+        else if (state().zoom > kMinZoom + 1e-3) setCursor(Qt::OpenHandCursor);
+        else unsetCursor();
+    }
+    QRectF wavePlotRect() const
     {
         const int labelW = fontMetrics().horizontalAdvance("1023") + 6;
-        return QRectF(labelW, 8, width() - labelW - 8, height() - 16);
+        return QRectF(labelW, 8, std::max(1.0, double(width() - labelW - 8)), std::max(1.0, double(height() - 16)));
     }
-    void levelGrid(QPainter& p, const QRectF& r, bool vertical) const
+    QRectF vectorPlotRect() const
     {
-        // Lines every 128 code values, labels every 256 (vertical = histogram: levels along x)
-        for (int v = 0; v <= kMaxLevel + 1; v += 128) {
-            const int level = std::min(v, kMaxLevel);
-            const double t = double(level) / kMaxLevel;
-            const bool major = level % 256 == 0 || level == kMaxLevel;
-            p.setPen(QPen(Theme::alpha(Theme::textFaint, major ? 150 : 80), 1));
+        const double side = std::max(1.0, double(std::min(width(), height())) - 16.0);
+        return QRectF((width() - side) / 2.0, (height() - side) / 2.0, side, side);
+    }
+    QRectF histPlotRect() const
+    {
+        return QRectF(8, 8, std::max(1.0, double(width() - 16)), std::max(1.0, double(height() - 24)));
+    }
+    void levelGrid(QPainter& p, const QRectF& r, bool vertical, double vMin, double vMax) const
+    {
+        const QVector<Scopes::GraticuleTick> ticks = Scopes::graticuleTicks(vMin, vMax);
+        double lastLabelRight = -1e9;
+        const int labelMinW = p.fontMetrics().horizontalAdvance("1023") + 6;
+        for (int idx = 0; idx < ticks.size(); ++idx) {
+            const Scopes::GraticuleTick& tick = ticks[idx];
+            p.setPen(QPen(Theme::alpha(Theme::textFaint, tick.major ? 150 : 80), 1));
             if (vertical) {
-                const double x = r.left() + t * r.width();
+                const double x = r.left() + tick.norm * r.width();
                 p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()));
+                if (tick.major) {
+                    const double w = std::max(36.0, double(labelMinW));
+                    Qt::Alignment align = Qt::AlignHCenter;
+                    double left = x - w / 2.0;
+                    if (tick.norm <= 0.01) {
+                        align = Qt::AlignLeft;
+                        left = x;
+                    } else if (tick.norm >= 0.99) {
+                        align = Qt::AlignRight;
+                        left = x - w;
+                    }
+                    if (left >= lastLabelRight + 2.0) {
+                        p.setPen(Theme::textDim);
+                        p.drawText(QRectF(left, r.bottom() + 1, w, 14), align | Qt::AlignTop,
+                                   QString::number(tick.level));
+                        lastLabelRight = left + w;
+                    }
+                }
             } else {
-                const double y = r.bottom() - t * r.height();
+                const double y = r.bottom() - tick.norm * r.height();
                 p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y));
-                if (major) {
+                if (tick.major) {
                     p.setPen(Theme::textDim);
                     p.drawText(QRectF(0, y - 8, r.left() - 4, 16), Qt::AlignRight | Qt::AlignVCenter,
-                               QString::number(level));
+                               QString::number(tick.level));
                 }
             }
         }
     }
-    void paintWave(QPainter& p) const
+    void paintWave(QPainter& p, const QRectF& r) const
     {
-        const QRectF r = plotRect();
+        const ZoomState& s = state();
+        const double span = 1.0 / s.zoom;
+        const double vMin = s.minY;
+        const double vMax = vMin + span;
         if (!m_trace.isNull()) {
             p.setRenderHint(QPainter::SmoothPixmapTransform);
             p.setCompositionMode(QPainter::CompositionMode_Plus);
-            p.drawImage(r, m_trace);
+            // Row 0 of m_trace is level 255 (v = 1), bottom row is level 0 (v = 0). Full width stays visible.
+            const QRectF src(0.0, (1.0 - vMax) * m_trace.height(), m_trace.width(), span * m_trace.height());
+            p.drawImage(r, m_trace, src);
             p.setCompositionMode(QPainter::CompositionMode_SourceOver);
         }
-        levelGrid(p, r, false);
+        levelGrid(p, r, false, vMin, vMax);
         if (m_type == Scopes::Type::Parade) {
             p.setPen(QPen(Theme::alpha(Theme::textFaint, 200), 1));
             for (int i = 1; i < 3; ++i) {
@@ -107,27 +381,44 @@ private:
             }
         }
     }
-    void paintVector(QPainter& p) const
+    void paintVector(QPainter& p, const QRectF& r) const
     {
-        const double side = std::min(width(), height()) - 16;
-        const QRectF r((width() - side) / 2, (height() - side) / 2, side, side);
-        const QPointF c = r.center();
-        const double radius = side / 2;
+        const ZoomState& s = state();
+        const double span = 1.0 / s.zoom;
+        const QPointF c(r.left() + (0.5 - s.minX) / span * r.width(), r.top() + (0.5 - s.minY) / span * r.height());
+        const double radius = (r.width() / 2.0) * s.zoom;
+        p.save();
+        p.setClipRect(r);
         p.setRenderHint(QPainter::Antialiasing);
-        // Outer circle (|chroma| = 0.5), cross, skin tone line (I line, 123°)
+        // Outer circle (|chroma| = 0.5), inner saturation rings when zoomed, cross, skin tone line (I line, 123°)
         p.setPen(QPen(Theme::alpha(Theme::textFaint, 150), 1));
         p.setBrush(Qt::NoBrush);
         p.drawEllipse(c, radius, radius);
+        if (s.zoom > kMinZoom + 1e-3) {
+            p.setPen(QPen(Theme::alpha(Theme::textFaint, 70), 1, Qt::DotLine));
+            for (double frac : {0.25, 0.5, 0.75}) {
+                p.drawEllipse(c, radius * frac, radius * frac);
+                const QPointF lp(c.x() + radius * frac + 2, c.y() - 10);
+                if (r.contains(lp)) {
+                    p.setPen(Theme::textDim);
+                    p.drawText(QRectF(lp.x(), lp.y(), 32, 12), Qt::AlignLeft | Qt::AlignVCenter,
+                               QString("%1%").arg(int(frac * 100)));
+                    p.setPen(QPen(Theme::alpha(Theme::textFaint, 70), 1, Qt::DotLine));
+                }
+            }
+        }
         p.setPen(QPen(Theme::alpha(Theme::textFaint, 90), 1));
-        p.drawLine(QPointF(r.left(), c.y()), QPointF(r.right(), c.y()));
-        p.drawLine(QPointF(c.x(), r.top()), QPointF(c.x(), r.bottom()));
+        p.drawLine(QPointF(c.x() - radius, c.y()), QPointF(c.x() + radius, c.y()));
+        p.drawLine(QPointF(c.x(), c.y() - radius), QPointF(c.x(), c.y() + radius));
         const double skin = 123.0 * M_PI / 180.0;
         p.setPen(QPen(Theme::alpha(Theme::scopeSkin, 150), 1, Qt::DashLine));
         p.drawLine(c, c + QPointF(std::cos(skin), -std::sin(skin)) * radius);
         if (!m_trace.isNull()) {
             p.setRenderHint(QPainter::SmoothPixmapTransform);
             p.setCompositionMode(QPainter::CompositionMode_Plus);
-            p.drawImage(r, m_trace);
+            const QRectF src(s.minX * m_trace.width(), s.minY * m_trace.height(), span * m_trace.width(),
+                             span * m_trace.height());
+            p.drawImage(r, m_trace, src);
             p.setCompositionMode(QPainter::CompositionMode_SourceOver);
         }
         // 75 % colour bar targets
@@ -151,19 +442,15 @@ private:
             const QPointF lp = pt + dir * 16;
             p.drawText(QRectF(lp.x() - 12, lp.y() - 8, 24, 16), Qt::AlignCenter, t.name);
         }
+        p.restore();
     }
-    void paintHistogram(QPainter& p) const
+    void paintHistogram(QPainter& p, const QRectF& r) const
     {
-        const QRectF r(8, 8, width() - 16, height() - 24);
-        levelGrid(p, r, true);
-        p.setPen(Theme::textDim);
-        for (int level : {0, 512, kMaxLevel}) {
-            const double x = r.left() + double(level) / kMaxLevel * r.width();
-            const Qt::Alignment a = level == 0 ? Qt::AlignLeft : level == kMaxLevel ? Qt::AlignRight : Qt::AlignHCenter;
-            const double w = 40;
-            const double left = level == 0 ? x : level == kMaxLevel ? x - w : x - w / 2;
-            p.drawText(QRectF(left, r.bottom() + 1, w, 14), a | Qt::AlignTop, QString::number(level));
-        }
+        const ZoomState& s = state();
+        const double span = 1.0 / s.zoom;
+        const double vMin = s.minX;
+        const double vMax = vMin + span;
+        levelGrid(p, r, true, vMin, vMax);
         if (!m_data || m_data->isEmpty()) return;
         // Height: largest bin of the inner levels (clipped black/white would flatten everything else)
         quint32 peak = 0;
@@ -172,26 +459,52 @@ private:
         if (peak == 0)
             for (int ch = 0; ch < 3; ++ch) peak = std::max(peak, *std::max_element(m_data->hist[ch].begin(), m_data->hist[ch].end()));
         if (peak == 0) return;
+        p.save();
+        p.setClipRect(r);
         p.setRenderHint(QPainter::Antialiasing);
         p.setCompositionMode(QPainter::CompositionMode_Plus);
         const QColor colors[3] = {Theme::scopeRed, Theme::scopeGreen, Theme::scopeBlue};
+        auto xOf = [&](double u) { return r.left() + (u - vMin) / span * r.width(); };
         for (int ch = 0; ch < 3; ++ch) {
-            QPainterPath path(QPointF(r.left(), r.bottom()));
+            QPainterPath path(QPointF(xOf(0.0), r.bottom()));
             for (int i = 0; i < Scopes::kLevels; ++i) {
                 const double h = std::min(1.0, double(m_data->hist[ch][i]) / peak);
-                path.lineTo(r.left() + (i + 0.5) / Scopes::kLevels * r.width(), r.bottom() - h * r.height());
+                path.lineTo(xOf((i + 0.5) / Scopes::kLevels), r.bottom() - h * r.height());
             }
-            path.lineTo(r.right(), r.bottom());
+            path.lineTo(xOf(1.0), r.bottom());
             path.closeSubpath();
             p.setPen(QPen(Theme::alpha(colors[ch], 220), 1));
             p.setBrush(Theme::alpha(colors[ch], 90));
             p.drawPath(path);
         }
+        p.restore();
+    }
+    void paintZoomIndicator(QPainter& p, const QRectF& r) const
+    {
+        const QString text = zoomIndicatorText();
+        if (text.isEmpty() || r.width() < 40 || r.height() < 24) return;
+        const QFontMetrics fm = p.fontMetrics();
+        const double bw = fm.horizontalAdvance(text) + 10;
+        const double bh = fm.height() + 4;
+        const QRectF badge(r.right() - bw - 4, r.top() + 4, bw, bh);
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(Theme::border, 1));
+        p.setBrush(Theme::alpha(Theme::panel, 210));
+        p.drawRoundedRect(badge, 3, 3);
+        p.setPen(Theme::primary);
+        p.drawText(badge, Qt::AlignCenter, text);
+        p.restore();
     }
 
     Scopes::Type m_type = Scopes::Type::Waveform;
     const Scopes::Data* m_data = nullptr;
     QImage m_trace;
+    std::array<ZoomState, 5> m_zooms{};
+    bool m_panning = false;
+    QPointF m_panPress;
+    double m_panStartX = 0.0;
+    double m_panStartY = 0.0;
 };
 
 ScopesPanel::ScopesPanel(QWidget* parent) : QWidget(parent)
@@ -266,6 +579,18 @@ bool ScopesPanel::busy() const
 {
     return m_busy || m_throttle->isActive();
 }
+
+double ScopesPanel::zoom() const { return m_view->zoom(); }
+void ScopesPanel::setZoom(double zoom, double normCenterX, double normCenterY)
+{
+    m_view->setZoom(zoom, normCenterX, normCenterY);
+}
+void ScopesPanel::resetZoom() { m_view->resetZoom(); }
+QRectF ScopesPanel::visibleNormRect() const { return m_view->visibleNormRect(); }
+QPointF ScopesPanel::valueAt(const QPointF& viewPos) const { return m_view->valueAt(viewPos); }
+QVector<int> ScopesPanel::graticuleLabels() const { return m_view->graticuleLabels(); }
+QString ScopesPanel::zoomIndicatorText() const { return m_view->zoomIndicatorText(); }
+QWidget* ScopesPanel::viewWidget() const { return m_view; }
 
 void ScopesPanel::setFrame(const QImage& frame)
 {

@@ -8,6 +8,7 @@
 #include "app/InputBindings.h"
 #include "app/MainWindow.h"
 #include "app/Theme.h"
+#include "core/I18n.h"
 #include "engine/Engine.h"
 #include "ui/Scopes.h"
 #include "ui/ScopesPanel.h"
@@ -16,9 +17,13 @@
 #include <QComboBox>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QMouseEvent>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTest>
+#include <QWheelEvent>
 #include <clocale>
+#include <cmath>
 
 namespace {
 
@@ -254,6 +259,147 @@ void testPanel()
     }
 }
 
+void sendWheel(QWidget* w, const QPointF& pos, int angleY)
+{
+    QWheelEvent ev(pos, w->mapToGlobal(pos), QPoint(), QPoint(0, angleY), Qt::NoButton, Qt::NoModifier,
+                   Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(w, &ev);
+}
+
+void sendDrag(QWidget* w, const QPointF& from, const QPointF& to)
+{
+    QMouseEvent press(QEvent::MouseButtonPress, from, w->mapToGlobal(from), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent move(QEvent::MouseMove, to, w->mapToGlobal(to), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, to, w->mapToGlobal(to), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(w, &press);
+    QCoreApplication::sendEvent(w, &move);
+    QCoreApplication::sendEvent(w, &release);
+}
+
+void sendDoubleClick(QWidget* w, const QPointF& pos)
+{
+    QMouseEvent dbl(QEvent::MouseButtonDblClick, pos, w->mapToGlobal(pos), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(w, &dbl);
+}
+
+void testZoomAndGraticule()
+{
+    // 1. Graticule ticks at 1x and 2x (bottom half, middle, top half) and 4x
+    auto majorLevels = [](double lo, double hi) {
+        QVector<int> out;
+        for (const Scopes::GraticuleTick& t : Scopes::graticuleTicks(lo, hi))
+            if (t.major) out << t.level;
+        return out;
+    };
+    CHECK_EQ(majorLevels(0.0, 1.0), (QVector<int>{0, 256, 512, 768, 1023}));
+    CHECK_EQ(majorLevels(0.0, 0.5), (QVector<int>{0, 128, 256, 384, 512}));
+    CHECK_EQ(majorLevels(0.25, 0.75), (QVector<int>{256, 384, 512, 640, 768}));
+    CHECK_EQ(majorLevels(0.5, 1.0), (QVector<int>{512, 640, 768, 896, 1023}));
+    CHECK_EQ(majorLevels(0.0, 0.25), (QVector<int>{0, 64, 128, 192, 256}));
+
+    ScopesPanel panel;
+    panel.resize(520, 360);
+    panel.show();
+    QCoreApplication::processEvents();
+    QWidget* view = panel.viewWidget();
+    if (!CHECK(view)) return;
+
+    // 2. Waveform: vertical zoom around cursor, full width kept, pan, limits 1..8, double-click reset
+    panel.setType(Type::Waveform);
+    CHECK_EQ(panel.zoom(), 1.0);
+    CHECK(panel.zoomIndicatorText().isEmpty());
+    const QPointF waveCursor(view->width() * 0.4, view->height() * 0.72);
+    const QPointF waveBefore = panel.valueAt(waveCursor);
+    sendWheel(view, waveCursor, 120);
+    CHECK(panel.zoom() > 1.0 && panel.zoom() < 8.0);
+    CHECK(!panel.zoomIndicatorText().isEmpty());
+    const QPointF waveAfter = panel.valueAt(waveCursor);
+    CHECK(std::abs(waveAfter.y() - waveBefore.y()) < 1e-4); // value under cursor stayed under cursor
+    CHECK_EQ(panel.visibleNormRect().x(), 0.0);
+    CHECK_EQ(panel.visibleNormRect().width(), 1.0); // full picture width stays visible
+
+    // Pan vertically while zoomed
+    const double yMinBeforePan = panel.visibleNormRect().y();
+    sendDrag(view, QPointF(view->width() * 0.5, view->height() * 0.4), QPointF(view->width() * 0.5, view->height() * 0.65));
+    CHECK(panel.visibleNormRect().y() > yMinBeforePan);
+
+    // Limits 1x..8x
+    for (int i = 0; i < 40; ++i) sendWheel(view, waveCursor, 120);
+    CHECK(std::abs(panel.zoom() - Scopes::kMaxZoom) < 1e-6);
+    for (int i = 0; i < 60; ++i) sendWheel(view, waveCursor, -120);
+    CHECK(std::abs(panel.zoom() - Scopes::kMinZoom) < 1e-6);
+    CHECK(panel.zoomIndicatorText().isEmpty());
+
+    // Graticule labels at 2x on shadows (0..0.5)
+    panel.setZoom(2.0, 0.5, 0.25);
+    CHECK_EQ(panel.zoomIndicatorText(), QString("x2") + I18n::decimalPoint() + "0");
+    const QVector<int> labels2x = panel.graticuleLabels();
+    CHECK_EQ(labels2x, (QVector<int>{0, 128, 256, 384, 512}));
+
+    // Double click resets zoom
+    sendDoubleClick(view, waveCursor);
+    CHECK_EQ(panel.zoom(), 1.0);
+    CHECK_EQ(panel.visibleNormRect(), QRectF(0, 0, 1, 1));
+    CHECK(panel.zoomIndicatorText().isEmpty());
+
+    // 3. Parade: vertical zoom only, full width kept
+    panel.setType(Type::Parade);
+    const QPointF paradeCursor(view->width() * 0.6, view->height() * 0.35);
+    const QPointF paradeBefore = panel.valueAt(paradeCursor);
+    sendWheel(view, paradeCursor, 240);
+    CHECK(panel.zoom() > 1.0);
+    CHECK(std::abs(panel.valueAt(paradeCursor).y() - paradeBefore.y()) < 1e-4);
+    CHECK_EQ(panel.visibleNormRect().width(), 1.0);
+
+    // 4. Vectorscope: 2D zoom around cursor; center stays neutral when zooming at center
+    panel.setType(Type::Vectorscope);
+    CHECK_EQ(panel.zoom(), 1.0); // per-scope-type zoom: Parade's zoom did not carry over
+    const QPointF vecCenter(view->width() * 0.5, view->height() * 0.5);
+    const QPointF neutralBefore = panel.valueAt(vecCenter);
+    CHECK(std::abs(neutralBefore.x()) < 1e-2 && std::abs(neutralBefore.y()) < 1e-2);
+    sendWheel(view, vecCenter, 240);
+    const QPointF neutralAfter = panel.valueAt(vecCenter);
+    CHECK(std::abs(neutralAfter.x() - neutralBefore.x()) < 1e-4);
+    CHECK(std::abs(neutralAfter.y() - neutralBefore.y()) < 1e-4);
+
+    // Off-center cursor zoom keeps the chroma point under the cursor
+    panel.resetZoom();
+    const QPointF skinPos(view->width() * 0.5 - 30.0, view->height() * 0.5 - 40.0);
+    const QPointF chromaBefore = panel.valueAt(skinPos);
+    sendWheel(view, skinPos, 240);
+    const QPointF chromaAfter = panel.valueAt(skinPos);
+    CHECK(std::abs(chromaAfter.x() - chromaBefore.x()) < 1e-4);
+    CHECK(std::abs(chromaAfter.y() - chromaBefore.y()) < 1e-4);
+    CHECK(panel.visibleNormRect().width() < 1.0 && panel.visibleNormRect().height() < 1.0);
+
+    // Vectorscope drag pans in both axes
+    const QRectF vecBeforePan = panel.visibleNormRect();
+    sendDrag(view, vecCenter, vecCenter + QPointF(30, 25));
+    const QRectF vecAfterPan = panel.visibleNormRect();
+    CHECK(vecAfterPan.x() != vecBeforePan.x() && vecAfterPan.y() != vecBeforePan.y());
+    sendDoubleClick(view, vecCenter);
+    CHECK_EQ(panel.zoom(), 1.0);
+
+    // 5. Histogram: horizontal zoom around cursor, graticule follows visible range
+    panel.setType(Type::Histogram);
+    const QPointF histCursor(view->width() * 0.3, view->height() * 0.5);
+    const QPointF histBefore = panel.valueAt(histCursor);
+    sendWheel(view, histCursor, 240);
+    CHECK(panel.zoom() > 1.0);
+    CHECK(std::abs(panel.valueAt(histCursor).x() - histBefore.x()) < 1e-4);
+    CHECK_EQ(panel.visibleNormRect().y(), 0.0);
+    CHECK_EQ(panel.visibleNormRect().height(), 1.0);
+    panel.setZoom(2.0, 0.75, 0.5);
+    CHECK_EQ(panel.graticuleLabels(), (QVector<int>{512, 640, 768, 896, 1023}));
+
+    // 6. Per-type persistence in session, not saved across instances
+    panel.setType(Type::Parade);
+    CHECK(panel.zoom() > 1.0); // Parade kept its zoom while we worked on Vectorscope & Histogram
+    ScopesPanel fresh;
+    fresh.setType(Type::Parade);
+    CHECK_EQ(fresh.zoom(), 1.0); // not saved in QSettings
+}
+
 // Offscreen screenshot of the whole Color page: scopes sit right of the wheels and show the real preview frame
 void testColorPage(const QString& dir)
 {
@@ -311,6 +457,7 @@ int main(int argc, char** argv)
     testFormatsAndDownsampling();
     testTraces();
     testPanel();
+    testZoomAndGraticule();
     if (!Check::haveFfmpeg()) {
         std::printf("Hinweis: ffmpeg fehlt, Color-Seite übersprungen\n");
         return Check::result();

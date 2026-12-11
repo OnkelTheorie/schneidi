@@ -28,6 +28,20 @@ public:
     // An analysis runs or a newer frame waits for the throttle (for tests)
     bool busy() const;
 
+    // Zoom state of the active scope type (1..8, per type, not saved)
+    double zoom() const;
+    void setZoom(double zoom, double normCenterX = 0.5, double normCenterY = 0.5);
+    void resetZoom();
+    // Visible normalized [0, 1] viewport (Waveform/Parade/Overlay: full width, zoomed Y; Histogram: zoomed X; Vectorscope: 2D)
+    QRectF visibleNormRect() const;
+    // Scope value under a ScopeView widget coordinate: (fx, v) for Wave/Parade/Overlay, (v, fy) for Histogram, (cb, cr) for Vectorscope
+    QPointF valueAt(const QPointF& viewPos) const;
+    // Major 10-bit code labels currently visible on the graticule (empty for Vectorscope)
+    QVector<int> graticuleLabels() const;
+    // Indicator text shown when zoomed (e.g. "x2.0" / "x2,0"), empty at 1x
+    QString zoomIndicatorText() const;
+    QWidget* viewWidget() const;
+
 public slots:
     void setFrame(const QImage& frame);
 

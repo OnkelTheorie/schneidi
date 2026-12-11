@@ -41,6 +41,29 @@ void chroma(double r, double g, double b, double* cb, double* cr)
 
 QPoint vectorCell(double cb, double cr) { return {cell(cb), kVectorSize - 1 - cell(cr)}; }
 
+QVector<GraticuleTick> graticuleTicks(double vMin, double vMax)
+{
+    const double span = std::clamp(vMax - vMin, 1e-6, 1.0);
+    const double zoom = 1.0 / span;
+    int majorStep = 256;
+    if (zoom >= 6.0) majorStep = 32;
+    else if (zoom >= 3.0) majorStep = 64;
+    else if (zoom >= 1.5) majorStep = 128;
+    const int minorStep = majorStep / 2;
+
+    QVector<GraticuleTick> out;
+    for (int v = 0; v <= kMaxLevel + 1; v += minorStep) {
+        const int level = std::min(v, kMaxLevel);
+        const double t = double(level) / kMaxLevel;
+        const double norm = (t - vMin) / span;
+        // Tolerance includes boundary ticks like 512 (512/1023 ≈ 0.5005) at exact 2x [0, 0.5]
+        if (norm < -0.005 || norm > 1.005) continue;
+        const bool major = (v % majorStep == 0) || level == kMaxLevel;
+        out.append({level, std::clamp(norm, 0.0, 1.0), major});
+    }
+    return out;
+}
+
 double intensity(quint32 count, double reference)
 {
     if (count == 0) return 0;
