@@ -3,6 +3,7 @@
 // project file round trip + format version 9, old files unchanged, rendering (CPU + GPU parity), ColorPanel UI, CLI ops.
 #include "check.h"
 
+#include "cli/Commands.h"
 #include "core/Editor.h"
 #include "core/EffectRegistry.h"
 #include "core/GradeCurves.h"
@@ -20,6 +21,7 @@
 
 #include <QApplication>
 #include <QImage>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMouseEvent>
@@ -392,6 +394,127 @@ void testPanelUi()
     CHECK_EQ(diamond->text(), QString("◇"));
 }
 
+QJsonObject cliRun(const QString& name, const QJsonObject& raw)
+{
+    const Cli::Command* cmd = Cli::find(name);
+    Cli::Context ctx;
+    return cmd->run(Cli::normalize(*cmd, raw), ctx);
+}
+
+QString cliError(const QString& name, const QJsonObject& raw)
+{
+    try {
+        cliRun(name, raw);
+    } catch (const Cli::Error& e) {
+        return e.code + ": " + e.message;
+    }
+    return "none";
+}
+
+QJsonObject jsonOp(const char* json) { return QJsonDocument::fromJson(json).object(); }
+
+void testCli(const QString& dir)
+{
+    const QString still = dir + "/cli_gray.png";
+    {
+        QImage img(64, 64, QImage::Format_RGB32);
+        img.fill(QColor(128, 128, 128));
+        CHECK(img.save(still));
+    }
+    const QString project = dir + "/cli.schneidi";
+    cliRun("new", {{"project", project}, {"width", 320}, {"height", 180}, {"fps", 25}, {"media", QJsonArray{still}}});
+    cliRun("edit", {{"project", project}, {"ops", QJsonArray{QJsonObject{{"op", "append"}, {"media", still}, {"duration", "2s"}}}}});
+    ProjectData d;
+    ProjectFile::load(project, &d, nullptr);
+    if (!CHECK(!d.timeline.video.isEmpty() && !d.timeline.video[0].clips.isEmpty())) return;
+    const int id = d.timeline.video[0].clips[0].id;
+    const auto edit = [&](const QJsonObject& o) {
+        QJsonObject x = o;
+        x["clips"] = QJsonArray{id};
+        return cliRun("edit", {{"project", project}, {"ops", QJsonArray{x}}});
+    };
+    const auto clipInfo = [&] {
+        return cliRun("info", {{"project", project}}).value("timeline").toObject()["tracks"][0]["clips"][0].toObject();
+    };
+    const auto kfArr = [&](const char* name) {
+        return clipInfo().value("keyframes").toObject().value(QLatin1String(name)).toArray();
+    };
+
+    // Static curve first: no keyframes reported
+    edit(jsonOp(R"({"op":"color","curves":{"y":[[0,0],[0.5,0.7],[1,1]]}})"));
+    CHECK(!clipInfo().contains("keyframes"));
+
+    // op:'color' with curves + at + keyframe:true sets only curve keyframes (not 22 wheel/slider keyframes)
+    edit(jsonOp(R"({"op":"color","curves":{"y":[[0,0],[0.5,0.7],[1,1]]},"at":0,"keyframe":true})"));
+    {
+        const QJsonObject kf = clipInfo().value("keyframes").toObject();
+        CHECK(kf.contains("grade.curveY"));
+        CHECK(!kf.contains("grade.liftY"));
+        CHECK_EQ(kf.value("grade.curveY").toArray().size(), 1);
+    }
+
+    // Animated curve + op:'color' with curves + at sets a keyframe at `at` (like numeric wheels)
+    edit(jsonOp(R"({"op":"color","curves":{"y":[[0,0],[0.5,0.3],[1,1]]},"at":20})"));
+    // Snapshot midpoint via keyframe:true + null, then remove via keyframe:false
+    edit(jsonOp(R"({"op":"color","curves":{"y":null},"at":10,"keyframe":true})"));
+    CHECK_EQ(kfArr("grade.curveY").size(), 3);
+    edit(jsonOp(R"({"op":"color","curves":{"y":null},"at":10,"keyframe":false})"));
+    CHECK_EQ(kfArr("grade.curveY").size(), 2);
+
+    // reset:["curveY"] resets the animated curve at `at`
+    edit(jsonOp(R"({"op":"color","reset":["curveY"],"at":20})"));
+    ProjectFile::load(project, &d, nullptr);
+    CHECK(ColorGrade::at(d.timeline.video[0].clips[0], 20).curves.isIdentity(K::Y));
+
+    // op:'keyframe' batch with different point counts + ease, snapshot, move_to, remove, clear
+    edit(jsonOp(R"({"op":"keyframe","param":"grade.curveY","keys":[
+        {"at":0,"value":[[0,0],[1,1]]},
+        {"at":20,"value":[[0,0],[0.25,0.15],[0.75,0.85],[1,1]],"ease":"ease_in_out"}]})"));
+    {
+        const QJsonArray arr = kfArr("grade.curveY");
+        if (CHECK_EQ(arr.size(), 2)) {
+            CHECK_EQ(arr[0].toObject()["at"].toInt(), 0);
+            CHECK_EQ(arr[1].toObject()["at"].toInt(), 20);
+            CHECK_EQ(arr[1].toObject()["ease"].toString(), QString("ease_in_out"));
+            CHECK_EQ(arr[1].toObject()["value"].toArray().size(), 4);
+        }
+    }
+    // Omitted value snapshots blended curve; move_to moves it; remove removes it
+    edit(jsonOp(R"({"op":"keyframe","param":"grade.curveY","at":10})"));
+    CHECK_EQ(kfArr("grade.curveY").size(), 3);
+    edit(jsonOp(R"({"op":"keyframe","param":"grade.curveY","at":10,"move_to":12})"));
+    CHECK_EQ(kfArr("grade.curveY")[1].toObject()["at"].toInt(), 12);
+    edit(jsonOp(R"({"op":"keyframe","param":"grade.curveY","at":12,"remove":true})"));
+    CHECK_EQ(kfArr("grade.curveY").size(), 2);
+
+    // op:'color' keyframe:false without curves removes curve keyframes at `at` too
+    edit(jsonOp(R"({"op":"color","at":20,"keyframe":false})"));
+    CHECK_EQ(kfArr("grade.curveY").size(), 1);
+
+    // CLI short name alias in op:'keyframe' + clear:true
+    edit(jsonOp(R"({"op":"keyframe","param":"grade.hue_sat","at":0,"value":[[0,0.5],[0.5,0.8]]})"));
+    CHECK(clipInfo().value("keyframes").toObject().contains("grade.hueSat"));
+    edit(jsonOp(R"({"op":"keyframe","param":"grade.hueSat","clear":true})"));
+    CHECK(!clipInfo().value("keyframes").toObject().contains("grade.hueSat"));
+
+    // Errors: out of bounds, missing keyframe for move_to, bad curve value
+    auto errEdit = [&](const char* j) {
+        QJsonObject x = jsonOp(j);
+        x["clips"] = QJsonArray{id};
+        return cliError("edit", {{"project", project}, {"ops", QJsonArray{x}}});
+    };
+    CHECK(errEdit(R"({"op":"keyframe","param":"grade.curveY","at":999,"value":[[0,0],[1,1]]})").startsWith("BAD_ARGUMENT"));
+    CHECK(errEdit(R"({"op":"keyframe","param":"grade.curveY","at":15,"move_to":18})").startsWith("NOT_FOUND"));
+    CHECK(errEdit(R"({"op":"keyframe","param":"grade.curveY","at":5,"value":[[0]]})").startsWith("BAD_ARGUMENT"));
+
+    // Help text reflects animatable curves
+    const QString colorHelp = QJsonDocument(cliRun("help", {{"command", "edit"}, {"op", "color"}})).toJson();
+    CHECK(!colorHelp.contains("not animatable"));
+    CHECK(colorHelp.contains("grade.curveY"));
+    const QString kfHelp = QJsonDocument(cliRun("help", {{"command", "edit"}, {"op", "keyframe"}})).toJson();
+    CHECK(kfHelp.contains("grade.curveY"));
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -406,6 +529,7 @@ int main(int argc, char** argv)
     testBlending();
     testStorageAndRoundTrip(tmp.path());
     testPanelUi();
+    testCli(tmp.path());
     Check::initEngine();
     testRender(tmp.path());
     return Check::result();

@@ -426,6 +426,18 @@ void Editor::setGradeKeyframe(const QVector<int>& ids, int frame, bool on, int w
                         if (on) Keys::setKey(c, p, t, Keys::valueAt(c, p, t));
                         else Keys::removeKey(c, p, t);
                     }
+                    if (window == 0) {
+                        for (int k = 0; k < GradeCurves::kCount; ++k) {
+                            const auto kind = GradeCurves::Kind(k);
+                            if (on) {
+                                // Only snapshot curves already animated so whole-grade keyframes do not emit v9 curveKeys on unkeyed clips
+                                if (GradeCurves::animated(c, kind))
+                                    GradeCurves::setKey(c, kind, t, GradeCurves::sampled(GradeCurves::at(c, kind, t), kind));
+                            } else {
+                                GradeCurves::removeKey(c, kind, t);
+                            }
+                        }
+                    }
                 });
 }
 

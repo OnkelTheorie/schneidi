@@ -6,6 +6,7 @@
 // New format version -> add a fixture saved by the last release before it (docs/dev/konventionen.md).
 #include "check.h"
 
+#include "core/GradeCurves.h"
 #include "core/GradeWindows.h"
 #include "core/Keyframes.h"
 #include "core/MediaAspect.h"
@@ -711,6 +712,34 @@ void testVersions4To8(const QString& tmp)
             CHECK_EQ(d.timeline.audio[0].volumeAuto.size(), 2);
             CHECK_EQ(d.timeline.audio[0].panAuto.size(), 1);
             checkSavedVersion("hand-v8", d, path, 8);
+        }
+    }
+
+    // Format 9 (0.29): animatable Color page curves ("curveKeys")
+    {
+        const QByteArray v9 = R"({
+            "app": "schneidi", "version": 9, "fps": 25,
+            "format": {"width": 1920, "height": 1080, "fpsNum": 25, "fpsDen": 1},
+            "media": [{"path": "/x/a.mp4", "name": "a.mp4", "length": 200, "hasVideo": true, "hasAudio": true}],
+            "timeline": {
+                "video": [{"name": "V1", "clips": [
+                    {"id": 1, "media": 0, "start": 0, "in": 0, "out": 49,
+                     "effects": [{"id": "grade", "enabled": true, "params": {}}],
+                     "curveKeys": {"curveY": [[0, ""], [20, "0,0 0.5,0.75 1,1", "easeInOut"]]}}
+                ]}],
+                "audio": [{"name": "A1", "clips": [{"id": 2, "media": 0, "start": 0, "in": 0, "out": 49}]}]
+            }
+        })";
+        ProjectData d;
+        QString path;
+        if (loadWritten("hand-v9.schneidi", v9, &d, &path)) {
+            if (const Clip* c = clip(d.timeline, 1); CHECK(c)) {
+                CHECK(GradeCurves::animated(*c, GradeCurves::Kind::Y));
+                CHECK_EQ(GradeCurves::keyTimes(*c, GradeCurves::Kind::Y), (QVector<int>{0, 20}));
+                const CurveKeyframe* k20 = GradeCurves::keyAt(*c, GradeCurves::Kind::Y, 20);
+                CHECK(k20 && k20->ease == KeyEase::EaseInOut);
+            }
+            checkSavedVersion("hand-v9", d, path, 9);
         }
     }
 }
