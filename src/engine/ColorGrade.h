@@ -4,6 +4,7 @@
 // calculation itself (no avfilter): lift may become negative, LUT paths need no FFmpeg escaping (Windows
 // "C:\…"), keyframes/before-after without a rebuild. The pixel computation is a pure function.
 
+#include "core/GradeCurves.h"
 #include "core/GradeQualifier.h"
 #include "core/GradeWindows.h"
 #include "core/Types.h"
@@ -37,9 +38,15 @@ struct Correction {
     bool operator==(const Correction&) const = default;
 };
 
-// Curves (core/GradeCurves), indexed by GradeCurves::Kind; empty = none
+// Curves (core/GradeCurves), indexed by GradeCurves::Kind; empty = none. Between two curve keyframes `points[k]` and
+// `blendTo[k]` are the neighbouring curves and `blendWeight[k]` (0..1) is the eased output mix weight.
 struct Curves {
     QVector<QPointF> points[7];
+    QVector<QPointF> blendTo[7];
+    double blendWeight[7] = {};
+    GradeCurves::Blend blend(GradeCurves::Kind k) const;
+    GradeCurves::Shape shape(GradeCurves::Kind k) const;
+    bool isIdentity(GradeCurves::Kind k) const;
     bool isIdentity() const;     // all of them do nothing
     bool hasHueCurves() const;   // a hue/brightness vs saturation or hue vs hue curve does something
     bool operator==(const Curves&) const = default;

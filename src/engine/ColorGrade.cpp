@@ -70,10 +70,10 @@ struct Curve {
         pivot = p.pivot;
         if (!curves) return;
         using K = GradeCurves::Kind;
-        if (GradeCurves::Shape y(curves->points[int(K::Y)], K::Y); !y.identity()) master = std::move(y);
+        if (GradeCurves::Shape y = curves->shape(K::Y); !y.identity()) master = std::move(y);
         for (int c = 0; c < 3; ++c) {
             const K own = K(int(K::R) + c);
-            if (GradeCurves::Shape s(curves->points[int(own)], own); !s.identity()) channel[c] = std::move(s);
+            if (GradeCurves::Shape s = curves->shape(own); !s.identity()) channel[c] = std::move(s);
         }
     }
     double operator()(int c, double x) const
@@ -189,8 +189,8 @@ struct Stage {
         sat = float(std::max(0.0, p.saturation / 50.0));
         using K = GradeCurves::Kind;
         auto curve = [&](K k, std::vector<float>& out) {
-            const QVector<QPointF>& pts = p.curves.points[int(k)];
-            if (!GradeCurves::isIdentity(pts, k)) out = GradeCurves::table(pts, k, kHueSteps);
+            const GradeCurves::Shape s = p.curves.shape(k);
+            if (!s.identity()) out = GradeCurves::table(s, kHueSteps);
         };
         curve(K::HueHue, hueHue);
         curve(K::HueSat, hueSat);
@@ -514,10 +514,20 @@ bool Correction::isNeutral() const
     return contrast == 1 && saturation == 50 && temperature == 0 && tint == 0 && exposure == 0;
 }
 
+GradeCurves::Blend Curves::blend(GradeCurves::Kind k) const
+{
+    const int i = int(k);
+    return {points[i], blendTo[i], blendWeight[i]};
+}
+
+GradeCurves::Shape Curves::shape(GradeCurves::Kind k) const { return GradeCurves::Shape(blend(k), k); }
+
+bool Curves::isIdentity(GradeCurves::Kind k) const { return GradeCurves::isIdentity(blend(k), k); }
+
 bool Curves::isIdentity() const
 {
     for (int k = 0; k < GradeCurves::kCount; ++k)
-        if (!GradeCurves::isIdentity(points[k], GradeCurves::Kind(k))) return false;
+        if (!isIdentity(GradeCurves::Kind(k))) return false;
     return true;
 }
 
@@ -525,7 +535,7 @@ bool Curves::hasHueCurves() const
 {
     using K = GradeCurves::Kind;
     for (K k : {K::HueHue, K::HueSat, K::LumSat})
-        if (!GradeCurves::isIdentity(points[int(k)], k)) return true;
+        if (!isIdentity(k)) return true;
     return false;
 }
 
@@ -578,8 +588,10 @@ Params at(const Clip& c, double t)
     const EffectInstance* e = EffectRegistry::instance(c, EffectId);
     if (!e) return p;
     for (int k = 0; k < GradeCurves::kCount; ++k) {
-        const auto it = e->params.constFind(QLatin1String(GradeCurves::key(GradeCurves::Kind(k))));
-        if (it != e->params.cend()) p.curves.points[k] = GradeCurves::parse(it->toString());
+        const GradeCurves::Blend b = GradeCurves::at(c, GradeCurves::Kind(k), t);
+        p.curves.points[k] = b.a;
+        p.curves.blendTo[k] = b.b;
+        p.curves.blendWeight[k] = b.weight;
     }
     if (GradeQualifier::exists(c)) {
         p.qualifier.on = true;
@@ -628,6 +640,7 @@ bool active(const Clip& c)
     if (!e || !e->enabled) return false;
     if (!lutPath(c).isEmpty()) return true;
     if (std::any_of(kParams.begin(), kParams.end(), [&](AnimParam p) { return Keys::animated(c, p); })) return true;
+    if (GradeCurves::anyAnimated(c)) return true;
     if (!at(c, 0).isNeutral()) return true;
     if (GradeQualifier::exists(c)) { // its correction (the Renderer shows its mask even when neutral)
         const QVector<AnimParam>& list = qualifierParams();

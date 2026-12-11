@@ -13,8 +13,11 @@
 #include "core/Selection.h"
 #include "core/TimelineOps.h"
 #include "engine/ColorGrade.h"
+#include "engine/GradedThumbs.h"
+#include "engine/picture/Renderer.h"
 
 #include <QApplication>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
@@ -219,6 +222,76 @@ void testStorageAndRoundTrip(const QString& dir)
     CHECK_EQ(GradeCurves::keyTimes(*TimelineOps::findClip(p.timeline(), id2), K::Y), (QVector<int>{0, 15, 30}));
 }
 
+void testRender(const QString& dir)
+{
+    const QString grayPath = dir + "/gray.png";
+    {
+        QImage img(64, 64, QImage::Format_RGB32);
+        img.fill(QColor(128, 128, 128));
+        CHECK(img.save(grayPath));
+    }
+    // Clip whose ONLY animation is a tone curve starting at identity (t=0) -> bright curve (t=20)
+    Timeline tl;
+    tl.video.resize(1);
+    Clip c = videoClip(1, 0, 0, 29);
+    c.mediaPath = grayPath;
+    EffectRegistry::add(c, "grade");
+    GradeCurves::setKey(c, K::Y, 0, {}); // identity at t=0
+    GradeCurves::setKey(c, K::Y, 20, {{0.0, 0.0}, {0.5, 0.85}, {1.0, 1.0}});
+    tl.video[0].clips << c;
+
+    CHECK(ColorGrade::active(c)); // must be active even though frame 0 is identity
+    CHECK(GradedThumbs::animated(c));
+    CHECK(ColorGrade::at(c, 0).isNeutral());
+    CHECK(!ColorGrade::at(c, 10).isNeutral());
+    CHECK(!ColorGrade::at(c, 20).isNeutral());
+    CHECK(ColorGrade::at(c, 10) != ColorGrade::at(c, 20));
+    CHECK(GradedThumbs::specAt(c, 10).hash != GradedThumbs::specAt(c, 20).hash);
+
+    Picture::Options o;
+    o.format = ProjectFormat{64, 64, {25, 1}};
+    o.mode = Picture::Mode::Export;
+    o.gpu = false;
+    Picture::Renderer rd(tl, o);
+    const auto lumaAt = [&](int f) {
+        const QImage img = rd.render(f).toImage().convertToFormat(QImage::Format_RGB32);
+        return CHECK(!img.isNull()) ? img.pixelColor(32, 32).red() : -1;
+    };
+    const int v0 = lumaAt(0), v10 = lumaAt(10), v20 = lumaAt(20);
+    CHECK(std::abs(v0 - 128) <= 2);
+    CHECK(std::abs(v20 - 217) <= 3); // 0.85 * 255 ≈ 217
+    CHECK(std::abs(v10 - (v0 + v20) / 2) <= 3); // exact midpoint blend of outputs
+
+    // Hue curve (3D bakeMixed path): red picture animated from identity (t=0) to desaturated red (t=20)
+    const QString redPath = dir + "/red.png";
+    {
+        QImage img(64, 64, QImage::Format_RGB32);
+        img.fill(QColor(220, 40, 40));
+        CHECK(img.save(redPath));
+    }
+    Timeline htl;
+    htl.video.resize(1);
+    Clip hc = videoClip(2, 0, 0, 29);
+    hc.mediaPath = redPath;
+    EffectRegistry::add(hc, "grade");
+    GradeCurves::setKey(hc, K::HueSat, 0, {}); // neutral (0.5 -> 1x saturation)
+    GradeCurves::setKey(hc, K::HueSat, 20, {{0.0, 0.0}, {0.33, 0.5}, {0.67, 0.5}}); // red -> gray
+    htl.video[0].clips << hc;
+    CHECK(ColorGrade::active(hc));
+    CHECK(ColorGrade::at(hc, 10).curves.hasHueCurves());
+    Picture::Renderer hrd(htl, o);
+    const auto chromaAt = [&](int f) {
+        const QImage img = hrd.render(f).toImage().convertToFormat(QImage::Format_RGB32);
+        if (!CHECK(!img.isNull())) return -1;
+        const QColor px = img.pixelColor(32, 32);
+        return px.red() - px.green();
+    };
+    const int c0 = chromaAt(0), c10 = chromaAt(10), c20 = chromaAt(20);
+    CHECK(c0 > 160);         // full red
+    CHECK(c20 < 12);         // desaturated gray
+    CHECK(c10 > 60 && c10 < 120); // midway between full red and gray (no stale bakeMixed table)
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -232,5 +305,7 @@ int main(int argc, char** argv)
 
     testBlending();
     testStorageAndRoundTrip(tmp.path());
+    Check::initEngine();
+    testRender(tmp.path());
     return Check::result();
 }

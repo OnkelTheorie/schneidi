@@ -137,6 +137,7 @@ private:
         QString mediaPath;
         QVector<EffectInstance> effects;
         QMap<AnimParam, KeyTrack> keys;
+        QMap<QString, CurveKeyTrack> curveKeys;
         bool animated = false;
         Spec spec;
         qint64 settledAt = 0;
