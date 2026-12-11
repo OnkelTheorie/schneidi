@@ -178,7 +178,18 @@ TrackDynamics dynamicsFromJson(const QJsonObject& o)
 //     Also track volume automation (track "volumeAuto", same 0.23 cycle, version 8 was not released without it):
 //     older versions would play the fader alone - the music that was drawn down under the speech at full level.
 //     And track pan automation (track "panAuto", same cycle): older versions would play the knob alone.
-constexpr int kFormatVersion = 8;
+//  9: per-clip input color space (clip "inputColorSpace", 0.29). Older versions would ignore it and render log or
+//     wide-gamut overrides wrongly. Written only when a clip uses a space 0.28 cannot represent (anything other than
+//     Auto / Unchanged); Auto and Unchanged projects keep their older version (writtenVersion).
+constexpr int kFormatVersion = 9;
+
+bool usesVersion9(const Timeline& t)
+{
+    for (const Track& track : t.video)
+        for (const Clip& c : track.clips)
+            if (ColorSpace::needsFormatV9(c.inputColorSpace)) return true;
+    return false;
+}
 
 bool usesVersion8(const Timeline& t)
 {
@@ -245,6 +256,9 @@ bool usesVersion6(const Timeline& t)
 // The version a file is written with: the newest one only when it uses what needs it
 int writtenVersion(const ProjectData& d)
 {
+    if (usesVersion9(d.timeline)
+        || std::any_of(d.sequences.begin(), d.sequences.end(), [](const Sequence& s) { return usesVersion9(s.timeline); }))
+        return 9;
     if (d.format.audioChannels != 2 || usesVersion8(d.timeline)
         || std::any_of(d.sequences.begin(), d.sequences.end(), [](const Sequence& s) { return usesVersion8(s.timeline); }))
         return 8;
@@ -273,6 +287,7 @@ const std::array<Migration, kFormatVersion - 1> kMigrations = {
     [](QJsonObject&) {}, // 5 -> 6: nothing to convert (windows 5 to 8 are new)
     [](QJsonObject&) {}, // 6 -> 7: nothing to convert (tilt in depth is new)
     [](QJsonObject&) {}, // 7 -> 8: nothing to convert (a stereo mix and clips with all channels are the defaults)
+    [](QJsonObject&) {}, // 8 -> 9: nothing to convert (Auto / legacy hdrToSdr=false read directly)
 };
 
 // Format 4: pixelate windows have a finer scale (GradeWindows::pixelBlock: amount 100 = 1/50 of the picture height,
@@ -959,7 +974,10 @@ QJsonObject clipToJson(const Clip& c, int mediaIndex, const QDir& projectDir)
     }
     if (c.renderCache) o["renderCache"] = true;
     if (c.pictureAspect > 0) o["pictureAspect"] = c.pictureAspect; // optional: a stretched recording shown at its shape
-    if (!c.hdrToSdr) o["hdrToSdr"] = false; // optional (older versions show HDR as it is anyway)
+    if (c.inputColorSpace != InputColorSpace::Auto)
+        o["inputColorSpace"] = QString::fromLatin1(ColorSpace::id(c.inputColorSpace));
+    if (c.inputColorSpace == InputColorSpace::Unchanged)
+        o["hdrToSdr"] = false; // kept so 0.28 still reads Unchanged as hdrToSdr off
     if (!c.keepRegion.isEmpty()) o["keepRegion"] = c.keepRegion; // optional: a kept region above a reframed clip
     if (c.transform != ClipTransform{}) o["transform"] = transformToJson(c.transform); // any value or switch changed
     if (!c.effects.isEmpty()) {
@@ -1061,7 +1079,10 @@ Clip clipFromJson(const QJsonObject& o, const QVector<MediaInfo>& media, const R
     c.renderCache = o.value("renderCache").toBool();
     if (c.kind == ClipKind::Media) c.pictureAspect = std::clamp(o.value("pictureAspect").toDouble(0), 0.0, 10.0);
     if (c.kind == ClipKind::Media) c.keepRegion = o.value("keepRegion").toString();
-    c.hdrToSdr = o.value("hdrToSdr").toBool(true);
+    if (o.contains("inputColorSpace"))
+        c.inputColorSpace = ColorSpace::fromId(o.value("inputColorSpace").toString()).value_or(InputColorSpace::Auto);
+    else if (!o.value("hdrToSdr").toBool(true))
+        c.inputColorSpace = InputColorSpace::Unchanged;
     if (o.contains("transform")) c.transform = transformFromJson(o.value("transform").toObject());
     for (const QJsonValue& v : o.value("effects").toArray()) {
         const QJsonObject e = v.toObject();

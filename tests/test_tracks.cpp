@@ -239,7 +239,7 @@ static void testLockedNonMoveOps()
     {
         const QByteArray v1Before = clipJson(1);
         CHECK_EQ(ed.setHdrToSdr({1, 2}, false), 1);
-        CHECK(!F(p, 2)->hdrToSdr && clipJson(1) == v1Before);
+        CHECK(F(p, 2)->inputColorSpace == InputColorSpace::Unchanged && clipJson(1) == v1Before);
     }
     MediaAspect::setProbe({});
 

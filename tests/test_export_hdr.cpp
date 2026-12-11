@@ -118,11 +118,11 @@ int main(int argc, char** argv)
     Timeline tl;
     tl.video.resize(2);
     tl.video[0].clips << clip(1, pq, 0, 50);
-    tl.video[0].clips[0].hdrToSdr = false;
+    tl.video[0].clips[0].inputColorSpace = InputColorSpace::Unchanged;
     CHECK(Exporter::hdrPassThrough(tl, 0, 50, hdrOf) == HdrTone::Transfer::Pq);
-    tl.video[0].clips[0].hdrToSdr = true; // mapped to SDR (the default)
+    tl.video[0].clips[0].inputColorSpace = InputColorSpace::Auto; // mapped to SDR (the default)
     CHECK(Exporter::hdrPassThrough(tl, 0, 50, hdrOf) == HdrTone::Transfer::None);
-    tl.video[0].clips[0].hdrToSdr = false;
+    tl.video[0].clips[0].inputColorSpace = InputColorSpace::Unchanged;
     Timeline mixed = tl;
     mixed.video[1].clips << clip(2, sdr, 10, 20); // SDR picture on top
     CHECK(Exporter::hdrPassThrough(mixed, 0, 50, hdrOf) == HdrTone::Transfer::None);
@@ -131,7 +131,7 @@ int main(int argc, char** argv)
     CHECK(Exporter::hdrPassThrough(mixed, 0, 50, hdrOf) == HdrTone::Transfer::Pq);
     Timeline both = tl;
     both.video[0].clips << clip(3, hlg, 50, 50);
-    both.video[0].clips[1].hdrToSdr = false;
+    both.video[0].clips[1].inputColorSpace = InputColorSpace::Unchanged;
     CHECK(Exporter::hdrPassThrough(both, 0, 100, hdrOf) == HdrTone::Transfer::None); // PQ and HLG
 
     // Compound clips: their sequence's pictures count (an SDR file inside: not passed through)
@@ -139,7 +139,7 @@ int main(int argc, char** argv)
         Timeline inner;
         inner.video.resize(1);
         inner.video[0].clips << clip(5, pq, 0, 50);
-        inner.video[0].clips[0].hdrToSdr = false;
+        inner.video[0].clips[0].inputColorSpace = InputColorSpace::Unchanged;
         Timeline outer;
         outer.video.resize(1);
         Clip comp = clip(6, QString(), 0, 50);
@@ -192,7 +192,7 @@ int main(int argc, char** argv)
     Timeline hl;
     hl.video.resize(1);
     hl.video[0].clips << clip(1, hlg, 0, 50);
-    hl.video[0].clips[0].hdrToSdr = false;
+    hl.video[0].clips[0].inputColorSpace = InputColorSpace::Unchanged;
     s = settingsFor(p2, hl, {{hlg, "HLG"}}, tmp.filePath("out-hlg.mov"), "proresproxy");
     if (run(hl, s)) {
         const QString tags = probe(s.path, "stream=color_transfer,color_primaries");
@@ -209,7 +209,7 @@ int main(int argc, char** argv)
     // Mapped to SDR: an SDR file
     Project p4;
     Timeline mapped = tl;
-    mapped.video[0].clips[0].hdrToSdr = true;
+    mapped.video[0].clips[0].inputColorSpace = InputColorSpace::Auto;
     s = settingsFor(p4, mapped, {{pq, "PQ"}}, tmp.filePath("out-sdr.mp4"), "h265-10");
     CHECK(s.hdr == HdrTone::Transfer::None);
     if (run(mapped, s)) CHECK(!probe(s.path, "stream=color_transfer").contains("smpte2084"));

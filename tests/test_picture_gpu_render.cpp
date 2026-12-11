@@ -230,7 +230,7 @@ int main(int argc, char** argv)
         e->params["q.saturation"] = 10.0;
         same((name + " + grade/curves/qualifier").constData(), oneTrack({graded}), {0, 12}, 1.6, 25);
         Clip off = media(1, hdr, 0, 30);
-        off.hdrToSdr = false;
+        off.inputColorSpace = InputColorSpace::Unchanged;
         same((name + " off").constData(), oneTrack({off}), {0}, 1.0, 30);
         // Off really shows the signal: brighter mid-tones than mapped (HLG) / another picture (PQ)
         Picture::Renderer on(oneTrack({media(1, hdr, 0, 30)}), options(Picture::Mode::Export, false)),

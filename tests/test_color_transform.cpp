@@ -10,10 +10,17 @@
 #include "check.h"
 
 #include "core/ColorSpace.h"
+#include "core/Editor.h"
+#include "core/Project.h"
+#include "core/ProjectFile.h"
+#include "core/Selection.h"
 #include "engine/ColorTransform.h"
 #include "engine/HdrTone.h"
 
 #include <QCoreApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QUndoStack>
 
 #include <algorithm>
 #include <array>
@@ -278,6 +285,117 @@ void testTablesAgainstExact()
     }
 }
 
+void testProjectFileRoundTrip()
+{
+    auto versionOf = [](const QByteArray& json) {
+        return QJsonDocument::fromJson(json).object().value("version").toInt();
+    };
+    ProjectData d;
+    d.timeline.video.resize(1);
+    Clip c;
+    c.id = 1;
+    c.kind = ClipKind::Media;
+    c.mediaPath = "/fixtures/media/a.mov";
+    c.out = 25;
+    d.timeline.video[0].clips << c;
+
+    // Auto keeps old version (4) and omits both inputColorSpace and hdrToSdr
+    const QByteArray autoJson = ProjectFile::toJson(d, "/fixtures/p.schneidi");
+    CHECK_EQ(versionOf(autoJson), 4);
+    CHECK(!ProjectFile::clipJson(c).contains("inputColorSpace"));
+    CHECK(!ProjectFile::clipJson(c).contains("hdrToSdr"));
+
+    // Unchanged keeps old version (4) and writes both inputColorSpace:"unchanged" and hdrToSdr:false for 0.28
+    d.timeline.video[0].clips[0].inputColorSpace = InputColorSpace::Unchanged;
+    const QByteArray unchJson = ProjectFile::toJson(d, "/fixtures/p.schneidi");
+    CHECK_EQ(versionOf(unchJson), 4);
+    const QJsonObject unchClip = ProjectFile::clipJson(d.timeline.video[0].clips[0]);
+    CHECK_EQ(unchClip.value("inputColorSpace").toString(), QStringLiteral("unchanged"));
+    CHECK(unchClip.value("hdrToSdr") == false);
+
+    // Legacy 0.28 file with only "hdrToSdr": false loads as Unchanged
+    const QByteArray legacy = R"({
+        "app": "schneidi", "version": 4, "fps": 25,
+        "format": {"width": 1920, "height": 1080, "fpsNum": 25, "fpsDen": 1},
+        "media": [{"path": "/fixtures/media/a.mov", "name": "a.mov", "length": 100, "hasVideo": true, "hasAudio": false}],
+        "timeline": {
+            "video": [{"name": "V1", "clips": [{"id": 1, "media": 0, "start": 0, "in": 0, "out": 25, "hdrToSdr": false}]}],
+            "audio": []
+        }
+    })";
+    ProjectData back;
+    QString err;
+    if (CHECK(ProjectFile::fromJson(legacy, "/fixtures/p.schneidi", &back, &err)))
+        CHECK(back.timeline.video[0].clips[0].inputColorSpace == InputColorSpace::Unchanged);
+
+    // Explicit space (e.g. Sony S-Log3) bumps format version to 9 and round-trips cleanly
+    d.timeline.video[0].clips[0].inputColorSpace = InputColorSpace::SonySLog3;
+    const QByteArray logJson = ProjectFile::toJson(d, "/fixtures/p.schneidi");
+    CHECK_EQ(versionOf(logJson), 9);
+    const QJsonObject logClip = ProjectFile::clipJson(d.timeline.video[0].clips[0]);
+    CHECK_EQ(logClip.value("inputColorSpace").toString(), QStringLiteral("sony-slog3"));
+    CHECK(!logClip.contains("hdrToSdr"));
+    ProjectData backLog;
+    if (CHECK(ProjectFile::fromJson(logJson, "/fixtures/p.schneidi", &backLog, &err)))
+        CHECK(backLog.timeline.video[0].clips[0].inputColorSpace == InputColorSpace::SonySLog3);
+
+    // Explicit space inside a non-current sequence also bumps version to 9
+    ProjectData seqData;
+    seqData.timeline.video.resize(1);
+    Sequence seq;
+    seq.id = 2;
+    seq.name = "Nested";
+    seq.timeline.video.resize(1);
+    Clip nested = c;
+    nested.inputColorSpace = InputColorSpace::AppleLog;
+    seq.timeline.video[0].clips << nested;
+    seqData.sequences << seq;
+    seqData.currentSequence = 1;
+    CHECK_EQ(versionOf(ProjectFile::toJson(seqData, "/fixtures/p.schneidi")), 9);
+
+    // Unknown inputColorSpace falls back cleanly to Auto
+    const QByteArray unknown = R"({
+        "app": "schneidi", "version": 9, "fps": 25,
+        "format": {"width": 1920, "height": 1080, "fpsNum": 25, "fpsDen": 1},
+        "media": [{"path": "/fixtures/media/a.mov", "name": "a.mov", "length": 100, "hasVideo": true, "hasAudio": false}],
+        "timeline": {
+            "video": [{"name": "V1", "clips": [{"id": 1, "media": 0, "start": 0, "in": 0, "out": 25, "inputColorSpace": "zzz-future"}]}],
+            "audio": []
+        }
+    })";
+    ProjectData backUnknown;
+    if (CHECK(ProjectFile::fromJson(unknown, "/fixtures/p.schneidi", &backUnknown, &err)))
+        CHECK(backUnknown.timeline.video[0].clips[0].inputColorSpace == InputColorSpace::Auto);
+}
+
+void testEditorUndo()
+{
+    Project p;
+    Selection sel;
+    Editor ed(&p, &sel);
+    p.edit("setup", [](Timeline& tl) {
+        tl.video.resize(1);
+        tl.audio.resize(1);
+        Clip v;
+        v.id = 1;
+        v.mediaPath = "/fixtures/media/a.mov";
+        v.out = 24;
+        tl.video[0].clips << v;
+        Clip a = v;
+        a.id = 2;
+        tl.audio[0].clips << a;
+    });
+    const int before = p.undoStack()->index();
+    CHECK_EQ(ed.setInputColorSpace({1, 2}, InputColorSpace::AppleLog), 1);
+    CHECK_EQ(p.undoStack()->index(), before + 1);
+    CHECK(p.timeline().video[0].clips[0].inputColorSpace == InputColorSpace::AppleLog);
+    CHECK(p.timeline().audio[0].clips[0].inputColorSpace == InputColorSpace::Auto);
+    CHECK_EQ(ed.setInputColorSpace({1}, InputColorSpace::AppleLog), 0); // unchanged
+    CHECK_EQ(p.undoStack()->index(), before + 1);
+    p.undoStack()->undo();
+    CHECK(p.timeline().video[0].clips[0].inputColorSpace == InputColorSpace::Auto);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -293,5 +411,7 @@ int main(int argc, char** argv)
     testDisplayP3Red();
     testCameraLogMidGrey();
     testTablesAgainstExact();
+    testProjectFileRoundTrip();
+    testEditorUndo();
     return Check::result();
 }

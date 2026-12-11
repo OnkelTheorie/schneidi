@@ -361,10 +361,11 @@ Inspector::Inspector(Editor* editor, QWidget* parent) : QWidget(parent), m_edito
         // the clip has it off (that stays switchable back)
         const MediaInfo* m = c->mediaPath.isEmpty() ? nullptr : m_editor->project()->mediaInfo(c->mediaPath);
         const QString hdr = m ? m->hdr : QString();
-        const bool usable = c->kind == ClipKind::Media && (!hdr.isEmpty() || !c->hdrToSdr);
+        const bool hdrOn = c->inputColorSpace != InputColorSpace::Unchanged;
+        const bool usable = c->kind == ClipKind::Media && (!hdr.isEmpty() || !hdrOn);
         hdrBox->setText(hdr.isEmpty() ? T("HDR als SDR zeigen") : T("HDR (%1) als SDR zeigen").arg(hdr));
         hdrBox->setEnabled(usable);
-        hdrBox->setChecked(usable && c->hdrToSdr);
+        hdrBox->setChecked(usable && hdrOn);
     };
     // Cut the picture to a circle, star … (effect "clip_shape", its values then in the Effects tab): found here, where
     // one looks for the picture's outline, not only in the Effects Library

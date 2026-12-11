@@ -142,6 +142,8 @@ int main(int argc, char** argv)
         {"layer above", above},
         {"other size", one([](Clip&) {}, g_small)},
         {"still", one([](Clip&) {}, g_still)},
+        {"input color space", one([](Clip& c) { c.inputColorSpace = InputColorSpace::SonySLog3; })},
+        {"display p3", one([](Clip& c) { c.inputColorSpace = InputColorSpace::DisplayP3; })},
     };
     for (const Case& c : converts) {
         bool p = true;

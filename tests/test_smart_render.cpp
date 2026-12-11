@@ -68,6 +68,12 @@ void testSpans()
     Timeline shape = tl;
     shape.video[0].clips[1].pictureAspect = 4.0 / 3.0;
     CHECK(SmartRender::spans(shape, 0, 150, false) == (QVector<Span>{{0, 50, "a", 10}, {100, 150, "a", 60}}));
+    // Explicit non-identity input color space: rendered (cannot copy packets unchanged); Rec.709 / Unchanged stay plain
+    Timeline cs = tl;
+    cs.video[0].clips[0].inputColorSpace = InputColorSpace::Rec709;
+    cs.video[0].clips[1].inputColorSpace = InputColorSpace::SonySLog3;
+    cs.video[0].clips[2].inputColorSpace = InputColorSpace::Unchanged;
+    CHECK(SmartRender::spans(cs, 0, 150, false) == (QVector<Span>{{0, 50, "a", 10}, {100, 150, "a", 60}}));
     // Transitions and fades: generously both sides of the cut, fades on their own clip
     Timeline tr = tl;
     tr.video[0].clips[0].transOut = 5;

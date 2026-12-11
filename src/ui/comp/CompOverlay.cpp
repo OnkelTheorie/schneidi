@@ -544,7 +544,7 @@ QImage CompOverlay::clipPicture(const Clip& c, int frame, int maxEdge)
     QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9")
                       .arg(c.id).arg(c.mediaPath).arg(c.in).arg(c.length()).arg(c.speed).arg(c.reverse)
                       .arg(c.freeze ? c.stillFrame() : -1).arg(int(c.interpolate)).arg(c.pictureAspect);
-    key += QStringLiteral("|%1x%2|%3").arg(f.width).arg(f.height).arg(c.hdrToSdr);
+    key += QStringLiteral("|%1x%2|%3").arg(f.width).arg(f.height).arg(int(c.inputColorSpace));
     for (const SpeedPoint& p : c.ramp) key += QStringLiteral("|%1:%2:%3").arg(p.source).arg(p.speed).arg(p.smooth);
     if (!m_source || key != m_sourceKey) {
         if (c.isNested() || c.isTitle()) return {};
