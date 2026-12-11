@@ -400,6 +400,93 @@ void testZoomAndGraticule()
     CHECK_EQ(fresh.zoom(), 1.0); // not saved in QSettings
 }
 
+void testHighResAnalysis()
+{
+    // 1. analysisSizeFor scales with view size and zoom, capped for playback speed
+    const Scopes::AnalysisSize smallW = Scopes::analysisSizeFor(Type::Waveform, {400, 260}, 1.0);
+    CHECK_EQ(smallW.maxColumns, 480);
+    CHECK_EQ(smallW.maxRows, 270);
+    CHECK_EQ(smallW.vectorSize, 256);
+
+    const Scopes::AnalysisSize bigW = Scopes::analysisSizeFor(Type::Waveform, {1400, 800}, 1.0);
+    CHECK_EQ(bigW.maxColumns, Scopes::kMaxAnalysisColumns);
+    CHECK_EQ(bigW.maxRows, Scopes::kMaxAnalysisRows);
+    // Capped even on a 4K display
+    const Scopes::AnalysisSize hugeW = Scopes::analysisSizeFor(Type::Waveform, {3840, 2160}, 1.0);
+    CHECK_EQ(hugeW.maxColumns, Scopes::kMaxAnalysisColumns);
+    CHECK_EQ(hugeW.maxRows, Scopes::kMaxAnalysisRows);
+
+    const Scopes::AnalysisSize smallV = Scopes::analysisSizeFor(Type::Vectorscope, {260, 260}, 1.0);
+    CHECK_EQ(smallV.vectorSize, 256);
+    const Scopes::AnalysisSize bigV = Scopes::analysisSizeFor(Type::Vectorscope, {800, 800}, 1.0);
+    CHECK_EQ(bigV.vectorSize, Scopes::kMaxVectorSize);
+    const Scopes::AnalysisSize zoomedV = Scopes::analysisSizeFor(Type::Vectorscope, {260, 260}, 2.0);
+    CHECK_EQ(zoomedV.vectorSize, Scopes::kMaxVectorSize);
+
+    // 2. High-res vectorscope compute + trace produces 512x512 grid with accurate colour placement
+    const QImage frame = solid(1920, 1080, QColor(128, 128, 128));
+    const Scopes::Data hi = Scopes::compute(frame, 960, 540, 512);
+    CHECK_EQ(hi.columns, 960);
+    CHECK_EQ(hi.rows, 540);
+    CHECK_EQ(hi.vectorSize, 512);
+    CHECK_EQ(hi.vec(Scopes::vectorCell(0, 0, 512)), quint32(hi.samples));
+    const QImage hiTrace = Scopes::trace(hi, Type::Vectorscope);
+    CHECK_EQ(hiTrace.size(), QSize(512, 512));
+    CHECK_EQ(qAlpha(hiTrace.pixel(Scopes::vectorCell(0, 0, 512))), 255);
+
+    // Pure red lands at the expected 512x512 vectorCell
+    double cb, cr;
+    Scopes::chroma(1, 0, 0, &cb, &cr);
+    const Scopes::Data hiRed = Scopes::compute(solid(320, 180, QColor(255, 0, 0)), 480, 270, 512);
+    CHECK_EQ(hiRed.vec(Scopes::vectorCell(cb, cr, 512)), quint32(hiRed.samples));
+
+    // 3. Panel re-analyses at higher resolution when resized big (and keeps the throttle)
+    ScopesPanel panel;
+    panel.setType(Type::Waveform);
+    panel.resize(420, 280);
+    panel.show();
+    panel.setFrame(frame);
+    CHECK(waitFor(panel));
+    CHECK_EQ(panel.data().columns, 480);
+
+    panel.resize(1200, 760);
+    QCoreApplication::processEvents();
+    CHECK(waitFor(panel));
+    CHECK_EQ(panel.data().columns, Scopes::kMaxAnalysisColumns);
+
+    panel.setType(Type::Vectorscope);
+    CHECK(waitFor(panel));
+    CHECK_EQ(panel.data().vectorSize, Scopes::kMaxVectorSize);
+
+    // 4. Performance check & measurement printout: 1080p at default vs max cap
+    QImage grad(1920, 1080, QImage::Format_RGBA8888);
+    for (int y = 0; y < 1080; ++y) {
+        uchar* p = grad.scanLine(y);
+        for (int x = 0; x < 1920; ++x) {
+            p[x * 4 + 0] = uchar(x * 255 / 1919);
+            p[x * 4 + 1] = uchar(y * 255 / 1079);
+            p[x * 4 + 2] = uchar(((x + y) * 127) / 1919);
+            p[x * 4 + 3] = 255;
+        }
+    }
+    QElapsedTimer t;
+    t.start();
+    for (int i = 0; i < 10; ++i) {
+        const Scopes::Data d = Scopes::compute(grad, 480, 270, 256);
+        (void)Scopes::trace(d, Type::Waveform);
+    }
+    const qint64 msSmall = t.elapsed();
+    t.restart();
+    for (int i = 0; i < 10; ++i) {
+        const Scopes::Data d = Scopes::compute(grad, 960, 540, 512);
+        (void)Scopes::trace(d, Type::Vectorscope);
+    }
+    const qint64 msBig = t.elapsed();
+    std::printf("scopes 1080p bench (10x): 480x270/256 wave=%lld ms (%.1f ms/frame), 960x540/512 vec=%lld ms (%.1f ms/frame)\n",
+                (long long)msSmall, msSmall / 10.0, (long long)msBig, msBig / 10.0);
+    CHECK(msBig < 10 * 100); // generous CI budget
+}
+
 // Offscreen screenshot of the whole Color page: scopes sit right of the wheels and show the real preview frame
 void testColorPage(const QString& dir)
 {
@@ -458,6 +545,7 @@ int main(int argc, char** argv)
     testTraces();
     testPanel();
     testZoomAndGraticule();
+    testHighResAnalysis();
     if (!Check::haveFfmpeg()) {
         std::printf("Hinweis: ffmpeg fehlt, Color-Seite übersprungen\n");
         return Check::result();

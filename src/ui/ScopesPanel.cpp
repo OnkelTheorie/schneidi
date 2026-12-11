@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 
 namespace {
 constexpr int kMinIntervalMs = 40; // at most ~25 analyses per second
@@ -42,6 +43,8 @@ bool zoomsY(Scopes::Type t)
 // per-type wheel zoom around cursor (1x..8x), drag pan when zoomed, double click to reset.
 class ScopeView : public QWidget {
 public:
+    std::function<void()> onViewChange;
+
     explicit ScopeView(QWidget* parent = nullptr) : QWidget(parent)
     {
         setMinimumSize(220, 160);
@@ -57,6 +60,20 @@ public:
         updateCursor();
         update();
     }
+    QSizeF plotSize() const
+    {
+        switch (m_type) {
+        case Scopes::Type::Waveform:
+        case Scopes::Type::Parade:
+        case Scopes::Type::Overlay:
+            return wavePlotRect().size();
+        case Scopes::Type::Vectorscope:
+            return vectorPlotRect().size();
+        case Scopes::Type::Histogram:
+            return histPlotRect().size();
+        }
+        return size();
+    }
     double zoom() const { return state().zoom; }
     void setZoom(double z, double centerX, double centerY)
     {
@@ -68,6 +85,7 @@ public:
         clamp(s, m_type);
         updateCursor();
         update();
+        if (onViewChange) onViewChange();
     }
     void resetZoom()
     {
@@ -75,6 +93,7 @@ public:
         m_panning = false;
         updateCursor();
         update();
+        if (onViewChange) onViewChange();
     }
     QRectF visibleNormRect() const
     {
@@ -213,7 +232,13 @@ protected:
         clamp(s, m_type);
         updateCursor();
         update();
+        if (onViewChange) onViewChange();
         e->accept();
+    }
+    void resizeEvent(QResizeEvent* e) override
+    {
+        QWidget::resizeEvent(e);
+        if (onViewChange) onViewChange();
     }
     void mousePressEvent(QMouseEvent* e) override
     {
@@ -528,6 +553,12 @@ ScopesPanel::ScopesPanel(QWidget* parent) : QWidget(parent)
     head->addWidget(m_combo);
 
     m_view = new ScopeView;
+    m_view->onViewChange = [this] {
+        if (!m_frame.isNull() && targetAnalysisSize() != m_lastSize) {
+            m_pending = true;
+            dispatch();
+        }
+    };
     auto* lay = new QVBoxLayout(this);
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(0);
@@ -605,6 +636,11 @@ void ScopesPanel::showEvent(QShowEvent* e)
     dispatch();
 }
 
+Scopes::AnalysisSize ScopesPanel::targetAnalysisSize() const
+{
+    return Scopes::analysisSizeFor(m_type, (m_view->plotSize() * devicePixelRatioF()).toSize(), m_view->zoom());
+}
+
 void ScopesPanel::dispatch()
 {
     if (!m_pending || m_busy || m_frame.isNull() || !isVisible()) return;
@@ -617,23 +653,25 @@ void ScopesPanel::dispatch()
     m_sinceDispatch.start();
     const QImage frame = m_frame; // shared, read-only in the worker
     const Scopes::Type type = m_type;
+    const Scopes::AnalysisSize sz = targetAnalysisSize();
     // The destructor waits for the worker thread, so the panel outlives every running analysis; a result posted
     // after the panel is gone is dropped with the panel's event queue.
     ScopesPanel* self = this;
-    QMetaObject::invokeMethod(m_worker, [self, frame, type] {
-        Scopes::Data data = Scopes::compute(frame);
+    QMetaObject::invokeMethod(m_worker, [self, frame, type, sz] {
+        Scopes::Data data = Scopes::compute(frame, sz.maxColumns, sz.maxRows, sz.vectorSize);
         QImage trace = Scopes::trace(data, type);
-        QMetaObject::invokeMethod(self, [self, data = std::move(data), trace, type] {
+        QMetaObject::invokeMethod(self, [self, data = std::move(data), trace, type, sz] {
             self->m_busy = false;
-            if (type == self->m_type) self->onResult(data, trace);
-            else self->m_pending = true; // type changed meanwhile -> analyse again
+            if (type == self->m_type && sz == self->targetAnalysisSize()) self->onResult(data, trace, sz);
+            else self->m_pending = true; // type or view size changed meanwhile -> analyse again
             self->dispatch();
         });
     });
 }
 
-void ScopesPanel::onResult(const Scopes::Data& data, const QImage& trace)
+void ScopesPanel::onResult(const Scopes::Data& data, const QImage& trace, Scopes::AnalysisSize size)
 {
+    m_lastSize = size;
     m_data = data;
     m_view->set(m_type, &m_data, trace);
     emit analysed();

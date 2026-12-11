@@ -53,7 +53,8 @@ protected:
 
 private:
     void dispatch();
-    void onResult(const Scopes::Data& data, const QImage& trace);
+    void onResult(const Scopes::Data& data, const QImage& trace, Scopes::AnalysisSize size);
+    Scopes::AnalysisSize targetAnalysisSize() const;
 
     class ScopeView* m_view;
     QComboBox* m_combo;
@@ -62,6 +63,7 @@ private:
     QTimer* m_throttle;
     QElapsedTimer m_sinceDispatch;
     Scopes::Type m_type = Scopes::Type::Waveform;
+    Scopes::AnalysisSize m_lastSize;
     QImage m_frame;         // newest frame
     bool m_pending = false; // m_frame not analysed yet
     bool m_busy = false;
