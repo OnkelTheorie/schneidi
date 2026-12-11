@@ -479,6 +479,7 @@ void remove(Clip& c, const QString& id)
     // Dynamic parameters also when the effect is unknown here (plugin missing)
     QString effectId;
     c.keys.removeIf([&](const auto& it) { return Keys::effectParamOf(it.key(), &effectId, nullptr) && effectId == id; });
+    if (id == QLatin1String("grade")) c.curveKeys.clear();
 }
 
 bool movable(const QString& id)

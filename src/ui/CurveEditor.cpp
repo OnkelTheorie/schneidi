@@ -32,6 +32,7 @@ void CurveEditor::setKind(GradeCurves::Kind kind)
     if (kind == m_kind) return;
     m_kind = kind;
     m_drag = -1;
+    m_blend = {};
     update();
 }
 
@@ -95,10 +96,22 @@ QVector<QVector<float>> CurveEditor::histograms(const QImage& picture)
 
 void CurveEditor::setPoints(const QVector<QPointF>& points)
 {
+    setCurve({points, {}, 0.0});
+}
+
+void CurveEditor::setCurve(const GradeCurves::Blend& blend)
+{
     if (m_drag >= 0) return;
-    const QVector<QPointF> p = GradeCurves::normalized(points);
-    if (p == m_points) return;
-    m_points = p;
+    GradeCurves::Blend norm;
+    norm.a = GradeCurves::normalized(blend.a);
+    if (blend.blended()) {
+        norm.b = GradeCurves::normalized(blend.b);
+        norm.weight = blend.weight;
+    }
+    const QVector<QPointF> shown = GradeCurves::sampled(norm, m_kind);
+    if (norm == m_blend && shown == m_points) return;
+    m_blend = std::move(norm);
+    m_points = shown;
     update();
 }
 
@@ -200,10 +213,11 @@ void CurveEditor::paintEvent(QPaintEvent*)
     p.setPen(QPen(Theme::alpha(Theme::text, 50), 1, Qt::DashLine));
     if (GradeCurves::tone(m_kind)) p.drawLine(toWidget({0, 0}), toWidget({1, 1}));
     else p.drawLine(toWidget({0, 0.5}), toWidget({1, 0.5}));
-    // The curve
+    // The curve (exact output blend when resting between two keyframes)
     QPainterPath path;
     const int steps = std::max(32, int(r.width() / 2));
-    const GradeCurves::Shape shape(m_points, m_kind);
+    const GradeCurves::Shape shape =
+        m_drag < 0 && m_blend.blended() ? m_blend.shape(m_kind) : GradeCurves::Shape(m_points, m_kind);
     for (int i = 0; i <= steps; ++i) {
         const double x = double(i) / steps;
         const QPointF q = toWidget({x, shape(x)});
@@ -233,7 +247,7 @@ void CurveEditor::mousePressEvent(QMouseEvent* e)
         const QPointF v = toValue(e->position());
         const double x = std::clamp(v.x(), 0.0, 1.0);
         // On the curve where it is near (it only bends there), at the mouse otherwise
-        const double onCurve = GradeCurves::eval(m_points, m_kind, x);
+        const double onCurve = m_blend.blended() ? m_blend.eval(m_kind, x) : GradeCurves::eval(m_points, m_kind, x);
         const double y = std::abs(toWidget({x, onCurve}).y() - e->position().y()) < 14 ? onCurve : std::clamp(v.y(), 0.0, 1.0);
         QVector<QPointF> pts = m_points;
         if (pts.isEmpty()) {
@@ -253,6 +267,7 @@ void CurveEditor::mousePressEvent(QMouseEvent* e)
         for (int k = 0; k < pts.size(); ++k)
             if (std::abs(pts[k].x() - x) < GradeCurves::kMinGap) found = k;
         m_points = pts;
+        m_blend = {};
         i = found;
         if (i < 0) return;
         // Dragging from here on (the model's answer to `changed` must not replace the points: a point added on the
@@ -265,6 +280,7 @@ void CurveEditor::mousePressEvent(QMouseEvent* e)
         return;
     }
     m_drag = i;
+    m_blend = {};
     m_last = e->position();
     m_dragValue = m_points[i];
     update();
@@ -309,6 +325,7 @@ void CurveEditor::removePoint(int i)
 {
     if (i < 0 || i >= m_points.size()) return;
     m_drag = -1;
+    m_blend = {};
     m_points.removeAt(i);
     // A tone curve with fewer than two points or a hue curve left on its neutral line: straight again
     if ((GradeCurves::tone(m_kind) && m_points.size() < 2) || GradeCurves::isIdentity(m_points, m_kind)) m_points.clear();

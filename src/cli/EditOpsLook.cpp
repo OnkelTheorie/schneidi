@@ -116,6 +116,38 @@ const QStringList kWheelKeys{"y", "r", "g", "b"};
 const QStringList kCurveKeys{"y", "r", "g", "b", "hue_hue", "hue_sat", "lum_sat"};
 const QStringList kKeyframeKeys{"at", "value", "ease", "remove", "move_to"};
 
+// Parse a curve point list [[x, y], ...] in 0..1 ([] = neutral/straight)
+GradeCurves::Points parseCurvePoints(const QJsonValue& v, const QString& label, bool allowNull = false)
+{
+    if (allowNull && v.isNull()) return {};
+    if (!v.isArray()) fail("BAD_ARGUMENT", label + " is a list of [x, y] points (0..1), [] = straight");
+    GradeCurves::Points points;
+    for (const QJsonValue& p : v.toArray()) {
+        const QJsonArray xy = p.toArray();
+        if (xy.size() != 2 || !xy[0].isDouble() || !xy[1].isDouble())
+            fail("BAD_ARGUMENT", label + ": every point is [x, y] with numbers 0..1");
+        points << QPointF(xy[0].toDouble(), xy[1].toDouble());
+    }
+    return points;
+}
+
+QJsonArray curvePointsJson(const GradeCurves::Points& points)
+{
+    QJsonArray out;
+    for (const QPointF& pt : points)
+        out << QJsonArray{std::round(pt.x() * 10000) / 10000, std::round(pt.y() * 10000) / 10000};
+    return out;
+}
+
+// Grade curve parameter name for op 'keyframe': "grade.curveY" / "grade.hueSat" or CLI short name "grade.y" / "grade.hue_sat"
+bool curveParamOf(const QString& name, GradeCurves::Kind* kind)
+{
+    static const QString kPrefix = QStringLiteral("grade.");
+    if (!name.startsWith(kPrefix)) return false;
+    const QString key = name.mid(kPrefix.size());
+    return GradeCurves::fromKey(key, kind) || GradeCurves::fromCliName(key, kind);
+}
+
 // lift/gamma/gain/offset: a number (master) or {y, r, g, b}
 void wheel(const QJsonObject& op, const char* name, const AnimParam params[4], QVector<QPair<AnimParam, double>>* out)
 {
@@ -160,17 +192,26 @@ void opColor(Session& s, const QJsonObject& op)
     } else if (reset.isArray()) {
         // Single values back to their default (keyframed ones at `at`)
         QVector<AnimParam> params;
+        QVector<GradeCurves::Kind> resetCurves;
         for (const QJsonValue& v : reset.toArray()) {
+            const QString key = v.toString();
+            GradeCurves::Kind ck;
+            if (GradeCurves::fromKey(key, &ck) || GradeCurves::fromCliName(key, &ck)) {
+                resetCurves << ck;
+                continue;
+            }
             const EffectDescriptor* d = EffectRegistry::find(ColorGrade::EffectId);
             const auto it = std::find_if(d->params.begin(), d->params.end(),
-                                         [&](const EffectParam& p) { return p.key == v.toString(); });
+                                         [&](const EffectParam& p) { return p.key == key; });
             if (it == d->params.end() || it->anim == AnimParam::Count)
-                fail("BAD_ARGUMENT", "reset names grade values like \"liftY\", \"gainR\", \"saturation\", got " + v.toString());
+                fail("BAD_ARGUMENT", "reset names grade values like \"liftY\", \"gainR\", \"saturation\", \"curveY\", got " + key);
             params << it->anim;
         }
         for (int id : withGrade(s, ids)) {
             const Clip& c = *TimelineOps::findClip(s.project.timeline(), id);
-            ed.resetGrade({id}, params, op.contains("at") ? timeOf(s, op, "at") : c.start, "Reset grade");
+            const int at = op.contains("at") ? timeOf(s, op, "at") : c.start;
+            if (!params.isEmpty()) ed.resetGrade({id}, params, at, "Reset grade");
+            for (GradeCurves::Kind ck : resetCurves) ed.setGradeCurve({id}, ck, {}, {}, at);
         }
     }
 
@@ -191,10 +232,12 @@ void opColor(Session& s, const QJsonObject& op)
         }
         ed.setGradeLut(ids, path);
     }
-    if (op.contains("keyframe")) {
-        // A keyframe of every grade value at `at` (on) or none there (off), like a keyframe on a DaVinci node
-        for (int id : ids) ed.setGradeKeyframe({id}, timeOf(s, op, "at"), op.value("keyframe").toBool());
-    }
+    struct CurveArg {
+        GradeCurves::Kind kind;
+        GradeCurves::Points points;
+        bool isNull = false;
+    };
+    QVector<CurveArg> parsedCurves;
     if (op.contains("curves")) {
         const QJsonValue v = op.value("curves");
         if (!v.isObject())
@@ -206,17 +249,25 @@ void opColor(Session& s, const QJsonObject& op)
                 fail("BAD_ARGUMENT", QString("curves: unknown curve '%1' (%2keys: %3%4)")
                                          .arg(it.key(), unknownKeyHint(it.key(), kCurveKeys), kCurveKeys.join(", "),
                                               opDetailsSuffix()));
-            QVector<QPointF> points;
-            if (!it.value().isNull() && !it.value().isArray())
-                fail("BAD_ARGUMENT", "curve " + it.key() + " is a list of [x, y] points (0..1), [] = straight");
-            for (const QJsonValue& p : it.value().toArray()) {
-                const QJsonArray xy = p.toArray();
-                if (xy.size() != 2 || !xy[0].isDouble() || !xy[1].isDouble())
-                    fail("BAD_ARGUMENT", "curve " + it.key() + ": every point is [x, y] with numbers 0..1");
-                points << QPointF(xy[0].toDouble(), xy[1].toDouble());
-            }
-            ed.setGradeCurve(ids, kind, points);
+            const GradeCurves::Points points = parseCurvePoints(it.value(), "curve " + it.key(), true);
+            parsedCurves << CurveArg{kind, points, it.value().isNull()};
         }
+    }
+    if (op.contains("keyframe")) {
+        const int at = timeOf(s, op, "at");
+        const bool on = op.value("keyframe").toBool();
+        // When only curves are given with keyframe:true/false, keyframe those curves without touching wheels/sliders
+        if (parsedCurves.isEmpty() || !values.isEmpty())
+            for (int id : ids) ed.setGradeKeyframe({id}, at, on);
+        for (const CurveArg& ca : parsedCurves)
+            ed.setGradeCurveKeyframe(ids, ca.kind, at, on,
+                                     on && !ca.isNull ? std::optional(ca.points) : std::nullopt);
+    } else if (!parsedCurves.isEmpty()) {
+        for (const CurveArg& ca : parsedCurves)
+            for (int id : ids) {
+                const Clip& c = *TimelineOps::findClip(s.project.timeline(), id);
+                ed.setGradeCurve({id}, ca.kind, ca.points, {}, op.contains("at") ? timeOf(s, op, "at") : c.start);
+            }
     }
     if (op.contains("enabled")) ed.setGradeEnabled(ids, op.value("enabled").toBool());
 }
@@ -754,10 +805,105 @@ KeyEase parseEase(const QJsonValue& v)
     fail("BAD_ARGUMENT", "ease must be linear, ease_in, ease_out or ease_in_out");
 }
 
+void opCurveKeyframe(Session& s, const QJsonObject& op, GradeCurves::Kind kind)
+{
+    QVector<int> ids = clipsOn(s, op, TrackKind::Video, "these keyframes");
+    if (op.value("clear").toBool()) {
+        s.editor.modifyGrade(ids, "Remove keyframes", [&](Clip& c) { GradeCurves::clear(c, kind); });
+        return;
+    }
+    QJsonArray keys = op.value("keys").toArray();
+    const bool fromList = !keys.isEmpty();
+    if (!fromList) {
+        QJsonObject one{{"at", op.value("at")}};
+        for (const char* k : {"value", "ease", "remove", "move_to"})
+            if (op.contains(k)) one[k] = op.value(k);
+        keys << one;
+    }
+    struct CurveKey {
+        int at;
+        std::optional<GradeCurves::Points> value;
+        std::optional<KeyEase> ease;
+        bool remove;
+        std::optional<int> moveTo;
+    };
+    QVector<CurveKey> list;
+    for (int i = 0; i < keys.size(); ++i) {
+        const QString where = fromList ? QString("keys[%1]").arg(i) : QStringLiteral("keyframe");
+        if (!keys[i].isObject()) fail("BAD_ARGUMENT", where + ": must be an object {at, value?, ease?, remove?, move_to?}");
+        const QJsonObject k = keys[i].toObject();
+        checkObjectKeys(k, kKeyframeKeys, where);
+        if (!k.contains("at")) fail("BAD_ARGUMENT", QString("%1: missing 'at'").arg(where));
+        CurveKey key{timeValue(s, k.value("at"), fromList ? where + ".at" : QStringLiteral("at")), {}, {}, k.value("remove").toBool(), {}};
+        if (k.contains("value") && !k.value("value").isNull())
+            key.value = parseCurvePoints(k.value("value"), "value");
+        if (k.contains("ease")) key.ease = parseEase(k.value("ease"));
+        if (k.contains("move_to")) {
+            key.moveTo = timeValue(s, k.value("move_to"), fromList ? where + ".move_to" : QStringLiteral("move_to"));
+            for (int id : ids) {
+                const Clip* c = TimelineOps::findClip(s.project.timeline(), id);
+                if (c && !GradeCurves::keyAt(*c, kind, localFrame(*c, key.at)))
+                    fail("NOT_FOUND", QString("clip %1 has no %2 keyframe at %3 to move")
+                                          .arg(id).arg(op.value("param").toString(), tc(key.at, s.format())));
+                if (c && (*key.moveTo < c->start || *key.moveTo >= c->end()))
+                    fail("BAD_ARGUMENT", QString("move_to %1 is outside clip %2").arg(tc(*key.moveTo, s.format())).arg(id));
+            }
+        }
+        list << key;
+    }
+    const Timeline& tl = s.project.timeline();
+    const auto inside = [&](int id, int at) {
+        const Clip* c = TimelineOps::findClip(tl, id);
+        return c && at >= c->start && at <= c->end();
+    };
+    QVector<int> hit, missed;
+    for (int id : ids) {
+        if (std::all_of(list.begin(), list.end(), [&](const CurveKey& k) { return inside(id, k.at); })) hit << id;
+        else missed << id;
+    }
+    if (!missed.isEmpty()) {
+        QStringList where;
+        for (int id : missed)
+            if (const Clip* c = TimelineOps::findClip(tl, id))
+                where << QString("clip %1 is %2-%3").arg(id).arg(tc(c->start, s.format()), tc(c->end(), s.format()));
+        const QString why = QString("keyframe times are timeline frames inside the clip (%1); from the clip start: "
+                                    "at:{clip:<id>, offset:\"2s\"}")
+                                .arg(where.join(", "));
+        if (hit.isEmpty() || std::any_of(missed.begin(), missed.end(), [&](int id) {
+                return std::any_of(list.begin(), list.end(), [&](const CurveKey& k) { return inside(id, k.at); });
+            }))
+            fail("BAD_ARGUMENT", "a keyframe time is outside the clip: " + why);
+        s.notes << "keyframe: left alone where no time falls inside: " + why;
+        ids = hit;
+    }
+    s.editor.modifyGrade(ids, "Keyframe", [&](Clip& c) {
+        EffectRegistry::add(c, ColorGrade::EffectId);
+        for (const CurveKey& k : list) {
+            const int t = localFrame(c, k.at);
+            if (k.remove) {
+                GradeCurves::removeKey(c, kind, t);
+                continue;
+            }
+            if (k.moveTo) {
+                GradeCurves::moveKey(c, kind, t, localFrame(c, *k.moveTo));
+                continue;
+            }
+            const GradeCurves::Points pts = k.value ? *k.value : GradeCurves::sampled(GradeCurves::at(c, kind, t), kind);
+            GradeCurves::setKey(c, kind, t, pts);
+            if (k.ease) GradeCurves::setEase(c, kind, t, *k.ease);
+        }
+    });
+}
+
 void opKeyframe(Session& s, const QJsonObject& op)
 {
     if (!op.contains("param")) fail("BAD_ARGUMENT", "keyframe: missing 'param' (zoom, x, y, opacity, … see `help edit --op keyframe`)");
-    const QVector<AnimParam> params = parseParams(op.value("param").toString());
+    const QString name = op.value("param").toString();
+    if (GradeCurves::Kind curveKind; curveParamOf(name, &curveKind)) {
+        opCurveKeyframe(s, op, curveKind);
+        return;
+    }
+    const QVector<AnimParam> params = parseParams(name);
     const AnimParam p = params.first(); // value checks: the parameters of "zoom" share their range
     const bool audioParam = p == AnimParam::Volume || p == AnimParam::Pan;
     QVector<int> ids = clipsOn(s, op, audioParam ? TrackKind::Audio : TrackKind::Video, "these keyframes");
@@ -989,6 +1135,16 @@ QJsonObject keyframesJson(const Clip& c)
         }
         o[zoom && it.key() == AnimParam::ZoomX ? QStringLiteral("zoom") : paramName(it.key())] = list;
     }
+    for (auto it = c.curveKeys.begin(); it != c.curveKeys.end(); ++it) {
+        if (it.value().isEmpty()) continue;
+        QJsonArray list;
+        for (const CurveKeyframe& k : it.value()) {
+            QJsonObject ko{{"at", c.start + k.frame - c.in}, {"value", curvePointsJson(GradeCurves::parse(k.value))}};
+            if (k.ease != KeyEase::Linear) ko["ease"] = kEaseNames[int(k.ease)];
+            list << ko;
+        }
+        o[QStringLiteral("grade.") + it.key()] = list;
+    }
     return o;
 }
 
@@ -1189,8 +1345,11 @@ void addLookOps(QVector<OpDef>& ops)
                  "channel), smooth through the points and flat beyond the first and last; e.g. y [[0,0],[0.25,0.2],"
                  "[0.75,0.82],[1,1]] = an S curve (more contrast). The others work on the hue (x 0 = red, 1/3 green, "
                  "2/3 blue, wrapping) or the brightness (lum_sat): y 0.5 = unchanged; hue_sat/lum_sat y * 2 = "
-                 "saturation factor (0 = gray), hue_hue (y - 0.5) * 360 = hue turn in degrees (HSV hue, brightness kept). Curves are not "
-                 "animatable.",
+                 "saturation factor (0 = gray), hue_hue (y - 0.5) * 360 = hue turn in degrees (HSV hue, brightness kept). "
+                 "Curves are animatable: curves that have keyframes get one at `at` (default: clip start); curves with "
+                 "`at` and keyframe:true/false set/remove keyframes of those curves (value null with keyframe:true keeps "
+                 "the current curve there); or animate single curves with {op:'keyframe', param:'grade.curveY', …} "
+                 "(between keyframes the two curves' outputs are blended, so point counts may differ).",
                  opColor, kClipKeys,
                  {{"lift", kWheelKeys}, {"gamma", kWheelKeys}, {"gain", kWheelKeys}, {"offset", kWheelKeys}, {"curves", kCurveKeys}}}
         << OpDef{"still", "{op:'still', clips?, add?, at?, label?, apply?, remove?}",
@@ -1372,7 +1531,9 @@ void addLookOps(QVector<OpDef>& ops)
                  "the stroke drawing itself), volume (dB, audio clips), pan (-100..100, audio clips) or an effect "
                  "parameter \"<effect>.<key>\" (keys: `effects <id>`; e.g. chromakey.distance, chromakey.softness, "
                  "chromakey.spill, chromakey.spill_range, chromakey.spill_edge; grade values: grade.liftY, "
-                 "grade.gainR, grade.saturation, …). at = timeline frame inside the clip (its end counts as "
+                 "grade.gainR, grade.saturation, …; grade curves: grade.curveY, grade.curveR, grade.curveG, "
+                 "grade.curveB, grade.hueHue, grade.hueSat, grade.lumSat with value as a list of [x, y] points in "
+                 "0..1, [] = straight). at = timeline frame inside the clip (its end counts as "
                  "its last frame; outside is an error - with several clips, ones no time falls in are left alone), or "
                  "{clip, offset} / {clip, source} (relative to the clip, stays right when clips move: "
                  "at:{clip:7, offset:\"2s\"} = 2 s after clip 7 starts). Without value "

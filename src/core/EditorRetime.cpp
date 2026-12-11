@@ -312,6 +312,15 @@ void Editor::setClipSpeed(const QVector<int>& ids, const Retime& r, bool ripple)
                     Keys::rescaleHandles(it.value(), mapped);
                     it.value() = Keys::onePerFrame(mapped, exact);
                 }
+                for (auto it = c.curveKeys.begin(); it != c.curveKeys.end(); ++it) {
+                    CurveKeyTrack mapped = it.value();
+                    QVector<double> exact;
+                    for (CurveKeyframe& kf : mapped) {
+                        exact << newMap.materialAtFile(oldMap.fileFrameAt(kf.frame));
+                        kf.frame = int(std::lround(exact.last()));
+                    }
+                    it.value() = Keys::onePerFrame(mapped, exact);
+                }
                 const int oldEnd = c.end();
                 c.in = newIn;
                 c.out = newIn + newLen - 1;
@@ -401,6 +410,9 @@ void Editor::editRamp(const QString& text, int clipId, const std::function<bool(
             QMap<AnimParam, QVector<double>> keySrc;
             for (auto it = c.keys.cbegin(); it != c.keys.cend(); ++it)
                 for (const Keyframe& kf : it.value()) keySrc[it.key()] << oldMap.sourceAt(kf.frame);
+            QMap<QString, QVector<double>> curveKeySrc;
+            for (auto it = c.curveKeys.cbegin(); it != c.curveKeys.cend(); ++it)
+                for (const CurveKeyframe& kf : it.value()) curveKeySrc[it.key()] << oldMap.sourceAt(kf.frame);
             Clip n = c;
             if (!change(n, oldMap, L)) continue;
             ::Retime::normalize(n.ramp, L);
@@ -419,6 +431,17 @@ void Editor::editRamp(const QString& text, int clipId, const std::function<bool(
                     mapped[j].frame = int(std::lround(exact.last()));
                 }
                 Keys::rescaleHandles(it.value(), mapped);
+                it.value() = Keys::onePerFrame(mapped, exact);
+            }
+            for (auto it = n.curveKeys.begin(); it != n.curveKeys.end(); ++it) {
+                CurveKeyTrack mapped = it.value();
+                const QVector<double>& src = curveKeySrc[it.key()];
+                mapped.resize(std::min(mapped.size(), src.size()));
+                QVector<double> exact;
+                for (int j = 0; j < mapped.size(); ++j) {
+                    exact << newMap.materialAt(src[j]);
+                    mapped[j].frame = int(std::lround(exact.last()));
+                }
                 it.value() = Keys::onePerFrame(mapped, exact);
             }
             n.fadeIn = std::min(n.fadeIn, len);

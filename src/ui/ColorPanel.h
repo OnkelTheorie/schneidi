@@ -178,6 +178,9 @@ private:
     // Curves
     CurveEditor* m_curve = nullptr;
     QVector<QToolButton*> m_curveButtons; // by GradeCurves::Kind
+    QToolButton* m_curveKeyPrev = nullptr;
+    QToolButton* m_curveKeyDiamond = nullptr;
+    QToolButton* m_curveKeyNext = nullptr;
     QToolButton* m_curveReset = nullptr;
     QLabel* m_curveNote = nullptr;
     QImage m_histFrame, m_lastFrame;

@@ -20,8 +20,9 @@ public:
 
     void setKind(GradeCurves::Kind kind);
     GradeCurves::Kind kind() const { return m_kind; }
-    // The model's points (not while a point is dragged: the drag owns them then)
+    // The model's points or blended curve between keyframes (not while a point is dragged: the drag owns them then)
     void setPoints(const QVector<QPointF>& points);
+    void setCurve(const GradeCurves::Blend& blend);
     QVector<QPointF> points() const { return m_points; }
     bool dragging() const { return m_drag >= 0; }
     // Histograms of the shown picture behind the curve: [0] luma, [1..3] R/G/B, [4] hue (weighted by chroma), each
@@ -57,6 +58,7 @@ private:
 
     GradeCurves::Kind m_kind = GradeCurves::Kind::Y;
     QVector<QPointF> m_points;
+    GradeCurves::Blend m_blend; // when blended() and not dragging, paintEvent draws this exact blend
     QVector<QVector<float>> m_hist;
     int m_drag = -1;       // index of the dragged point
     QPointF m_last;        // mouse position of the last move (relative dragging, Shift = fine)

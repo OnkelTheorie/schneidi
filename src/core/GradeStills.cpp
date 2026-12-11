@@ -42,6 +42,7 @@ GradeStill make(int id, const QString& label, const QImage& picture, const Clip&
         if (own || (Keys::effectParamOf(p, &effectId, nullptr) && effectId == QLatin1String("grade")))
             c.keys.insert(p, it.value());
     }
+    c.curveKeys = source.curveKeys;
     s.grade = c;
     return s;
 }

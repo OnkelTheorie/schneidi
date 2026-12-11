@@ -512,6 +512,16 @@ struct Keyframe {
 };
 using KeyTrack = QVector<Keyframe>; // sorted by frame, each frame at most once
 
+// Curve keyframe of the Color page (core/GradeCurves): stores the whole curve (formatted x,y points) at a source frame.
+// Between keyframes the curve outputs are blended with the same easing as numeric keyframes (Bezier treated as linear).
+struct CurveKeyframe {
+    int frame = 0; // source frame (like Clip::in)
+    QString value; // formatted points (GradeCurves::format), empty = neutral/straight
+    KeyEase ease = KeyEase::Linear;
+    bool operator==(const CurveKeyframe&) const = default;
+};
+using CurveKeyTrack = QVector<CurveKeyframe>; // sorted by frame, each frame at most once
+
 // Speed ramp like DaVinci "Retime Controls": a speed point splits the clip, from it on its own speed applies.
 // The position counts in file frames of the source in playback direction (reversed: 0 = file end) -> trimming/splitting
 // leaves the points at their source position. Conversion material <-> source: RetimeMap (core/Retime.h).
@@ -623,6 +633,8 @@ struct Clip {
     int fadeIn = 0, fadeOut = 0;
     // Keyframes per parameter (empty = static value), see core/Keyframes.h
     QMap<AnimParam, KeyTrack> keys;
+    // Keyframes of the Color page curves (keyed by GradeCurves::key(k), e.g. "curveY"; empty = static curve)
+    QMap<QString, CurveKeyTrack> curveKeys;
     // Speed like DaVinci "Change Clip Speed" (Ctrl+R). in/out/keyframes count in frames of the converted
     // material: at 50 % the source is twice as long, reversed frame 0 starts at the file end.
     double speed = 1.0;     // 1.0 = 100 %, always > 0

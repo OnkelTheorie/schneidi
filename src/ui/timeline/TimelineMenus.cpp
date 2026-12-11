@@ -238,6 +238,10 @@ void TimelineView::contextMenuEvent(QContextMenuEvent* e)
         for (const KeyTrack& track : c->keys)
             for (const Keyframe& kf : track)
                 if (kf.frame == c->in + k->t) current = kf.ease;
+        if (!current)
+            for (const CurveKeyTrack& track : c->curveKeys)
+                for (const CurveKeyframe& kf : track)
+                    if (kf.frame == c->in + k->t) current = kf.ease;
         QMenu menu(this);
         for (const auto& it : kKeyEases) {
             QAction* a = menu.addAction(T(it.name));
