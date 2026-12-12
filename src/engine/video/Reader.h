@@ -49,7 +49,6 @@ struct Info {
     int colorspace = 709;         // MLT numbers: 601, 709, 240, 2020, 2021
     int colorTrc = 0;             // AVColorTransferCharacteristic
     int colorPrimaries = 709;     // MLT numbers: 709, 601525, 601625, 2020
-    int rawPrimaries = 2;         // raw AVColorPrimaries (2 = unspecified; preserves Display P3 = 12)
     bool fullRange = false;
     // HDR transfer (HLG/PQ) of the stream: Video::toRgba and the card's LUT map it to SDR BT.709 (engine/HdrTone).
     // The renderer clears it for a clip whose input color space overrides Auto

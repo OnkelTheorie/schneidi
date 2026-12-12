@@ -1868,7 +1868,6 @@ std::unique_ptr<Reader> Reader::open(const QString& path, const Options& options
     in.colorspace = mltColorspace(d.dec->colorspace, d.dec->width, d.dec->height);
     in.colorTrc = d.dec->color_trc;
     in.colorPrimaries = mltPrimaries(d.dec->color_primaries);
-    in.rawPrimaries = int(d.dec->color_primaries);
     in.tone.transfer = HdrTone::ofColorTrc(in.colorTrc);
     // HLG/PQ is BT.2020 in practice: primaries not stated count as BT.2020 unless the matrix says BT.709 (stated), and
     // a matrix not stated is BT.2020 too (not guessed by the picture size)

@@ -63,8 +63,4 @@ inline bool needsFormatV9(InputColorSpace s)
     return s != InputColorSpace::Auto && s != InputColorSpace::Unchanged;
 }
 
-// Short human label for a stream's detected color space from H.273 / FFmpeg tag numbers
-// (AVColorTransferCharacteristic, AVColorPrimaries, AVColorSpace); empty if unspecified.
-QString detectedLabel(int colorTrc, int colorPrimaries, int colorSpace);
-
 } // namespace ColorSpace

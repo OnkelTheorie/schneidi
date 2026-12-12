@@ -8,21 +8,6 @@ namespace ColorSpace {
 
 namespace {
 
-// H.273 / FFmpeg AVColorTransferCharacteristic & AVColorPrimaries numbers (libavutil/pixfmt.h)
-constexpr int kTrcBt709 = 1;
-constexpr int kTrcSmpte170m = 6;
-constexpr int kTrcIec61966_2_1 = 13; // sRGB
-constexpr int kTrcBt2020_10 = 14;
-constexpr int kTrcBt2020_12 = 15;
-constexpr int kTrcSmpte2084 = 16; // PQ
-constexpr int kTrcAribStdB67 = 18; // HLG
-
-constexpr int kPriBt709 = 1;
-constexpr int kPriBt470bg = 5;   // Rec.601 PAL
-constexpr int kPriSmpte170m = 6; // Rec.601 NTSC
-constexpr int kPriBt2020 = 9;
-constexpr int kPriSmpte432 = 12; // Display P3 (D65)
-
 constexpr std::array<InputInfo, 14> kInputs = {{
     {InputColorSpace::Auto,          "auto",           N_("Automatisch"),              false, false},
     {InputColorSpace::Unchanged,     "unchanged",      N_("Unverändert"),              false, false},
@@ -93,21 +78,5 @@ QString label(InputColorSpace s) { return T(infoOf(s).name); }
 bool isHdr(InputColorSpace s) { return infoOf(s).isHdr; }
 
 bool isLog(InputColorSpace s) { return infoOf(s).isLog; }
-
-QString detectedLabel(int colorTrc, int colorPrimaries, int colorSpace)
-{
-    if (colorTrc == kTrcAribStdB67) return QStringLiteral("HLG");
-    if (colorTrc == kTrcSmpte2084) return QStringLiteral("PQ");
-    if (colorPrimaries == kPriSmpte432) return QStringLiteral("Display P3");
-    if (colorPrimaries == kPriBt2020 || colorTrc == kTrcBt2020_10 || colorTrc == kTrcBt2020_12)
-        return QStringLiteral("Rec.2020");
-    if (colorPrimaries == kPriSmpte170m) return QStringLiteral("Rec.601 NTSC");
-    if (colorPrimaries == kPriBt470bg) return QStringLiteral("Rec.601 PAL");
-    if (colorTrc == kTrcIec61966_2_1) return QStringLiteral("sRGB");
-    if (colorPrimaries == kPriBt709 || colorTrc == kTrcBt709 || colorSpace == 709)
-        return QStringLiteral("Rec.709");
-    if (colorTrc == kTrcSmpte170m || colorSpace == 601) return QStringLiteral("Rec.601");
-    return {};
-}
 
 } // namespace ColorSpace
