@@ -330,7 +330,7 @@ ColorPlan buildColorPlan(const DngMeta::Info& info)
     return plan;
 }
 
-// Parity of Red pixels in a 2x2 RGB Bayer mosaic
+// Parity of Red pixels in a 2x2 RGB Bayer mosaic (in raw sensor coordinates after ActiveArea shift)
 struct BayerOrigin {
     int rRow = 0;
     int rCol = 0;
@@ -345,6 +345,19 @@ bool bayerOriginOf(DngMeta::CfaPattern pat, BayerOrigin& out)
     case DngMeta::CfaPattern::Gbrg: out = {1, 0}; return true;
     default: return false;
     }
+}
+
+// Per DNG spec (and dcraw/LibRaw/rawspeed), CFAPattern and BlackLevelRepeatDim start at ActiveArea top-left,
+// not at raw sensor origin (0, 0). Convert once to raw sensor coordinates here and use everywhere.
+inline BayerOrigin shiftBayerToRaw(BayerOrigin activeBo, int actX, int actY)
+{
+    return {activeBo.rRow ^ (actY & 1), activeBo.rCol ^ (actX & 1)};
+}
+
+inline int posMod(int v, int m)
+{
+    const int r = v % m;
+    return r < 0 ? r + m : r;
 }
 
 inline int cfaChannel(const BayerOrigin& bo, int x, int y)
@@ -439,14 +452,14 @@ struct DecodedRaw {
     int width = 0;
     int height = 0;
     int channels = 0; // 1 = CFA Bayer, 3 = LinearRaw RGB
-    DngMeta::CfaPattern cfa = DngMeta::CfaPattern::None;
+    BayerOrigin rawBo{}; // Bayer Red parity already shifted to raw sensor coordinates
     std::vector<float> samples; // already normalized [0, 1], WB-applied, and anti-magenta clipped to 1.0
 };
 
 // Unpacks uncompressed strips or tiles (8/10/12/14/16-bit, LE/BE), applying LinearizationTable, BlackLevel,
 // WhiteLevel, white balance, and anti-magenta highlight clipping in one pass.
 bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const DngMeta::RawLayout& layout,
-                        const ColorPlan& plan, int threads, DecodedRaw& out)
+                        const ColorPlan& plan, int actX, int actY, int threads, DecodedRaw& out)
 {
     const DngMeta::Ifd* raw = info.raw();
     if (!raw || !withinPixelCap(raw->width, raw->height)) return false;
@@ -462,8 +475,9 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
     if (isCfa && spp != 1) return false;
     if (isLin && spp != 3 && spp != 1) return false;
 
-    BayerOrigin bo{};
-    if (isCfa && !bayerOriginOf(info.cfaPattern, bo)) return false;
+    BayerOrigin activeBo{};
+    if (isCfa && !bayerOriginOf(info.cfaPattern, activeBo)) return false;
+    const BayerOrigin bo = shiftBayerToRaw(activeBo, actX, actY);
 
     const int W = int(raw->width);
     const int H = int(raw->height);
@@ -506,7 +520,7 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
     out.width = W;
     out.height = H;
     out.channels = outCh;
-    out.cfa = isCfa ? info.cfaPattern : DngMeta::CfaPattern::None;
+    out.rawBo = bo;
     out.samples.resize(size_t(W) * H * size_t(outCh));
 
     const bool hasLin = !linTbl.empty();
@@ -515,13 +529,13 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
     auto convertRow = [&](const uint16_t* rowU16, int dstX, int dstY, int copyW) {
         if (isCfa) {
             float* dst = out.samples.data() + size_t(dstY) * W + dstX;
-            const int rPhase = (dstY % blRepR) * blRepC;
+            const int rPhase = posMod(dstY - actY, blRepR) * blRepC;
             const float gainEven = plan.wbGain[size_t(cfaChannel(bo, dstX, dstY))];
             const float gainOdd = plan.wbGain[size_t(cfaChannel(bo, dstX + 1, dstY))];
             for (int i = 0; i < copyW; ++i) {
                 uint16_t v = rowU16[i];
                 if (hasLin) v = linTbl[std::min<size_t>(v, linMax)];
-                const int bIdx = (rPhase + ((dstX + i) % blRepC)) & 3;
+                const int bIdx = (rPhase + posMod(dstX + i - actX, blRepC)) & 3;
                 const float norm = std::clamp((float(v) - float(cfaBl[bIdx])) * cfaScale[bIdx], 0.0f, 1.0f);
                 const float g = (i & 1) ? gainOdd : gainEven;
                 dst[i] = std::clamp(norm * g, 0.0f, 1.0f);
@@ -696,8 +710,8 @@ bool cfaFromPixFmt(AVPixelFormat fmt, DngMeta::CfaPattern& pat, bool& is16, bool
 //   and WhiteLevel and scales samples linearly to 0..65535 -- NEVER apply them a second time.
 // - Deflate (8 / 32946): FFmpeg 7.1's tiff_unpack_strip skips dng_blit and returns raw unscaled sensor samples,
 //   so we apply LinearizationTable (if present) and BlackLevel/WhiteLevel ourselves.
-bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, const ColorPlan& plan, int threads,
-                      DecodedRaw& out)
+bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, const ColorPlan& plan,
+                      int actX, int actY, int threads, DecodedRaw& out)
 {
     const DngMeta::Ifd* raw = info.raw();
     if (!raw || !withinPixelCap(raw->width, raw->height)) return false;
@@ -783,12 +797,14 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
         if (raw->isCfa() && cfaFromPixFmt(fmt, cfaPat, is16, isBe)) {
             // Confirm FFmpeg decoded the full-res raw IFD rather than an IFD0 preview
             if (W == int(raw->width) && H == int(raw->height)) {
-                BayerOrigin bo{};
-                if (bayerOriginOf(cfaPat, bo)) {
+                BayerOrigin activeBo{};
+                if (bayerOriginOf(cfaPat, activeBo)) {
+                    // FFmpeg's Bayer pixel format comes straight from the CFAPattern tag unshifted: apply ActiveArea shift
+                    const BayerOrigin bo = shiftBayerToRaw(activeBo, actX, actY);
                     out.width = W;
                     out.height = H;
                     out.channels = 1;
-                    out.cfa = cfaPat;
+                    out.rawBo = bo;
                     out.samples.resize(size_t(W) * H);
                     const float invMax = is16 ? (1.0f / 65535.0f) : (1.0f / 255.0f);
                     Compose::forRows(H, threadRows(W, H, threads), [&](int r0, int r1) {
@@ -797,7 +813,7 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
                             float* dstRow = out.samples.data() + size_t(y) * W;
                             const float g0 = plan.wbGain[size_t(cfaChannel(bo, 0, y))];
                             const float g1 = plan.wbGain[size_t(cfaChannel(bo, 1, y))];
-                            const int rPhase = (y % blRepR) * blRepC;
+                            const int rPhase = posMod(y - actY, blRepR) * blRepC;
                             if (is16) {
                                 for (int x = 0; x < W; ++x) {
                                     uint16_t s = isBe ? uint16_t((uint16_t(srcRow[2 * x]) << 8) | srcRow[2 * x + 1])
@@ -805,7 +821,7 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
                                     float norm;
                                     if (applyLevels) {
                                         if (hasLin) s = linTbl[std::min<size_t>(s, linMax)];
-                                        const int bIdx = (rPhase + (x % blRepC)) & 3;
+                                        const int bIdx = (rPhase + posMod(x - actX, blRepC)) & 3;
                                         norm = std::clamp((float(s) - float(cfaBl[bIdx])) * cfaScale[bIdx], 0.0f, 1.0f);
                                     } else {
                                         norm = float(s) * invMax;
@@ -818,7 +834,7 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
                                     float norm;
                                     if (applyLevels) {
                                         if (hasLin) s = linTbl[std::min<size_t>(s, linMax)];
-                                        const int bIdx = (rPhase + (x % blRepC)) & 3;
+                                        const int bIdx = (rPhase + posMod(x - actX, blRepC)) & 3;
                                         norm = std::clamp((float(s) - float(cfaBl[bIdx])) * cfaScale[bIdx], 0.0f, 1.0f);
                                     } else {
                                         norm = float(s) * invMax;
@@ -842,7 +858,7 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
                 out.width = W;
                 out.height = H;
                 out.channels = 3;
-                out.cfa = DngMeta::CfaPattern::None;
+                out.rawBo = {};
                 out.samples.resize(size_t(W) * H * 3);
                 Compose::forRows(H, threadRows(W, H, threads), [&](int r0, int r1) {
                     for (int y = r0; y < r1; ++y) {
@@ -1330,6 +1346,10 @@ Result developImpl(const QString& path, const QByteArray* mem, const DngMeta::In
     if (!canUnpack && !canFfmpeg)
         return fallbackPreview(path, mem, info, opt);
 
+    const CropBox box = computeCropBox(info, int(raw->width), int(raw->height));
+    if (box.cropW <= 0 || box.cropH <= 0 || !withinPixelCap(uint64_t(box.cropW), uint64_t(box.cropH)))
+        return fallbackPreview(path, mem, info, opt);
+
     const ColorPlan plan = buildColorPlan(info);
     DecodedRaw decoded;
     bool ok = false;
@@ -1339,7 +1359,7 @@ Result developImpl(const QString& path, const QByteArray* mem, const DngMeta::In
         if (mem) {
             if (DngMeta::readRawLayoutFromMemory(*mem, info, layout)) {
                 const ByteSource src{nullptr, reinterpret_cast<const uint8_t*>(mem->constData()), uint64_t(mem->size())};
-                ok = decodeUncompressed(src, info, layout, plan, opt.threads, decoded);
+                ok = decodeUncompressed(src, info, layout, plan, box.actX, box.actY, opt.threads, decoded);
             }
         } else {
             const QFileInfo fi(path);
@@ -1347,20 +1367,20 @@ Result developImpl(const QString& path, const QByteArray* mem, const DngMeta::In
                 QFile f(path);
                 if (f.open(QIODevice::ReadOnly)) {
                     const ByteSource src{&f, nullptr, uint64_t(f.size())};
-                    ok = decodeUncompressed(src, info, layout, plan, opt.threads, decoded);
+                    ok = decodeUncompressed(src, info, layout, plan, box.actX, box.actY, opt.threads, decoded);
                 }
             }
         }
     } else {
         if (mem) {
-            ok = decodeWithFfmpeg(*mem, info, plan, opt.threads, decoded);
+            ok = decodeWithFfmpeg(*mem, info, plan, box.actX, box.actY, opt.threads, decoded);
         } else {
             const QFileInfo fi(path);
             if (fi.isFile() && fi.size() > 0 && uint64_t(fi.size()) <= kMaxRawFileBytes) {
                 QFile f(path);
                 if (f.open(QIODevice::ReadOnly)) {
                     const QByteArray bytes = f.readAll();
-                    ok = decodeWithFfmpeg(bytes, info, plan, opt.threads, decoded);
+                    ok = decodeWithFfmpeg(bytes, info, plan, box.actX, box.actY, opt.threads, decoded);
                 }
             }
         }
@@ -1368,18 +1388,12 @@ Result developImpl(const QString& path, const QByteArray* mem, const DngMeta::In
 
     if (!ok) return fallbackPreview(path, mem, info, opt);
 
-    const CropBox box = computeCropBox(info, decoded.width, decoded.height);
-    if (box.cropW <= 0 || box.cropH <= 0 || !withinPixelCap(uint64_t(box.cropW), uint64_t(box.cropH)))
-        return fallbackPreview(path, mem, info, opt);
-
     const bool halfRes = shouldUseHalfRes(box.cropW, box.cropH, info.orientation, opt.maxSize);
     QImage img;
     Method method = Method::Failed;
     if (decoded.channels == 1) {
-        BayerOrigin decBo{};
-        if (!bayerOriginOf(decoded.cfa, decBo)) return fallbackPreview(path, mem, info, opt);
-        img = halfRes ? developCfaHalfRes(decoded, box, decBo, plan, opt.threads)
-                      : developCfaFull(decoded, box, decBo, plan, opt.demosaic, opt.threads);
+        img = halfRes ? developCfaHalfRes(decoded, box, decoded.rawBo, plan, opt.threads)
+                      : developCfaFull(decoded, box, decoded.rawBo, plan, opt.demosaic, opt.threads);
         method = Method::DevelopedCfa;
     } else {
         img = developLinearRaw(decoded, box, plan, halfRes, opt.threads);

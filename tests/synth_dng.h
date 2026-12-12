@@ -73,6 +73,15 @@ struct Spec {
     std::vector<uint16_t> samples;
 };
 
+// Per DNG spec (and LibRaw/dcraw/rawspeed), CFAPattern and BlackLevelRepeatDim start at the top-left corner of
+// ActiveArea (or (0, 0) when ActiveArea is omitted), not at raw sensor origin (0, 0).
+inline int cfaColorAt(const Spec& s, uint32_t x, uint32_t y)
+{
+    const uint32_t actY = s.activeArea ? (*s.activeArea)[0] : 0u;
+    const uint32_t actX = s.activeArea ? (*s.activeArea)[1] : 0u;
+    return s.cfaPattern[((y - actY) & 1u) * 2u + ((x - actX) & 1u)];
+}
+
 namespace detail {
 
 inline void putU16(QByteArray& b, uint16_t v, bool be)

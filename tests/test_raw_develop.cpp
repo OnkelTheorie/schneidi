@@ -410,49 +410,111 @@ void testWhiteBalanceAndClippedHighlights()
     }
 }
 
-// 5. Odd ActiveArea and DefaultCropOrigin offsets must preserve exact CFA phase and prevent optical-black borders
-//    outside ActiveArea from bleeding into the developed image (both full-res and half-res).
+// 5. Odd ActiveArea (top, left, or both) and DefaultCropOrigin offsets:
+//    Per DNG spec (and dcraw/LibRaw/rawspeed), CFAPattern and BlackLevelRepeatDim start at ActiveArea top-left,
+//    NOT raw sensor (0, 0). Test all 4 Bayer patterns with odd top, odd left, and odd top+left ActiveArea on known
+//    colour patches, 2x2 per-phase BlackLevel anchored at ActiveArea, half-res, and FFmpeg Deflate path.
 void testOddCropOffsets()
 {
-    SynthDng::Spec s;
-    s.width = 24;
-    s.height = 20;
-    s.colorMatrix1 = kXyzD65ToRec709;
-    s.asShotNeutral = {1.0, 1.0, 1.0};
-    // Odd ActiveArea: top=3, left=3, bottom=19, right=21 (18x16 active region inside 24x20 sensor)
-    s.activeArea = {3, 3, 19, 21};
-    // DefaultCropOrigin relative to ActiveArea: (2, 0) -> total sensor offset (5, 3), BOTH ODD!
-    s.defaultCropOrigin = {2.0, 0.0};
-    s.defaultCropSize = {12.0, 10.0};
+    const std::array<std::array<uint8_t, 4>, 4> patterns = {{
+        {0, 1, 1, 2}, // RGGB
+        {2, 1, 1, 0}, // BGGR
+        {1, 0, 2, 1}, // GRBG
+        {1, 2, 0, 1}, // GBRG
+    }};
+    const std::array<std::array<uint32_t, 4>, 3> areas = {{
+        {3, 0, 19, 20}, // odd top only
+        {0, 3, 20, 21}, // odd left only
+        {3, 3, 19, 21}, // both top and left odd
+    }};
+    const std::array<double, 3> patchRed = {0.45, 0.08, 0.05};
+    const std::array<double, 3> patchBlue = {0.05, 0.08, 0.45};
+    const auto expRed = expectedCode(patchRed[0], patchRed[1], patchRed[2]);
+    const auto expBlue = expectedCode(patchBlue[0], patchBlue[1], patchBlue[2]);
 
-    // Fill outside ActiveArea with 65535 (bright garbage); fill ActiveArea with pure Red (0.40, 0.05, 0.05) in RGGB
-    s.samples.assign(size_t(s.width) * s.height, 65535);
-    const std::array<double, 3> pureRed = {0.40, 0.05, 0.05};
-    for (uint32_t y = 3; y < 19; ++y)
-        for (uint32_t x = 3; x < 21; ++x)
-            s.samples[size_t(y) * s.width + x] = quantize(pureRed[size_t(cfaColorAt(s.cfaPattern, x, y))], 0.0, 65535.0);
+    for (const auto& pat : patterns) {
+        for (const auto& aa : areas) {
+            SynthDng::Spec s;
+            s.width = 24;
+            s.height = 22;
+            s.cfaPattern = pat;
+            s.colorMatrix1 = kXyzD65ToRec709;
+            s.asShotNeutral = {1.0, 1.0, 1.0};
+            s.activeArea = aa;
+            // Odd DefaultCropOrigin inside ActiveArea too, exercising both ActiveArea anchor and crop shift
+            s.defaultCropOrigin = {1.0, 1.0};
+            s.defaultCropSize = {12.0, 10.0};
 
-    const auto exp = expectedCode(0.40, 0.05, 0.05);
-    const QByteArray bytes = SynthDng::build(s);
+            // Fill outside ActiveArea with 65535 (bright garbage); inside ActiveArea: left half Red, right half Blue
+            // split at crop center (cropX + 6 = aa[1] + 7) so sampled pixels at ox=2 and ox=10 sit >= 3 px from the
+            // edge (outside Malvar's 5x5 radius). Encoded with CFAPattern anchored at ActiveArea top-left.
+            s.samples.assign(size_t(s.width) * s.height, 65535);
+            const uint32_t midX = aa[1] + 7;
+            for (uint32_t y = aa[0]; y < aa[2]; ++y) {
+                for (uint32_t x = aa[1]; x < aa[3]; ++x) {
+                    const auto& rgb = (x < midX) ? patchRed : patchBlue;
+                    s.samples[size_t(y) * s.width + x] = quantize(rgb[size_t(SynthDng::cfaColorAt(s, x, y))], 0.0, 65535.0);
+                }
+            }
 
-    // Full-res: every pixel including (0, 0) border must match pureRed (no color swap, no 65535 bleed)
-    const auto full = RawDevelop::developFromMemory(bytes);
-    if (CHECK(full.ok())) {
-        CHECK_EQ(full.image.size(), QSize(12, 10));
-        CHECK(closeRgb(full.image.pixelColor(0, 0), exp[0], exp[1], exp[2], 1));
-        CHECK(closeRgb(full.image.pixelColor(6, 5), exp[0], exp[1], exp[2], 1));
-        CHECK(closeRgb(full.image.pixelColor(11, 9), exp[0], exp[1], exp[2], 1));
+            const QByteArray bytes = SynthDng::build(s);
+            const auto full = RawDevelop::developFromMemory(bytes);
+            if (CHECK(full.ok())) {
+                CHECK_EQ(full.image.size(), QSize(12, 10));
+                CHECK(closeRgb(full.image.pixelColor(0, 0), expRed[0], expRed[1], expRed[2], 1));
+                CHECK(closeRgb(full.image.pixelColor(2, 5), expRed[0], expRed[1], expRed[2], 1));
+                CHECK(closeRgb(full.image.pixelColor(10, 5), expBlue[0], expBlue[1], expBlue[2], 1));
+            }
+
+            RawDevelop::Options halfOpt;
+            halfOpt.maxSize = QSize(6, 5);
+            const auto half = RawDevelop::developFromMemory(bytes, halfOpt);
+            if (CHECK(half.ok())) {
+                CHECK(half.halfRes);
+                CHECK_EQ(half.image.size(), QSize(6, 5));
+                CHECK(closeRgb(half.image.pixelColor(0, 2), expRed[0], expRed[1], expRed[2], 1));
+                CHECK(closeRgb(half.image.pixelColor(5, 2), expBlue[0], expBlue[1], expBlue[2], 1));
+            }
+        }
     }
 
-    // Half-res on odd crop offset (5, 3): 6x5 output must STILL decode pure Red (exact 2x2 phase shift)
-    RawDevelop::Options halfOpt;
-    halfOpt.maxSize = QSize(6, 5);
-    const auto half = RawDevelop::developFromMemory(bytes, halfOpt);
-    if (CHECK(half.ok())) {
-        CHECK(half.halfRes);
-        CHECK_EQ(half.image.size(), QSize(6, 5));
-        CHECK(closeRgb(half.image.pixelColor(0, 0), exp[0], exp[1], exp[2], 1));
-        CHECK(closeRgb(half.image.pixelColor(3, 2), exp[0], exp[1], exp[2], 1));
+    // 2x2 per-phase BlackLevel anchored at odd ActiveArea = {3, 1, 19, 21}: uniform 50% neutral stays strictly neutral
+    {
+        SynthDng::Spec s;
+        s.width = 24;
+        s.height = 20;
+        s.colorMatrix1 = kXyzD65ToRec709;
+        s.asShotNeutral = {1.0, 1.0, 1.0};
+        s.activeArea = {3, 1, 19, 21};
+        const std::array<double, 4> bl = {1000.0, 2500.0, 4000.0, 6000.0};
+        s.blackLevel = {bl[0], bl[1], bl[2], bl[3]};
+        s.whiteLevel = {60000u};
+        s.samples.assign(size_t(s.width) * s.height, 0);
+        for (uint32_t y = 3; y < 19; ++y) {
+            for (uint32_t x = 1; x < 21; ++x) {
+                const uint32_t bi = ((y - 3) & 1u) * 2u + ((x - 1) & 1u);
+                s.samples[size_t(y) * s.width + x] = quantize(0.50, bl[bi], 60000.0);
+            }
+        }
+        const auto res = RawDevelop::developFromMemory(SynthDng::build(s));
+        if (CHECK(res.ok())) {
+            const QColor c = res.image.pixelColor(8, 8);
+            CHECK_EQ(c.red(), c.green());
+            CHECK_EQ(c.green(), c.blue());
+            CHECK(closeRgb(c, 191, 191, 191, 1));
+        }
+
+        // Same odd ActiveArea + 2x2 BlackLevel + pure Red through FFmpeg Deflate path
+        s.compression = 8;
+        for (uint32_t y = 3; y < 19; ++y) {
+            for (uint32_t x = 1; x < 21; ++x) {
+                const uint32_t bi = ((y - 3) & 1u) * 2u + ((x - 1) & 1u);
+                s.samples[size_t(y) * s.width + x] = quantize(patchRed[size_t(SynthDng::cfaColorAt(s, x, y))], bl[bi], 60000.0);
+            }
+        }
+        const auto defRes = RawDevelop::developFromMemory(SynthDng::build(s));
+        if (CHECK(defRes.ok()))
+            CHECK(closeRgb(defRes.image.pixelColor(8, 8), expRed[0], expRed[1], expRed[2], 1));
     }
 }
 
