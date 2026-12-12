@@ -570,7 +570,8 @@ struct Renderer::Impl {
         struct Opening { // this thread decodes the photo; the others wait until it is in `sources`
             Impl* d = nullptr;
             QString key;
-            ~Opening()
+            ~Opening() { done(); }
+            void done()
             {
                 if (!d) return;
                 {
@@ -578,17 +579,17 @@ struct Renderer::Impl {
                     d->stillsOpening.remove(key);
                 }
                 d->stillDone.notify_all();
+                d = nullptr;
             }
         } opening;
         if (looksLikeStill(file)) {
             {
                 std::unique_lock wait(stillMutex);
-                const bool waited = stillsOpening.contains(key);
                 stillDone.wait(wait, [&] { return !stillsOpening.contains(key); });
                 // Also without waiting: another thread may have finished since the look above
                 std::lock_guard lock(sourceMutex);
                 const auto it = sources.find(key);
-                if (it != sources.end() && it->second.stamp == stamp && (it->second.still || waited)) {
+                if (it != sources.end() && it->second.stamp == stamp) {
                     it->second.used = std::chrono::steady_clock::now();
                     it->second.usedFrame = std::max(it->second.usedFrame, t_frame);
                     return it->second;
@@ -657,13 +658,16 @@ struct Renderer::Impl {
         s.used = s.opened = std::chrono::steady_clock::now();
         s.usedFrame = t_frame;
         bool lost = false;
-        Source result;
+        Source result, replaced; // replaced: closed outside the lock
         {
             std::lock_guard lock(sourceMutex);
             if (!s.failed) opened.insert(path);
             else lost = s.lost = opened.contains(path);
-            result = sources.emplace(key, s).first->second;
+            Source& kept = sources.emplace(key, s).first->second;
+            if (kept.stamp != stamp) std::swap(kept, replaced = s); // opened before the file was overwritten
+            result = kept;
         }
+        opening.done(); // before the callback below: it must not hold up the others
         if (lost) {
             // It opened before: lost while the project is open (a disk or share gone, the file moved). An export stops
             // naming it; the preview tells (Options::sourceLost) and tries again on a later request (kRetryBroken)

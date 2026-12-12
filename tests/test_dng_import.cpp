@@ -7,6 +7,7 @@
 
 #include "core/Slideshow.h"
 #include "core/TimelineOps.h"
+#include "engine/DngMeta.h"
 #include "engine/Engine.h"
 #include "engine/MediaProbe.h"
 #include "engine/RawDevelop.h"
@@ -65,6 +66,7 @@ void testReader(const QString& path)
     CHECK_EQ(int(reader.transformation()), int(QImageIOHandler::TransformationNone));
     const QImage img = reader.read();
     CHECK_EQ(img.size(), QSize(80, 120));
+    CHECK(!reader.canRead() && reader.read().isNull()); // one picture: "while (canRead()) read()" ends
     CHECK(isRed(img.pixelColor(40, 20)) && isBlue(img.pixelColor(40, 100)));
     CHECK(img == RawDevelop::develop(path).image);
 
@@ -94,7 +96,9 @@ void testReader(const QString& path)
     QByteArray bytes = f.readAll();
     QBuffer buffer(&bytes);
     CHECK(buffer.open(QIODevice::ReadOnly));
-    CHECK(QImageReader(&buffer, StillFormat::kDng).read() == img);
+    QImageReader fromBuffer(&buffer, StillFormat::kDng);
+    CHECK(fromBuffer.read() == img);
+    CHECK(!fromBuffer.canRead() && fromBuffer.read().isNull());
 }
 
 void testMedia(const QString& path)
@@ -152,6 +156,46 @@ void testDecodedOnce(const QString& path)
     CHECK_EQ(r.stats().stillsRead, 1);
 }
 
+// The same with a photo whose header is fine but whose data is gone: tried once, no worker hangs
+void testDamagedTriedOnce(const QString& path)
+{
+    SynthDng::Spec s = photo();
+    s.previews.clear();
+    s.subIfdLayout = false;
+    QByteArray bytes = SynthDng::build(s);
+    const auto info = DngMeta::readFromMemory(bytes);
+    DngMeta::RawLayout lay;
+    if (!CHECK(info && DngMeta::readRawLayoutFromMemory(bytes, *info, lay))) return;
+    for (uint32_t i = lay.chunkByteCounts[0] / 2; i < lay.chunkByteCounts[0]; ++i) bytes[qsizetype(lay.chunkOffsets[0] + i)] = '\xFF';
+    QFile f(path);
+    CHECK(f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size());
+    f.close();
+    Timeline tl;
+    TimelineOps::ensureTracks(tl, TrackKind::Video, 1);
+    Clip c;
+    c.id = 1;
+    c.kind = ClipKind::Media;
+    c.mediaPath = path;
+    c.out = 99;
+    tl.video[0].clips = {c};
+    Picture::Options o;
+    o.format = {320, 240, {25, 1}};
+    o.mode = Picture::Mode::Export;
+    o.parallelFrames = 8;
+    for (int round = 0; round < 10; ++round) {
+        Picture::Renderer r(tl, o);
+        std::barrier start(8);
+        std::vector<std::thread> workers;
+        for (int i = 0; i < 8; ++i)
+            workers.emplace_back([&, i] {
+                start.arrive_and_wait();
+                r.render(i);
+            });
+        for (std::thread& t : workers) t.join();
+        if (!CHECK_EQ(r.stats().stillsRead, 1)) break;
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -183,6 +227,7 @@ int main(int argc, char** argv)
     CHECK(SynthDng::writeFile(tmp.filePath("nothing.dng"), jxl)); // and none at all
 
     testDecodedOnce(tmp.filePath("large.dng"));
+    testDamagedTriedOnce(tmp.filePath("damaged.dng"));
 
     QFile junk(tmp.filePath("junk.dng"));
     CHECK(junk.open(QIODevice::WriteOnly) && junk.write(QByteArray(5000, 'x')) == 5000);

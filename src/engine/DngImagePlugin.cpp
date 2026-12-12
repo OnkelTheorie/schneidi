@@ -21,7 +21,7 @@ class DngHandler : public QImageIOHandler {
 public:
     bool canRead() const override
     {
-        if (!size().isValid()) return false;
+        if (m_done || !size().isValid()) return false;
         setFormat(StillFormat::kDng);
         return true;
     }
@@ -45,11 +45,12 @@ public:
 
     bool read(QImage* image) override
     {
-        if (!size().isValid()) return false;
+        if (m_done || !size().isValid()) return false;
+        m_done = true;
         // Speed before fidelity (QImageReader::setQuality below 50, as with JPEG: thumbnails of a folder): the camera's
         // own small picture when it is large enough
         *image = {};
-        if (m_quality >= 0 && m_quality < 50 && m_scaled.isValid()) {
+        if (m_quality >= 0 && m_quality < 50 && !m_scaled.isEmpty()) {
             const QImage p = fromMemory() ? DngMeta::previewImageFromMemory(m_bytes, *m_info, m_scaled)
                                           : DngMeta::previewImage(path(), *m_info, m_scaled);
             if (p.width() >= m_scaled.width() - 1 && p.height() >= m_scaled.height() - 1) *image = p;
@@ -92,6 +93,7 @@ private:
         return m_size;
     }
 
+    bool m_done = false; // one picture per file: a second read() gives none, as with Qt's own formats
     mutable bool m_looked = false;
     mutable std::optional<DngMeta::Info> m_info;
     mutable QByteArray m_bytes; // device is no file
