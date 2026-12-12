@@ -207,6 +207,17 @@ int main(int argc, char** argv)
         same("curves + qualifier", oneTrack({c}), {0, 12}, 1.5, 30);
     }
 
+    // Animated curves only (0.29): starts neutral at frame 0, blends to curved at frame 20 (no stale GPU LUT cache)
+    {
+        Clip c = media(1, g_a, 0, 30);
+        EffectRegistry::add(c, "grade");
+        GradeCurves::setKey(c, GradeCurves::Kind::Y, 0, {});
+        GradeCurves::setKey(c, GradeCurves::Kind::Y, 20, {{0.0, 0.0}, {0.5, 0.8}, {1.0, 1.0}});
+        GradeCurves::setKey(c, GradeCurves::Kind::HueSat, 0, {});
+        GradeCurves::setKey(c, GradeCurves::Kind::HueSat, 20, {{0.0, 0.2}, {0.5, 0.9}, {0.8, 0.5}});
+        same("animated curves", oneTrack({c}), {0, 10, 20}, 1.5, 30);
+    }
+
     // HDR -> SDR (0.24): a 10-bit HLG and PQ source, the card maps it in its layer shader, the CPU in Video::toRgba;
     // with curves + qualifier the grade runs on the mapped picture both ways; hdrToSdr off = the signal as it is
     for (const char* trc : {"arib-std-b67", "smpte2084"}) {

@@ -15,6 +15,11 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cmath>
+#include <cstdio>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+}
 
 namespace {
 
@@ -134,6 +139,11 @@ void check(const char* name, const QString& dir, int from, int to, FrameRate rat
 int main(int argc, char** argv)
 {
     Check::initEnv();
+    // The slim FFmpeg of the packages (and of a build against it) has no ffv1 encoder; this test needs a lossless one
+    if (!avcodec_find_encoder_by_name("ffv1")) {
+        std::printf("skipped: no ffv1 encoder in this FFmpeg\n");
+        return 0;
+    }
     QApplication app(argc, argv);
     Check::initApp("export_timing");
     if (!Check::haveFfmpeg()) return Check::skip("ffmpeg nicht gefunden");

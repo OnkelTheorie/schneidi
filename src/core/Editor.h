@@ -572,9 +572,15 @@ public:
     void addGradeWindow(const QVector<int>& ids, int n, const QString& shape);
     void removeGradeWindow(const QVector<int>& ids, int n);
     void setGradeWindowOption(const QVector<int>& ids, int n, const QString& key, const QVariant& value);
-    // Curve of the grade (core/GradeCurves; empty points = straight again). Same mergeKey = one undo step (a drag)
+    // Curve of the grade (core/GradeCurves; empty points = straight again). Animated curves set/replace a keyframe at
+    // timeline frame `frame` (like setGradeValues); without keyframes sets the static curve. Same mergeKey = one undo step
     void setGradeCurve(const QVector<int>& ids, GradeCurves::Kind kind, const QVector<QPointF>& points,
-                       const QString& mergeKey = {});
+                       const QString& mergeKey = {}, int frame = 0);
+    // Keyframe of a single grade curve at timeline frame `frame`: on = add/replace (with `points`, or the curve's
+    // current shape at `frame` when omitted), off = remove (last one removed -> value stays as static curve).
+    void setGradeCurveKeyframe(const QVector<int>& ids, GradeCurves::Kind kind, int frame, bool on,
+                               const std::optional<QVector<QPointF>>& points = std::nullopt);
+    void setGradeCurveEase(const QVector<int>& ids, GradeCurves::Kind kind, int frame, KeyEase ease);
     // Qualifier of the grade (core/GradeQualifier): add (default range, creates the grade if needed), remove, set
     // its range (one undo step per mergeKey) and invert; its correction goes through setGradeValues with
     // GradeQualifier::param, its keyframes through setGradeKeyframe with window = GradeQualifier::kLayer

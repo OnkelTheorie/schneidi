@@ -2,6 +2,7 @@
 #include "core/Keyframes.h"
 
 #include "core/EffectRegistry.h"
+#include "core/GradeCurves.h"
 #include "core/GradeWindows.h"
 #include "core/I18n.h"
 
@@ -95,17 +96,20 @@ DynamicTable& dynamicTable()
     return t;
 }
 
-bool slowStart(const Keyframe& k) { return k.ease == KeyEase::EaseOut || k.ease == KeyEase::EaseInOut; }
-bool slowEnd(const Keyframe& k) { return k.ease == KeyEase::EaseIn || k.ease == KeyEase::EaseInOut; }
+bool slowStart(KeyEase e) { return e == KeyEase::EaseOut || e == KeyEase::EaseInOut; }
+bool slowEnd(KeyEase e) { return e == KeyEase::EaseIn || e == KeyEase::EaseInOut; }
+bool slowStart(const Keyframe& k) { return slowStart(k.ease); }
+bool slowEnd(const Keyframe& k) { return slowEnd(k.ease); }
 
 // Interpolation between two keyframes (u = 0..1): Ease Out at the first = start slowly, Ease In at the second = arrive slowly
-double shape(const Keyframe& a, const Keyframe& b, double u)
+double shape(KeyEase a, KeyEase b, double u)
 {
     if (slowStart(a) && slowEnd(b)) return (1.0 - std::cos(u * M_PI)) / 2.0;
     if (slowStart(a)) return 1.0 - std::cos(u * M_PI / 2.0);
     if (slowEnd(b)) return std::sin(u * M_PI / 2.0);
     return u;
 }
+double shape(const Keyframe& a, const Keyframe& b, double u) { return shape(a.ease, b.ease, u); }
 
 // Bezier section (at least one side Bezier): cubic curve through (0, a.value) .. (D, b.value) in frames/value.
 // Sides without Bezier get a derived handle: Ease = flat, otherwise a third along the straight line
@@ -401,7 +405,16 @@ bool hasKeys(const Clip& c)
 {
     for (const KeyTrack& k : c.keys)
         if (!k.isEmpty()) return true;
+    for (const CurveKeyTrack& k : c.curveKeys)
+        if (!k.isEmpty()) return true;
     return false;
+}
+
+double easeWeight(KeyEase a, KeyEase b, double u)
+{
+    if (a == KeyEase::Bezier) a = KeyEase::Linear;
+    if (b == KeyEase::Bezier) b = KeyEase::Linear;
+    return shape(a, b, u);
 }
 
 double valueAt(const Clip& c, AnimParam p, double t)
@@ -498,6 +511,9 @@ QVector<int> keyTimes(const Clip& c, const QVector<AnimParam>& params)
         if (!inList(params, it.key())) continue;
         for (const Keyframe& k : *it) out << k.frame - c.in;
     }
+    if (params.isEmpty())
+        for (const CurveKeyTrack& track : c.curveKeys)
+            for (const CurveKeyframe& k : track) out << k.frame - c.in;
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
@@ -525,7 +541,10 @@ bool linearBetween(const Clip& c, AnimParam p, int t0, int t1)
     return true;
 }
 
-KeyTrack onePerFrame(const KeyTrack& mapped, const QVector<double>& exact)
+namespace {
+
+template <typename Key>
+QVector<Key> onePerFrameImpl(const QVector<Key>& mapped, const QVector<double>& exact)
 {
     const auto at = [&](int i) { return i < exact.size() ? exact[i] : double(mapped[i].frame); };
     // Keys per frame, the one closest to it first
@@ -535,7 +554,7 @@ KeyTrack onePerFrame(const KeyTrack& mapped, const QVector<double>& exact)
         std::stable_sort(g.begin(), g.end(), [&](int a, int b) {
             return std::abs(at(a) - mapped[a].frame) < std::abs(at(b) - mapped[b].frame) - 1e-9;
         });
-    QMap<int, Keyframe> out;
+    QMap<int, Key> out;
     for (auto it = on.cbegin(); it != on.cend(); ++it) out.insert(it.key(), mapped[it.value().first()]);
     // The others onto the free frame next to it on their side (the one nearest to it): the curve keeps its shape
     for (auto it = on.cbegin(); it != on.cend(); ++it) {
@@ -548,13 +567,25 @@ KeyTrack onePerFrame(const KeyTrack& mapped, const QVector<double>& exact)
                 if (best < 0 || std::abs(at(i) - (f + side)) < std::abs(at(best) - (f + side))) best = i;
             }
             if (best >= 0 && !out.contains(f + side)) {
-                Keyframe kf = mapped[best];
+                Key kf = mapped[best];
                 kf.frame = f + side;
                 out.insert(kf.frame, kf);
             }
         }
     }
-    return KeyTrack(out.begin(), out.end());
+    return QVector<Key>(out.begin(), out.end());
+}
+
+} // namespace
+
+KeyTrack onePerFrame(const KeyTrack& mapped, const QVector<double>& exact)
+{
+    return onePerFrameImpl(mapped, exact);
+}
+
+CurveKeyTrack onePerFrame(const CurveKeyTrack& mapped, const QVector<double>& exact)
+{
+    return onePerFrameImpl(mapped, exact);
 }
 
 void rescaleHandles(const KeyTrack& before, KeyTrack& after)
@@ -591,6 +622,12 @@ void setEase(Clip& c, const QVector<int>& times, KeyEase ease, const QVector<Ani
                 k[i].ease = ease;
             }
         for (int i : fresh) autoHandles(k, i);
+    }
+    if (params.isEmpty()) {
+        const KeyEase plain = ease == KeyEase::Bezier ? KeyEase::Linear : ease;
+        for (CurveKeyTrack& k : c.curveKeys)
+            for (CurveKeyframe& kf : k)
+                if (times.contains(kf.frame - c.in)) kf.ease = plain;
     }
 }
 
@@ -663,6 +700,14 @@ void removeAt(Clip& c, const QVector<int>& times, const QVector<AnimParam>& para
         if (!inList(params, p)) continue;
         for (int t : times) removeKey(c, p, t);
     }
+    if (params.isEmpty()) {
+        const QList<QString> curveIds = c.curveKeys.keys();
+        for (const QString& id : curveIds) {
+            GradeCurves::Kind kind;
+            if (!GradeCurves::fromKey(id, &kind)) continue;
+            for (int t : times) GradeCurves::removeKey(c, kind, t);
+        }
+    }
 }
 
 void move(Clip& c, const QVector<int>& times, int delta, const QVector<AnimParam>& params)
@@ -688,6 +733,26 @@ void move(Clip& c, const QVector<int>& times, int delta, const QVector<AnimParam
         *it = kept + moved;
         sortTrack(*it);
     }
+    if (params.isEmpty()) {
+        for (auto it = c.curveKeys.begin(); it != c.curveKeys.end(); ++it) {
+            CurveKeyTrack moved, kept;
+            for (const CurveKeyframe& k : *it) {
+                if (times.contains(k.frame - c.in)) {
+                    CurveKeyframe m = k;
+                    m.frame += delta;
+                    moved << m;
+                } else {
+                    kept << k;
+                }
+            }
+            if (moved.isEmpty()) continue;
+            kept.erase(std::remove_if(kept.begin(), kept.end(), [&](const CurveKeyframe& k) {
+                return std::any_of(moved.begin(), moved.end(), [&](const CurveKeyframe& m) { return m.frame == k.frame; });
+            }), kept.end());
+            *it = kept + moved;
+            std::sort(it->begin(), it->end(), [](const CurveKeyframe& a, const CurveKeyframe& b) { return a.frame < b.frame; });
+        }
+    }
 }
 
 void convert(Clip& c, AnimParam p, const std::function<double(double)>& f, double slope)
@@ -708,6 +773,8 @@ void shiftWithIn(Clip& c, int delta)
     for (auto it = c.keys.begin(); it != c.keys.end(); ++it)
         if (!GradeWindows::followsContent(it.key()))
             for (Keyframe& k : *it) k.frame += delta; // order and distances stay, handles are relative
+    for (CurveKeyTrack& track : c.curveKeys)
+        for (CurveKeyframe& k : track) k.frame += delta;
 }
 
 void split(const Clip& original, Clip& left, Clip& right)
@@ -717,6 +784,8 @@ void split(const Clip& original, Clip& left, Clip& right)
     // a part is dragged back out the animation is there again (as after trimming).
     left.keys = original.keys;
     right.keys = original.keys;
+    left.curveKeys = original.curveKeys;
+    right.curveKeys = original.curveKeys;
 }
 
 bool hasTransform(const Clip& c)

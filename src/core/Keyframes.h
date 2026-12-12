@@ -45,6 +45,10 @@ void setStaticValue(Clip& c, AnimParam p, double v);
 
 bool animated(const Clip& c, AnimParam p);
 bool hasKeys(const Clip& c);
+// Interpolation weight in 0..1 between two keyframes with easing a (start) and b (end), for linear fraction u in 0..1
+// (Bezier treated as linear, as for colors and curve keyframes). Shared by Keys::valueAt and GradeCurves::at.
+double easeWeight(KeyEase a, KeyEase b, double u);
+
 // Value at clip frame t (also fractions)
 double valueAt(const Clip& c, AnimParam p, double t);
 // Keyframe exactly at clip frame t (nullptr = none)
@@ -85,6 +89,7 @@ void rescaleHandles(const KeyTrack& before, KeyTrack& after);
 // right after its off key (a blurred name in a sped-up clip) keeps both, instead of growing from nothing up to the
 // next key. Other keys of such a frame are left out.
 KeyTrack onePerFrame(const KeyTrack& mapped, const QVector<double>& exact);
+CurveKeyTrack onePerFrame(const CurveKeyTrack& mapped, const QVector<double>& exact);
 
 // Timeline keyframe track: all parameters together at the times
 void setEase(Clip& c, const QVector<int>& times, KeyEase ease, const QVector<AnimParam>& params = {});

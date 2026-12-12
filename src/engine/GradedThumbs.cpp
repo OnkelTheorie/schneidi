@@ -58,12 +58,17 @@ struct Hasher {
             num(p.offset[i]);
         }
         for (double v : {p.contrast, p.pivot, p.saturation, p.temperature, p.tint, p.exposure}) num(v);
-        for (const QVector<QPointF>& curve : p.curves.points) {
-            num(int(curve.size()));
-            for (const QPointF& q : curve) {
-                num(q.x());
-                num(q.y());
-            }
+        for (int k = 0; k < GradeCurves::kCount; ++k) {
+            const auto hashPts = [&](const QVector<QPointF>& curve) {
+                num(int(curve.size()));
+                for (const QPointF& q : curve) {
+                    num(q.x());
+                    num(q.y());
+                }
+            };
+            hashPts(p.curves.points[k]);
+            num(p.curves.blendWeight[k]);
+            if (p.curves.blendWeight[k] > 0.0) hashPts(p.curves.blendTo[k]);
         }
         num(int(p.qualifier.on));
         num(p.qualifier.window);
@@ -120,6 +125,7 @@ GradedThumbs::Spec GradedThumbs::specAt(const Clip& c, double t)
 
 bool GradedThumbs::animated(const Clip& c)
 {
+    if (GradeCurves::anyAnimated(c)) return true;
     for (auto it = c.keys.cbegin(); it != c.keys.cend(); ++it) {
         if (it->isEmpty()) continue;
         if (ColorGrade::animParams().contains(it.key())) return true;
@@ -248,11 +254,13 @@ GradedThumbs::ClipGrade GradedThumbs::forClip(const Clip& c)
     if (e == c.effects.cend() || !e->enabled) return g;
     // Unchanged clips compare in no time: their effects and keyframes still share the data with the memo
     auto it = m_memos.find(c.id);
-    if (it == m_memos.end() || it->effects != c.effects || it->keys != c.keys || it->mediaPath != c.mediaPath) {
+    if (it == m_memos.end() || it->effects != c.effects || it->keys != c.keys || it->curveKeys != c.curveKeys
+        || it->mediaPath != c.mediaPath) {
         Memo m;
         m.mediaPath = c.mediaPath;
         m.effects = c.effects;
         m.keys = c.keys;
+        m.curveKeys = c.curveKeys;
         m.animated = animated(c);
         if (!m.animated) m.spec = specAt(c, 0);
         // A changed grade waits until it has been still for a moment (dragging a wheel); first sight: right away

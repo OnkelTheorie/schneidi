@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/GradeCurves.h"
 
+#include "core/EffectRegistry.h"
+#include "core/Keyframes.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -230,6 +233,18 @@ bool isIdentity(const Points& points, Kind k)
     return std::all_of(points.begin(), points.end(), [](const QPointF& p) { return std::abs(p.y() - 0.5) < 1e-6; });
 }
 
+bool Blend::isIdentity(Kind k) const
+{
+    if (!blended()) return GradeCurves::isIdentity(a, k);
+    return GradeCurves::isIdentity(a, k) && GradeCurves::isIdentity(b, k);
+}
+
+double Blend::eval(Kind k, double x) const { return shape(k)(x); }
+
+Shape Blend::shape(Kind k) const { return Shape(a, b, weight, k); }
+
+std::vector<float> Blend::table(Kind k, int n) const { return GradeCurves::table(shape(k), n); }
+
 double eval(const Points& points, Kind k, double x) { return Shape(points, k)(x); }
 
 struct Shape::Impl : Spline {
@@ -241,23 +256,221 @@ Shape::Shape(const Points& points, Kind k) : m_kind(k), m_identity(isIdentity(po
     if (!m_identity) m_impl = std::make_shared<const Impl>(points, k);
 }
 
+Shape::Shape(const Points& a, const Points& b, double weight, Kind k) : m_kind(k), m_identity(true)
+{
+    const double w = std::clamp(weight, 0.0, 1.0);
+    if (w <= 0.0) {
+        m_identity = isIdentity(a, k);
+        if (!m_identity) m_impl = std::make_shared<const Impl>(a, k);
+        return;
+    }
+    if (w >= 1.0) {
+        m_identity = isIdentity(b, k);
+        if (!m_identity) m_impl = std::make_shared<const Impl>(b, k);
+        return;
+    }
+    const bool idA = isIdentity(a, k), idB = isIdentity(b, k);
+    m_identity = idA && idB;
+    if (m_identity) return;
+    m_weight = w;
+    if (!idA) m_impl = std::make_shared<const Impl>(a, k);
+    if (!idB) m_other = std::make_shared<const Impl>(b, k);
+}
+
 double Shape::operator()(double x) const
 {
     if (m_identity) return neutral(m_kind, x);
-    return std::clamp((*m_impl)(m_kind, x), 0.0, 1.0);
+    if (m_weight <= 0.0) return std::clamp((*m_impl)(m_kind, x), 0.0, 1.0);
+    const double va = m_impl ? std::clamp((*m_impl)(m_kind, x), 0.0, 1.0) : neutral(m_kind, x);
+    const double vb = m_other ? std::clamp((*m_other)(m_kind, x), 0.0, 1.0) : neutral(m_kind, x);
+    return std::clamp(va + (vb - va) * m_weight, 0.0, 1.0);
+}
+
+std::vector<float> table(const Shape& shape, int n)
+{
+    n = std::max(1, n);
+    std::vector<float> out(size_t(n) + 1);
+    for (int i = 0; i <= n; ++i) out[size_t(i)] = float(shape(double(i) / n));
+    return out;
 }
 
 std::vector<float> table(const Points& points, Kind k, int n)
 {
-    n = std::max(1, n);
-    std::vector<float> out(size_t(n) + 1);
-    if (isIdentity(points, k)) {
-        for (int i = 0; i <= n; ++i) out[size_t(i)] = float(neutral(k, double(i) / n));
-        return out;
+    return table(Shape(points, k), n);
+}
+
+namespace {
+
+void sortCurveTrack(CurveKeyTrack& k)
+{
+    std::sort(k.begin(), k.end(), [](const CurveKeyframe& a, const CurveKeyframe& b) { return a.frame < b.frame; });
+}
+
+QString storedText(const Points& points, Kind k)
+{
+    const Points norm = normalized(points);
+    return isIdentity(norm, k) ? QString() : format(norm);
+}
+
+} // namespace
+
+Points staticPoints(const Clip& c, Kind k)
+{
+    const EffectInstance* e = EffectRegistry::instance(c, "grade");
+    if (!e) return {};
+    const auto it = e->params.constFind(QLatin1String(key(k)));
+    return it != e->params.cend() ? parse(it->toString()) : Points{};
+}
+
+void setStaticPoints(Clip& c, Kind k, const Points& points)
+{
+    EffectInstance* e = EffectRegistry::instance(c, "grade");
+    if (!e) return;
+    const QString id = QLatin1String(key(k));
+    const QString text = storedText(points, k);
+    if (text.isEmpty()) e->params.remove(id); // straight: as never set
+    else e->params[id] = text;
+}
+
+bool animated(const Clip& c, Kind k)
+{
+    const auto it = c.curveKeys.constFind(QLatin1String(key(k)));
+    return it != c.curveKeys.cend() && !it->isEmpty();
+}
+
+bool anyAnimated(const Clip& c)
+{
+    for (const CurveKeyTrack& k : c.curveKeys)
+        if (!k.isEmpty()) return true;
+    return false;
+}
+
+Blend at(const Clip& c, Kind k, double t)
+{
+    const auto it = c.curveKeys.constFind(QLatin1String(key(k)));
+    if (it == c.curveKeys.cend() || it->isEmpty()) return {staticPoints(c, k), {}, 0.0};
+    const CurveKeyTrack& track = *it;
+    const double s = c.in + t; // source frame
+    if (s <= track.first().frame) return {parse(track.first().value), {}, 0.0};
+    if (s >= track.last().frame) return {parse(track.last().value), {}, 0.0};
+    const auto bIt = std::partition_point(track.cbegin() + 1, track.cend(),
+                                          [s](const CurveKeyframe& kf) { return s > kf.frame; });
+    if (bIt != track.cend()) {
+        const CurveKeyframe& a = *(bIt - 1);
+        const CurveKeyframe& b = *bIt;
+        if (s == b.frame) return {parse(b.value), {}, 0.0};
+        if (a.value == b.value) return {parse(a.value), {}, 0.0};
+        const double u = (s - a.frame) / double(b.frame - a.frame);
+        const double w = Keys::easeWeight(a.ease, b.ease, u);
+        if (w <= 0.0) return {parse(a.value), {}, 0.0};
+        if (w >= 1.0) return {parse(b.value), {}, 0.0};
+        return {parse(a.value), parse(b.value), w};
     }
-    const Shape s(points, k);
-    for (int i = 0; i <= n; ++i) out[size_t(i)] = float(s(double(i) / n));
+    return {parse(track.last().value), {}, 0.0};
+}
+
+Points sampled(const Blend& blend, Kind k)
+{
+    if (!blend.blended()) return blend.a;
+    const Shape s = blend.shape(k);
+    if (s.identity()) return {};
+    QVector<double> xs;
+    xs.reserve(blend.a.size() + blend.b.size() + 2);
+    for (const QPointF& p : blend.a) xs << p.x();
+    for (const QPointF& p : blend.b) xs << p.x();
+    if (tone(k) && (blend.a.isEmpty() || blend.b.isEmpty())) xs << 0.0 << 1.0;
+    std::sort(xs.begin(), xs.end());
+    Points out;
+    for (double x : xs) {
+        if (!out.isEmpty() && x - out.last().x() < kMinGap) continue;
+        out << QPointF(x, s(x));
+    }
+    return normalized(out);
+}
+
+const CurveKeyframe* keyAt(const Clip& c, Kind k, int t)
+{
+    const auto it = c.curveKeys.constFind(QLatin1String(key(k)));
+    if (it == c.curveKeys.cend()) return nullptr;
+    for (const CurveKeyframe& kf : *it)
+        if (kf.frame == c.in + t) return &kf;
+    return nullptr;
+}
+
+QVector<int> keyTimes(const Clip& c, Kind k)
+{
+    QVector<int> out;
+    const auto it = c.curveKeys.constFind(QLatin1String(key(k)));
+    if (it == c.curveKeys.cend()) return out;
+    for (const CurveKeyframe& kf : *it) out << kf.frame - c.in;
     return out;
+}
+
+void setKey(Clip& c, Kind k, int t, const Points& points)
+{
+    const QString text = storedText(points, k);
+    CurveKeyTrack& track = c.curveKeys[QLatin1String(key(k))];
+    for (CurveKeyframe& kf : track)
+        if (kf.frame == c.in + t) {
+            kf.value = text;
+            return;
+        }
+    track << CurveKeyframe{c.in + t, text, KeyEase::Linear};
+    sortCurveTrack(track);
+}
+
+void removeKey(Clip& c, Kind k, int t)
+{
+    const QString id = QLatin1String(key(k));
+    auto it = c.curveKeys.find(id);
+    if (it == c.curveKeys.end()) return;
+    const Points kept = sampled(at(c, k, t), k);
+    it->erase(std::remove_if(it->begin(), it->end(), [&](const CurveKeyframe& kf) { return kf.frame == c.in + t; }),
+              it->end());
+    if (it->isEmpty()) {
+        c.curveKeys.erase(it);
+        setStaticPoints(c, k, kept); // like Keys::removeKey: the value stays
+    }
+}
+
+void setValue(Clip& c, Kind k, int t, const Points& points)
+{
+    if (animated(c, k)) setKey(c, k, t, points);
+    else setStaticPoints(c, k, points);
+}
+
+void setEase(Clip& c, Kind k, int t, KeyEase ease)
+{
+    auto it = c.curveKeys.find(QLatin1String(key(k)));
+    if (it == c.curveKeys.end()) return;
+    const KeyEase plain = ease == KeyEase::Bezier ? KeyEase::Linear : ease;
+    for (CurveKeyframe& kf : *it)
+        if (kf.frame == c.in + t) {
+            kf.ease = plain;
+            return;
+        }
+}
+
+void moveKey(Clip& c, Kind k, int from, int to)
+{
+    if (from == to) return;
+    auto it = c.curveKeys.find(QLatin1String(key(k)));
+    if (it == c.curveKeys.end()) return;
+    const int srcFrame = c.in + from, dstFrame = c.in + to;
+    auto found = std::find_if(it->begin(), it->end(), [&](const CurveKeyframe& kf) { return kf.frame == srcFrame; });
+    if (found == it->end()) return;
+    CurveKeyframe moved = *found;
+    moved.frame = dstFrame;
+    it->erase(std::remove_if(it->begin(), it->end(),
+                             [&](const CurveKeyframe& kf) { return kf.frame == srcFrame || kf.frame == dstFrame; }),
+              it->end());
+    *it << moved;
+    sortCurveTrack(*it);
+}
+
+void clear(Clip& c, Kind k)
+{
+    c.curveKeys.remove(QLatin1String(key(k)));
 }
 
 } // namespace GradeCurves
