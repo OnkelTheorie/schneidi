@@ -7,6 +7,8 @@
 // keyFrames() feeds only the key frame packets to the decoder (the other packets are not even parsed): one picture per
 // key frame, ~20 ms instead of ~150–700 ms for an exactly sought 4K frame. No GUI dependency (QImage only).
 
+#include "core/ColorSpace.h"
+
 #include <QImage>
 #include <QSize>
 #include <QString>
@@ -22,6 +24,7 @@ struct KeyFrameOptions {
     QSize box;        // pictures fitted into this size, centered on black (the project frame's borders)
     int threads = 0;  // decoder threads (0 = FFmpeg's choice); independent key frames decode in parallel
     double from = 0;  // keyFrames: start at the key frame at or before this time (seconds; the start if it cannot seek)
+    InputColorSpace inputColorSpace = InputColorSpace::Auto; // Auto = HdrTone for HDR streams, unchanged for SDR
 };
 
 // One picture per key frame of the first video stream (no cover pictures), in file order. onPicture gets the time in
@@ -42,7 +45,8 @@ int keyFramesAt(const QString& path, const std::function<std::vector<double>(dou
 
 // The picture shown at `seconds` (exact: decoded from the key frame before), fitted into `box` without borders; the
 // first picture if the file is shorter. Null if the file has no readable video.
-QImage stillAt(const QString& path, double seconds, const QSize& box);
+QImage stillAt(const QString& path, double seconds, const QSize& box,
+               InputColorSpace space = InputColorSpace::Auto);
 
 // A preview picture near `seconds`, fast (Media Storage thumbnails): the key frame at or after `seconds` (the one before
 // if none follows), decoded alone (no pictures around it, no deblocking filter, a smaller picture where the codec can give
@@ -50,7 +54,8 @@ QImage stillAt(const QString& path, double seconds, const QSize& box);
 // frame if the file is not longer than `seconds`. stillAt's exact picture instead when that key frame gives no picture by
 // itself, or when it is a dark one before `seconds` (the black start of a fade-in). Null if the file has no readable
 // video. ~5-10x faster than stillAt on long key frame intervals (no decoding up to `seconds`).
-QImage thumbnailAt(const QString& path, double seconds, const QSize& box);
+QImage thumbnailAt(const QString& path, double seconds, const QSize& box,
+                   InputColorSpace space = InputColorSpace::Auto);
 
 // Pictures at fixed spots, for analyses that must give the same result every time (black bars): the same file always
 // gives the same pictures, whatever the machine's load (no decoder racing ahead decides which picture answers).

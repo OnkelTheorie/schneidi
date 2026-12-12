@@ -955,6 +955,8 @@ struct Renderer::Impl {
                 m.e = double(dh) / img.height();
                 Compose::draw(dst, dw, dh, img.constBits(), img.width(), img.height(), m, 1.0);
             }
+            if (ColorTransform::isExplicitTransform(c.inputColorSpace))
+                ColorTransform::toRec709Rgba8(c.inputColorSpace, dst, dw, dh);
             return out;
         }
         if (!s.video) return {};
@@ -999,10 +1001,12 @@ struct Renderer::Impl {
     }
 
     // The stream's description as a clip shows it: Auto keeps HDR -> SDR; Unchanged / explicit spaces clear stream tone
+    // and carry Clip::inputColorSpace into Video::toRgba
     static Video::Info shownInfo(const Video::Info& info, InputColorSpace space)
     {
-        if (space == InputColorSpace::Auto || !info.tone.active()) return info;
+        if (space == InputColorSpace::Auto) return info;
         Video::Info i = info;
+        i.inputColorSpace = space;
         i.tone = {};
         return i;
     }
@@ -2906,6 +2910,8 @@ struct Renderer::Impl {
         if (StabilizeCorrection::of(c, options.format.rate, ctx.PH > 0 ? ctx.PW / ctx.PH : 0.0)) return false;
         // Tilted in depth: the card draws affine placements only; the CPU draws it through its homography
         if (tiltedEver(c)) return false;
+        // Explicit non-identity input color spaces run on the CPU in step C1 (GPU shader support comes in step C2)
+        if (ColorTransform::isExplicitTransform(c.inputColorSpace)) return false;
         const Source s = source(c.mediaPath, lane);
         // Larger than the card's largest texture (a panorama still; D3D11 takes 16384 px): drawn on the CPU
         const Gpu::Service* gpuNow = gpu.load(std::memory_order_relaxed);
