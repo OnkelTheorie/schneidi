@@ -62,6 +62,10 @@ struct Result {
 // Same pixel-count ceiling as MediaProbe's decodableStill: (w + 128) * (h + 128) < INT_MAX / 8 (~268 MP).
 bool withinPixelCap(uint64_t width, uint64_t height);
 
+// Upright size of the picture develop() returns without a maxSize, from the header alone (a raw we cannot develop: the
+// embedded preview's). Invalid: no picture at all. A damaged file can still come out as its (smaller) preview.
+QSize pictureSize(const DngMeta::Info& info);
+
 // Develops a single DNG photo from disk using pre-parsed `info` (or reading metadata if omitted).
 Result develop(const QString& path, const DngMeta::Info& info, const Options& opt = {});
 Result develop(const QString& path, const Options& opt = {});

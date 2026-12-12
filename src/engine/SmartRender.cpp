@@ -4,6 +4,7 @@
 #include "core/EffectRegistry.h"
 #include "core/Keyframes.h"
 #include "core/MediaAspect.h"
+#include "engine/ColorTransform.h"
 #include "engine/video/Reader.h"
 
 #include <QHash>
@@ -24,6 +25,7 @@ namespace {
 bool plain(const Clip& c)
 {
     if (c.kind != ClipKind::Media || c.mediaPath.isEmpty() || c.isRetimed()) return false;
+    if (ColorTransform::isExplicitTransform(c.inputColorSpace)) return false;
     if (Keys::hasTransform(c) || Keys::hasCrop(c) || Keys::hasOpacity(c)) return false;
     if (c.pictureAspect > 0) { // same as the file's shape (or the file's unknown: not plain)
         const double file = MediaAspect::of(c.mediaPath);

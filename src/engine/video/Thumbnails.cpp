@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/video/Thumbnails.h"
+#include "engine/ColorTransform.h"
 #include "engine/HdrTone.h"
 #include "engine/OpenMedia.h"
 #include "engine/video/Reader.h"
@@ -120,7 +121,7 @@ struct Source {
     }
 
     // The decoded frame upright in square pixels, fitted into `box`; pad: centered on black at exactly `box`
-    QImage picture(const AVFrame* f, const QSize& box, bool pad)
+    QImage picture(const AVFrame* f, const QSize& box, bool pad, InputColorSpace space = InputColorSpace::Auto)
     {
         if (f->width <= 0 || f->height <= 0 || box.isEmpty()) return {};
         const bool sideways = turns % 2 != 0;
@@ -168,9 +169,9 @@ struct Source {
         uint8_t* dst[4] = {img.bits(), nullptr, nullptr, nullptr};
         int dstStride[4] = {int(img.bytesPerLine()), 0, 0, 0};
         sws_scale(sws, f->data, f->linesize, 0, f->height, dst, dstStride);
-        // HDR (phone video) as the preview shows it
-        HdrTone::toSdrRgba8(HdrTone::ofFrame(f->color_trc, f->color_primaries, f->colorspace), img.bits(), img.width(),
-                            img.height(), 1, true, int(img.bytesPerLine()));
+        // Input color space (Auto = HdrTone for HDR phone video) as the preview shows it
+        ColorTransform::toRec709Rgba8(space, img.bits(), img.width(), img.height(), 1, true, int(img.bytesPerLine()),
+                                      HdrTone::ofFrame(f->color_trc, f->color_primaries, f->colorspace));
         if (turns) img = img.transformed(QTransform().rotate(90.0 * turns)); // y down: clockwise
         if (!pad || img.size() == box) return img;
         QImage out(box, QImage::Format_RGB32);
@@ -197,7 +198,7 @@ int keyFramePass(const QString& path, const KeyFrameOptions& options, bool keyPa
     bool stop = false;
     auto drain = [&] {
         while (!stop && avcodec_receive_frame(src.dec, src.frame) >= 0) {
-            const QImage img = src.picture(src.frame, options.box, true);
+            const QImage img = src.picture(src.frame, options.box, true, options.inputColorSpace);
             double t = src.seconds(src.frame);
             if (std::isnan(t)) t = 0;
             av_frame_unref(src.frame);
@@ -278,7 +279,7 @@ int keyFramesAt(const QString& path, const std::function<std::vector<double>(dou
         if (avcodec_send_packet(src.dec, src.pkt) >= 0) {
             avcodec_send_packet(src.dec, nullptr); // the picture out now
             if (avcodec_receive_frame(src.dec, src.frame) >= 0) {
-                img = src.picture(src.frame, options.box, true);
+                img = src.picture(src.frame, options.box, true, options.inputColorSpace);
                 t = src.seconds(src.frame);
                 av_frame_unref(src.frame);
             }
@@ -295,7 +296,7 @@ int keyFramesAt(const QString& path, const std::function<std::vector<double>(dou
 
 namespace {
 
-QImage stillOnce(const QString& path, double seconds, const QSize& box, bool* opened)
+QImage stillOnce(const QString& path, double seconds, const QSize& box, bool* opened, InputColorSpace space)
 {
     Source src;
     *opened = src.open(path, 2, false);
@@ -314,7 +315,7 @@ QImage stillOnce(const QString& path, double seconds, const QSize& box, bool* op
             const double t = src.seconds(src.frame);
             const bool there = std::isnan(t) || t >= seconds - 1e-6;
             if (there || first.isNull()) {
-                const QImage img = src.picture(src.frame, box, false);
+                const QImage img = src.picture(src.frame, box, false, space);
                 if (there && !img.isNull()) {
                     first = img;
                     done = true;
@@ -341,16 +342,16 @@ QImage stillOnce(const QString& path, double seconds, const QSize& box, bool* op
 
 } // namespace
 
-QImage stillAt(const QString& path, double seconds, const QSize& box)
+QImage stillAt(const QString& path, double seconds, const QSize& box, InputColorSpace space)
 {
     bool opened = false;
-    const QImage img = stillOnce(path, seconds, box, &opened);
+    const QImage img = stillOnce(path, seconds, box, &opened, space);
     // Nothing after the seek (a raw stream without time stamps such as .h264: it lands anywhere): the first picture
-    if (img.isNull() && opened && seconds > 0) return stillOnce(path, 0, box, &opened);
+    if (img.isNull() && opened && seconds > 0) return stillOnce(path, 0, box, &opened, space);
     return img;
 }
 
-QImage thumbnailAt(const QString& path, double seconds, const QSize& box)
+QImage thumbnailAt(const QString& path, double seconds, const QSize& box, InputColorSpace space)
 {
     QImage img;
     double at = 0; // time of the picture found
@@ -422,7 +423,7 @@ QImage thumbnailAt(const QString& path, double seconds, const QSize& box)
         if (found && avcodec_send_packet(src.dec, key) >= 0) {
             avcodec_send_packet(src.dec, nullptr); // the picture out now, without waiting for the ones after it
             if (avcodec_receive_frame(src.dec, src.frame) >= 0) {
-                img = src.picture(src.frame, box, false);
+                img = src.picture(src.frame, box, false, space);
                 at = src.seconds(src.frame);
                 av_frame_unref(src.frame);
             }
@@ -438,7 +439,7 @@ QImage thumbnailAt(const QString& path, double seconds, const QSize& box)
         if (sum < 24.0 * img.width() * img.height()) img = {};
     }
     // No key frame that decodes alone (a stream without key frame marks, intra refresh): the exact way
-    return img.isNull() ? stillAt(path, seconds, box) : img;
+    return img.isNull() ? stillAt(path, seconds, box, space) : img;
 }
 
 int fixedPictures(const QString& path, const std::vector<double>& at, int minKeys, int maxDecode,

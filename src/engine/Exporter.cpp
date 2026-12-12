@@ -369,7 +369,8 @@ HdrTone::Transfer Exporter::hdrPassThrough(const Timeline& tl, int from, int to,
                 const HdrTone::Transfer tr = hdr == QLatin1String("PQ")    ? HdrTone::Transfer::Pq
                                              : hdr == QLatin1String("HLG") ? HdrTone::Transfer::Hlg
                                                                            : HdrTone::Transfer::None;
-                if (tr == HdrTone::Transfer::None || c.hdrToSdr || (found != HdrTone::Transfer::None && tr != found)) {
+                if (tr == HdrTone::Transfer::None || c.inputColorSpace != InputColorSpace::Unchanged
+                    || (found != HdrTone::Transfer::None && tr != found)) {
                     mixed = true;
                     return;
                 }
@@ -977,7 +978,7 @@ QVector<ExportHintSpan> Exporter::encodeHints(const Timeline& tl, int from, int 
         return int(b > 0 ? (a + b - 1) / b : 0);
     };
     static const QSet<QString> kStills{QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"), QStringLiteral("webp"), QStringLiteral("bmp"),
-                                       QStringLiteral("tif"), QStringLiteral("tiff"), QStringLiteral("svg"), QStringLiteral("heic"), QStringLiteral("avif")};
+                                       QStringLiteral("tif"), QStringLiteral("tiff"), QStringLiteral("svg"), QStringLiteral("heic"), QStringLiteral("avif"), QStringLiteral("dng")};
     const double sx = double(out.width()) / format.width(), sy = double(out.height()) / format.height();
     static constexpr AnimParam kPlace[] = {AnimParam::ZoomX, AnimParam::ZoomY, AnimParam::PosX, AnimParam::PosY,
                                            AnimParam::Rotation, AnimParam::TiltX, AnimParam::TiltY, AnimParam::CropLeft,

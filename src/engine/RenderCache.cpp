@@ -191,10 +191,10 @@ QString RenderCache::key(const Clip& c, const ProjectFormat& f)
     const QByteArray key = EffectRegistry::has(c, "chromakey") ? QByteArray(kKeyVersion) : QByteArray();
     const QByteArray stab = EffectRegistry::has(c, Stabilizer::EffectId) ? QByteArray(kStabilizeVersion) : QByteArray();
     const QByteArray retime = c.isRetimed() ? QByteArray(kRetimeVersion) : QByteArray();
-    // HDR sources are mapped to SDR since 0.24 (Clip::hdrToSdr, written only when off): their renders from before show
-    // the signal unmapped. SDR clips keep their key
+    // HDR sources are mapped to SDR since 0.24 (Clip::inputColorSpace == Auto; non-Auto spaces are in the clip JSON):
+    // their renders from before show the signal unmapped. SDR clips keep their key
     // (the cached answer only: engine/HdrScan finds it in the background)
-    const QByteArray tone = c.hdrToSdr && !c.mediaPath.isEmpty()
+    const QByteArray tone = c.inputColorSpace == InputColorSpace::Auto && !c.mediaPath.isEmpty()
                                     && MediaProbe::hdrTransferCached(c.mediaPath).value_or(HdrTone::Transfer::None)
                                            != HdrTone::Transfer::None
                                 ? QByteArray(kToneVersion)

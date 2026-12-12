@@ -7,7 +7,9 @@
 #include "core/Project.h"
 #include "core/Retime.h"
 #include "engine/Background.h"
+#include "engine/ColorTransform.h"
 #include "engine/Engine.h"
+#include "engine/MediaProbe.h"
 #include "engine/ProxyManager.h"
 #include "engine/picture/Renderer.h"
 
@@ -91,15 +93,26 @@ struct Hasher {
 GradedThumbs::Spec GradedThumbs::specAt(const Clip& c, double t)
 {
     Spec s;
+    // Explicit per-clip input color space on filmstrip tiles (MediaCache decodes in Auto mode, so HDR-tagged files
+    // were already tone-mapped there: avoid double-mapping HDR spaces on an already-HDR-tagged file)
+    const bool fileAlreadyHdr = ColorSpace::isHdr(c.inputColorSpace) && !c.mediaPath.isEmpty()
+                                && MediaProbe::hdrTransferCached(c.mediaPath).value_or(HdrTone::Transfer::None)
+                                       != HdrTone::Transfer::None;
+    if (ColorTransform::isExplicitTransform(c.inputColorSpace) && !fileAlreadyHdr) s.inputColorSpace = c.inputColorSpace;
     const EffectInstance* e = EffectRegistry::instance(c, ColorGrade::EffectId);
-    if (!e || !e->enabled) return s;
-    s.params = ColorGrade::at(c, t);
-    s.lut = ColorGrade::lutPath(c);
-    s.windows = ColorGrade::windowsAt(c, t);
-    if (s.params.qualifier.on && s.params.qualifier.window > 0)
-        s.qualifierWindow = ColorGrade::Window{GradeWindows::geometryAt(c, s.params.qualifier.window, t), {}, {}};
-    if (s.params.isNeutral() && s.lut.isEmpty() && s.windows.isEmpty()) return s;
+    const bool hasGrade = e && e->enabled;
+    if (!hasGrade && s.inputColorSpace == InputColorSpace::Auto) return s;
+    if (hasGrade) {
+        s.params = ColorGrade::at(c, t);
+        s.lut = ColorGrade::lutPath(c);
+        s.windows = ColorGrade::windowsAt(c, t);
+        if (s.params.qualifier.on && s.params.qualifier.window > 0)
+            s.qualifierWindow = ColorGrade::Window{GradeWindows::geometryAt(c, s.params.qualifier.window, t), {}, {}};
+    }
+    if (s.params.isNeutral() && s.lut.isEmpty() && s.windows.isEmpty() && s.inputColorSpace == InputColorSpace::Auto)
+        return s;
     Hasher h;
+    if (s.inputColorSpace != InputColorSpace::Auto) h.num(int(s.inputColorSpace));
     h.params(s.params);
     h.bytes(s.lut.constData(), size_t(s.lut.size()) * sizeof(QChar));
     for (const ColorGrade::Window& w : s.windows) {
@@ -191,6 +204,8 @@ QImage GradedThumbs::apply(const QImage& image, const Spec& spec)
     // Graded alone: lift/offset/LUT would tint the bars, a window over them would paint them, a blur pull them in
     QImage part = picture == img.rect() ? img : img.copy(picture);
     uint8_t* bits = part.bits();
+    if (ColorTransform::isExplicitTransform(spec.inputColorSpace))
+        ColorTransform::toRec709Rgba8(spec.inputColorSpace, bits, part.width(), part.height(), 1, false);
     if (qualifierWindow) { // primary, the qualifier inside its window, then the LUT (as ColorGrade::applyClip)
         const GradeWindows::Geometry g = windows.back().geometry;
         windows.pop_back();
@@ -247,21 +262,23 @@ GradedThumbs::ClipGrade GradedThumbs::forClip(const Clip& c)
 {
     ClipGrade g;
     if (!enabled()) return g;
-    // Clips without a grade: one short look at their effects, nothing else
+    // Clips without a grade or explicit input color space: one short look, nothing else
     const auto e = std::find_if(c.effects.cbegin(), c.effects.cend(), [](const EffectInstance& i) {
         return i.effectId == QLatin1String(ColorGrade::EffectId);
     });
-    if (e == c.effects.cend() || !e->enabled) return g;
+    const bool hasGrade = e != c.effects.cend() && e->enabled;
+    if (!hasGrade && !ColorTransform::isExplicitTransform(c.inputColorSpace)) return g;
     // Unchanged clips compare in no time: their effects and keyframes still share the data with the memo
     auto it = m_memos.find(c.id);
     if (it == m_memos.end() || it->effects != c.effects || it->keys != c.keys || it->curveKeys != c.curveKeys
-        || it->mediaPath != c.mediaPath) {
+        || it->mediaPath != c.mediaPath || it->inputColorSpace != c.inputColorSpace) {
         Memo m;
         m.mediaPath = c.mediaPath;
         m.effects = c.effects;
         m.keys = c.keys;
         m.curveKeys = c.curveKeys;
-        m.animated = animated(c);
+        m.inputColorSpace = c.inputColorSpace;
+        m.animated = hasGrade && animated(c);
         if (!m.animated) m.spec = specAt(c, 0);
         // A changed grade waits until it has been still for a moment (dragging a wheel); first sight: right away
         if (it != m_memos.end() && it->mediaPath == c.mediaPath) {
@@ -400,14 +417,15 @@ namespace {
 // The poster's frame before the grade: the picture as the timeline shows it, fitted into `size` with black borders
 QImage posterFrame(const ProjectFormat& format, const TimelinePosters::Source& src, const QSize& size)
 {
-    if (src.transform.isIdentity()) return Engine::thumbnail(format, src.path, src.frame, size, false, src.aspect);
-    // Zoomed, moved or cropped: placed by the picture engine (a landscape clip reframed into a 9:16 short would be
-    // a sliver letterboxed into the short's shape otherwise)
+    if (src.transform.isIdentity() && src.inputColorSpace == InputColorSpace::Auto)
+        return Engine::thumbnail(format, src.path, src.frame, size, false, src.aspect);
+    // Zoomed, moved, cropped or custom input color space: rendered by the picture engine
     Clip c;
     c.id = 1;
     c.mediaPath = src.path;
     c.in = c.out = src.frame;
     c.pictureAspect = src.aspect;
+    c.inputColorSpace = src.inputColorSpace;
     c.transform = src.transform;
     Timeline tl;
     tl.video.resize(1);
@@ -451,6 +469,7 @@ TimelinePosters::Source TimelinePosters::sourceOf(const Project& project, const 
     const MediaInfo* m = project.mediaInfo(best->mediaPath);
     s.path = best->mediaPath;
     s.aspect = best->pictureAspect;
+    s.inputColorSpace = best->inputColorSpace;
     if (m->isImage) s.frame = 0;
     else if (best->isRetimed() && m->length > 0)
         s.frame = RetimeMap(*best, m->length).pictureFrame(best->freeze ? best->stillFrame() : best->in);
@@ -480,7 +499,10 @@ TimelinePosters::Source TimelinePosters::sourceOf(const Project& project, const 
             default: t.cropBottom = v; break;
             }
         }
-    s.grade = GradedThumbs::specAt(*best, 0);
+    // posterFrame already applies Clip::inputColorSpace via Picture::Renderer; keep only the grade here
+    Clip posterClip = *best;
+    posterClip.inputColorSpace = InputColorSpace::Auto;
+    s.grade = GradedThumbs::specAt(posterClip, 0);
     // The poster is the frame fitted into its own size (Engine::thumbnail)
     if (frame.isEmpty()) frame = project.format().size();
     if (frame.height() > 0) s.grade.frameAspect = double(frame.width()) / frame.height();

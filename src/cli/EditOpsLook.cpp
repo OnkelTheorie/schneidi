@@ -5,6 +5,7 @@
 #include "core/CompGraph.h"
 
 #include "core/Accents.h"
+#include "core/ColorSpace.h"
 #include "core/EffectRegistry.h"
 #include "core/GameHud.h"
 #include "core/GradeCurves.h"
@@ -624,13 +625,31 @@ void opPictureAspect(Session& s, const QJsonObject& op)
 
 void opHdr(Session& s, const QJsonObject& op)
 {
-    QVector<int> targets = videoClipsOf(s, op, "HDR");
+    QVector<int> targets = videoClipsOf(s, op, "input color space");
     if (!op.contains("clips") && !op.contains("clip") && !op.contains("track")) // none named: every video clip
         for (const Track& t : s.project.timeline().video)
             for (const Clip& c : t.clips) targets << c.id;
     if (targets.isEmpty()) fail("NOT_FOUND", "no video clip");
-    if (!op.value("to_sdr").isBool()) fail("BAD_ARGUMENT", "to_sdr must be true or false");
-    const bool on = op.value("to_sdr").toBool();
+    const bool hasSpace = op.contains("input_color_space") || op.contains("space");
+    const bool hasBool = op.contains("to_sdr") || op.contains("hdr_to_sdr");
+    if (hasSpace && hasBool) fail("BAD_ARGUMENT", "give either input_color_space or to_sdr, not both");
+    if (hasSpace) {
+        const QJsonValue v = op.contains("input_color_space") ? op.value("input_color_space") : op.value("space");
+        if (!v.isString()) fail("BAD_ARGUMENT", "input_color_space must be a string id");
+        const auto parsed = ColorSpace::fromId(v.toString());
+        if (!parsed) {
+            QStringList valid;
+            for (const ColorSpace::InputInfo& info : ColorSpace::allInputs()) valid << QString::fromLatin1(info.id);
+            fail("BAD_ARGUMENT", QString("unknown input_color_space '%1' (valid: %2)").arg(v.toString(), valid.join(", ")));
+        }
+        const int n = s.editor.setInputColorSpace(targets, *parsed);
+        s.notes << QString("%1 clip(s) set to input color space '%2'").arg(n).arg(ColorSpace::id(*parsed));
+        return;
+    }
+    if (!hasBool) fail("BAD_ARGUMENT", "missing 'input_color_space' or 'to_sdr'");
+    const QJsonValue v = op.contains("to_sdr") ? op.value("to_sdr") : op.value("hdr_to_sdr");
+    if (!v.isBool()) fail("BAD_ARGUMENT", "to_sdr must be true or false");
+    const bool on = v.toBool();
     const int n = s.editor.setHdrToSdr(targets, on);
     s.notes << (on ? QString("%1 clip(s) map HDR to SDR again").arg(n)
                    : QString("%1 clip(s) keep their HDR signal as it is").arg(n));
@@ -1508,16 +1527,19 @@ void addLookOps(QVector<OpDef>& ops)
                  "new_timeline aspect:'4:3'). Crop values keep their share of the picture. There is no reliable "
                  "automatic detection: set it when the footage looks stretched (`frames`).",
                  opPictureAspect, kClipKeys}
-        << OpDef{"hdr", "{op:'hdr', clips?, track?, to_sdr}",
-                 "HDR footage (phones: HLG, PQ) shown as SDR or as it is",
-                 "to_sdr: true (default of every clip) maps an HDR source (`probe` says hdr:'HLG'/'PQ') to SDR BT.709 "
-                 "in preview and export: tone mapped, BT.2020 colours into BT.709, so phone videos do not look pale. "
-                 "false keeps the signal as it is (a LUT or grade made for the HDR signal). SDR files are never "
-                 "changed. `info` shows hdr_to_sdr:false on clips that keep it. An HDR video out: every clip in "
-                 "the range false (all HLG or all PQ) and a 10-bit format (render format h265-10, av1-10, prores) "
-                 "- the file is tagged BT.2020 + PQ/HLG with the source's mastering display / MaxCLL; 8-bit formats "
-                 "stay SDR-tagged (a note says so). Titles on top keep their SDR values (white = the HDR peak).",
-                 opHdr, kClipKeys}
+        << OpDef{"hdr", "{op:'hdr'|'input_color_space', clips?, track?, input_color_space?, to_sdr?}",
+                 "clip input color space (Auto, Unchanged, Rec.709, sRGB, Rec.601, Display P3, Rec.2020, HLG, PQ, "
+                 "Apple Log, S-Log3, V-Log, ARRI LogC3)",
+                 "input_color_space: auto (default: 0.28 behaviour - HDR HLG/PQ mapped to SDR BT.709, SDR unchanged), "
+                 "unchanged (no conversion at all, e.g. for an HDR/log LUT), rec709, srgb, rec601-ntsc, rec601-pal, "
+                 "display-p3, rec2020, rec2020-hlg, rec2020-pq, apple-log, sony-slog3, panasonic-vlog, arri-logc3. "
+                 "Legacy to_sdr (or hdr_to_sdr): true = auto, false = unchanged. `info` shows input_color_space on "
+                 "clips that are not auto (and hdr_to_sdr:false for unchanged). An HDR video out: every clip in the "
+                 "range unchanged (all HLG or all PQ) and a 10-bit format (render format h265-10, av1-10, prores) - "
+                 "the file is tagged BT.2020 + PQ/HLG with the source's mastering display / MaxCLL; 8-bit formats stay "
+                 "SDR-tagged (a note says so). Titles on top keep their SDR values (white = the HDR peak).",
+                 opHdr, kClipKeys + QStringList{"hdr_to_sdr", "space"}}
+        << OpDef{"input_color_space", {}, {}, {}, opHdr, kClipKeys + QStringList{"hdr_to_sdr", "space"}}
         << OpDef{"keyframe", "{op:'keyframe', clips, param, at, value?, ease?, remove?, move_to?} or {op:'keyframe', "
                              "clips, param, keys:[{at, value?, ease?, remove?, move_to?}, …]} or {op:'keyframe', clips, "
                              "param, clear:true}",

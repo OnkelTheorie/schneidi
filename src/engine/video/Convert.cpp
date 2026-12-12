@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/video/Convert.h"
 #include "engine/video/Compose.h"
+#include "engine/ColorTransform.h"
 #include "engine/HdrTone.h"
 
 extern "C" {
@@ -233,11 +234,11 @@ void convert(const Picture& pic, uint8_t* buffer, int width, int height, const I
     }
 }
 
-// HDR (Info::tone): converted to 16-bit RGB (the 10-bit signal kept), then mapped to 8-bit SDR by engine/HdrTone.
-// Scaled pictures first get their planes scaled in their own format (one pass, Y'CbCr -> Y'CbCr); the conversion to
-// RGB and the mapping then run in horizontal bands over threads, each band with a buffer of its own (16-bit RGB only for
-// its rows, freed after). Interlaced pictures are converted as progressive (10-bit formats are anyway, see convert).
-bool convertHdr(const Picture& pic, const Info& info, uint8_t* out, int dw, int dh, bool fast)
+// HDR (Info::tone) or explicit non-identity input color space (Info::inputColorSpace): converted to 16-bit RGB (the
+// 10/12-bit signal kept), then mapped to 8-bit Rec.709 by engine/ColorTransform (Auto HDR delegates bit-identically
+// to engine/HdrTone). Scaled pictures first get their planes scaled in their own format (one pass, Y'CbCr -> Y'CbCr);
+// the conversion to RGB and the mapping then run in horizontal bands over threads, each band with a buffer of its own.
+bool convertColor(const Picture& pic, const Info& info, uint8_t* out, int dw, int dh, bool fast)
 {
     const AVFrame* frame = pic.frame;
     const int w = frame->width, h = frame->height;
@@ -291,7 +292,8 @@ bool convertHdr(const Picture& pic, const Info& info, uint8_t* out, int dw, int 
             uint8_t* o[4] = {reinterpret_cast<uint8_t*>(wide.data())};
             const int oStride[4] = {dw * 8};
             sws_scale(ctx, in, stride, 0, y1 - y0, o, oStride);
-            HdrTone::toSdrRgba64(info.tone, wide.data(), dw * 8, out + size_t(y0) * dw * 4, dw * 4, dw, y1 - y0, 1);
+            ColorTransform::toRec709Rgba64(info.inputColorSpace, wide.data(), dw * 8, out + size_t(y0) * dw * 4,
+                                           dw * 4, dw, y1 - y0, 1, info.tone);
         }
     });
     return ok;
@@ -317,7 +319,7 @@ int swsColorspace(int colorspace)
 bool toRgba(const Picture& pic, const Info& info, uint8_t* out, int dw, int dh, bool fast)
 {
     if (!pic.frame || dw <= 0 || dh <= 0) return false;
-    if (info.tone.active()) return convertHdr(pic, info, out, dw, dh, fast);
+    if (!ColorTransform::isIdentity(info.inputColorSpace, info.tone)) return convertColor(pic, info, out, dw, dh, fast);
     const int w = pic.frame->width, h = pic.frame->height;
     if (dw == w && dh == h) {
         // Planar YUV, progressive, exact conversion: in horizontal bands over threads (point sampling at the same

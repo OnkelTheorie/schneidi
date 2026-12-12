@@ -179,16 +179,17 @@ TrackDynamics dynamicsFromJson(const QJsonObject& o)
 //     Also track volume automation (track "volumeAuto", same 0.23 cycle, version 8 was not released without it):
 //     older versions would play the fader alone - the music that was drawn down under the speech at full level.
 //     And track pan automation (track "panAuto", same cycle): older versions would play the knob alone.
-//  9: animatable Color page curves (0.29, clip "curveKeys"). Older versions ignore "curveKeys" and silently show and
-//     export the static (or untouched) curve instead of the animation. Written only when a clip or still has curve
-//     keyframes (writtenVersion): projects without curve keyframes stay on versions 4..8.
+//  9: Color management and curve keyframes (0.29). Animatable Color page curves (clip "curveKeys"): older versions would
+//     silently show and export the static (or untouched) curve instead of the animation. Per-clip input color space
+//     (clip "inputColorSpace"): older versions would ignore it and render log or wide-gamut footage wrongly. Written only
+//     when a clip or still has curve keyframes, or a clip uses a space other than Auto / Unchanged (writtenVersion).
 constexpr int kFormatVersion = 9;
 
 bool usesVersion9(const Timeline& t)
 {
     for (const Track& track : t.video)
         for (const Clip& c : track.clips)
-            if (GradeCurves::anyAnimated(c)) return true;
+            if (GradeCurves::anyAnimated(c) || ColorSpace::needsFormatV9(c.inputColorSpace)) return true;
     return false;
 }
 
@@ -289,7 +290,7 @@ const std::array<Migration, kFormatVersion - 1> kMigrations = {
     [](QJsonObject&) {}, // 5 -> 6: nothing to convert (windows 5 to 8 are new)
     [](QJsonObject&) {}, // 6 -> 7: nothing to convert (tilt in depth is new)
     [](QJsonObject&) {}, // 7 -> 8: nothing to convert (a stereo mix and clips with all channels are the defaults)
-    [](QJsonObject&) {}, // 8 -> 9: nothing to convert (clips without "curveKeys" use their static curves)
+    [](QJsonObject&) {}, // 8 -> 9: nothing to convert (no "curveKeys" = static curves, no "inputColorSpace" = Auto)
 };
 
 // Format 4: pixelate windows have a finer scale (GradeWindows::pixelBlock: amount 100 = 1/50 of the picture height,
@@ -1016,7 +1017,10 @@ QJsonObject clipToJson(const Clip& c, int mediaIndex, const QDir& projectDir)
     }
     if (c.renderCache) o["renderCache"] = true;
     if (c.pictureAspect > 0) o["pictureAspect"] = c.pictureAspect; // optional: a stretched recording shown at its shape
-    if (!c.hdrToSdr) o["hdrToSdr"] = false; // optional (older versions show HDR as it is anyway)
+    if (c.inputColorSpace != InputColorSpace::Auto)
+        o["inputColorSpace"] = QString::fromLatin1(ColorSpace::id(c.inputColorSpace));
+    if (c.inputColorSpace == InputColorSpace::Unchanged)
+        o["hdrToSdr"] = false; // kept so 0.28 still reads Unchanged as hdrToSdr off
     if (!c.keepRegion.isEmpty()) o["keepRegion"] = c.keepRegion; // optional: a kept region above a reframed clip
     if (c.transform != ClipTransform{}) o["transform"] = transformToJson(c.transform); // any value or switch changed
     if (!c.effects.isEmpty()) {
@@ -1119,7 +1123,10 @@ Clip clipFromJson(const QJsonObject& o, const QVector<MediaInfo>& media, const R
     c.renderCache = o.value("renderCache").toBool();
     if (c.kind == ClipKind::Media) c.pictureAspect = std::clamp(o.value("pictureAspect").toDouble(0), 0.0, 10.0);
     if (c.kind == ClipKind::Media) c.keepRegion = o.value("keepRegion").toString();
-    c.hdrToSdr = o.value("hdrToSdr").toBool(true);
+    if (o.contains("inputColorSpace"))
+        c.inputColorSpace = ColorSpace::fromId(o.value("inputColorSpace").toString()).value_or(InputColorSpace::Auto);
+    else if (!o.value("hdrToSdr").toBool(true))
+        c.inputColorSpace = InputColorSpace::Unchanged;
     if (o.contains("transform")) c.transform = transformFromJson(o.value("transform").toObject());
     for (const QJsonValue& v : o.value("effects").toArray()) {
         const QJsonObject e = v.toObject();

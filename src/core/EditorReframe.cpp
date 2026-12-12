@@ -242,19 +242,24 @@ int Editor::setPictureAspect(const QVector<int>& ids, double aspect, std::option
     return int(changed.size());
 }
 
-int Editor::setHdrToSdr(const QVector<int>& ids, bool on)
+int Editor::setInputColorSpace(const QVector<int>& ids, InputColorSpace space)
 {
     QVector<int> changed;
     for (int id : editable(ids)) { // (never clips on locked tracks)
         TrackRef where;
         if (const Clip* c = TimelineOps::findClip(m_project->timeline(), id, &where);
-            c && c->kind == ClipKind::Media && c->hdrToSdr != on && where.kind == TrackKind::Video)
+            c && c->kind == ClipKind::Media && c->inputColorSpace != space && where.kind == TrackKind::Video)
             changed << id;
     }
     if (changed.isEmpty()) return 0;
-    m_project->edit(on ? T("HDR → SDR an") : T("HDR → SDR aus"), [&](Timeline& tl) {
+    m_project->edit(T("Eingangs-Farbraum: %1").arg(ColorSpace::label(space)), [&](Timeline& tl) {
         for (int id : changed)
-            if (Clip* c = TimelineOps::findClip(tl, id)) c->hdrToSdr = on;
+            if (Clip* c = TimelineOps::findClip(tl, id)) c->inputColorSpace = space;
     });
     return int(changed.size());
+}
+
+int Editor::setHdrToSdr(const QVector<int>& ids, bool on)
+{
+    return setInputColorSpace(ids, on ? InputColorSpace::Auto : InputColorSpace::Unchanged);
 }

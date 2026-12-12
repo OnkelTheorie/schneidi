@@ -60,6 +60,8 @@ public:
             bool operator==(const Placement&) const = default;
         };
         Placement placement;
+        // Explicit per-clip input color space applied to the filmstrip tile before the grade (Auto = none)
+        InputColorSpace inputColorSpace = InputColorSpace::Auto;
         quint64 hash = 0; // 0 = the grade changes nothing
         bool isNull() const { return hash == 0; }
         bool operator==(const Spec& o) const { return hash == o.hash; }
@@ -138,6 +140,7 @@ private:
         QVector<EffectInstance> effects;
         QMap<AnimParam, KeyTrack> keys;
         QMap<QString, CurveKeyTrack> curveKeys;
+        InputColorSpace inputColorSpace = InputColorSpace::Auto;
         bool animated = false;
         Spec spec;
         qint64 settledAt = 0;
@@ -182,6 +185,7 @@ public:
         QString path;
         int frame = 0;
         double aspect = 0; // Clip::pictureAspect of the clip shown
+        InputColorSpace inputColorSpace = InputColorSpace::Auto; // Clip::inputColorSpace of the clip shown
         // The clip's transform and crop there (keyframes evaluated, opacity left out): the poster shows the picture
         // placed as the timeline shows it (a landscape clip zoomed to fill a 9:16 short fills its poster too)
         ClipTransform transform;
@@ -190,7 +194,8 @@ public:
         // Same picture before the grade (the decoded frame can be reused)
         bool samePicture(const Source& o) const
         {
-            return path == o.path && frame == o.frame && aspect == o.aspect && transform == o.transform;
+            return path == o.path && frame == o.frame && aspect == o.aspect && inputColorSpace == o.inputColorSpace
+                   && transform == o.transform;
         }
     };
     static Source sourceOf(const Project& project, const Timeline& tl, QSize frame = {}); // frame: empty = project's

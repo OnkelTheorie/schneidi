@@ -44,8 +44,8 @@ QString pageName(MainWindow::Page p)
     return {};
 }
 
-// The visible widgets that ask for the most width (their minimum), with their class and object name
-void dumpWidest(QWidget* top)
+// The visible widgets that ask for the most width or height (their minimum), with their class and object name
+void dumpLargest(QWidget* top, bool byHeight)
 {
     struct Row {
         int w;
@@ -54,7 +54,8 @@ void dumpWidest(QWidget* top)
     QVector<Row> rows;
     for (QWidget* c : top->findChildren<QWidget*>()) {
         if (!c->isVisible()) continue;
-        const int w = std::max(c->minimumWidth(), c->minimumSizeHint().width());
+        const QSize min = c->minimumSize().expandedTo(c->minimumSizeHint());
+        const int w = byHeight ? min.height() : min.width();
         QString path;
         for (QWidget* p = c; p && p != top; p = p->parentWidget())
             path.prepend(QString("/%1%2").arg(p->metaObject()->className(), p->objectName().isEmpty() ? QString() : "#" + p->objectName()));
@@ -99,7 +100,7 @@ void check(Engine& engine, const QString& lang)
         // names) came out 5 % wider than here
         const bool fits = min.width() <= 1152 && min.height() <= 720;
         Check::report(fits, "fits 1280x720 (width with a tenth to spare)", __FILE__, __LINE__, where);
-        if (!fits || qEnvironmentVariableIsSet("WINDOW_FITS_DUMP")) dumpWidest(&w);
+        if (!fits || qEnvironmentVariableIsSet("WINDOW_FITS_DUMP")) dumpLargest(&w, min.height() > 720 || qEnvironmentVariable("WINDOW_FITS_DUMP") == "height");
     }
 }
 

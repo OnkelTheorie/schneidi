@@ -7,6 +7,7 @@
 #include "core/NameMatch.h"
 #include "engine/Background.h"
 #include "engine/ProxyManager.h"
+#include "engine/StillFormat.h"
 #include "engine/StorageThumbCache.h"
 #include "engine/video/Thumbnails.h"
 #include "ui/FileManager.h"
@@ -102,7 +103,7 @@ const QStringList& audioExt()
 }
 const QStringList& imageExt()
 {
-    static const QStringList ext{"png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"};
+    static const QStringList ext{"png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "dng"};
     return ext;
 }
 
@@ -1137,8 +1138,9 @@ void MediaStorage::nextThumb()
             QImage img = onDisk ? StorageThumbCache::load(file) : QImage();
             if (img.isNull()) {
                 if (image) {
-                    QImageReader reader(source);
+                    QImageReader reader(source, StillFormat::of(source));
                     reader.setAutoTransform(true);
+                    reader.setQuality(25); // speed first: a camera raw gives its embedded picture
                     const QSize size = reader.size();
                     if (size.isValid()) reader.setScaledSize(size.scaled(kThumb, Qt::KeepAspectRatio));
                     img = reader.read();

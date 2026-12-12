@@ -22,6 +22,7 @@ extern "C" {
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace RawDevelop {
@@ -1454,37 +1455,38 @@ Result fallbackPreview(const QString& path, const QByteArray* mem, const DngMeta
     return {std::move(img), Method::FallbackPreview, false};
 }
 
+// What of the raw becomes the picture; nullopt: not developable (no raw, beyond the pixel cap -- checked before any
+// buffer is allocated --, unknown CFA such as X-Trans 6x6, or unknown compression such as JPEG XL), use the preview
+std::optional<CropBox> developableCrop(const DngMeta::Info& info)
+{
+    const DngMeta::Ifd* raw = info.raw();
+    if (!info.valid || !raw || !withinPixelCap(raw->width, raw->height)) return std::nullopt;
+    BayerOrigin bo{};
+    if (raw->isCfa() ? (raw->samplesPerPixel != 1 || !bayerOriginOf(info.cfaPattern, bo))
+                     : (!raw->isLinearRaw() || (raw->samplesPerPixel != 3 && raw->samplesPerPixel != 1)))
+        return std::nullopt;
+    switch (raw->compression) {
+    case DngMeta::kCompressionNone:
+    case DngMeta::kCompressionJpeg:
+    case DngMeta::kCompressionDeflate:
+    case DngMeta::kCompressionAdobeDeflate:
+    case DngMeta::kCompressionLossyJpeg: break;
+    default: return std::nullopt;
+    }
+    const CropBox box = computeCropBox(info, int(raw->width), int(raw->height));
+    if (box.cropW <= 0 || box.cropH <= 0 || !withinPixelCap(uint64_t(box.cropW), uint64_t(box.cropH))) return std::nullopt;
+    return box;
+}
+
 Result developImpl(const QString& path, const QByteArray* mem, const DngMeta::Info& info, const Options& opt)
 {
     if (!info.valid) return {};
+    const std::optional<CropBox> crop = developableCrop(info);
+    if (!crop) return fallbackPreview(path, mem, info, opt);
+    const CropBox& box = *crop;
     const DngMeta::Ifd* raw = info.raw();
-    if (!raw || raw->width == 0 || raw->height == 0)
-        return fallbackPreview(path, mem, info, opt);
-
-    // Enforce the pixel cap BEFORE allocating any raw buffers (same cap as MediaProbe::decodableStill)
-    if (!withinPixelCap(raw->width, raw->height))
-        return fallbackPreview(path, mem, info, opt);
-
-    // Unsupported CFA (e.g. X-Trans 6x6) or unsupported compression (e.g. JPEG XL 52546): go straight to preview
-    const bool isCfa = raw->isCfa();
-    const bool isLin = raw->isLinearRaw();
-    BayerOrigin bo{};
-    if (!isCfa && !isLin) return fallbackPreview(path, mem, info, opt);
-    if (isCfa && (raw->samplesPerPixel != 1 || !bayerOriginOf(info.cfaPattern, bo)))
-        return fallbackPreview(path, mem, info, opt);
-    if (isLin && raw->samplesPerPixel != 3 && raw->samplesPerPixel != 1)
-        return fallbackPreview(path, mem, info, opt);
-
     const uint16_t comp = raw->compression;
     const bool canUnpack = (comp == DngMeta::kCompressionNone);
-    const bool canFfmpeg = (comp == DngMeta::kCompressionJpeg || comp == DngMeta::kCompressionDeflate
-                            || comp == DngMeta::kCompressionAdobeDeflate || comp == DngMeta::kCompressionLossyJpeg);
-    if (!canUnpack && !canFfmpeg)
-        return fallbackPreview(path, mem, info, opt);
-
-    const CropBox box = computeCropBox(info, int(raw->width), int(raw->height));
-    if (box.cropW <= 0 || box.cropH <= 0 || !withinPixelCap(uint64_t(box.cropW), uint64_t(box.cropH)))
-        return fallbackPreview(path, mem, info, opt);
 
     const ColorPlan plan = buildColorPlan(info);
     DecodedRaw decoded;
@@ -1537,6 +1539,19 @@ bool withinPixelCap(uint64_t width, uint64_t height)
 {
     if (width == 0 || height == 0 || width > 1000000 || height > 1000000) return false;
     return double(width + 128) * double(height + 128) < double(INT_MAX / 8);
+}
+
+QSize pictureSize(const DngMeta::Info& info)
+{
+    QSize size;
+    uint16_t orientation = info.orientation;
+    if (const std::optional<CropBox> box = developableCrop(info)) {
+        size = QSize(box->cropW, box->cropH);
+    } else if (const DngMeta::Preview* p = info.valid ? info.bestPreview() : nullptr; p && withinPixelCap(p->width, p->height)) {
+        size = QSize(int(p->width), int(p->height));
+        if (p->orientation >= 1 && p->orientation <= 8) orientation = p->orientation;
+    }
+    return size.isValid() && orientation >= 5 && orientation <= 8 ? size.transposed() : size;
 }
 
 Result develop(const QString& path, const DngMeta::Info& info, const Options& opt)
