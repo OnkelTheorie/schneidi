@@ -368,7 +368,11 @@ void parseOneIfd(const Source& src, bool be, uint64_t offset, bool isSubIfd, int
     std::vector<uint32_t> stripOffsets, stripCounts, tileOffsets, tileCounts, subIfdOffsets;
     uint64_t jpegInterchangeOff = 0, jpegInterchangeLen = 0;
 
+    QSet<uint16_t> seen;
     for (const RawEntry& e : entries) {
+        // TIFF allows a tag once per IFD. A hostile file repeats one with a big table to keep us reading for minutes
+        if (seen.contains(e.tag)) continue;
+        seen.insert(e.tag);
         std::vector<uint32_t> u32;
         switch (e.tag) {
         case kTagNewSubfileType:

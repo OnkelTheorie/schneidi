@@ -17,6 +17,7 @@ extern "C" {
 
 #include <QApplication>
 #include <QColor>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
 #include <QTemporaryDir>
@@ -442,6 +443,35 @@ void testHostileInputs(const QString& dir)
     }
 }
 
+// 60 chained IFDs, each naming StripOffsets 1000 times with the largest table that is read: reading every copy would
+// go through ~15 GB
+void testRepeatedTags()
+{
+    constexpr uint32_t kIfds = 60, kEntries = 1000, kTable = 65536;
+    QByteArray b("II");
+    SynthDng::detail::putU16(b, 42, false);
+    SynthDng::detail::putU32(b, 8 + kTable * 4, false);
+    b.append(QByteArray(qsizetype(kTable) * 4, '\1')); // the table, shared by all entries
+    for (uint32_t i = 0; i < kIfds; ++i) {
+        const uint32_t next = uint32_t(b.size()) + 2 + (kEntries + 1) * 12 + 4;
+        SynthDng::detail::putU16(b, uint16_t(kEntries + 1), false);
+        for (uint32_t e = 0; e <= kEntries; ++e) {
+            const bool version = e == kEntries;
+            SynthDng::detail::putU16(b, version ? 0xC612 : 0x0111, false);
+            SynthDng::detail::putU16(b, version ? 1 : 4, false);
+            SynthDng::detail::putU32(b, version ? 4 : kTable, false);
+            SynthDng::detail::putU32(b, version ? 0x00000401 : 8, false);
+        }
+        SynthDng::detail::putU32(b, i + 1 < kIfds ? next : 0, false);
+    }
+    QElapsedTimer t;
+    t.start();
+    const auto info = DngMeta::readFromMemory(b);
+    std::printf("repeated tags: %lld ms\n", (long long)t.elapsed());
+    if (CHECK(info)) CHECK_EQ(int(info->ifds.size()), int(kIfds));
+    CHECK(t.elapsed() < 1500);
+}
+
 struct FfmpegDecoded {
     bool ok = false;
     QString error;
@@ -838,6 +868,7 @@ int main(int argc, char** argv)
     testLinearRawTiledAndCfaVariants(dir);
     testPreviewOrientations(dir);
     testHostileInputs(dir);
+    testRepeatedTags();
     testFfmpegTiffContract(dir);
 
     return Check::result();
