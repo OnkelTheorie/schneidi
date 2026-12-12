@@ -18,7 +18,9 @@
 //      or Bilinear; LinearRaw (3-sample or monochrome) skips demosaicing.
 //   5. Camera -> XYZ D50 -> Bradford -> linear Rec.709 (ForwardMatrix or inverted ColorMatrix, dual illuminant
 //      interpolated in 1/CCT) scaled by BaselineExposure (2^EV).
-//   6. Tone & gamut map via HdrTone::toneMapRec709 + HdrTone::lookupRoot(HdrTone::encodeBt1886Table(), ...).
+//   6. Photo tone curve (no 0.6 video gain; peak = max(1, 2^BaselineExposure); identity when peak == 1, else
+//      identity up to knee 0.6 and rational shoulder reaching 1.0 at peak) + HdrTone::desaturateToGamut +
+//      HdrTone::lookupRoot(HdrTone::encodeBt1886Table(), ...).
 //   7. EXIF orientation 1..8 applied post-demosaic.
 
 #include "engine/DngMeta.h"

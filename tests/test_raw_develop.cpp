@@ -84,11 +84,30 @@ std::vector<uint16_t> fillLinear(uint32_t w, uint32_t h, const std::array<double
     return out;
 }
 
-// Exact reference SDR code value (0..255) for linear Rec.709 RGB through HdrTone::toneMapRec709 + BT.1886 gamma 2.4
-std::array<int, 3> expectedCode(double r, double g, double b)
+// Exact reference SDR code value (0..255) for linear Rec.709 RGB through RawDevelop's photo tone curve
+// (no 0.6 gain; peak = max(1, 2^EV); identity up to knee 0.6, rational shoulder to 1.0 at peak when peak > 1)
+// + HdrTone::desaturateToGamut + BT.1886 gamma 2.4.
+std::array<int, 3> expectedCode(double r, double g, double b, double peak = 1.0)
 {
     double rgb[3] = {r, g, b};
-    HdrTone::toneMapRec709(rgb);
+    const double y = HdrTone::kLuma709[0] * rgb[0] + HdrTone::kLuma709[1] * rgb[1] + HdrTone::kLuma709[2] * rgb[2];
+    double mapped = y;
+    if (y <= 0.0) {
+        rgb[0] = rgb[1] = rgb[2] = 0.0;
+        mapped = 0.0;
+    } else if (peak > 1.0 && y > 0.6) {
+        if (y >= peak) {
+            mapped = 1.0;
+            rgb[0] = rgb[1] = rgb[2] = 1.0;
+        } else {
+            const double slope = (peak - 0.6) / 0.4;
+            const double x = (y - 0.6) / (peak - 0.6);
+            mapped = 0.6 + 0.4 * (x * slope / (1.0 + (slope - 1.0) * x));
+            const double k = mapped / y;
+            for (int i = 0; i < 3; ++i) rgb[i] *= k;
+        }
+    }
+    HdrTone::desaturateToGamut(rgb, mapped);
     std::array<int, 3> out{};
     for (int i = 0; i < 3; ++i)
         out[size_t(i)] = int(std::lround(std::pow(std::clamp(rgb[i], 0.0, 1.0), 1.0 / HdrTone::kDisplayGamma) * 255.0));
@@ -117,8 +136,7 @@ int maxImageDiff(const QImage& a, const QImage& b)
 
 // 1. Neutral grey stays strictly neutral for every 2x2 Bayer phase (RGGB/BGGR/GRBG/GBRG) and every EXIF orientation
 //    1..8, and directional quadrants rotate/mirror to the exact expected corners.
-//    Derivation: L = 0.50 -> HdrTone::kGain * L = 0.6 * 0.50 = 0.30 <= kKnee (0.45, strictly linear) ->
-//    BT.1886 inverse: 0.30^(1/2.4) * 255 = 154.40 -> 154.
+//    Derivation: L = 0.50, EV = 0 -> peak = 1.0 (identity) -> BT.1886 inverse: 0.50^(1/2.4) * 255 = 191.03 -> 191.
 void testNeutralAllPhasesAndOrientations()
 {
     const std::array<std::array<uint8_t, 4>, 4> patterns = {{
@@ -128,7 +146,7 @@ void testNeutralAllPhasesAndOrientations()
         {1, 2, 0, 1}, // GBRG
     }};
     const auto exp50 = expectedCode(0.50, 0.50, 0.50);
-    CHECK_EQ(exp50[0], 154);
+    CHECK_EQ(exp50[0], 191);
 
     for (const auto& pat : patterns) {
         for (uint16_t orient = 1; orient <= 8; ++orient) {
@@ -148,12 +166,12 @@ void testNeutralAllPhasesAndOrientations()
             const QSize wantSize = (orient >= 5) ? QSize(12, 16) : QSize(16, 12);
             CHECK_EQ(res.image.size(), wantSize);
 
-            // Check every pixel (including borders) stays neutral and within 1 code value of 154
+            // Check every pixel (including borders) stays neutral and within 1 code value of 191
             bool allNeutral = true;
             for (int y = 0; y < res.image.height(); ++y) {
                 for (int x = 0; x < res.image.width(); ++x) {
                     const QColor c = res.image.pixelColor(x, y);
-                    if (c.red() != c.green() || c.green() != c.blue() || std::abs(c.red() - 154) > 1)
+                    if (c.red() != c.green() || c.green() != c.blue() || std::abs(c.red() - 191) > 1)
                         allNeutral = false;
                 }
             }
@@ -193,11 +211,14 @@ void testNeutralAllPhasesAndOrientations()
     }
 }
 
-// 2. 18% mid-grey, 0 EV white, and +1 EV exposure (both linear region and HdrTone shoulder):
-//    - 18% grey (L=0.18, 0 EV): y = 0.6*0.18 = 0.108 <= 0.45 -> 0.108^(1/2.4) * 255 = 100.88 -> 101
-//    - 18% grey + 1 EV (L=0.36): y = 0.6*0.36 = 0.216 <= 0.45 -> 0.216^(1/2.4) * 255 = 134.61 -> 135
-//    - 100% white (L=1.0, 0 EV): y = 0.60 > 0.45 -> shoulder 0.573674 -> 0.573674^(1/2.4) * 255 = 202.29 -> 202
-//    - 100% white + 1 EV (L=2.0): y = 1.20 > 0.45 -> shoulder 0.813317 -> 0.813317^(1/2.4) * 255 = 233.96 -> 234
+// 2. Photo tone curve: no 0.6 gain; peak = max(1, 2^EV); identity up to knee 0.6, rational shoulder to 1.0 at peak:
+//    - 18% grey (L=0.18, 0 EV, peak=1): 0.18^(1/2.4) * 255 = 124.76 -> 125
+//    - 50% grey (L=0.50, 0 EV, peak=1): 0.50^(1/2.4) * 255 = 191.03 -> 191
+//    - 100% white (L=1.0, 0 EV, peak=1): 1.00^(1/2.4) * 255 = 255 -> 255 (bright sky stays white, not grey!)
+//    - 100% white (-1 EV, peak=1, L'=0.50): 0.50^(1/2.4) * 255 = 191.03 -> 191
+//    - 18% grey (+1 EV, peak=2, L'=0.36 <= 0.6): 0.36^(1/2.4) * 255 = 166.55 -> 167
+//    - 50% grey (+1 EV, peak=2, L'=1.00 in shoulder): slope=3.5, x=2/7, mapped=5/6 -> (5/6)^(1/2.4)*255 = 236.34 -> 236
+//    - 100% white (+1 EV, peak=2, L'=2.00 == peak): mapped = 1.0 -> 255
 void testMidGreyAndExposureShoulder()
 {
     struct Case {
@@ -206,15 +227,18 @@ void testMidGreyAndExposureShoulder()
         int expected;
     };
     const Case cases[] = {
-        {0.18, 0.0, 101},
-        {0.18, 1.0, 135},
-        {1.00, 0.0, 202},
-        {1.00, 1.0, 234},
+        {0.18,  0.0, 125},
+        {0.50,  0.0, 191},
+        {1.00,  0.0, 255},
+        {1.00, -1.0, 191},
+        {0.18,  1.0, 167},
+        {0.50,  1.0, 236},
+        {1.00,  1.0, 255},
     };
     for (const Case& tc : cases) {
-        const auto ref = expectedCode(tc.linear * std::exp2(tc.ev),
-                                      tc.linear * std::exp2(tc.ev),
-                                      tc.linear * std::exp2(tc.ev));
+        const double scale = std::exp2(tc.ev);
+        const double peak = std::max(1.0, scale);
+        const auto ref = expectedCode(tc.linear * scale, tc.linear * scale, tc.linear * scale, peak);
         CHECK_EQ(ref[0], tc.expected);
 
         SynthDng::Spec s;
@@ -243,15 +267,14 @@ void testMidGreyAndExposureShoulder()
 //        R = 1.660491*0.30 - 0.587641*0.25 - 0.072850*0.15 = 0.340309
 //        G = -0.124550*0.30 + 1.132900*0.25 - 0.008349*0.15 = 0.244608
 //        B = -0.018151*0.30 - 0.100579*0.25 + 1.118730*0.15 = 0.137220
-//      Luma y = 0.6 * (0.2126*0.340309 + 0.7152*0.244608 + 0.0722*0.137220) = 0.1543 <= 0.45 (linear, in gamut)
-//      Scaled by 0.6: (0.204185, 0.146765, 0.082332)
-//      BT.1886 inverse: R = round(0.51579*255) = 132, G = round(0.44943*255) = 115, B = round(0.35325*255) = 90.
+//      Rec709 linear (peak = 1.0, identity, in gamut): (0.340309, 0.244608, 0.137220)
+//      BT.1886 inverse: R = round(0.63800*255) = 163, G = round(0.55614*255) = 142, B = round(0.43719*255) = 111.
 void testKnownColorMatrixAndDualIlluminant()
 {
     const auto exp = expectedCode(0.340309, 0.244608, 0.137220);
-    CHECK_EQ(exp[0], 132);
-    CHECK_EQ(exp[1], 115);
-    CHECK_EQ(exp[2], 90);
+    CHECK_EQ(exp[0], 163);
+    CHECK_EQ(exp[1], 142);
+    CHECK_EQ(exp[2], 111);
 
     // Test both Malvar and Bilinear on CFA, plus LinearRaw
     for (int mode = 0; mode < 3; ++mode) {
@@ -268,7 +291,7 @@ void testKnownColorMatrixAndDualIlluminant()
         const RawDevelop::Result res = RawDevelop::developFromMemory(SynthDng::build(s), opt);
         if (CHECK(res.ok())) {
             const QColor c = res.image.pixelColor(8, 8);
-            CHECK(closeRgb(c, 132, 115, 90, 1));
+            CHECK(closeRgb(c, 163, 142, 111, 1));
         }
     }
 
@@ -323,11 +346,11 @@ void testKnownColorMatrixAndDualIlluminant()
 
 // 4. White balance (AsShotNeutral & AsShotWhiteXY) and anti-magenta highlight clipping:
 //    With AsShotNeutral = {0.5, 1.0, 0.75}, wbGain = max(n)/n = {2.0, 1.0, 1.3333}, clip ceiling = min(wbGain) = 1.0.
-//    - Unclipped 18% neutral grey: raw = (0.09, 0.18, 0.135) -> WB = (0.18, 0.18, 0.18) -> code (101, 101, 101).
+//    - Unclipped 18% neutral grey: raw = (0.09, 0.18, 0.135) -> WB = (0.18, 0.18, 0.18) -> code (125, 125, 125).
 //    - Fully clipped highlight: raw = (1.0, 1.0, 1.0) -> WB = (2.0, 1.0, 1.333) -> clipped to 1.0 -> (1.0, 1.0, 1.0)
-//      -> code (202, 202, 202), strictly neutral (no magenta!).
+//      -> code (255, 255, 255), strictly neutral white (no magenta!).
 //    - Partially clipped highlight: raw = (0.75, 1.0, 0.90) (G clipped at 1.0, R/B high) -> WB = (1.5, 1.0, 1.2)
-//      -> clipped to 1.0 -> (1.0, 1.0, 1.0) -> code (202, 202, 202), strictly neutral (no magenta!).
+//      -> clipped to 1.0 -> (1.0, 1.0, 1.0) -> code (255, 255, 255), strictly neutral white (no magenta!).
 void testWhiteBalanceAndClippedHighlights()
 {
     auto runWb = [](const std::array<double, 3>& rawRgb) {
@@ -347,30 +370,30 @@ void testWhiteBalanceAndClippedHighlights()
             const QColor c = res.image.pixelColor(8, 8);
             CHECK_EQ(c.red(), c.green());
             CHECK_EQ(c.green(), c.blue());
-            CHECK(closeRgb(c, 101, 101, 101, 1));
+            CHECK(closeRgb(c, 125, 125, 125, 1));
         }
     }
-    // Fully clipped sensor white (1.0, 1.0, 1.0) must stay neutral white, NOT magenta
+    // Fully clipped sensor white (1.0, 1.0, 1.0) must stay neutral white (255), NOT magenta
     {
         const auto res = runWb({1.0, 1.0, 1.0});
         if (CHECK(res.ok())) {
             const QColor c = res.image.pixelColor(8, 8);
             CHECK_EQ(c.red(), c.green());
             CHECK_EQ(c.green(), c.blue());
-            CHECK(closeRgb(c, 202, 202, 202, 1));
+            CHECK(closeRgb(c, 255, 255, 255, 1));
         }
     }
-    // Partially clipped highlight (G saturated at 1.0, R=0.75, B=0.90) must also clip to neutral (202, 202, 202)
+    // Partially clipped highlight (G saturated at 1.0, R=0.75, B=0.90) must also clip to neutral (255, 255, 255)
     {
         const auto res = runWb({0.75, 1.0, 0.90});
         if (CHECK(res.ok())) {
             const QColor c = res.image.pixelColor(8, 8);
             CHECK_EQ(c.red(), c.green());
             CHECK_EQ(c.green(), c.blue());
-            CHECK(closeRgb(c, 202, 202, 202, 1));
+            CHECK(closeRgb(c, 255, 255, 255, 1));
         }
     }
-    // AsShotWhiteXY (without AsShotNeutral): D65 white under Rec.709 CM1 -> neutral (0.18, 0.18, 0.18) stays 101
+    // AsShotWhiteXY (without AsShotNeutral): D65 white under Rec.709 CM1 -> neutral (0.18, 0.18, 0.18) stays 125
     {
         SynthDng::Spec s;
         s.width = 16;
@@ -381,7 +404,7 @@ void testWhiteBalanceAndClippedHighlights()
         const auto res = RawDevelop::developFromMemory(SynthDng::build(s));
         if (CHECK(res.ok())) {
             const QColor c = res.image.pixelColor(8, 8);
-            CHECK(closeRgb(c, 101, 101, 101, 1));
+            CHECK(closeRgb(c, 125, 125, 125, 1));
             CHECK(std::abs(c.red() - c.blue()) <= 1);
         }
     }
@@ -741,7 +764,7 @@ void testHostileAndTruncatedInputs()
         const auto res = RawDevelop::developFromMemory(SynthDng::build(s), opt);
         if (CHECK(res.ok())) {
             CHECK_EQ(res.image.size(), QSize(1, 1));
-            CHECK(closeRgb(res.image.pixelColor(0, 0), 154, 154, 154, 1));
+            CHECK(closeRgb(res.image.pixelColor(0, 0), 191, 191, 191, 1));
         }
     }
 
@@ -756,7 +779,7 @@ void testHostileAndTruncatedInputs()
         const auto res = RawDevelop::developFromMemory(SynthDng::build(s));
         if (CHECK(res.ok())) {
             CHECK_EQ(res.image.size(), QSize(2, 2));
-            CHECK(closeRgb(res.image.pixelColor(1, 1), 154, 154, 154, 1));
+            CHECK(closeRgb(res.image.pixelColor(1, 1), 191, 191, 191, 1));
         }
     }
 
@@ -844,12 +867,12 @@ void testBenchmark24Mp()
 
     if (CHECK(full.ok())) {
         CHECK_EQ(full.image.size(), QSize(6000, 4000));
-        CHECK(closeRgb(full.image.pixelColor(3000, 2000), 101, 101, 101, 1));
+        CHECK(closeRgb(full.image.pixelColor(3000, 2000), 125, 125, 125, 1));
     }
     if (CHECK(half.ok())) {
         CHECK(half.halfRes);
         CHECK_EQ(half.image.size(), QSize(3000, 2000));
-        CHECK(closeRgb(half.image.pixelColor(1500, 1000), 101, 101, 101, 1));
+        CHECK(closeRgb(half.image.pixelColor(1500, 1000), 125, 125, 125, 1));
     }
 }
 
