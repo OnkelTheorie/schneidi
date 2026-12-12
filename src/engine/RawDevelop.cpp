@@ -324,9 +324,12 @@ ColorPlan buildColorPlan(const DngMeta::Info& info)
         plan.shoulderSlope = float(slope);
         plan.shoulderSlopeM1 = float(slope - 1.0);
     }
+    // Fold 1/65535 into the 3x3 matrix so demosaic and LinearRaw work directly on 0..65535 uint16_t samples
+    // without an extra per-pixel float division.
+    const double u16Scale = expScale / 65535.0;
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 3; ++c)
-            plan.mat[r][c] = float(wbCamToRec709[size_t(r * 3 + c)] * expScale);
+            plan.mat[r][c] = float(wbCamToRec709[size_t(r * 3 + c)] * u16Scale);
     return plan;
 }
 
@@ -448,12 +451,17 @@ struct ByteSource {
     }
 };
 
+inline uint16_t toU16(float norm)
+{
+    return uint16_t(std::clamp(norm, 0.0f, 1.0f) * 65535.0f + 0.5f);
+}
+
 struct DecodedRaw {
     int width = 0;
     int height = 0;
     int channels = 0; // 1 = CFA Bayer, 3 = LinearRaw RGB
     BayerOrigin rawBo{}; // Bayer Red parity already shifted to raw sensor coordinates
-    std::vector<float> samples; // already normalized [0, 1], WB-applied, and anti-magenta clipped to 1.0
+    std::vector<uint16_t> samples; // WB-applied, anti-magenta clipped, scaled to 0..65535 (halves RAM vs float)
 };
 
 // Unpacks uncompressed strips or tiles (8/10/12/14/16-bit, LE/BE), applying LinearizationTable, BlackLevel,
@@ -569,7 +577,7 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
 
     auto convertRow = [&](const uint16_t* rowU16, int dstX, int dstY, int copyW) {
         if (isCfa) {
-            float* dst = out.samples.data() + size_t(dstY) * W + dstX;
+            uint16_t* dst = out.samples.data() + size_t(dstY) * W + dstX;
             const int rPhase = posMod(dstY - actY, blRepR) * blRepC;
             const float gainEven = plan.wbGain[size_t(cfaChannel(bo, dstX, dstY))];
             const float gainOdd = plan.wbGain[size_t(cfaChannel(bo, dstX + 1, dstY))];
@@ -579,28 +587,28 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
                 const int bIdx = (rPhase + posMod(dstX + i - actX, blRepC)) & 3;
                 const float norm = std::clamp((float(v) - float(cfaBl[bIdx])) * cfaScale[bIdx], 0.0f, 1.0f);
                 const float g = (i & 1) ? gainOdd : gainEven;
-                dst[i] = std::clamp(norm * g, 0.0f, 1.0f);
+                dst[i] = toU16(norm * g);
             }
         } else if (spp == 3) {
-            float* dst = out.samples.data() + (size_t(dstY) * W + dstX) * 3;
+            uint16_t* dst = out.samples.data() + (size_t(dstY) * W + dstX) * 3;
             for (int i = 0; i < copyW; ++i) {
                 for (int c = 0; c < 3; ++c) {
                     uint16_t v = rowU16[i * 3 + c];
                     if (hasLin) v = linTbl[std::min<size_t>(v, linMax)];
                     const float norm = std::clamp((float(v) - linBl[c]) * linScale[c], 0.0f, 1.0f);
-                    dst[i * 3 + c] = std::clamp(norm * plan.wbGain[size_t(c)], 0.0f, 1.0f);
+                    dst[i * 3 + c] = toU16(norm * plan.wbGain[size_t(c)]);
                 }
             }
         } else {
             // 1-sample monochrome LinearRaw
-            float* dst = out.samples.data() + (size_t(dstY) * W + dstX) * 3;
+            uint16_t* dst = out.samples.data() + (size_t(dstY) * W + dstX) * 3;
             for (int i = 0; i < copyW; ++i) {
                 uint16_t v = rowU16[i];
                 if (hasLin) v = linTbl[std::min<size_t>(v, linMax)];
-                const float norm = std::clamp((float(v) - linBl[0]) * linScale[0], 0.0f, 1.0f);
-                dst[i * 3 + 0] = norm;
-                dst[i * 3 + 1] = norm;
-                dst[i * 3 + 2] = norm;
+                const uint16_t q = toU16((float(v) - linBl[0]) * linScale[0]);
+                dst[i * 3 + 0] = q;
+                dst[i * 3 + 1] = q;
+                dst[i * 3 + 2] = q;
             }
         }
     };
@@ -831,7 +839,7 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
                     Compose::forRows(H, threadRows(W, H, threads), [&](int r0, int r1) {
                         for (int y = r0; y < r1; ++y) {
                             const uint8_t* srcRow = frame->data[0] + size_t(y) * size_t(frame->linesize[0]);
-                            float* dstRow = out.samples.data() + size_t(y) * W;
+                            uint16_t* dstRow = out.samples.data() + size_t(y) * W;
                             const float g0 = plan.wbGain[size_t(cfaChannel(bo, 0, y))];
                             const float g1 = plan.wbGain[size_t(cfaChannel(bo, 1, y))];
                             const int rPhase = posMod(y - actY, blRepR) * blRepC;
@@ -847,7 +855,7 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
                                     } else {
                                         norm = float(s) * invMax;
                                     }
-                                    dstRow[x] = std::clamp(norm * ((x & 1) ? g1 : g0), 0.0f, 1.0f);
+                                    dstRow[x] = toU16(norm * ((x & 1) ? g1 : g0));
                                 }
                             } else {
                                 for (int x = 0; x < W; ++x) {
@@ -860,7 +868,7 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
                                     } else {
                                         norm = float(s) * invMax;
                                     }
-                                    dstRow[x] = std::clamp(norm * ((x & 1) ? g1 : g0), 0.0f, 1.0f);
+                                    dstRow[x] = toU16(norm * ((x & 1) ? g1 : g0));
                                 }
                             }
                         }
@@ -884,7 +892,7 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
                 Compose::forRows(H, threadRows(W, H, threads), [&](int r0, int r1) {
                     for (int y = r0; y < r1; ++y) {
                         const uint8_t* srcRow = frame->data[0] + size_t(y) * size_t(frame->linesize[0]);
-                        float* dstRow = out.samples.data() + size_t(y) * W * 3;
+                        uint16_t* dstRow = out.samples.data() + size_t(y) * W * 3;
                         if (rgb48) {
                             for (int x = 0; x < W; ++x) {
                                 for (int c = 0; c < 3; ++c) {
@@ -898,7 +906,7 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
                                     } else {
                                         norm = float(s) * invMax;
                                     }
-                                    dstRow[x * 3 + c] = std::clamp(norm * plan.wbGain[size_t(c)], 0.0f, 1.0f);
+                                    dstRow[x * 3 + c] = toU16(norm * plan.wbGain[size_t(c)]);
                                 }
                             }
                         } else if (rgb24) {
@@ -912,7 +920,7 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
                                     } else {
                                         norm = float(s) * invMax;
                                     }
-                                    dstRow[x * 3 + c] = std::clamp(norm * plan.wbGain[size_t(c)], 0.0f, 1.0f);
+                                    dstRow[x * 3 + c] = toU16(norm * plan.wbGain[size_t(c)]);
                                 }
                         } else if (gray16) {
                             for (int x = 0; x < W; ++x) {
@@ -921,11 +929,12 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
                                 float v;
                                 if (applyLevels) {
                                     if (hasLin) s = linTbl[std::min<size_t>(s, linMax)];
-                                    v = std::clamp((float(s) - float(linBl[0])) * linScale[0], 0.0f, 1.0f);
+                                    v = (float(s) - float(linBl[0])) * linScale[0];
                                 } else {
-                                    v = std::clamp(float(s) * invMax, 0.0f, 1.0f);
+                                    v = float(s) * invMax;
                                 }
-                                dstRow[x * 3 + 0] = dstRow[x * 3 + 1] = dstRow[x * 3 + 2] = v;
+                                const uint16_t q = toU16(v);
+                                dstRow[x * 3 + 0] = dstRow[x * 3 + 1] = dstRow[x * 3 + 2] = q;
                             }
                         } else {
                             for (int x = 0; x < W; ++x) {
@@ -933,11 +942,12 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
                                 float v;
                                 if (applyLevels) {
                                     if (hasLin) s = linTbl[std::min<size_t>(s, linMax)];
-                                    v = std::clamp((float(s) - float(linBl[0])) * linScale[0], 0.0f, 1.0f);
+                                    v = (float(s) - float(linBl[0])) * linScale[0];
                                 } else {
-                                    v = std::clamp(float(s) * invMax, 0.0f, 1.0f);
+                                    v = float(s) * invMax;
                                 }
-                                dstRow[x * 3 + 0] = dstRow[x * 3 + 1] = dstRow[x * 3 + 2] = v;
+                                const uint16_t q = toU16(v);
+                                dstRow[x * 3 + 0] = dstRow[x * 3 + 1] = dstRow[x * 3 + 2] = q;
                             }
                         }
                     }
@@ -1064,7 +1074,7 @@ QImage developCfaHalfRes(const DecodedRaw& raw, const CropBox& box, const BayerO
     if (img.isNull()) return {};
 
     const int W = raw.width;
-    const float* s = raw.samples.data();
+    const uint16_t* s = raw.samples.data();
     const auto& enc = HdrTone::encodeBt1886Table();
 
     // Determine R, G1, G2, B positions within every 2x2 quad starting at (cropX + 2*x, cropY + 2*y)
@@ -1079,11 +1089,11 @@ QImage developCfaHalfRes(const DecodedRaw& raw, const CropBox& box, const BayerO
     Compose::forRows(outH, threadRows(outW, outH, threads), [&](int y0, int y1) {
         for (int oy = y0; oy < y1; ++oy) {
             const int sy = box.cropY + oy * 2;
-            const float* row0 = s + size_t(sy) * W + box.cropX;
-            const float* row1 = s + size_t(sy + 1) * W + box.cropX;
+            const uint16_t* row0 = s + size_t(sy) * W + box.cropX;
+            const uint16_t* row1 = s + size_t(sy + 1) * W + box.cropX;
             uint8_t* dst = img.scanLine(oy);
             for (int ox = 0; ox < outW; ++ox, row0 += 2, row1 += 2, dst += 4) {
-                const float q[4] = {row0[0], row0[1], row1[0], row1[1]};
+                const float q[4] = {float(row0[0]), float(row0[1]), float(row1[0]), float(row1[1])};
                 const float r = q[rIdx];
                 const float g = 0.5f * (q[g1Idx] + q[g2Idx]);
                 const float b = q[bIdx];
@@ -1094,7 +1104,7 @@ QImage developCfaHalfRes(const DecodedRaw& raw, const CropBox& box, const BayerO
     return img;
 }
 
-// Full-resolution Bayer demosaic (Bilinear or Malvar-He-Cutler) fused with matrix + HdrTone + BT.1886 encode
+// Full-resolution Bayer demosaic (Bilinear or Malvar-He-Cutler) fused with matrix + photo tone + BT.1886 encode
 QImage developCfaFull(const DecodedRaw& raw, const CropBox& box, const BayerOrigin& bo, const ColorPlan& plan,
                       Demosaic method, int threads)
 {
@@ -1105,13 +1115,13 @@ QImage developCfaFull(const DecodedRaw& raw, const CropBox& box, const BayerOrig
     if (img.isNull()) return {};
 
     const int W = raw.width;
-    const float* s = raw.samples.data();
+    const uint16_t* s = raw.samples.data();
     const auto& enc = HdrTone::encodeBt1886Table();
     const int xLo = box.actX, xHi = box.actX + box.actW - 1;
     const int yLo = box.actY, yHi = box.actY + box.actH - 1;
 
     auto at = [&](int sx, int sy) -> float {
-        return s[size_t(mirrorCoord(sy, yLo, yHi)) * W + mirrorCoord(sx, xLo, xHi)];
+        return float(s[size_t(mirrorCoord(sy, yLo, yHi)) * W + mirrorCoord(sx, xLo, xHi)]);
     };
 
     auto demosaicOneBorder = [&](int sx, int sy, float& r, float& g, float& b) {
@@ -1161,9 +1171,9 @@ QImage developCfaFull(const DecodedRaw& raw, const CropBox& box, const BayerOrig
             r = (5.0f * c + 4.0f * (n + so) - (diag + n2 + s2) + 0.5f * (w2 + e2)) * 0.125f;
             b = (5.0f * c + 4.0f * (w + e) - (diag + w2 + e2) + 0.5f * (n2 + s2)) * 0.125f;
         }
-        r = std::clamp(r, 0.0f, 1.0f);
-        g = std::clamp(g, 0.0f, 1.0f);
-        b = std::clamp(b, 0.0f, 1.0f);
+        r = std::clamp(r, 0.0f, 65535.0f);
+        g = std::clamp(g, 0.0f, 65535.0f);
+        b = std::clamp(b, 0.0f, 65535.0f);
     };
 
     const int margin = (method == Demosaic::Malvar) ? 2 : 1;
@@ -1203,77 +1213,77 @@ QImage developCfaFull(const DecodedRaw& raw, const CropBox& box, const BayerOrig
 
             const bool isRRow = (sy & 1) == bo.rRow;
             const int sxStart = box.cropX + ox;
-            const float* r0 = s + size_t(sy) * W + sxStart;
-            const float* rM1 = r0 - W;
-            const float* rP1 = r0 + W;
+            const uint16_t* r0 = s + size_t(sy) * W + sxStart;
+            const uint16_t* rM1 = r0 - W;
+            const uint16_t* rP1 = r0 + W;
             uint8_t* dst = dstRow + ox * 4;
 
             if (method == Demosaic::Bilinear) {
                 if (isRRow) {
                     for (; ox + 1 < oxInner1; ox += 2, r0 += 2, rM1 += 2, rP1 += 2, dst += 8) {
                         // Pixel 0: R
-                        const float rA = r0[0];
-                        const float gA = 0.25f * (rM1[0] + rP1[0] + r0[-1] + r0[1]);
-                        const float bA = 0.25f * (rM1[-1] + rM1[1] + rP1[-1] + rP1[1]);
+                        const float rA = float(r0[0]);
+                        const float gA = 0.25f * float(int(rM1[0]) + rP1[0] + r0[-1] + r0[1]);
+                        const float bA = 0.25f * float(int(rM1[-1]) + rM1[1] + rP1[-1] + rP1[1]);
                         finishPixel(plan, enc, rA, gA, bA, dst);
                         // Pixel 1: G on R row
-                        const float rB = 0.5f * (r0[0] + r0[2]);
-                        const float gB = r0[1];
-                        const float bB = 0.5f * (rM1[1] + rP1[1]);
+                        const float rB = 0.5f * float(int(r0[0]) + r0[2]);
+                        const float gB = float(r0[1]);
+                        const float bB = 0.5f * float(int(rM1[1]) + rP1[1]);
                         finishPixel(plan, enc, rB, gB, bB, dst + 4);
                     }
                 } else {
                     for (; ox + 1 < oxInner1; ox += 2, r0 += 2, rM1 += 2, rP1 += 2, dst += 8) {
                         // Pixel 0: G on B row
-                        const float rA = 0.5f * (rM1[0] + rP1[0]);
-                        const float gA = r0[0];
-                        const float bA = 0.5f * (r0[-1] + r0[1]);
+                        const float rA = 0.5f * float(int(rM1[0]) + rP1[0]);
+                        const float gA = float(r0[0]);
+                        const float bA = 0.5f * float(int(r0[-1]) + r0[1]);
                         finishPixel(plan, enc, rA, gA, bA, dst);
                         // Pixel 1: B
-                        const float rB = 0.25f * (rM1[0] + rM1[2] + rP1[0] + rP1[2]);
-                        const float gB = 0.25f * (rM1[1] + rP1[1] + r0[0] + r0[2]);
-                        const float bB = r0[1];
+                        const float rB = 0.25f * float(int(rM1[0]) + rM1[2] + rP1[0] + rP1[2]);
+                        const float gB = 0.25f * float(int(rM1[1]) + rP1[1] + r0[0] + r0[2]);
+                        const float bB = float(r0[1]);
                         finishPixel(plan, enc, rB, gB, bB, dst + 4);
                     }
                 }
             } else {
-                const float* rM2 = r0 - 2 * W;
-                const float* rP2 = r0 + 2 * W;
+                const uint16_t* rM2 = r0 - 2 * W;
+                const uint16_t* rP2 = r0 + 2 * W;
                 if (isRRow) {
                     for (; ox + 1 < oxInner1; ox += 2, r0 += 2, rM1 += 2, rP1 += 2, rM2 += 2, rP2 += 2, dst += 8) {
                         // Pixel 0: R
-                        const float c0 = r0[0];
-                        const float card2_0 = rM2[0] + rP2[0] + r0[-2] + r0[2];
+                        const float c0 = float(r0[0]);
+                        const float card2_0 = float(int(rM2[0]) + rP2[0] + r0[-2] + r0[2]);
                         const float rA = c0;
-                        const float gA = std::clamp((4.0f * c0 + 2.0f * (rM1[0] + rP1[0] + r0[-1] + r0[1]) - card2_0) * 0.125f, 0.0f, 1.0f);
-                        const float bA = std::clamp((6.0f * c0 + 2.0f * (rM1[-1] + rM1[1] + rP1[-1] + rP1[1]) - 1.5f * card2_0) * 0.125f, 0.0f, 1.0f);
+                        const float gA = std::clamp((4.0f * c0 + 2.0f * float(int(rM1[0]) + rP1[0] + r0[-1] + r0[1]) - card2_0) * 0.125f, 0.0f, 65535.0f);
+                        const float bA = std::clamp((6.0f * c0 + 2.0f * float(int(rM1[-1]) + rM1[1] + rP1[-1] + rP1[1]) - 1.5f * card2_0) * 0.125f, 0.0f, 65535.0f);
                         finishPixel(plan, enc, rA, gA, bA, dst);
                         // Pixel 1: G on R row
-                        const float c1 = r0[1];
-                        const float diag1 = rM1[0] + rM1[2] + rP1[0] + rP1[2];
-                        const float lr2_1 = r0[-1] + r0[3];
-                        const float ud2_1 = rM2[1] + rP2[1];
-                        const float rB = std::clamp((5.0f * c1 + 4.0f * (r0[0] + r0[2]) - (diag1 + lr2_1) + 0.5f * ud2_1) * 0.125f, 0.0f, 1.0f);
+                        const float c1 = float(r0[1]);
+                        const float diag1 = float(int(rM1[0]) + rM1[2] + rP1[0] + rP1[2]);
+                        const float lr2_1 = float(int(r0[-1]) + r0[3]);
+                        const float ud2_1 = float(int(rM2[1]) + rP2[1]);
+                        const float rB = std::clamp((5.0f * c1 + 4.0f * float(int(r0[0]) + r0[2]) - (diag1 + lr2_1) + 0.5f * ud2_1) * 0.125f, 0.0f, 65535.0f);
                         const float gB = c1;
-                        const float bB = std::clamp((5.0f * c1 + 4.0f * (rM1[1] + rP1[1]) - (diag1 + ud2_1) + 0.5f * lr2_1) * 0.125f, 0.0f, 1.0f);
+                        const float bB = std::clamp((5.0f * c1 + 4.0f * float(int(rM1[1]) + rP1[1]) - (diag1 + ud2_1) + 0.5f * lr2_1) * 0.125f, 0.0f, 65535.0f);
                         finishPixel(plan, enc, rB, gB, bB, dst + 4);
                     }
                 } else {
                     for (; ox + 1 < oxInner1; ox += 2, r0 += 2, rM1 += 2, rP1 += 2, rM2 += 2, rP2 += 2, dst += 8) {
                         // Pixel 0: G on B row
-                        const float c0 = r0[0];
-                        const float diag0 = rM1[-1] + rM1[1] + rP1[-1] + rP1[1];
-                        const float lr2_0 = r0[-2] + r0[2];
-                        const float ud2_0 = rM2[0] + rP2[0];
-                        const float rA = std::clamp((5.0f * c0 + 4.0f * (rM1[0] + rP1[0]) - (diag0 + ud2_0) + 0.5f * lr2_0) * 0.125f, 0.0f, 1.0f);
+                        const float c0 = float(r0[0]);
+                        const float diag0 = float(int(rM1[-1]) + rM1[1] + rP1[-1] + rP1[1]);
+                        const float lr2_0 = float(int(r0[-2]) + r0[2]);
+                        const float ud2_0 = float(int(rM2[0]) + rP2[0]);
+                        const float rA = std::clamp((5.0f * c0 + 4.0f * float(int(rM1[0]) + rP1[0]) - (diag0 + ud2_0) + 0.5f * lr2_0) * 0.125f, 0.0f, 65535.0f);
                         const float gA = c0;
-                        const float bA = std::clamp((5.0f * c0 + 4.0f * (r0[-1] + r0[1]) - (diag0 + lr2_0) + 0.5f * ud2_0) * 0.125f, 0.0f, 1.0f);
+                        const float bA = std::clamp((5.0f * c0 + 4.0f * float(int(r0[-1]) + r0[1]) - (diag0 + lr2_0) + 0.5f * ud2_0) * 0.125f, 0.0f, 65535.0f);
                         finishPixel(plan, enc, rA, gA, bA, dst);
                         // Pixel 1: B
-                        const float c1 = r0[1];
-                        const float card2_1 = rM2[1] + rP2[1] + r0[-1] + r0[3];
-                        const float rB = std::clamp((6.0f * c1 + 2.0f * (rM1[0] + rM1[2] + rP1[0] + rP1[2]) - 1.5f * card2_1) * 0.125f, 0.0f, 1.0f);
-                        const float gB = std::clamp((4.0f * c1 + 2.0f * (rM1[1] + rP1[1] + r0[0] + r0[2]) - card2_1) * 0.125f, 0.0f, 1.0f);
+                        const float c1 = float(r0[1]);
+                        const float card2_1 = float(int(rM2[1]) + rP2[1] + r0[-1] + r0[3]);
+                        const float rB = std::clamp((6.0f * c1 + 2.0f * float(int(rM1[0]) + rM1[2] + rP1[0] + rP1[2]) - 1.5f * card2_1) * 0.125f, 0.0f, 65535.0f);
+                        const float gB = std::clamp((4.0f * c1 + 2.0f * float(int(rM1[1]) + rP1[1] + r0[0] + r0[2]) - card2_1) * 0.125f, 0.0f, 65535.0f);
                         const float bB = c1;
                         finishPixel(plan, enc, rB, gB, bB, dst + 4);
                     }
@@ -1300,30 +1310,30 @@ QImage developLinearRaw(const DecodedRaw& raw, const CropBox& box, const ColorPl
     if (img.isNull()) return {};
 
     const int W = raw.width;
-    const float* s = raw.samples.data();
+    const uint16_t* s = raw.samples.data();
     const auto& enc = HdrTone::encodeBt1886Table();
 
     Compose::forRows(outH, threadRows(outW, outH, threads), [&](int y0, int y1) {
         if (halfRes) {
             for (int oy = y0; oy < y1; ++oy) {
                 const int sy = box.cropY + oy * 2;
-                const float* row0 = s + (size_t(sy) * W + box.cropX) * 3;
-                const float* row1 = s + (size_t(sy + 1) * W + box.cropX) * 3;
+                const uint16_t* row0 = s + (size_t(sy) * W + box.cropX) * 3;
+                const uint16_t* row1 = s + (size_t(sy + 1) * W + box.cropX) * 3;
                 uint8_t* dst = img.scanLine(oy);
                 for (int ox = 0; ox < outW; ++ox, row0 += 6, row1 += 6, dst += 4) {
-                    const float r = 0.25f * (row0[0] + row0[3] + row1[0] + row1[3]);
-                    const float g = 0.25f * (row0[1] + row0[4] + row1[1] + row1[4]);
-                    const float b = 0.25f * (row0[2] + row0[5] + row1[2] + row1[5]);
+                    const float r = 0.25f * float(int(row0[0]) + row0[3] + row1[0] + row1[3]);
+                    const float g = 0.25f * float(int(row0[1]) + row0[4] + row1[1] + row1[4]);
+                    const float b = 0.25f * float(int(row0[2]) + row0[5] + row1[2] + row1[5]);
                     finishPixel(plan, enc, r, g, b, dst);
                 }
             }
         } else {
             for (int oy = y0; oy < y1; ++oy) {
                 const int sy = box.cropY + oy;
-                const float* row = s + (size_t(sy) * W + box.cropX) * 3;
+                const uint16_t* row = s + (size_t(sy) * W + box.cropX) * 3;
                 uint8_t* dst = img.scanLine(oy);
                 for (int ox = 0; ox < outW; ++ox, row += 3, dst += 4)
-                    finishPixel(plan, enc, row[0], row[1], row[2], dst);
+                    finishPixel(plan, enc, float(row[0]), float(row[1]), float(row[2]), dst);
             }
         }
     });
