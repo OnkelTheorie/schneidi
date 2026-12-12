@@ -954,6 +954,121 @@ void testHostileAndTruncatedInputs()
     }
 }
 
+// Lossless JPEG chunks (compression 7, our own decoder): pixel-identical to the same sensor data stored uncompressed,
+// for every layout cameras use; a damaged chunk gives the preview or a failure, never a partly filled picture
+void testLosslessJpeg(const QString& dir)
+{
+    auto noisy = [](bool linear, uint16_t bits) {
+        SynthDng::Spec s;
+        s.width = 50; // not a multiple of the tile: edge tiles are written full size
+        s.height = 38;
+        s.linearRaw = linear;
+        s.bitsPerSample = bits;
+        s.colorMatrix1 = kXyzD65ToRec709;
+        s.asShotNeutral = {0.6, 1.0, 0.8};
+        const double top = double((1u << bits) - 1u);
+        s.blackLevel = {std::floor(top / 64)};
+        s.whiteLevel = {uint32_t(top * 0.95)};
+        s.samples.resize(size_t(s.width) * s.height * (linear ? 3 : 1));
+        uint32_t r = 12345;
+        for (size_t i = 0; i < s.samples.size(); ++i) {
+            r = r * 1664525u + 1013904223u;
+            s.samples[i] = uint16_t((double(i % 977) / 977.0 * 0.8 + double(r >> 24) / 255.0 * 0.2) * top);
+        }
+        return s;
+    };
+    struct Case {
+        const char* name;
+        bool linear;
+        uint16_t bits;
+        bool tiled;
+        uint32_t tw, th, rps;
+        SynthDng::LosslessSpec jpeg;
+    };
+    const Case cases[] = {
+        {"CFA, one strip", false, 14, false, 0, 0, 0, {1, 0, 1, 0}},
+        {"CFA, half width x 2 (last strip shorter)", false, 14, false, 0, 0, 16, {6, 0, 2, 0}},
+        {"CFA, tiles, half width x 2", false, 12, true, 16, 16, 0, {1, 0, 2, 0}},
+        {"CFA, two rows per JPEG line (Mavic 3)", false, 12, true, 32, 16, 0, {1, 0, 1, 64}},
+        {"CFA, 16 bit, restart markers", false, 16, true, 16, 16, 0, {4, 5, 2, 0}},
+        {"LinearRaw, tiles x 3 (ProRAW)", true, 12, true, 16, 16, 0, {7, 0, 3, 0}},
+        {"LinearRaw, strips x 3", true, 14, false, 0, 0, 10, {5, 0, 3, 0}},
+        {"LinearRaw, reflowed to 2 components", true, 12, true, 16, 16, 0, {2, 0, 2, 24}},
+    };
+    for (const Case& c : cases) {
+        SynthDng::Spec s = noisy(c.linear, c.bits);
+        s.activeArea = {1, 1, s.height, s.width}; // shifted pattern: what FFmpeg got wrong
+        s.tiled = c.tiled;
+        s.tileWidth = c.tw;
+        s.tileLength = c.th;
+        s.rowsPerStrip = c.rps;
+        s.lossless = c.jpeg;
+        const auto ref = RawDevelop::developFromMemory(SynthDng::build(s));
+        s.compression = 7;
+        const QByteArray bytes = SynthDng::build(s);
+        const auto res = RawDevelop::developFromMemory(bytes);
+        const bool ok = CHECK(ref.ok() && res.ok()) && CHECK(res.method == ref.method) && CHECK(res.image == ref.image);
+        if (!ok) std::printf("  ^ %s\n", c.name);
+
+        const QString path = dir + "/lossless.dng"; // from disk: workers share one file handle
+        CHECK(SynthDng::writeFile(path, s));
+        CHECK(RawDevelop::develop(path).image == ref.image);
+        RawDevelop::Options one;
+        one.threads = 1;
+        CHECK(RawDevelop::develop(path, one).image == ref.image);
+    }
+
+    // One damaged tile: the whole raw is refused
+    SynthDng::Spec s = noisy(false, 12);
+    s.tiled = true;
+    s.compression = 7;
+    const QByteArray good = SynthDng::build(s);
+    QImage thumb(24, 16, QImage::Format_RGB888);
+    thumb.fill(QColor(210, 40, 40));
+    SynthDng::Spec withPreview = s;
+    withPreview.subIfdLayout = true;
+    withPreview.previews = {{thumb, 1, 0, 95}};
+    const QByteArray goodPreview = SynthDng::build(withPreview);
+    for (const bool preview : {false, true}) {
+        const QByteArray file = preview ? goodPreview : good;
+        const auto info = DngMeta::readFromMemory(file);
+        DngMeta::RawLayout lay;
+        if (!CHECK(info && DngMeta::readRawLayoutFromMemory(file, *info, lay)) || !CHECK(lay.chunkOffsets.size() > 5)) return;
+        QByteArray bad = file;
+        for (uint32_t i = lay.chunkByteCounts[5] / 2; i < lay.chunkByteCounts[5]; ++i)
+            bad[qsizetype(lay.chunkOffsets[5] + i)] = '\xFF';
+        CHECK(RawDevelop::developFromMemory(file).method == RawDevelop::Method::DevelopedCfa);
+        CHECK(RawDevelop::developFromMemory(bad).method
+              == (preview ? RawDevelop::Method::FallbackPreview : RawDevelop::Method::Failed));
+    }
+
+    // Right TIFF size, JPEG frame too small for the tile
+    SynthDng::Spec small = noisy(false, 12);
+    small.compression = 7;
+    small.lossless.width = 45; // 50 * 38 samples do not divide: the last ones are missing
+    CHECK(!RawDevelop::developFromMemory(SynthDng::build(small)).ok());
+}
+
+// Crop values beyond int: ignored, not wrapped around into a valid-looking crop
+void testCropOutOfRange()
+{
+    SynthDng::Spec s;
+    s.colorMatrix1 = kXyzD65ToRec709;
+    s.samples = fillCfa(16, 16, s.cfaPattern, {0.5, 0.5, 0.5});
+    const QByteArray bytes = SynthDng::build(s);
+    auto info = DngMeta::readFromMemory(bytes);
+    if (!CHECK(info.has_value())) return;
+    info->hasDefaultCrop = true;
+    struct Crop { double x, y, w, h; QSize expected; };
+    for (const Crop& c : {Crop{4294967296.0, 0, 8, 8, {16, 16}}, Crop{0, 0, 4294967304.0, 8, {16, 8}},
+                          Crop{1e300, 1e300, 8, 8, {16, 16}}, Crop{0, 0, 1e300, 1e300, {16, 16}},
+                          Crop{-1e300, 0, 8, 8, {8, 8}}, Crop{4, 4, 8, 8, {8, 8}}}) {
+        info->defaultCropOrigin = {c.x, c.y};
+        info->defaultCropSize = {c.w, c.h};
+        CHECK_EQ(RawDevelop::developFromMemory(bytes, *info).image.size(), c.expected);
+    }
+}
+
 // 10. 24 MP (6000x4000) synthetic develop timing (printed, NOT checked per spec)
 void testBenchmark24Mp()
 {
@@ -1028,6 +1143,8 @@ int main(int argc, char** argv)
     testHalfResVsFullRes();
     testFallbackPreviewForJpegXlAndUnknownCfa(dir);
     testHostileAndTruncatedInputs();
+    testLosslessJpeg(dir);
+    testCropOutOfRange();
     testBenchmark24Mp();
 
     return Check::result();

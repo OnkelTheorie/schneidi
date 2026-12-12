@@ -27,7 +27,86 @@ struct PreviewSpec {
     int quality = 95;
 };
 
+// How a lossless JPEG (SOF3) chunk is written. Cameras lay the samples of a strip/tile out as one continuous stream
+// whose JPEG width/components need not match the TIFF's (CFA: mostly half width x 2 components; Mavic 3: 2 rows per line)
+struct LosslessSpec {
+    int predictor = 1;       // 1..7
+    int restartInterval = 0; // MCUs between RSTn markers, 0 = none
+    int components = 0;      // 0 = samples per pixel
+    int width = 0;           // samples per line and component, 0 = the chunk's own width
+};
+
+// Minimal SOF3 encoder: one fixed Huffman table (all 17 categories as 5-bit codes), point transform 0
+inline QByteArray encodeLosslessJpeg(const uint16_t* s, int w, int h, int nc, int precision, int predictor = 1,
+                                     int restartInterval = 0)
+{
+    QByteArray o;
+    auto u8 = [&](int v) { o.append(char(v & 0xFF)); };
+    auto u16 = [&](int v) { u8(v >> 8); u8(v); };
+    u16(0xFFD8);
+    u16(0xFFC4); u16(2 + 17 + 17); u8(0);
+    for (int len = 1; len <= 16; ++len) u8(len == 5 ? 17 : 0);
+    for (int v = 0; v <= 16; ++v) u8(v);
+    u16(0xFFC3); u16(8 + 3 * nc); u8(precision); u16(h); u16(w); u8(nc);
+    for (int c = 0; c < nc; ++c) { u8(c + 1); u8(0x11); u8(0); }
+    if (restartInterval) { u16(0xFFDD); u16(4); u16(restartInterval); }
+    u16(0xFFDA); u16(6 + 2 * nc); u8(nc);
+    for (int c = 0; c < nc; ++c) { u8(c + 1); u8(0); }
+    u8(predictor); u8(0); u8(0);
+
+    uint32_t acc = 0;
+    int bits = 0;
+    auto put = [&](uint32_t v, int n) {
+        for (int i = n - 1; i >= 0; --i) {
+            acc = acc << 1 | ((v >> i) & 1u);
+            if (++bits == 8) {
+                u8(int(acc));
+                if ((acc & 0xFF) == 0xFF) u8(0);
+                acc = 0;
+                bits = 0;
+            }
+        }
+    };
+    auto flush = [&] { while (bits) put(1, 1); };
+    const size_t line = size_t(w) * size_t(nc);
+    int left = restartInterval, rst = 0, fromX = 0;
+    bool first = true;
+    for (int y = 0; y < h; ++y, first = false) {
+        fromX = 0;
+        for (int x = 0; x < w; ++x) {
+            if (restartInterval && left == 0) {
+                flush();
+                u16(0xFFD0 + (rst++ & 7));
+                left = restartInterval;
+                first = true;
+                fromX = x;
+            }
+            for (int c = 0; c < nc; ++c) {
+                const uint16_t* p = s + size_t(y) * line + size_t(x) * size_t(nc) + size_t(c);
+                int pred;
+                if (first) pred = x == fromX ? 1 << (precision - 1) : p[-nc];
+                else if (x == 0) pred = *(p - line);
+                else {
+                    const int a = p[-nc], b = *(p - line), d = *(p - line - nc);
+                    const int all[8] = {0, a, b, d, a + b - d, a + ((b - d) >> 1), b + ((a - d) >> 1), (a + b) >> 1};
+                    pred = all[predictor];
+                }
+                const int diff = int16_t(uint16_t(*p - pred)); // modulo 2^16
+                int cat = 0;
+                while (cat < 16 && (std::abs(diff) >> cat)) ++cat;
+                put(uint32_t(cat), 5);
+                if (cat && cat < 16) put(uint32_t(diff < 0 ? diff + (1 << cat) - 1 : diff), cat);
+            }
+            --left;
+        }
+    }
+    flush();
+    u16(0xFFD9);
+    return o;
+}
+
 struct Spec {
+    LosslessSpec lossless; // used with compression 7
     bool bigEndian = false;
     bool subIfdLayout = false;  // true: IFD0 holds preview + global tags + SubIFDs -> Raw SubIFD
     uint16_t subIfdType = 4;    // 4 = TIFF LONG (accepted by FFmpeg tiff.c), 13 = TIFF IFD (Adobe TN1)
@@ -40,7 +119,7 @@ struct Spec {
     uint32_t width = 16;
     uint32_t height = 16;
     uint16_t bitsPerSample = 16; // 8, 10, 12, 14, or 16
-    uint16_t compression = 1;    // 1 = uncompressed, 8 / 32946 = Deflate (zlib), 52546 = JPEG XL tag test
+    uint16_t compression = 1;    // 1 = uncompressed, 7 = lossless JPEG, 8 / 32946 = Deflate (zlib), 52546 = JPEG XL tag test
 
     bool writeDngVersion = true;
     std::array<uint8_t, 4> dngVersion = {1, 4, 0, 0};
@@ -229,6 +308,16 @@ inline QByteArray encodeChunk(const QByteArray& rawPacked, uint16_t compression)
     return rawPacked;
 }
 
+inline QByteArray encodeSamples(const Spec& s, const uint16_t* data, size_t count, uint32_t chunkWidth)
+{
+    if (s.compression != 7)
+        return encodeChunk(packSamples(data, count, s.bitsPerSample, s.bigEndian), s.compression);
+    const int nc = s.lossless.components > 0 ? s.lossless.components : (s.linearRaw ? 3 : 1);
+    const int w = s.lossless.width > 0 ? s.lossless.width : int(chunkWidth) * (s.linearRaw ? 3 : 1) / nc;
+    return encodeLosslessJpeg(data, w, int(count / size_t(w * nc)), nc, s.bitsPerSample, s.lossless.predictor,
+                              s.lossless.restartInterval);
+}
+
 struct WrittenIfd {
     uint32_t offset = 0;
     qsizetype nextIfdPos = -1;
@@ -335,7 +424,7 @@ inline std::vector<Tag> makeRawTags(const Spec& s, QByteArray& buf)
                             tile[(size_t(y) * tw + x) * spp + c] = data[(size_t(sy) * s.width + sx) * spp + c];
                     }
                 }
-                const QByteArray packed = encodeChunk(packSamples(tile.data(), tile.size(), s.bitsPerSample, be), s.compression);
+                const QByteArray packed = encodeSamples(s, tile.data(), tile.size(), tw);
                 if (buf.size() & 1) buf.append('\0');
                 offsets.push_back(uint32_t(buf.size()));
                 counts.push_back(uint32_t(packed.size()));
@@ -354,8 +443,8 @@ inline std::vector<Tag> makeRawTags(const Spec& s, QByteArray& buf)
             const uint32_t y0 = st * rps;
             const uint32_t sh = s.height > y0 ? std::min(rps, s.height - y0) : 0;
             const size_t stripSamples = size_t(s.width) * sh * spp;
-            const QByteArray packed = encodeChunk(
-                packSamples(data.data() + size_t(y0) * s.width * spp, stripSamples, s.bitsPerSample, be), s.compression);
+            const QByteArray packed = encodeSamples(
+                s, data.data() + size_t(y0) * s.width * spp, stripSamples, s.width);
             if (buf.size() & 1) buf.append('\0');
             offsets.push_back(uint32_t(buf.size()));
             counts.push_back(uint32_t(packed.size()));

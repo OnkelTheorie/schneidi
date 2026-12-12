@@ -2,6 +2,7 @@
 #include "engine/RawDevelop.h"
 
 #include "engine/HdrTone.h"
+#include "engine/LosslessJpeg.h"
 #include "engine/video/Compose.h"
 
 extern "C" {
@@ -15,10 +16,12 @@ extern "C" {
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <climits>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <vector>
 
 namespace RawDevelop {
@@ -464,16 +467,27 @@ struct DecodedRaw {
     std::vector<uint16_t> samples; // WB-applied, anti-magenta clipped, scaled to 0..65535 (halves RAM vs float)
 };
 
-// Unpacks uncompressed strips or tiles (8/10/12/14/16-bit, LE/BE), applying LinearizationTable, BlackLevel,
-// WhiteLevel, white balance, and anti-magenta highlight clipping in one pass.
-bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const DngMeta::RawLayout& layout,
-                        const ColorPlan& plan, int actX, int actY, int threads, DecodedRaw& out)
+// Compression 7 holds either lossless (SOF3: raw data of nearly every camera) or lossy JPEG. The first chunk tells.
+bool isLosslessJpeg(const ByteSource& src, const DngMeta::RawLayout& layout)
+{
+    if (layout.chunkOffsets.empty() || layout.chunkByteCounts.empty()) return false;
+    constexpr uint64_t kHeader = 256 * 1024; // the frame header comes early, only tables and comments precede it
+    std::vector<uint8_t> buf;
+    const uint8_t* ptr = nullptr;
+    const uint64_t len = std::min<uint64_t>(layout.chunkByteCounts[0], kHeader);
+    return src.readChunk(layout.chunkOffsets[0], len, buf, ptr) && LosslessJpeg::isLossless(ptr, size_t(len));
+}
+
+// Our own path: uncompressed (8/10/12/14/16-bit, LE/BE) or lossless JPEG (`jpeg`) strips or tiles, applying
+// LinearizationTable, BlackLevel, WhiteLevel, white balance, and anti-magenta highlight clipping in one pass.
+bool decodeChunks(const ByteSource& src, const DngMeta::Info& info, const DngMeta::RawLayout& layout, bool jpeg,
+                  const ColorPlan& plan, int actX, int actY, int threads, DecodedRaw& out)
 {
     const DngMeta::Ifd* raw = info.raw();
     if (!raw || !withinPixelCap(raw->width, raw->height)) return false;
     if (layout.planarConfig != 1) return false;
     const uint16_t bps = raw->bitDepth();
-    if (bps != 8 && bps != 10 && bps != 12 && bps != 14 && bps != 16) return false;
+    if (jpeg ? (bps < 8 || bps > 16) : (bps != 8 && bps != 10 && bps != 12 && bps != 14 && bps != 16)) return false;
 
     const bool isCfa = raw->isCfa();
     const bool isLin = raw->isLinearRaw();
@@ -529,8 +543,9 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
 
     // Validate EVERY required strip/tile offset and byte count against the file BEFORE allocating the sample buffer
     // (a hostile ~1 KB file claiming 16000x16000 LinearRaw must be rejected with zero large allocation).
-    auto chunkFits = [&](uint64_t off, uint64_t len, size_t minBytes) -> bool {
-        return len >= minBytes && len <= kMaxRawFileBytes && off <= src.size && len <= src.size - off;
+    // Lossless JPEG takes at least one bit per sample.
+    auto chunkFits = [&](uint64_t off, uint64_t len, size_t samples, size_t packedBytes) -> bool {
+        return len >= std::max<size_t>(1, jpeg ? samples / 8 : packedBytes) && len <= kMaxRawFileBytes && off <= src.size && len <= src.size - off;
     };
 
     uint32_t tileNx = 0, tileNy = 0, rps = 0, nStrips = 0;
@@ -540,7 +555,8 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
     if (raw->tiled) {
         const uint32_t tw = raw->tileWidth;
         const uint32_t th = raw->tileLength;
-        if (tw == 0 || th == 0 || tw > kMaxTileDim || th > kMaxTileDim) return false;
+        if (tw == 0 || th == 0 || tw > kMaxTileDim || th > kMaxTileDim || !withinPixelCap(tw, th))
+            return false;
         tileNx = (raw->width + tw - 1) / tw;
         tileNy = (raw->height + th - 1) / th;
         const uint64_t needed = uint64_t(tileNx) * tileNy;
@@ -550,7 +566,8 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
         tileTotalAligned = tileAlignedRowBytes * th;
         tileTotalPacked = (tileRowSamples * th * bps + 7) / 8;
         for (size_t idx = 0; idx < size_t(needed); ++idx)
-            if (!chunkFits(layout.chunkOffsets[idx], layout.chunkByteCounts[idx], tileTotalPacked)) return false;
+            if (!chunkFits(layout.chunkOffsets[idx], layout.chunkByteCounts[idx], tileRowSamples * th, tileTotalPacked))
+                return false;
     } else {
         rps = (raw->rowsPerStrip > 0 && raw->rowsPerStrip < raw->height) ? raw->rowsPerStrip : raw->height;
         nStrips = (raw->height + rps - 1) / rps;
@@ -561,7 +578,8 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
             const int y0 = int(s * rps);
             const int stripH = std::min<int>(int(rps), H - y0);
             const size_t totalPacked = (stripRowSamples * size_t(stripH) * bps + 7) / 8;
-            if (!chunkFits(layout.chunkOffsets[s], layout.chunkByteCounts[s], totalPacked)) return false;
+            if (!chunkFits(layout.chunkOffsets[s], layout.chunkByteCounts[s], stripRowSamples * size_t(stripH), totalPacked))
+                return false;
         }
     }
 
@@ -612,6 +630,44 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
             }
         }
     };
+
+    if (jpeg) {
+        // The samples of a chunk are one continuous stream whose JPEG width and components often differ from the TIFF's
+        // (CFA: half width x 2; Mavic 3: two rows per JPEG line), so only the total counts. Edge tiles are full size, a
+        // last strip may be. Chunks decode in parallel; a worker holds no more than one of them.
+        const size_t rowSamples = raw->tiled ? tileRowSamples : stripRowSamples;
+        const size_t fullRows = raw->tiled ? raw->tileLength : rps;
+        const int count = int(raw->tiled ? tileNx * tileNy : nStrips);
+        std::mutex fileLock;
+        std::atomic<bool> failed{false};
+        Compose::forRows(count, threads == 1 ? count : 1, [&](int first, int last) {
+            std::vector<uint8_t> buf;
+            for (int i = first; i < last && !failed; ++i) {
+                const uint8_t* ptr = nullptr;
+                const uint64_t len = layout.chunkByteCounts[size_t(i)];
+                bool got;
+                {
+                    const std::lock_guard<std::mutex> lock(fileLock);
+                    got = src.readChunk(layout.chunkOffsets[size_t(i)], len, buf, ptr);
+                }
+                const auto pic = got ? LosslessJpeg::decode(ptr, size_t(len), rowSamples * fullRows) : std::nullopt;
+                const int x0 = raw->tiled ? int(uint32_t(i) % tileNx * raw->tileWidth) : 0;
+                const int y0 = int(raw->tiled ? uint32_t(i) / tileNx * raw->tileLength : uint32_t(i) * rps);
+                const int rows = std::min(int(fullRows), H - y0);
+                if (!pic || pic->samples.size() < rowSamples * size_t(rows)) {
+                    failed = true;
+                    return;
+                }
+                const int copyW = raw->tiled ? std::min(int(raw->tileWidth), W - x0) : W;
+                const auto convert = [&](int r0, int r1) {
+                    for (int r = r0; r < r1; ++r) convertRow(pic->samples.data() + size_t(r) * rowSamples, x0, y0 + r, copyW);
+                };
+                if (count == 1) Compose::forRows(rows, threadRows(W, rows, threads), convert);
+                else convert(0, rows);
+            }
+        });
+        return !failed;
+    }
 
     std::vector<uint8_t> chunkBuf;
 
@@ -731,10 +787,10 @@ bool cfaFromPixFmt(AVPixelFormat fmt, DngMeta::CfaPattern& pat, bool& is16, bool
     }
 }
 
-// Decodes compressed raw (lossless JPEG SOF3, Deflate, lossy JPEG) through FFmpeg's libavcodec tiff decoder.
+// Decodes compressed raw (Deflate, lossy JPEG; lossless JPEG has its own path, see decodeChunks) through FFmpeg's libavcodec tiff decoder.
 // Reads straight into a single AVPacket (patching SubIFDs type 13->4 in place) to avoid duplicating multi-MB files.
 // Contract (verified by test_dng_meta & test_raw_develop):
-// - Lossless JPEG (7) / DNG paths through dng_decode_*: FFmpeg ALREADY applies LinearizationTable, BlackLevel,
+// - Lossy JPEG / DNG paths through dng_decode_*: FFmpeg ALREADY applies LinearizationTable, BlackLevel,
 //   and WhiteLevel and scales samples linearly to 0..65535 -- NEVER apply them a second time.
 // - Deflate (8 / 32946): FFmpeg 7.1's tiff_unpack_strip skips dng_blit and returns raw unscaled sensor samples,
 //   so we apply LinearizationTable (if present) and BlackLevel/WhiteLevel ourselves.
@@ -1071,10 +1127,9 @@ CropBox computeCropBox(const DngMeta::Info& info, int rawW, int rawH)
         const double oxD = info.defaultCropOrigin[0], oyD = info.defaultCropOrigin[1];
         const double cwD = info.defaultCropSize[0], chD = info.defaultCropSize[1];
         if (std::isfinite(oxD) && std::isfinite(oyD) && std::isfinite(cwD) && std::isfinite(chD)) {
-            const int ox = std::max(0, int(std::lround(oxD)));
-            const int oy = std::max(0, int(std::lround(oyD)));
-            const int cw = int(std::lround(cwD));
-            const int ch = int(std::lround(chD));
+            // Clamp as double: a value beyond int must not wrap around (or be undefined) on conversion
+            auto toInt = [](double v) { return int(std::lround(std::clamp(v, 0.0, 1e9))); };
+            const int ox = toInt(oxD), oy = toInt(oyD), cw = toInt(cwD), ch = toInt(chD);
             if (cw > 0 && ch > 0 && ox < b.actW && oy < b.actH) {
                 b.cropX = b.actX + ox;
                 b.cropY = b.actY + oy;
@@ -1422,26 +1477,22 @@ Result developImpl(const QString& path, const QByteArray* mem, const DngMeta::In
     DecodedRaw decoded;
     bool ok = false;
 
-    if (canUnpack) {
+    bool viaFfmpeg = !canUnpack;
+    if (canUnpack || comp == DngMeta::kCompressionJpeg) {
         DngMeta::RawLayout layout;
-        if (mem) {
-            if (DngMeta::readRawLayoutFromMemory(*mem, info, layout)) {
-                const ByteSource src{nullptr, reinterpret_cast<const uint8_t*>(mem->constData()), uint64_t(mem->size())};
-                ok = decodeUncompressed(src, info, layout, plan, box.actX, box.actY, opt.threads, decoded);
-            }
-        } else {
-            const QFileInfo fi(path);
-            if (fi.isFile() && fi.size() > 0 && DngMeta::readRawLayout(path, info, layout)) {
-                QFile f(path);
-                if (f.open(QIODevice::ReadOnly)) {
-                    const ByteSource src{&f, nullptr, uint64_t(f.size())};
-                    ok = decodeUncompressed(src, info, layout, plan, box.actX, box.actY, opt.threads, decoded);
-                }
-            }
+        QFile file(path);
+        ByteSource src;
+        if (mem) src = {nullptr, reinterpret_cast<const uint8_t*>(mem->constData()), uint64_t(mem->size())};
+        else if (QFileInfo(path).isFile() && file.open(QIODevice::ReadOnly)) src = {&file, nullptr, uint64_t(file.size())};
+        if (src.size > 0
+            && (mem ? DngMeta::readRawLayoutFromMemory(*mem, info, layout) : DngMeta::readRawLayout(path, info, layout))) {
+            const bool jpeg = !canUnpack && isLosslessJpeg(src, layout);
+            if (jpeg) viaFfmpeg = false; // also when it fails: FFmpeg refuses these files or shifts their mosaic
+            if (canUnpack || jpeg)
+                ok = decodeChunks(src, info, layout, jpeg, plan, box.actX, box.actY, opt.threads, decoded);
         }
-    } else {
-        ok = decodeWithFfmpeg(path, mem, info, plan, box.actX, box.actY, opt.threads, decoded);
     }
+    if (viaFfmpeg) ok = decodeWithFfmpeg(path, mem, info, plan, box.actX, box.actY, opt.threads, decoded);
 
     if (!ok) return fallbackPreview(path, mem, info, opt);
 

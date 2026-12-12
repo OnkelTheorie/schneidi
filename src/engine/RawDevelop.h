@@ -6,8 +6,8 @@
 //   1. Decode raw samples:
 //      - Uncompressed strips/tiles (8/10/12/14/16-bit, II/MM, CFA or LinearRaw): bounds-checked own unpacker,
 //        applying LinearizationTable (if present) and BlackLevel/WhiteLevel -> camera linear [0, 1].
-//      - Compressed DNG (lossless JPEG SOF3, Deflate, lossy JPEG): FFmpeg's libavcodec tiff decoder
-//        (which already applies LinearizationTable and BlackLevel/WhiteLevel and scales to 0..65535;
+//      - Lossless JPEG (compression 7 with SOF3, nearly every camera): own LosslessJpeg, then the same as above.
+//      - Deflate, lossy JPEG: FFmpeg's libavcodec tiff decoder (which, except for Deflate, already applies LinearizationTable and BlackLevel/WhiteLevel and scales to 0..65535;
 //        never applied twice).
 //      - Unsupported compression (JPEG XL 52546, refused lossy JPEG) or unsupported CFA (e.g. X-Trans):
 //        fall back to DngMeta::previewImage and report Method::FallbackPreview.
