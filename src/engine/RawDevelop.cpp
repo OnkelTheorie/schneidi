@@ -671,14 +671,61 @@ bool cfaFromPixFmt(AVPixelFormat fmt, DngMeta::CfaPattern& pat, bool& is16, bool
 }
 
 // Decodes compressed raw (lossless JPEG SOF3, Deflate, lossy JPEG) through FFmpeg's libavcodec tiff decoder.
-// Contract (verified by test_dng_meta): FFmpeg ALREADY applies LinearizationTable, BlackLevel, and WhiteLevel
-// and scales samples linearly to 0..65535 (16-bit) or 0..255 (8-bit) -- never apply them a second time.
+// Contract (verified by test_dng_meta & test_raw_develop):
+// - Lossless JPEG (7) / DNG paths through dng_decode_*: FFmpeg ALREADY applies LinearizationTable, BlackLevel,
+//   and WhiteLevel and scales samples linearly to 0..65535 -- NEVER apply them a second time.
+// - Deflate (8 / 32946): FFmpeg 7.1's tiff_unpack_strip skips dng_blit and returns raw unscaled sensor samples,
+//   so we apply LinearizationTable (if present) and BlackLevel/WhiteLevel ourselves.
 bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, const ColorPlan& plan, int threads,
                       DecodedRaw& out)
 {
     const DngMeta::Ifd* raw = info.raw();
     if (!raw || !withinPixelCap(raw->width, raw->height)) return false;
     if (rawBytes.isEmpty() || uint64_t(rawBytes.size()) > kMaxRawFileBytes) return false;
+
+    const bool applyLevels = (raw->compression == DngMeta::kCompressionDeflate
+                              || raw->compression == DngMeta::kCompressionAdobeDeflate);
+    std::vector<uint16_t> linTbl;
+    double cfaBl[4] = {}, linBl[3] = {};
+    float cfaScale[4] = {}, linScale[3] = {};
+    const int blRepR = std::max<int>(1, info.blackLevelRepeatDim[0]);
+    const int blRepC = std::max<int>(1, info.blackLevelRepeatDim[1]);
+
+    if (applyLevels) {
+        if (info.hasLinearizationTable) {
+            DngMeta::RawLayout lay;
+            if (DngMeta::readRawLayoutFromMemory(rawBytes, info, lay))
+                linTbl = std::move(lay.linearizationTable);
+        }
+        const uint16_t bps = raw->bitDepth() > 0 ? raw->bitDepth() : 16;
+        double defaultWhite = double((1u << std::min<uint16_t>(bps, 16)) - 1u);
+        if (!linTbl.empty()) {
+            const uint16_t tblMax = *std::max_element(linTbl.begin(), linTbl.end());
+            if (tblMax > 0) defaultWhite = double(tblMax);
+        }
+        if (raw->isCfa()) {
+            const double wl = info.whiteLevelCount > 0 ? info.whiteLevel[0] : defaultWhite;
+            for (int i = 0; i < 4; ++i) {
+                const double bl = i < info.blackLevelCount ? info.blackLevel[size_t(i)]
+                                                           : (info.blackLevelCount > 0 ? info.blackLevel[0] : 0.0);
+                if (!std::isfinite(bl) || !std::isfinite(wl) || wl <= bl) return false;
+                cfaBl[i] = bl;
+                cfaScale[i] = float(1.0 / (wl - bl));
+            }
+        } else {
+            for (int c = 0; c < 3; ++c) {
+                const double bl = c < info.blackLevelCount ? info.blackLevel[size_t(c)]
+                                                           : (info.blackLevelCount > 0 ? info.blackLevel[0] : 0.0);
+                const double wl = c < info.whiteLevelCount ? info.whiteLevel[size_t(c)]
+                                                           : (info.whiteLevelCount > 0 ? info.whiteLevel[0] : defaultWhite);
+                if (!std::isfinite(bl) || !std::isfinite(wl) || wl <= bl) return false;
+                linBl[c] = bl;
+                linScale[c] = float(1.0 / (wl - bl));
+            }
+        }
+    }
+    const bool hasLin = !linTbl.empty();
+    const size_t linMax = hasLin ? linTbl.size() - 1 : 0;
 
     const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_TIFF);
     if (!codec) return false;
@@ -730,15 +777,34 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
                             float* dstRow = out.samples.data() + size_t(y) * W;
                             const float g0 = plan.wbGain[size_t(cfaChannel(bo, 0, y))];
                             const float g1 = plan.wbGain[size_t(cfaChannel(bo, 1, y))];
+                            const int rPhase = (y % blRepR) * blRepC;
                             if (is16) {
                                 for (int x = 0; x < W; ++x) {
-                                    const uint16_t s = isBe ? uint16_t((uint16_t(srcRow[2 * x]) << 8) | srcRow[2 * x + 1])
-                                                            : uint16_t(srcRow[2 * x] | (uint16_t(srcRow[2 * x + 1]) << 8));
-                                    dstRow[x] = std::clamp(float(s) * invMax * ((x & 1) ? g1 : g0), 0.0f, 1.0f);
+                                    uint16_t s = isBe ? uint16_t((uint16_t(srcRow[2 * x]) << 8) | srcRow[2 * x + 1])
+                                                      : uint16_t(srcRow[2 * x] | (uint16_t(srcRow[2 * x + 1]) << 8));
+                                    float norm;
+                                    if (applyLevels) {
+                                        if (hasLin) s = linTbl[std::min<size_t>(s, linMax)];
+                                        const int bIdx = (rPhase + (x % blRepC)) & 3;
+                                        norm = std::clamp((float(s) - float(cfaBl[bIdx])) * cfaScale[bIdx], 0.0f, 1.0f);
+                                    } else {
+                                        norm = float(s) * invMax;
+                                    }
+                                    dstRow[x] = std::clamp(norm * ((x & 1) ? g1 : g0), 0.0f, 1.0f);
                                 }
                             } else {
-                                for (int x = 0; x < W; ++x)
-                                    dstRow[x] = std::clamp(float(srcRow[x]) * invMax * ((x & 1) ? g1 : g0), 0.0f, 1.0f);
+                                for (int x = 0; x < W; ++x) {
+                                    uint16_t s = srcRow[x];
+                                    float norm;
+                                    if (applyLevels) {
+                                        if (hasLin) s = linTbl[std::min<size_t>(s, linMax)];
+                                        const int bIdx = (rPhase + (x % blRepC)) & 3;
+                                        norm = std::clamp((float(s) - float(cfaBl[bIdx])) * cfaScale[bIdx], 0.0f, 1.0f);
+                                    } else {
+                                        norm = float(s) * invMax;
+                                    }
+                                    dstRow[x] = std::clamp(norm * ((x & 1) ? g1 : g0), 0.0f, 1.0f);
+                                }
                             }
                         }
                     });
@@ -766,25 +832,54 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
                             for (int x = 0; x < W; ++x) {
                                 for (int c = 0; c < 3; ++c) {
                                     const uint8_t* p = srcRow + (x * 3 + c) * 2;
-                                    const uint16_t s = isBe ? uint16_t((uint16_t(p[0]) << 8) | p[1])
-                                                            : uint16_t(p[0] | (uint16_t(p[1]) << 8));
-                                    dstRow[x * 3 + c] = std::clamp(float(s) * invMax * plan.wbGain[size_t(c)], 0.0f, 1.0f);
+                                    uint16_t s = isBe ? uint16_t((uint16_t(p[0]) << 8) | p[1])
+                                                      : uint16_t(p[0] | (uint16_t(p[1]) << 8));
+                                    float norm;
+                                    if (applyLevels) {
+                                        if (hasLin) s = linTbl[std::min<size_t>(s, linMax)];
+                                        norm = std::clamp((float(s) - float(linBl[c])) * linScale[c], 0.0f, 1.0f);
+                                    } else {
+                                        norm = float(s) * invMax;
+                                    }
+                                    dstRow[x * 3 + c] = std::clamp(norm * plan.wbGain[size_t(c)], 0.0f, 1.0f);
                                 }
                             }
                         } else if (rgb24) {
                             for (int x = 0; x < W; ++x)
-                                for (int c = 0; c < 3; ++c)
-                                    dstRow[x * 3 + c] = std::clamp(float(srcRow[x * 3 + c]) * invMax * plan.wbGain[size_t(c)], 0.0f, 1.0f);
+                                for (int c = 0; c < 3; ++c) {
+                                    uint16_t s = srcRow[x * 3 + c];
+                                    float norm;
+                                    if (applyLevels) {
+                                        if (hasLin) s = linTbl[std::min<size_t>(s, linMax)];
+                                        norm = std::clamp((float(s) - float(linBl[c])) * linScale[c], 0.0f, 1.0f);
+                                    } else {
+                                        norm = float(s) * invMax;
+                                    }
+                                    dstRow[x * 3 + c] = std::clamp(norm * plan.wbGain[size_t(c)], 0.0f, 1.0f);
+                                }
                         } else if (gray16) {
                             for (int x = 0; x < W; ++x) {
-                                const uint16_t s = isBe ? uint16_t((uint16_t(srcRow[2 * x]) << 8) | srcRow[2 * x + 1])
-                                                        : uint16_t(srcRow[2 * x] | (uint16_t(srcRow[2 * x + 1]) << 8));
-                                const float v = std::clamp(float(s) * invMax, 0.0f, 1.0f);
+                                uint16_t s = isBe ? uint16_t((uint16_t(srcRow[2 * x]) << 8) | srcRow[2 * x + 1])
+                                                  : uint16_t(srcRow[2 * x] | (uint16_t(srcRow[2 * x + 1]) << 8));
+                                float v;
+                                if (applyLevels) {
+                                    if (hasLin) s = linTbl[std::min<size_t>(s, linMax)];
+                                    v = std::clamp((float(s) - float(linBl[0])) * linScale[0], 0.0f, 1.0f);
+                                } else {
+                                    v = std::clamp(float(s) * invMax, 0.0f, 1.0f);
+                                }
                                 dstRow[x * 3 + 0] = dstRow[x * 3 + 1] = dstRow[x * 3 + 2] = v;
                             }
                         } else {
                             for (int x = 0; x < W; ++x) {
-                                const float v = std::clamp(float(srcRow[x]) * invMax, 0.0f, 1.0f);
+                                uint16_t s = srcRow[x];
+                                float v;
+                                if (applyLevels) {
+                                    if (hasLin) s = linTbl[std::min<size_t>(s, linMax)];
+                                    v = std::clamp((float(s) - float(linBl[0])) * linScale[0], 0.0f, 1.0f);
+                                } else {
+                                    v = std::clamp(float(s) * invMax, 0.0f, 1.0f);
+                                }
                                 dstRow[x * 3 + 0] = dstRow[x * 3 + 1] = dstRow[x * 3 + 2] = v;
                             }
                         }
