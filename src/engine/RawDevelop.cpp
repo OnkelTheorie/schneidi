@@ -214,6 +214,10 @@ double photoTone(double y, double peak)
     return std::pow(up / (up + m * std::pow(1.0 - c, a)), HdrTone::kDisplayGamma);
 }
 
+// Camera JPEGs are 1.2 .. 1.6 times more colourful than the plain matrix on the same DNGs; more than this pushes
+// already strong colours (candle light, deep sky) out of gamut
+constexpr double kPhotoSaturation = 1.25;
+
 struct ColorPlan {
     std::array<float, 3> wbGain{1.0f, 1.0f, 1.0f};       // normalized so min(wbGain) == 1.0 (clip ceiling = 1.0)
     float mat[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}; // WB camera RGB -> linear Rec.709 * 2^BaselineExposure
@@ -336,6 +340,14 @@ ColorPlan buildColorPlan(const DngMeta::Info& info)
         const double root = double(i) / HdrTone::kRootSteps;
         const double y = root * root * expScale;
         plan.toneGain[size_t(i)] = float(photoTone(y, expScale) / y);
+    }
+    // Saturation around the luminance: greys and luminance stay exactly the same
+    const Mat3 plain = wbCamToRec709;
+    for (int c = 0; c < 3; ++c) {
+        double luma = 0.0;
+        for (int r = 0; r < 3; ++r) luma += HdrTone::kLuma709[r] * plain[size_t(r * 3 + c)];
+        for (int r = 0; r < 3; ++r)
+            wbCamToRec709[size_t(r * 3 + c)] = luma + kPhotoSaturation * (plain[size_t(r * 3 + c)] - luma);
     }
     // Fold 1/65535 into the 3x3 matrix so demosaic and LinearRaw work directly on 0..65535 uint16_t samples
     // without an extra per-pixel float division.

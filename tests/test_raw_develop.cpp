@@ -107,7 +107,7 @@ std::array<int, 3> expectedCode(double r, double g, double b, double peak = 1.0)
         }
         const double c = std::pow(mapped, 1.0 / 2.4);
         mapped = std::pow(std::pow(c, 1.45) / (std::pow(c, 1.45) + 0.55 * std::pow(1.0 - c, 1.45)), 2.4);
-        for (double& v : rgb) v *= mapped / y;
+        for (double& v : rgb) v = (y + 1.25 * (v - y)) * mapped / y; // colours of a camera JPEG, luminance kept
     }
     HdrTone::desaturateToGamut(rgb, mapped);
     std::array<int, 3> out{};
@@ -287,13 +287,13 @@ void testToneMonotone()
 //        R = 1.660491*0.30 - 0.587641*0.25 - 0.072850*0.15 = 0.340309
 //        G = -0.124550*0.30 + 1.132900*0.25 - 0.008349*0.15 = 0.244608
 //        B = -0.018151*0.30 - 0.100579*0.25 + 1.118730*0.15 = 0.137220
-//      Luminance 0.2572 -> photo tone -> times 1.82 (expectedCode), then BT.1886: (209, 182, 143).
+//      Luminance 0.2572 -> photo tone -> times 1.82 (expectedCode), then BT.1886: (214, 181, 129).
 void testKnownColorMatrixAndDualIlluminant()
 {
     const auto exp = expectedCode(0.340309, 0.244608, 0.137220);
-    CHECK_EQ(exp[0], 209);
-    CHECK_EQ(exp[1], 182);
-    CHECK_EQ(exp[2], 143);
+    CHECK_EQ(exp[0], 214);
+    CHECK_EQ(exp[1], 181);
+    CHECK_EQ(exp[2], 129);
 
     // Test both Malvar and Bilinear on CFA, plus LinearRaw
     for (int mode = 0; mode < 3; ++mode) {
@@ -310,7 +310,7 @@ void testKnownColorMatrixAndDualIlluminant()
         const RawDevelop::Result res = RawDevelop::developFromMemory(SynthDng::build(s), opt);
         if (CHECK(res.ok())) {
             const QColor c = res.image.pixelColor(8, 8);
-            CHECK(closeRgb(c, 209, 182, 143, 1));
+            CHECK(closeRgb(c, 214, 181, 129, 1));
         }
     }
 
