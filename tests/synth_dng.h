@@ -35,11 +35,12 @@ struct Spec {
     bool tiled = false;         // true: write raw image as tiles instead of a single strip
     uint32_t tileWidth = 16;
     uint32_t tileLength = 16;
+    uint32_t rowsPerStrip = 0;  // 0 = single strip covering whole height; >0 = multi-strip
 
     uint32_t width = 16;
     uint32_t height = 16;
-    uint16_t bitsPerSample = 16; // 12 or 16
-    uint16_t compression = 1;    // 1 = uncompressed
+    uint16_t bitsPerSample = 16; // 8, 10, 12, 14, or 16
+    uint16_t compression = 1;    // 1 = uncompressed, 8 / 32946 = Deflate (zlib), 52546 = JPEG XL tag test
 
     bool writeDngVersion = true;
     std::array<uint8_t, 4> dngVersion = {1, 4, 0, 0};
@@ -134,24 +135,26 @@ inline Tag makeLongs(uint16_t id, const std::vector<uint32_t>& vals, bool be, ui
 
 inline Tag makeRationals(uint16_t id, const double* vals, uint32_t count, bool be)
 {
-    constexpr uint32_t kDen = 1000000;
     QByteArray p;
     for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t num = uint32_t(std::max<long long>(0LL, std::llround(vals[i] * kDen)));
+        const double v = std::max(0.0, vals[i]);
+        const uint32_t den = (v > 2000.0) ? 1000u : 1000000u;
+        const uint32_t num = uint32_t(std::min<double>(std::llround(v * den), double(UINT32_MAX)));
         putU32(p, num, be);
-        putU32(p, kDen, be);
+        putU32(p, den, be);
     }
     return {id, 5, count, p};
 }
 
 inline Tag makeSRationals(uint16_t id, const double* vals, uint32_t count, bool be)
 {
-    constexpr int32_t kDen = 1000000;
     QByteArray p;
     for (uint32_t i = 0; i < count; ++i) {
-        const int32_t num = int32_t(std::llround(vals[i] * kDen));
+        const double v = vals[i];
+        const int32_t den = (std::abs(v) > 1000.0) ? 1000 : 1000000;
+        const int32_t num = int32_t(std::llround(v * den));
         putU32(p, uint32_t(num), be);
-        putU32(p, uint32_t(kDen), be);
+        putU32(p, uint32_t(den), be);
     }
     return {id, 10, count, p};
 }
@@ -168,6 +171,11 @@ inline QByteArray encodeJpeg(const QImage& img, int quality)
 inline QByteArray packSamples(const uint16_t* data, size_t count, uint16_t bits, bool be)
 {
     QByteArray out;
+    if (bits == 8) {
+        out.reserve(qsizetype(count));
+        for (size_t i = 0; i < count; ++i) out.append(char(data[i] & 0xFFu));
+        return out;
+    }
     if (bits == 12) {
         // TIFF 6.0 / DNG 12-bit packing: MSB-first stream (2 samples = 3 bytes)
         out.reserve(qsizetype((count * 3 + 1) / 2));
@@ -180,9 +188,36 @@ inline QByteArray packSamples(const uint16_t* data, size_t count, uint16_t bits,
         }
         return out;
     }
+    if (bits == 10 || bits == 14) {
+        // TIFF 6.0 / DNG MSB-first packed stream
+        out.reserve(qsizetype((count * bits + 7) / 8));
+        uint32_t acc = 0;
+        int nbits = 0;
+        const uint32_t mask = (1u << bits) - 1u;
+        for (size_t i = 0; i < count; ++i) {
+            acc = (acc << bits) | (data[i] & mask);
+            nbits += bits;
+            while (nbits >= 8) {
+                nbits -= 8;
+                out.append(char((acc >> nbits) & 0xFFu));
+            }
+        }
+        if (nbits > 0) out.append(char((acc << (8 - nbits)) & 0xFFu));
+        return out;
+    }
     out.reserve(qsizetype(count * 2));
     for (size_t i = 0; i < count; ++i) putU16(out, data[i], be);
     return out;
+}
+
+inline QByteArray encodeChunk(const QByteArray& rawPacked, uint16_t compression)
+{
+    if (compression == 8 || compression == 32946) {
+        // qCompress writes a 4-byte big-endian length header followed by a standard RFC 1950 zlib stream
+        const QByteArray z = qCompress(rawPacked);
+        return z.size() > 4 ? z.mid(4) : rawPacked;
+    }
+    return rawPacked;
 }
 
 struct WrittenIfd {
@@ -291,7 +326,7 @@ inline std::vector<Tag> makeRawTags(const Spec& s, QByteArray& buf)
                             tile[(size_t(y) * tw + x) * spp + c] = data[(size_t(sy) * s.width + sx) * spp + c];
                     }
                 }
-                const QByteArray packed = packSamples(tile.data(), tile.size(), s.bitsPerSample, be);
+                const QByteArray packed = encodeChunk(packSamples(tile.data(), tile.size(), s.bitsPerSample, be), s.compression);
                 if (buf.size() & 1) buf.append('\0');
                 offsets.push_back(uint32_t(buf.size()));
                 counts.push_back(uint32_t(packed.size()));
@@ -303,18 +338,31 @@ inline std::vector<Tag> makeRawTags(const Spec& s, QByteArray& buf)
         tags.push_back(makeLongs(0x0144, offsets, be));
         tags.push_back(makeLongs(0x0145, counts, be));
     } else {
-        const QByteArray packed = packSamples(data.data(), expected, s.bitsPerSample, be);
-        if (buf.size() & 1) buf.append('\0');
-        const uint32_t off = uint32_t(buf.size());
-        buf.append(packed);
-        tags.push_back(makeLongs(0x0111, {off}, be));
-        tags.push_back(makeLongs(0x0116, {s.height}, be));
-        tags.push_back(makeLongs(0x0117, {uint32_t(packed.size())}, be));
+        const uint32_t rps = (s.rowsPerStrip > 0 && s.rowsPerStrip < s.height) ? s.rowsPerStrip : s.height;
+        const uint32_t nStrips = s.height > 0 ? (s.height + rps - 1) / rps : 1;
+        std::vector<uint32_t> offsets, counts;
+        for (uint32_t st = 0; st < nStrips; ++st) {
+            const uint32_t y0 = st * rps;
+            const uint32_t sh = s.height > y0 ? std::min(rps, s.height - y0) : 0;
+            const size_t stripSamples = size_t(s.width) * sh * spp;
+            const QByteArray packed = encodeChunk(
+                packSamples(data.data() + size_t(y0) * s.width * spp, stripSamples, s.bitsPerSample, be), s.compression);
+            if (buf.size() & 1) buf.append('\0');
+            offsets.push_back(uint32_t(buf.size()));
+            counts.push_back(uint32_t(packed.size()));
+            buf.append(packed);
+        }
+        tags.push_back(makeLongs(0x0111, offsets, be));
+        tags.push_back(makeLongs(0x0116, {rps}, be));
+        tags.push_back(makeLongs(0x0117, counts, be));
     }
 
     if (!s.linearRaw) {
         tags.push_back(makeShorts(0x828D, {s.cfaDim[0], s.cfaDim[1]}, be));
-        tags.push_back(makeBytes(0x828E, s.cfaPattern.data(), 4));
+        const uint32_t patLen = std::max<uint32_t>(4, uint32_t(s.cfaDim[0]) * s.cfaDim[1]);
+        std::vector<uint8_t> pat(patLen, 1);
+        for (uint32_t i = 0; i < std::min<uint32_t>(4, patLen); ++i) pat[i] = s.cfaPattern[i];
+        tags.push_back(makeBytes(0x828E, pat.data(), patLen));
     }
     if (!s.linearizationTable.empty())
         tags.push_back(makeShorts(0xC618, s.linearizationTable, be));
