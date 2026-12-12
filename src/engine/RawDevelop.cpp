@@ -516,6 +516,47 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
         }
     }
 
+    const size_t nChunks = std::min(layout.chunkOffsets.size(), layout.chunkByteCounts.size());
+    if (nChunks == 0) return false;
+
+    // Validate EVERY required strip/tile offset and byte count against the file BEFORE allocating the sample buffer
+    // (a hostile ~1 KB file claiming 16000x16000 LinearRaw must be rejected with zero large allocation).
+    auto chunkFits = [&](uint64_t off, uint64_t len, size_t minBytes) -> bool {
+        return len >= minBytes && len <= kMaxRawFileBytes && off <= src.size && len <= src.size - off;
+    };
+
+    uint32_t tileNx = 0, tileNy = 0, rps = 0, nStrips = 0;
+    size_t tileRowSamples = 0, tileAlignedRowBytes = 0, tileTotalAligned = 0, tileTotalPacked = 0;
+    size_t stripRowSamples = 0, stripAlignedRowBytes = 0;
+
+    if (raw->tiled) {
+        const uint32_t tw = raw->tileWidth;
+        const uint32_t th = raw->tileLength;
+        if (tw == 0 || th == 0 || tw > kMaxTileDim || th > kMaxTileDim) return false;
+        tileNx = (raw->width + tw - 1) / tw;
+        tileNy = (raw->height + th - 1) / th;
+        const uint64_t needed = uint64_t(tileNx) * tileNy;
+        if (needed == 0 || needed > nChunks) return false;
+        tileRowSamples = size_t(tw) * size_t(spp);
+        tileAlignedRowBytes = (tileRowSamples * bps + 7) / 8;
+        tileTotalAligned = tileAlignedRowBytes * th;
+        tileTotalPacked = (tileRowSamples * th * bps + 7) / 8;
+        for (size_t idx = 0; idx < size_t(needed); ++idx)
+            if (!chunkFits(layout.chunkOffsets[idx], layout.chunkByteCounts[idx], tileTotalPacked)) return false;
+    } else {
+        rps = (raw->rowsPerStrip > 0 && raw->rowsPerStrip < raw->height) ? raw->rowsPerStrip : raw->height;
+        nStrips = (raw->height + rps - 1) / rps;
+        if (nStrips == 0 || nStrips > nChunks) return false;
+        stripRowSamples = size_t(W) * size_t(spp);
+        stripAlignedRowBytes = (stripRowSamples * bps + 7) / 8;
+        for (uint32_t s = 0; s < nStrips; ++s) {
+            const int y0 = int(s * rps);
+            const int stripH = std::min<int>(int(rps), H - y0);
+            const size_t totalPacked = (stripRowSamples * size_t(stripH) * bps + 7) / 8;
+            if (!chunkFits(layout.chunkOffsets[s], layout.chunkByteCounts[s], totalPacked)) return false;
+        }
+    }
+
     const int outCh = isCfa ? 1 : 3;
     out.width = W;
     out.height = H;
@@ -564,42 +605,29 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
         }
     };
 
-    const size_t nChunks = std::min(layout.chunkOffsets.size(), layout.chunkByteCounts.size());
-    if (nChunks == 0) return false;
-
     std::vector<uint8_t> chunkBuf;
 
     if (raw->tiled) {
         const uint32_t tw = raw->tileWidth;
         const uint32_t th = raw->tileLength;
-        if (tw == 0 || th == 0 || tw > kMaxTileDim || th > kMaxTileDim) return false;
-        const uint32_t nx = (raw->width + tw - 1) / tw;
-        const uint32_t ny = (raw->height + th - 1) / th;
-        if (uint64_t(nx) * ny > nChunks) return false;
-
-        const size_t tileRowSamples = size_t(tw) * size_t(spp);
-        const size_t alignedRowBytes = (tileRowSamples * bps + 7) / 8;
-        const size_t totalAligned = alignedRowBytes * th;
-        const size_t totalPacked = (tileRowSamples * th * bps + 7) / 8;
-
         std::vector<uint16_t> tileU16;
-        for (uint32_t ty = 0; ty < ny; ++ty) {
-            for (uint32_t tx = 0; tx < nx; ++tx) {
-                const size_t idx = size_t(ty) * nx + tx;
+        for (uint32_t ty = 0; ty < tileNy; ++ty) {
+            for (uint32_t tx = 0; tx < tileNx; ++tx) {
+                const size_t idx = size_t(ty) * tileNx + tx;
                 const uint64_t off = layout.chunkOffsets[idx];
                 const uint64_t len = layout.chunkByteCounts[idx];
                 const uint8_t* ptr = nullptr;
-                if (len < totalPacked || !src.readChunk(off, len, chunkBuf, ptr)) return false;
+                if (len < tileTotalPacked || !src.readChunk(off, len, chunkBuf, ptr)) return false;
 
                 const int dstX = int(tx * tw);
                 const int dstY0 = int(ty * th);
                 const int copyW = std::min<int>(int(tw), W - dstX);
                 const int copyH = std::min<int>(int(th), H - dstY0);
 
-                if (len >= totalAligned) {
+                if (len >= tileTotalAligned) {
                     tileU16.resize(tileRowSamples);
                     for (int r = 0; r < copyH; ++r) {
-                        unpackBits(ptr + size_t(r) * alignedRowBytes, tileRowSamples, bps, info.bigEndian, tileU16.data());
+                        unpackBits(ptr + size_t(r) * tileAlignedRowBytes, tileRowSamples, bps, info.bigEndian, tileU16.data());
                         convertRow(tileU16.data(), dstX, dstY0 + r, copyW);
                     }
                 } else {
@@ -614,18 +642,11 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
     }
 
     // Strips
-    const uint32_t rps = (raw->rowsPerStrip > 0 && raw->rowsPerStrip < raw->height) ? raw->rowsPerStrip : raw->height;
-    const uint32_t nStrips = (raw->height + rps - 1) / rps;
-    if (nStrips > nChunks) return false;
-
-    const size_t rowSamples = size_t(W) * size_t(spp);
-    const size_t alignedRowBytes = (rowSamples * bps + 7) / 8;
-
     for (uint32_t s = 0; s < nStrips; ++s) {
         const int y0 = int(s * rps);
         const int stripH = std::min<int>(int(rps), H - y0);
-        const size_t totalAligned = alignedRowBytes * size_t(stripH);
-        const size_t totalPacked = (rowSamples * size_t(stripH) * bps + 7) / 8;
+        const size_t totalAligned = stripAlignedRowBytes * size_t(stripH);
+        const size_t totalPacked = (stripRowSamples * size_t(stripH) * bps + 7) / 8;
 
         const uint64_t off = layout.chunkOffsets[s];
         const uint64_t len = layout.chunkByteCounts[s];
@@ -635,17 +656,17 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
         if (len >= totalAligned) {
             // Parallelize across rows when this strip is large enough to benefit (e.g. single-strip 24 MP)
             Compose::forRows(stripH, threadRows(W, stripH, threads), [&](int r0, int r1) {
-                std::vector<uint16_t> rowU16(rowSamples);
+                std::vector<uint16_t> rowU16(stripRowSamples);
                 for (int r = r0; r < r1; ++r) {
-                    unpackBits(ptr + size_t(r) * alignedRowBytes, rowSamples, bps, info.bigEndian, rowU16.data());
+                    unpackBits(ptr + size_t(r) * stripAlignedRowBytes, stripRowSamples, bps, info.bigEndian, rowU16.data());
                     convertRow(rowU16.data(), 0, y0 + r, W);
                 }
             });
         } else {
-            std::vector<uint16_t> stripU16(rowSamples * size_t(stripH));
-            unpackBits(ptr, rowSamples * size_t(stripH), bps, info.bigEndian, stripU16.data());
+            std::vector<uint16_t> stripU16(stripRowSamples * size_t(stripH));
+            unpackBits(ptr, stripRowSamples * size_t(stripH), bps, info.bigEndian, stripU16.data());
             for (int r = 0; r < stripH; ++r)
-                convertRow(stripU16.data() + size_t(r) * rowSamples, 0, y0 + r, W);
+                convertRow(stripU16.data() + size_t(r) * stripRowSamples, 0, y0 + r, W);
         }
     }
     return true;

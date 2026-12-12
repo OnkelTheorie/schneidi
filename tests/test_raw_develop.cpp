@@ -24,6 +24,10 @@
 #include <cstdio>
 #include <vector>
 
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
+
 namespace {
 
 // Standard CIE XYZ (D65) -> linear Rec.709 matrix (used as ColorMatrix1 for an ideal Rec.709 camera:
@@ -799,6 +803,57 @@ void testHostileAndTruncatedInputs()
             const auto res = RawDevelop::developFromMemory(b, *info);
             CHECK(!res.ok());
             CHECK(res.method == RawDevelop::Method::Failed);
+        }
+    }
+
+    // ~200-byte DNG claiming 16000x16000 LinearRaw (within pixel cap: 256 MP -> 1.5..3 GB if allocated naively!):
+    // decodeUncompressed must validate strip/tile offsets & lengths against the file BEFORE allocating the sample buffer.
+    {
+        QByteArray b("II", 2);
+        SynthDng::detail::putU16(b, 42, false);
+        SynthDng::detail::putU32(b, 8, false);
+        const uint16_t nTags = 9;
+        SynthDng::detail::putU16(b, nTags, false);
+        auto putTag = [&](uint16_t id, uint16_t type, uint32_t cnt, uint32_t val) {
+            SynthDng::detail::putU16(b, id, false);
+            SynthDng::detail::putU16(b, type, false);
+            SynthDng::detail::putU32(b, cnt, false);
+            SynthDng::detail::putU32(b, val, false);
+        };
+        const uint32_t bpsOff = 8 + 2 + nTags * 12 + 4;
+        putTag(0x0100, 4, 1, 16000);          // ImageWidth
+        putTag(0x0101, 4, 1, 16000);          // ImageLength
+        putTag(0x0102, 3, 3, bpsOff);         // BitsPerSample = {16, 16, 16}
+        putTag(0x0103, 3, 1, 1);              // Compression = none
+        putTag(0x0106, 3, 1, 34892);          // Photometric = LinearRaw
+        putTag(0x0111, 4, 1, bpsOff + 8);     // StripOffsets
+        putTag(0x0115, 3, 1, 3);              // SamplesPerPixel = 3
+        putTag(0x0117, 4, 1, 1536000000u);    // StripByteCounts (far past EOF of this ~200 B buffer)
+        putTag(0xC612, 1, 4, 0x00000401u);    // DNGVersion 1.4.0.0
+        SynthDng::detail::putU32(b, 0, false);
+        SynthDng::detail::putU16(b, 16, false);
+        SynthDng::detail::putU16(b, 16, false);
+        SynthDng::detail::putU16(b, 16, false);
+
+        CHECK(RawDevelop::withinPixelCap(16000, 16000));
+        const auto info = DngMeta::readFromMemory(b);
+        if (CHECK(info.has_value())) {
+#ifdef __linux__
+            rusage before{}, after{};
+            getrusage(RUSAGE_SELF, &before);
+#endif
+            QElapsedTimer t;
+            t.start();
+            const auto res = RawDevelop::developFromMemory(b, *info);
+            const qint64 ms = t.elapsed();
+            CHECK(!res.ok());
+            CHECK(res.method == RawDevelop::Method::Failed);
+            CHECK(ms < 100);
+#ifdef __linux__
+            getrusage(RUSAGE_SELF, &after);
+            // Peak RSS delta must stay tiny (no ~1.5-3 GB sample buffer allocation)
+            CHECK(after.ru_maxrss - before.ru_maxrss < 64 * 1024);
+#endif
         }
     }
 
