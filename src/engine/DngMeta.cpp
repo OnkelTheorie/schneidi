@@ -39,6 +39,7 @@ constexpr uint16_t kTagOrientation = 0x0112;
 constexpr uint16_t kTagSamplesPerPixel = 0x0115;
 constexpr uint16_t kTagRowsPerStrip = 0x0116;
 constexpr uint16_t kTagStripByteCounts = 0x0117;
+constexpr uint16_t kTagPlanarConfiguration = 0x011C;
 constexpr uint16_t kTagTileWidth = 0x0142;
 constexpr uint16_t kTagTileLength = 0x0143;
 constexpr uint16_t kTagTileOffsets = 0x0144;
@@ -732,6 +733,118 @@ std::optional<Info> parseSource(const Source& src)
     return info;
 }
 
+QImage previewImageFromSource(const Source& src, const Info& info, const QSize& maxSize)
+{
+    if (!info.valid || info.previews.isEmpty()) return {};
+
+    // Try previews from largest pixel area down, so a damaged full-size preview can still fall back to a smaller one
+    QVector<int> order(info.previews.size());
+    for (int i = 0; i < info.previews.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+        const Preview& pa = info.previews[a];
+        const Preview& pb = info.previews[b];
+        const uint64_t aa = uint64_t(pa.width) * pa.height;
+        const uint64_t ab = uint64_t(pb.width) * pb.height;
+        return aa != ab ? aa > ab : pa.length > pb.length;
+    });
+
+    for (int idx : order) {
+        const Preview& prev = info.previews[idx];
+        if (prev.length == 0 || prev.length > kMaxPreviewBytes) continue;
+        QByteArray jpeg(qsizetype(prev.length), Qt::Uninitialized);
+        if (!src.readAt(prev.offset, prev.length, reinterpret_cast<uint8_t*>(jpeg.data()))) continue;
+
+        QBuffer buf(&jpeg);
+        if (!buf.open(QIODevice::ReadOnly)) continue;
+        QImageReader reader(&buf, "jpeg");
+        // Apply the DNG's own orientation tag below rather than any EXIF inside the embedded JPEG (no double rotation)
+        reader.setAutoTransform(false);
+        const uint16_t orient = prev.orientation >= 1 && prev.orientation <= 8 ? prev.orientation : info.orientation;
+        if (maxSize.isValid() && !maxSize.isEmpty()) {
+            const QSize stored = reader.size();
+            if (stored.isValid() && !stored.isEmpty()) {
+                const bool swapped = orient >= 5 && orient <= 8;
+                const QSize upright = swapped ? stored.transposed() : stored;
+                if (upright.width() > maxSize.width() || upright.height() > maxSize.height()) {
+                    const QSize fit = upright.scaled(maxSize, Qt::KeepAspectRatio).expandedTo({1, 1});
+                    reader.setScaledSize(swapped ? fit.transposed() : fit);
+                }
+            }
+        }
+        const QImage decoded = reader.read();
+        if (decoded.isNull()) continue;
+        return applyOrientation(decoded, orient);
+    }
+    return {};
+}
+
+bool readRawLayoutFromSource(const Source& src, const Info& info, RawLayout& out)
+{
+    out = {};
+    const Ifd* raw = info.raw();
+    if (!info.valid || !raw || raw->offset < 8 || raw->offset >= src.size) return false;
+
+    std::vector<RawEntry> entries;
+    uint32_t nextIfd = 0;
+    if (!readIfdEntries(src, info.bigEndian, raw->offset, entries, nextIfd)) return false;
+
+    std::vector<uint32_t> stripOff, stripLen, tileOff, tileLen, linU32;
+    QSet<uint16_t> seen;
+    for (const RawEntry& e : entries) {
+        if (seen.contains(e.tag)) continue;
+        seen.insert(e.tag);
+        std::vector<uint32_t> u32;
+        switch (e.tag) {
+        case kTagStripOffsets:
+            readUint32s(src, info.bigEndian, e, kMaxChunkEntries, stripOff);
+            break;
+        case kTagStripByteCounts:
+            readUint32s(src, info.bigEndian, e, kMaxChunkEntries, stripLen);
+            break;
+        case kTagTileOffsets:
+            readUint32s(src, info.bigEndian, e, kMaxChunkEntries, tileOff);
+            break;
+        case kTagTileByteCounts:
+            readUint32s(src, info.bigEndian, e, kMaxChunkEntries, tileLen);
+            break;
+        case kTagPlanarConfiguration:
+            if (readUint32s(src, info.bigEndian, e, 1, u32) == 1) out.planarConfig = uint16_t(u32[0]);
+            break;
+        case kTagLinearizationTable:
+            readUint32s(src, info.bigEndian, e, kMaxChunkEntries, linU32);
+            break;
+        default: break;
+        }
+    }
+
+    if (raw->tiled) {
+        out.chunkOffsets = std::move(tileOff);
+        out.chunkByteCounts = std::move(tileLen);
+    } else {
+        out.chunkOffsets = std::move(stripOff);
+        out.chunkByteCounts = std::move(stripLen);
+    }
+
+    if (linU32.empty() && info.hasLinearizationTable && !info.ifds.isEmpty() && info.rawIfd != 0) {
+        std::vector<RawEntry> ifd0Entries;
+        uint32_t dummy = 0;
+        if (readIfdEntries(src, info.bigEndian, info.ifds[0].offset, ifd0Entries, dummy)) {
+            for (const RawEntry& e : ifd0Entries) {
+                if (e.tag == kTagLinearizationTable) {
+                    readUint32s(src, info.bigEndian, e, kMaxChunkEntries, linU32);
+                    break;
+                }
+            }
+        }
+    }
+    if (!linU32.empty()) {
+        out.linearizationTable.resize(linU32.size());
+        for (size_t i = 0; i < linU32.size(); ++i)
+            out.linearizationTable[i] = uint16_t(std::min<uint32_t>(linU32[i], 65535u));
+    }
+    return !out.chunkOffsets.empty() && out.chunkOffsets.size() == out.chunkByteCounts.size();
+}
+
 } // namespace
 
 QSize Info::displaySize() const
@@ -803,50 +916,40 @@ QImage applyOrientation(const QImage& img, uint16_t orientation)
 QImage previewImage(const QString& path, const QSize& maxSize)
 {
     const std::optional<Info> info = read(path);
-    if (!info || info->previews.isEmpty()) return {};
+    return info ? previewImage(path, *info, maxSize) : QImage{};
+}
 
-    // Try previews from largest pixel area down, so a damaged full-size preview can still fall back to a smaller one
-    QVector<int> order(info->previews.size());
-    for (int i = 0; i < info->previews.size(); ++i) order[i] = i;
-    std::sort(order.begin(), order.end(), [&](int a, int b) {
-        const Preview& pa = info->previews[a];
-        const Preview& pb = info->previews[b];
-        const uint64_t aa = uint64_t(pa.width) * pa.height;
-        const uint64_t ab = uint64_t(pb.width) * pb.height;
-        return aa != ab ? aa > ab : pa.length > pb.length;
-    });
-
+QImage previewImage(const QString& path, const Info& info, const QSize& maxSize)
+{
+    if (!info.valid || info.previews.isEmpty()) return {};
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return {};
     const Source src{&f, nullptr, uint64_t(f.size())};
-    for (int idx : order) {
-        const Preview& prev = info->previews[idx];
-        if (prev.length == 0 || prev.length > kMaxPreviewBytes) continue;
-        QByteArray jpeg(qsizetype(prev.length), Qt::Uninitialized);
-        if (!src.readAt(prev.offset, prev.length, reinterpret_cast<uint8_t*>(jpeg.data()))) continue;
+    return previewImageFromSource(src, info, maxSize);
+}
 
-        QBuffer buf(&jpeg);
-        if (!buf.open(QIODevice::ReadOnly)) continue;
-        QImageReader reader(&buf, "jpeg");
-        // Apply the DNG's own orientation tag below rather than any EXIF inside the embedded JPEG (no double rotation)
-        reader.setAutoTransform(false);
-        const uint16_t orient = prev.orientation >= 1 && prev.orientation <= 8 ? prev.orientation : info->orientation;
-        if (maxSize.isValid() && !maxSize.isEmpty()) {
-            const QSize stored = reader.size();
-            if (stored.isValid() && !stored.isEmpty()) {
-                const bool swapped = orient >= 5 && orient <= 8;
-                const QSize upright = swapped ? stored.transposed() : stored;
-                if (upright.width() > maxSize.width() || upright.height() > maxSize.height()) {
-                    const QSize fit = upright.scaled(maxSize, Qt::KeepAspectRatio).expandedTo({1, 1});
-                    reader.setScaledSize(swapped ? fit.transposed() : fit);
-                }
-            }
-        }
-        const QImage decoded = reader.read();
-        if (decoded.isNull()) continue;
-        return applyOrientation(decoded, orient);
-    }
-    return {};
+QImage previewImageFromMemory(const QByteArray& data, const Info& info, const QSize& maxSize)
+{
+    if (!info.valid || info.previews.isEmpty() || data.isEmpty()) return {};
+    const Source src{nullptr, reinterpret_cast<const uint8_t*>(data.constData()), uint64_t(data.size())};
+    return previewImageFromSource(src, info, maxSize);
+}
+
+bool readRawLayout(const QString& path, const Info& info, RawLayout& out)
+{
+    const QFileInfo fi(path);
+    if (!fi.isFile() || fi.size() < 14) return false;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    const Source src{&f, nullptr, uint64_t(f.size())};
+    return readRawLayoutFromSource(src, info, out);
+}
+
+bool readRawLayoutFromMemory(const QByteArray& data, const Info& info, RawLayout& out)
+{
+    if (data.size() < 14) return false;
+    const Source src{nullptr, reinterpret_cast<const uint8_t*>(data.constData()), uint64_t(data.size())};
+    return readRawLayoutFromSource(src, info, out);
 }
 
 } // namespace DngMeta

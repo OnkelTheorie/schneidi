@@ -20,6 +20,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace DngMeta {
 
@@ -153,9 +154,23 @@ std::optional<Info> readFromMemory(const QByteArray& data);
 // Applies EXIF orientation (1..8) to turn an image upright. Values outside 2..8 return `img` unchanged.
 QImage applyOrientation(const QImage& img, uint16_t orientation);
 
-// Decodes the largest embedded JPEG preview in `path`, turned upright by the DNG's orientation tag.
+// Decodes the largest embedded JPEG preview in `path` (or in-memory buffer), turned upright by the DNG's orientation.
 // When `maxSize` is valid, scales down during JPEG decode to fit inside `maxSize` (preserving aspect ratio).
 // Returns a null QImage if the file is not a DNG or carries no decodable JPEG preview.
 QImage previewImage(const QString& path, const QSize& maxSize = {});
+QImage previewImage(const QString& path, const Info& info, const QSize& maxSize = {});
+QImage previewImageFromMemory(const QByteArray& data, const Info& info, const QSize& maxSize = {});
+
+// On-demand chunk offsets/lengths and LinearizationTable for the primary RAW IFD (used by RawDevelop's uncompressed
+// strip/tile unpacker so DngMeta::Info stays compact during metadata probing).
+struct RawLayout {
+    std::vector<uint32_t> chunkOffsets;
+    std::vector<uint32_t> chunkByteCounts;
+    std::vector<uint16_t> linearizationTable; // empty if absent
+    uint16_t planarConfig = 1;                // PlanarConfiguration (0x011C): 1 = chunky, 2 = planar
+};
+
+bool readRawLayout(const QString& path, const Info& info, RawLayout& out);
+bool readRawLayoutFromMemory(const QByteArray& data, const Info& info, RawLayout& out);
 
 } // namespace DngMeta
