@@ -653,6 +653,20 @@ void testStripsTilesLinearRawBitDepthsAndDeflate(const QString& dir)
         CHECK(deflateRes.method == RawDevelop::Method::DevelopedCfa);
         CHECK_EQ(maxImageDiff(ref.image, deflateRes.image), 0);
     }
+    // Deflate-compressed (compression = 8) CFA 16-bit with SubIFD (type 13) read straight from disk into AVPacket:
+    // exercises direct file->AVPacket read, in-place SubIFD type 13->4 patch, and BL/WL handling on Deflate.
+    {
+        SynthDng::Spec sDisk = makeSpec(false, 0, false, false, 16, 8, 512.0, 60000.0);
+        sDisk.subIfdLayout = true;
+        sDisk.subIfdType = 13; // TIFF_IFD -> patched in-place to 4 inside AVPacket
+        const QString defPath = dir + "/deflate_subifd13.dng";
+        CHECK(SynthDng::writeFile(defPath, sDisk));
+        const auto defDisk = RawDevelop::develop(defPath);
+        if (CHECK(defDisk.ok())) {
+            CHECK(defDisk.method == RawDevelop::Method::DevelopedCfa);
+            CHECK_EQ(maxImageDiff(ref.image, defDisk.image), 0);
+        }
+    }
     const auto deflateStark = RawDevelop::developFromMemory(SynthDng::build(makeSpec(false, 0, false, false, 16, 8, 10000.0, 50000.0)));
     if (CHECK(deflateStark.ok())) {
         CHECK(deflateStark.method == RawDevelop::Method::DevelopedCfa);

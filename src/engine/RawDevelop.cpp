@@ -681,12 +681,10 @@ bool decodeUncompressed(const ByteSource& src, const DngMeta::Info& info, const 
 }
 
 // FFmpeg 7.1's tiff decoder rejects SubIFDs (0x014A) with type TIFF_IFD (13) while accepting TIFF_LONG (4).
-// Patching that 2-byte type field in our in-memory packet copy lets SubIFD-based compressed DNGs decode cleanly.
-void patchSubIfdsTypeForFfmpeg(QByteArray& data, bool be)
+// Patching that 2-byte type field in place inside the AVPacket buffer lets SubIFD-based compressed DNGs decode cleanly.
+void patchSubIfdsTypeForFfmpeg(uint8_t* p, uint64_t sz, bool be)
 {
-    if (data.size() < 14) return;
-    auto* p = reinterpret_cast<uint8_t*>(data.data());
-    const uint64_t sz = uint64_t(data.size());
+    if (!p || sz < 14) return;
     auto rd16 = [&](uint64_t o) -> uint16_t {
         return be ? uint16_t((uint16_t(p[o]) << 8) | p[o + 1]) : uint16_t(p[o] | (uint16_t(p[o + 1]) << 8));
     };
@@ -734,17 +732,17 @@ bool cfaFromPixFmt(AVPixelFormat fmt, DngMeta::CfaPattern& pat, bool& is16, bool
 }
 
 // Decodes compressed raw (lossless JPEG SOF3, Deflate, lossy JPEG) through FFmpeg's libavcodec tiff decoder.
+// Reads straight into a single AVPacket (patching SubIFDs type 13->4 in place) to avoid duplicating multi-MB files.
 // Contract (verified by test_dng_meta & test_raw_develop):
 // - Lossless JPEG (7) / DNG paths through dng_decode_*: FFmpeg ALREADY applies LinearizationTable, BlackLevel,
 //   and WhiteLevel and scales samples linearly to 0..65535 -- NEVER apply them a second time.
 // - Deflate (8 / 32946): FFmpeg 7.1's tiff_unpack_strip skips dng_blit and returns raw unscaled sensor samples,
 //   so we apply LinearizationTable (if present) and BlackLevel/WhiteLevel ourselves.
-bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, const ColorPlan& plan,
+bool decodeWithFfmpeg(const QString& path, const QByteArray* mem, const DngMeta::Info& info, const ColorPlan& plan,
                       int actX, int actY, int threads, DecodedRaw& out)
 {
     const DngMeta::Ifd* raw = info.raw();
     if (!raw || !withinPixelCap(raw->width, raw->height)) return false;
-    if (rawBytes.isEmpty() || uint64_t(rawBytes.size()) > kMaxRawFileBytes) return false;
 
     const bool applyLevels = (raw->compression == DngMeta::kCompressionDeflate
                               || raw->compression == DngMeta::kCompressionAdobeDeflate);
@@ -757,8 +755,9 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
     if (applyLevels) {
         if (info.hasLinearizationTable) {
             DngMeta::RawLayout lay;
-            if (DngMeta::readRawLayoutFromMemory(rawBytes, info, lay))
-                linTbl = std::move(lay.linearizationTable);
+            const bool gotLay = mem ? DngMeta::readRawLayoutFromMemory(*mem, info, lay)
+                                    : DngMeta::readRawLayout(path, info, lay);
+            if (gotLay) linTbl = std::move(lay.linearizationTable);
         }
         const uint16_t bps = raw->bitDepth() > 0 ? raw->bitDepth() : 16;
         double defaultWhite = double((1u << std::min<uint16_t>(bps, 16)) - 1u);
@@ -793,26 +792,64 @@ bool decodeWithFfmpeg(const QByteArray& rawBytes, const DngMeta::Info& info, con
     const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_TIFF);
     if (!codec) return false;
 
-    QByteArray pktBytes = rawBytes;
-    patchSubIfdsTypeForFfmpeg(pktBytes, info.bigEndian);
-
-    AVCodecContext* dec = avcodec_alloc_context3(codec);
-    if (!dec) return false;
-    if (threads > 0) dec->thread_count = threads;
-    if (avcodec_open2(dec, codec, nullptr) < 0) {
-        avcodec_free_context(&dec);
+    AVPacket* pkt = av_packet_alloc();
+    AVFrame* frame = av_frame_alloc();
+    if (!pkt || !frame) {
+        av_frame_free(&frame);
+        av_packet_free(&pkt);
         return false;
     }
 
-    AVPacket* pkt = av_packet_alloc();
-    AVFrame* frame = av_frame_alloc();
-    bool gotFrame = false;
-    if (pkt && frame && av_new_packet(pkt, int(pktBytes.size())) == 0) {
-        std::memcpy(pkt->data, pktBytes.constData(), size_t(pktBytes.size()));
-        if (avcodec_send_packet(dec, pkt) >= 0) {
-            if (avcodec_receive_frame(dec, frame) >= 0) gotFrame = true;
-            else if (avcodec_send_packet(dec, nullptr) >= 0 && avcodec_receive_frame(dec, frame) >= 0) gotFrame = true;
+    // Load file bytes directly into the AVPacket once (no intermediate QByteArray copies)
+    bool loaded = false;
+    if (mem) {
+        const uint64_t sz = uint64_t(mem->size());
+        if (sz > 0 && sz <= kMaxRawFileBytes && sz <= uint64_t(INT_MAX) && av_new_packet(pkt, int(sz)) == 0) {
+            std::memcpy(pkt->data, mem->constData(), size_t(sz));
+            loaded = true;
         }
+    } else {
+        const QFileInfo fi(path);
+        const qint64 fsz = fi.isFile() ? fi.size() : 0;
+        if (fsz > 0 && uint64_t(fsz) <= kMaxRawFileBytes && fsz <= INT_MAX) {
+            QFile f(path);
+            if (f.open(QIODevice::ReadOnly) && av_new_packet(pkt, int(fsz)) == 0) {
+                qint64 got = 0;
+                while (got < fsz) {
+                    const qint64 n = f.read(reinterpret_cast<char*>(pkt->data + got), fsz - got);
+                    if (n <= 0) break;
+                    got += n;
+                }
+                loaded = (got == fsz);
+            }
+        }
+    }
+    if (!loaded) {
+        av_frame_free(&frame);
+        av_packet_free(&pkt);
+        return false;
+    }
+
+    patchSubIfdsTypeForFfmpeg(pkt->data, uint64_t(pkt->size), info.bigEndian);
+
+    AVCodecContext* dec = avcodec_alloc_context3(codec);
+    if (!dec) {
+        av_frame_free(&frame);
+        av_packet_free(&pkt);
+        return false;
+    }
+    if (threads > 0) dec->thread_count = threads;
+    if (avcodec_open2(dec, codec, nullptr) < 0) {
+        avcodec_free_context(&dec);
+        av_frame_free(&frame);
+        av_packet_free(&pkt);
+        return false;
+    }
+
+    bool gotFrame = false;
+    if (avcodec_send_packet(dec, pkt) >= 0) {
+        if (avcodec_receive_frame(dec, frame) >= 0) gotFrame = true;
+        else if (avcodec_send_packet(dec, nullptr) >= 0 && avcodec_receive_frame(dec, frame) >= 0) gotFrame = true;
     }
 
     bool ok = false;
@@ -1403,18 +1440,7 @@ Result developImpl(const QString& path, const QByteArray* mem, const DngMeta::In
             }
         }
     } else {
-        if (mem) {
-            ok = decodeWithFfmpeg(*mem, info, plan, box.actX, box.actY, opt.threads, decoded);
-        } else {
-            const QFileInfo fi(path);
-            if (fi.isFile() && fi.size() > 0 && uint64_t(fi.size()) <= kMaxRawFileBytes) {
-                QFile f(path);
-                if (f.open(QIODevice::ReadOnly)) {
-                    const QByteArray bytes = f.readAll();
-                    ok = decodeWithFfmpeg(bytes, info, plan, box.actX, box.actY, opt.threads, decoded);
-                }
-            }
-        }
+        ok = decodeWithFfmpeg(path, mem, info, plan, box.actX, box.actY, opt.threads, decoded);
     }
 
     if (!ok) return fallbackPreview(path, mem, info, opt);
