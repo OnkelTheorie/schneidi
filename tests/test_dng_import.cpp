@@ -6,15 +6,22 @@
 #include "synth_dng.h"
 
 #include "core/Slideshow.h"
+#include "core/TimelineOps.h"
 #include "engine/Engine.h"
 #include "engine/MediaProbe.h"
 #include "engine/RawDevelop.h"
 #include "engine/StillFormat.h"
+#include "engine/picture/Renderer.h"
 
 #include <QApplication>
 #include <QBuffer>
 #include <QImageReader>
 #include <QTemporaryDir>
+
+#include <atomic>
+#include <barrier>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -109,6 +116,42 @@ void testMedia(const QString& path)
               && isBlue(frame.pixelColor(frame.width() / 2, frame.height() * 5 / 6)));
 }
 
+// An export's workers reach a new photo at the same moment: one of them decodes it, the others wait for it
+void testDecodedOnce(const QString& path)
+{
+    SynthDng::Spec s = photo();
+    s.width = 1800;
+    s.height = 1200;
+    s.compression = 1;
+    s.samples.assign(size_t(s.width) * s.height, 30000);
+    CHECK(SynthDng::writeFile(path, s));
+    Timeline tl;
+    TimelineOps::ensureTracks(tl, TrackKind::Video, 1);
+    Clip c;
+    c.id = 1;
+    c.kind = ClipKind::Media;
+    c.mediaPath = path;
+    c.out = 99;
+    tl.video[0].clips = {c};
+    Picture::Options o;
+    o.format = {1920, 1080, {25, 1}};
+    o.mode = Picture::Mode::Export;
+    o.parallelFrames = 8;
+    Picture::Renderer r(tl, o);
+    std::barrier start(8);
+    std::vector<std::thread> workers;
+    std::atomic<int> good{0};
+    for (int i = 0; i < 8; ++i)
+        workers.emplace_back([&, i] {
+            start.arrive_and_wait();
+            const QImage img = r.render(i).toImage();
+            if (!img.isNull() && qGray(img.pixel(960, 540)) > 100) ++good;
+        });
+    for (std::thread& t : workers) t.join();
+    CHECK_EQ(good.load(), 8);
+    CHECK_EQ(r.stats().stillsRead, 1);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -138,6 +181,8 @@ int main(int argc, char** argv)
     jxl.previews.clear();
     jxl.subIfdLayout = false;
     CHECK(SynthDng::writeFile(tmp.filePath("nothing.dng"), jxl)); // and none at all
+
+    testDecodedOnce(tmp.filePath("large.dng"));
 
     QFile junk(tmp.filePath("junk.dng"));
     CHECK(junk.open(QIODevice::WriteOnly) && junk.write(QByteArray(5000, 'x')) == 5000);

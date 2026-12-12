@@ -63,6 +63,7 @@ extern "C" {
 #include <cstring>
 #include <functional>
 #include <map>
+#include <condition_variable>
 #include <mutex>
 #include <numbers>
 #include <shared_mutex>
@@ -462,6 +463,11 @@ struct Renderer::Impl {
 
     std::mutex sourceMutex;
     std::map<QString, Source> sources;
+    // Photos being decoded right now. An export's workers all reach a new photo at the same moment; each of them
+    // decoding it (a camera raw: up to seconds on all cores and hundreds of MB) is the work of one, times eight
+    std::mutex stillMutex;
+    std::condition_variable stillDone;
+    QSet<QString> stillsOpening; // source keys
     QSet<QString> opened; // media files opened once (sourceMutex): failing later = lost
     std::atomic<uint64_t> retryGen{0}; // counts retryLost(): a lost source is tried again once per count
     mutable std::mutex lostMutex;
@@ -478,7 +484,7 @@ struct Renderer::Impl {
     std::mutex compLogMutex;
     QSet<int> compLogged; // clips whose graph the card did not take, logged once
 
-    std::atomic<int> framesRendered{0}, layersDecoded{0}, layersSkipped{0}, framesGpu{0}, layersCpu{0}, layersCompGpu{0},
+    std::atomic<int> framesRendered{0}, stillsRead{0}, layersDecoded{0}, layersSkipped{0}, framesGpu{0}, layersCpu{0}, layersCompGpu{0},
         gradientsBuilt{0};
     // GPU path (Options::gpu and a hardware device), looked up by the renders (GUI app: CPU until the GPU has started)
     std::atomic<Gpu::Service*> gpu{nullptr};
@@ -561,7 +567,36 @@ struct Renderer::Impl {
         Source s;
         s.stamp = stamp;
         s.retry = retryGen.load();
+        struct Opening { // this thread decodes the photo; the others wait until it is in `sources`
+            Impl* d = nullptr;
+            QString key;
+            ~Opening()
+            {
+                if (!d) return;
+                {
+                    std::lock_guard lock(d->stillMutex);
+                    d->stillsOpening.remove(key);
+                }
+                d->stillDone.notify_all();
+            }
+        } opening;
         if (looksLikeStill(file)) {
+            {
+                std::unique_lock wait(stillMutex);
+                const bool waited = stillsOpening.contains(key);
+                stillDone.wait(wait, [&] { return !stillsOpening.contains(key); });
+                // Also without waiting: another thread may have finished since the look above
+                std::lock_guard lock(sourceMutex);
+                const auto it = sources.find(key);
+                if (it != sources.end() && it->second.stamp == stamp && (it->second.still || waited)) {
+                    it->second.used = std::chrono::steady_clock::now();
+                    it->second.usedFrame = std::max(it->second.usedFrame, t_frame);
+                    return it->second;
+                }
+                stillsOpening.insert(key);
+                opening.d = this;
+                opening.key = key;
+            }
             QImageReader reader(file, StillFormat::of(file));
             reader.setAutoTransform(true);
             // As engine/video/Still: at most 4x the project's pixels
@@ -574,6 +609,7 @@ struct Renderer::Impl {
                 reader.setScaledSize(reader.transformation() & QImageIOHandler::TransformationRotate90 ? want.transposed()
                                                                                                        : want);
             }
+            stillsRead.fetch_add(1, std::memory_order_relaxed);
             QImage img = reader.read();
             if (!img.isNull()) {
                 s.still = std::make_shared<StillSource>();
@@ -3869,6 +3905,7 @@ Renderer::Stats Renderer::stats() const
 {
     Stats s;
     s.framesRendered = d->framesRendered;
+    s.stillsRead = d->stillsRead;
     s.layersDecoded = d->layersDecoded;
     s.layersSkipped = d->layersSkipped;
     s.framesGpu = d->framesGpu;
