@@ -4,6 +4,7 @@
 #include "engine/ContentUri.h"
 #include "engine/OpenMedia.h"
 #include "engine/HdrTone.h"
+#include "engine/StillFormat.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -19,6 +20,7 @@ extern "C" {
 #include <QFileInfo>
 #include <QHash>
 #include <QImageReader>
+#include <QtPlugin>
 #include <QThread>
 #include <QStringList>
 
@@ -40,6 +42,10 @@ extern "C" {
 #include <memory>
 #include <mutex>
 
+// Camera raw photos as an image format of Qt (engine/DngImagePlugin.cpp). Here because every program that opens media
+// links this file: from a static library an object file nobody refers to would be left out
+Q_IMPORT_PLUGIN(DngImagePlugin)
+
 namespace MediaProbe {
 
 namespace {
@@ -49,7 +55,7 @@ namespace {
 bool forOtherProducer(const QString& suffix)
 {
     static const QStringList list{
-        "mlt", "westley", "kdenlive", "melt", "inigo", "aep", "avd", "avif", "bmp", "dds", "exr", "gif", "graphics", "heic",
+        "mlt", "westley", "kdenlive", "melt", "inigo", "aep", "avd", "avif", "bmp", "dds", "dng", "exr", "gif", "graphics", "heic",
         "heif", "htm", "html", "ico", "jfx", "jef", "jfif", "jpg", "jpeg", "json", "jxl", "kdenlivetitle", "kino", "kra",
         "lottie", "mpl", "pcx", "pgm", "png", "psd", "qml", "rawr", "riv", "story", "svg", "svgz", "tga", "tgs", "tif",
         "tiff", "txt", "webp", "xcf", "xml"};
@@ -68,7 +74,7 @@ bool headerSuffices(const AVInputFormat* f)
 // Still picture suffixes: decided here when Qt can read the picture, like the still source (engine/video/Still) does
 bool stillSuffix(const QString& suffix)
 {
-    static const QStringList list{"avif", "bmp",  "dds",  "exr", "gif", "heic", "heif", "ico", "jfif", "jpg", "jpeg", "jxl",
+    static const QStringList list{"avif", "bmp",  "dds",  "dng",  "exr", "gif", "heic", "heif", "ico", "jfif", "jpg", "jpeg", "jxl",
                                   "kra",  "pcx",  "png",  "psd", "svg", "svgz", "tga",  "tif", "tiff", "webp", "xcf"};
     return list.contains(suffix);
 }
@@ -373,7 +379,7 @@ std::optional<MediaInfo> read(const QString& path, FrameRate rate, const ReadOpt
     const QString suffix = fi.suffix().toLower();
     if (stillSuffix(suffix)) {
         // Still picture: 5 seconds as a default length; QImageReader only reads the header here
-        QImageReader reader(path);
+        QImageReader reader(path, StillFormat::of(path));
         if (!reader.canRead() || !decodableStill(reader)) return std::nullopt;
         MediaInfo info;
         info.path = path;
@@ -414,7 +420,7 @@ std::optional<MediaInfo> read(const QString& path, FrameRate rate, const ReadOpt
     std::unique_ptr<AVFormatContext, CloseInput> fmt(raw);
     if (pictureDemuxer(fmt->iformat)) {
         // A still picture with another extension: as a still when Qt reads it
-        QImageReader reader(path);
+        QImageReader reader(path, StillFormat::of(path));
         if (!reader.canRead() || !decodableStill(reader)) return std::nullopt;
         MediaInfo info;
         info.path = path;
@@ -489,7 +495,7 @@ QString why(const QString& path)
     if (fi.size() == 0) return "the file is empty (0 bytes)";
     const QString suffix = fi.suffix().toLower();
     if (stillSuffix(suffix)) {
-        QImageReader reader(path);
+        QImageReader reader(path, StillFormat::of(path));
         if (!reader.canRead()) return "not a picture Qt can read (broken or another format than its extension says)";
         const QSize size = reader.size();
         if (!size.isValid() || size.isEmpty()) return "the picture's header is broken (no valid size)";
@@ -740,7 +746,7 @@ PictureFormat readPictureFormat(const QString& path, const QFileInfo& fi)
     const QString suffix = fi.suffix().toLower();
     if (isAudioFile(path) || forOtherProducer(suffix)) return out;
     if (stillSuffix(suffix)) {
-        QImageReader reader(path);
+        QImageReader reader(path, StillFormat::of(path));
         reader.setAutoTransform(true);
         out.size = reader.size();
         if (out.size.isValid() && (reader.transformation() & QImageIOHandler::TransformationRotate90))

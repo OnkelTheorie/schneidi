@@ -154,7 +154,7 @@ int naturalCompare(const QString& a, const QString& b)
 
 bool isImageFile(const QString& path)
 {
-    static const QStringList suffixes{"avif", "bmp", "heic", "heif", "jfif", "jpg", "jpeg", "jxl", "png",
+    static const QStringList suffixes{"avif", "bmp", "dng", "heic", "heif", "jfif", "jpg", "jpeg", "jxl", "png",
                                       "tga", "tif", "tiff", "webp"};
     return suffixes.contains(QFileInfo(path).suffix().toLower());
 }

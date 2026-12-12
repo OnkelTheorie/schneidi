@@ -32,6 +32,7 @@
 #include "engine/FfmpegLog.h"
 #include "engine/picture/gpu/Gpu.h"
 #include "engine/ProxyManager.h"
+#include "engine/StillFormat.h"
 #include "engine/video/Reader.h"
 
 #include <QApplication>
@@ -360,7 +361,7 @@ void prepareFirstPictureNow(const QStringList& files)
     // the original then
     const bool proxies = QSettings().value("playback/useProxy", true).toBool();
     for (const QString& v : videos) {
-        if (!QImageReader::imageFormat(v).isEmpty()) continue; // stills are read another way
+        if (!StillFormat::detect(v).isEmpty()) continue; // stills are read another way
         const QString proxy = ProxyManager::proxyPath(v);
         Video::Reader::prepare(proxies && QFileInfo::exists(proxy) ? proxy : v, preview);
     }

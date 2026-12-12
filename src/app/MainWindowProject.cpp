@@ -370,7 +370,7 @@ void MainWindow::openMediaAsProjectDialog()
     const QStringList files = QFileDialog::getOpenFileNames(
         this, T("Video als Projekt öffnen"), QDir::homePath(),
         T("Medien (*.mp4 *.mov *.mkv *.avi *.webm *.mts *.m4v *.mp3 *.wav *.flac *.ogg *.m4a *.aac "
-          "*.png *.jpg *.jpeg *.webp *.bmp *.srt);;Alle Dateien (*)"));
+          "*.png *.jpg *.jpeg *.webp *.bmp *.dng *.srt);;Alle Dateien (*)"));
     if (!files.isEmpty()) openMediaAsProject(files);
 }
 

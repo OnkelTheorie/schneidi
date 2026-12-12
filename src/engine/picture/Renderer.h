@@ -191,6 +191,7 @@ public:
     struct Stats {
         int framesRendered = 0;
         int sourcesOpen = 0;       // decoders/stills/titles currently cached
+        int stillsRead = 0;        // photo files decoded (once each, however many threads ask for the same one)
         int layersDecoded = 0;     // clip pictures fetched (covered clips do not count)
         int layersSkipped = 0;     // clip pictures not fetched because a layer above covered the frame
         int framesGpu = 0;         // frames composited on the graphics card

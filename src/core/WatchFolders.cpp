@@ -25,7 +25,7 @@ const QStringList& audioExt()
 }
 const QStringList& imageExt()
 {
-    static const QStringList ext{"png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"};
+    static const QStringList ext{"png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "dng"};
     return ext;
 }
 

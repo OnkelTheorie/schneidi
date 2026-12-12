@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/BarDetect.h"
+#include "engine/StillFormat.h"
 
 #include "core/AppPaths.h"
 #include "core/I18n.h"
@@ -318,7 +319,7 @@ std::optional<QRectF> content(const QString& path, QString* error, const std::at
     sws_freeContext(sws);
     sws_freeContext(swsAlpha);
     if (got < 0) {
-        QImageReader ir(path);
+        QImageReader ir(path, StillFormat::of(path));
         ir.setAutoTransform(true);
         const QImage img = ir.read();
         if (img.isNull()) return fail(T("Datei lässt sich nicht öffnen: %1").arg(path));

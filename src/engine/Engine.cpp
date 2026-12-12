@@ -22,6 +22,7 @@
 #include "engine/RenderCache.h"
 #include "engine/Stabilizer.h"
 #include "engine/StillFetcher.h"
+#include "engine/StillFormat.h"
 #include "engine/audio/Player.h"
 #include "engine/picture/MediaStills.h"
 #include "engine/picture/Renderer.h"
@@ -411,7 +412,7 @@ double Engine::pictureAspect(const QString& path)
 {
     // The shape the picture engine and the timeline fit into the frame: display aspect, upright
     if (const std::optional<MediaInfo> m = MediaProbe::read(path, FrameRate{25, 1}); m && m->isImage) {
-        QImageReader reader(path);
+        QImageReader reader(path, StillFormat::of(path));
         QSize size = reader.size();
         if (reader.transformation() & QImageIOHandler::TransformationRotate90) size.transpose();
         return size.width() > 0 && size.height() > 0 ? double(size.width()) / size.height() : 0.0;

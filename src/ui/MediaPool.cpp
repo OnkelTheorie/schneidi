@@ -814,7 +814,7 @@ void MediaPool::importDialog()
     const QStringList files = QFileDialog::getOpenFileNames(
         this, T("Medien importieren"), QString(),
         T("Medien (*.mp4 *.mov *.mkv *.avi *.webm *.mts *.m4v *.mp3 *.wav *.flac *.ogg *.m4a *.aac "
-        "*.png *.jpg *.jpeg *.webp *.bmp *.srt);;Alle Dateien (*)"));
+        "*.png *.jpg *.jpeg *.webp *.bmp *.dng *.srt);;Alle Dateien (*)"));
     importFiles(files);
 }
 

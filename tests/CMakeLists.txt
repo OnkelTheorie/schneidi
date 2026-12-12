@@ -142,6 +142,10 @@ schneidi_test(test_occlusion)
 schneidi_test(test_picture_passthrough) # export: a plain full-size video hands its decoded planes to the encoder; full-frame stills at the bottom
 schneidi_test(test_video_convert) # toRgba sets the colour matrix per conversion (BT.2020 after/before 601)
 schneidi_test(test_hdr_tone) # HDR -> SDR (HLG/PQ): known values, tables and the card's LUT against the exact function, real 10-bit files, Clip::hdrToSdr
+schneidi_test(test_dng_meta) # DNG parser: all fields, embedded JPEG preview + orientation, hostile files, what FFmpeg's tiff decoder returns
+schneidi_test(test_lossless_jpeg) # own lossless JPEG (SOF3) decoder for DNG: round trip, damaged and lying streams
+schneidi_test(test_dng_import) # DNG photos as media: QImageReader plugin, probe, timeline picture, quick thumbnails, damaged files
+schneidi_test(test_raw_develop) # DNG RAW developer: WB, demosaic, matrix/Bradford, HdrTone shoulder, crop/orientation, strips/tiles/LinearRaw, fallback, 24 MP timing
 schneidi_test(test_color_transform) # per-clip input color spaces (Rec.709/sRGB/601/P3/2020/HLG/PQ/Apple Log/S-Log3/V-Log/LogC3)
 target_link_libraries(test_color_transform PRIVATE schneidi_cli_lib)
 schneidi_test(test_video_reader) # own decoder: jumps/threads/hardware = pictures in order, hibernation, rotation, file properties

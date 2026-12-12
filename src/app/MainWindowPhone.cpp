@@ -950,7 +950,7 @@ void MainWindow::pickWithSystem()
 {
     const QStringList files = QFileDialog::getOpenFileNames(this, T("Videos hinzufügen"), QString(),
         T("Medien (*.mp4 *.mov *.mkv *.avi *.webm *.mts *.m4v *.mp3 *.wav *.flac *.ogg *.m4a *.aac "
-          "*.png *.jpg *.jpeg *.webp *.bmp);;Alle Dateien (*)"));
+          "*.png *.jpg *.jpeg *.webp *.bmp *.dng);;Alle Dateien (*)"));
     if (!files.isEmpty()) addPicked(files);
 }
 

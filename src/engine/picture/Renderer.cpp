@@ -22,6 +22,7 @@
 #include "engine/MemoryRelease.h"
 #include "engine/OutputColor.h"
 #include "engine/StabilizeCorrection.h"
+#include "engine/StillFormat.h"
 #include "engine/VideoEffects.h"
 #include "engine/picture/CompEval.h"
 #include "engine/picture/CustomEffects.h"
@@ -62,6 +63,7 @@ extern "C" {
 #include <cstring>
 #include <functional>
 #include <map>
+#include <condition_variable>
 #include <mutex>
 #include <numbers>
 #include <shared_mutex>
@@ -366,7 +368,7 @@ bool looksLikeStill(const QString& path)
     // Only a regular file: an image plugin asked about a device or a pipe (a broken project naming /dev/zero) read
     // it forever, and the render (preview, frames, export) hung with it
     if (!QFileInfo(path).isFile()) return false;
-    const QByteArray fmt = QImageReader::imageFormat(path);
+    const QByteArray fmt = StillFormat::detect(path);
     return !fmt.isEmpty() && fmt != "gif"; // animated GIFs go through the decoder
 }
 
@@ -461,6 +463,11 @@ struct Renderer::Impl {
 
     std::mutex sourceMutex;
     std::map<QString, Source> sources;
+    // Photos being decoded right now. An export's workers all reach a new photo at the same moment; each of them
+    // decoding it (a camera raw: up to seconds on all cores and hundreds of MB) is the work of one, times eight
+    std::mutex stillMutex;
+    std::condition_variable stillDone;
+    QSet<QString> stillsOpening; // source keys
     QSet<QString> opened; // media files opened once (sourceMutex): failing later = lost
     std::atomic<uint64_t> retryGen{0}; // counts retryLost(): a lost source is tried again once per count
     mutable std::mutex lostMutex;
@@ -477,7 +484,7 @@ struct Renderer::Impl {
     std::mutex compLogMutex;
     QSet<int> compLogged; // clips whose graph the card did not take, logged once
 
-    std::atomic<int> framesRendered{0}, layersDecoded{0}, layersSkipped{0}, framesGpu{0}, layersCpu{0}, layersCompGpu{0},
+    std::atomic<int> framesRendered{0}, stillsRead{0}, layersDecoded{0}, layersSkipped{0}, framesGpu{0}, layersCpu{0}, layersCompGpu{0},
         gradientsBuilt{0};
     // GPU path (Options::gpu and a hardware device), looked up by the renders (GUI app: CPU until the GPU has started)
     std::atomic<Gpu::Service*> gpu{nullptr};
@@ -560,8 +567,38 @@ struct Renderer::Impl {
         Source s;
         s.stamp = stamp;
         s.retry = retryGen.load();
+        struct Opening { // this thread decodes the photo; the others wait until it is in `sources`
+            Impl* d = nullptr;
+            QString key;
+            ~Opening() { done(); }
+            void done()
+            {
+                if (!d) return;
+                {
+                    std::lock_guard lock(d->stillMutex);
+                    d->stillsOpening.remove(key);
+                }
+                d->stillDone.notify_all();
+                d = nullptr;
+            }
+        } opening;
         if (looksLikeStill(file)) {
-            QImageReader reader(file);
+            {
+                std::unique_lock wait(stillMutex);
+                stillDone.wait(wait, [&] { return !stillsOpening.contains(key); });
+                // Also without waiting: another thread may have finished since the look above
+                std::lock_guard lock(sourceMutex);
+                const auto it = sources.find(key);
+                if (it != sources.end() && it->second.stamp == stamp) {
+                    it->second.used = std::chrono::steady_clock::now();
+                    it->second.usedFrame = std::max(it->second.usedFrame, t_frame);
+                    return it->second;
+                }
+                stillsOpening.insert(key);
+                opening.d = this;
+                opening.key = key;
+            }
+            QImageReader reader(file, StillFormat::of(file));
             reader.setAutoTransform(true);
             // As engine/video/Still: at most 4x the project's pixels
             QSize size = reader.size();
@@ -573,6 +610,7 @@ struct Renderer::Impl {
                 reader.setScaledSize(reader.transformation() & QImageIOHandler::TransformationRotate90 ? want.transposed()
                                                                                                        : want);
             }
+            stillsRead.fetch_add(1, std::memory_order_relaxed);
             QImage img = reader.read();
             if (!img.isNull()) {
                 s.still = std::make_shared<StillSource>();
@@ -620,13 +658,16 @@ struct Renderer::Impl {
         s.used = s.opened = std::chrono::steady_clock::now();
         s.usedFrame = t_frame;
         bool lost = false;
-        Source result;
+        Source result, replaced; // replaced: closed outside the lock
         {
             std::lock_guard lock(sourceMutex);
             if (!s.failed) opened.insert(path);
             else lost = s.lost = opened.contains(path);
-            result = sources.emplace(key, s).first->second;
+            Source& kept = sources.emplace(key, s).first->second;
+            if (kept.stamp != stamp) std::swap(kept, replaced = s); // opened before the file was overwritten
+            result = kept;
         }
+        opening.done(); // before the callback below: it must not hold up the others
         if (lost) {
             // It opened before: lost while the project is open (a disk or share gone, the file moved). An export stops
             // naming it; the preview tells (Options::sourceLost) and tries again on a later request (kRetryBroken)
@@ -3868,6 +3909,7 @@ Renderer::Stats Renderer::stats() const
 {
     Stats s;
     s.framesRendered = d->framesRendered;
+    s.stillsRead = d->stillsRead;
     s.layersDecoded = d->layersDecoded;
     s.layersSkipped = d->layersSkipped;
     s.framesGpu = d->framesGpu;

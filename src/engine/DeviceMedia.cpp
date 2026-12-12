@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/DeviceMedia.h"
+#include "engine/StillFormat.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -205,7 +206,7 @@ QVector<DeviceMediaItem> list()
     // A stand-in off Android: the videos and pictures folders (not their subfolders)
     QVector<DeviceMediaItem> out;
     static const QStringList videoExt{"mp4", "mov", "mkv", "webm", "avi", "m4v"};
-    static const QStringList photoExt{"jpg", "jpeg", "png", "webp", "heic"};
+    static const QStringList photoExt{"jpg", "jpeg", "png", "webp", "heic", "dng"};
     for (const auto where : {QStandardPaths::MoviesLocation, QStandardPaths::PicturesLocation}) {
         const QDir dir(QStandardPaths::writableLocation(where));
         for (const QFileInfo& fi : dir.entryInfoList(QDir::Files)) {
@@ -226,8 +227,9 @@ QVector<DeviceMediaItem> list()
 QImage thumbnail(const DeviceMediaItem& item, const QSize& size)
 {
     if (item.video) return {};
-    QImageReader reader(item.path);
+    QImageReader reader(item.path, StillFormat::of(item.path));
     reader.setAutoTransform(true);
+    reader.setQuality(25); // speed first: a camera raw gives its embedded picture
     const QSize full = reader.size();
     if (full.isValid()) reader.setScaledSize(full.scaled(size, Qt::KeepAspectRatioByExpanding));
     return reader.read();
