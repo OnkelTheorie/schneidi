@@ -193,18 +193,33 @@ Mat3 interpolateByCct(const Mat3& m1, bool has2, const Mat3& m2, double t1, doub
     return out;
 }
 
-// Photo tone curve knee (no 0.6 HDR video gain: sensor white at 0 EV stays 1.0 -> code 255)
-constexpr float kPhotoKnee = 0.6f;
+// Tone of a photo: linear luminance with the exposure applied -> display luminance. Monotone, 0 -> 0, peak -> 1.
+// 1. Sensor white (peak = 2^BaselineExposure) becomes 1.0, also for the negative exposures most cameras write:
+//    identity up to a knee, above it a rational curve that leaves the knee with slope 1.
+// 2. The S-curve every camera applies, on the code value c = luminance^(1/2.4): c^a / (c^a + m * (1 - c)^a).
+//    a and m are fitted to the camera JPEGs of seven DNGs (Apple, DJI, Google, Pentax, Ricoh); 18 % grey -> code 161.
+double photoTone(double y, double peak)
+{
+    if (y <= 0.0) return 0.0;
+    if (y >= peak) return 1.0;
+    const double knee = peak >= 1.0 ? 0.6 : 0.25 * peak;
+    if (y > knee) {
+        const double slope = (peak - knee) / (1.0 - knee);
+        const double x = (y - knee) / (peak - knee);
+        y = knee + (1.0 - knee) * (x * slope / (1.0 + (slope - 1.0) * x));
+    }
+    constexpr double a = 1.45, m = 0.55;
+    const double c = std::min(1.0, std::pow(y, 1.0 / HdrTone::kDisplayGamma));
+    const double up = std::pow(c, a);
+    return std::pow(up / (up + m * std::pow(1.0 - c, a)), HdrTone::kDisplayGamma);
+}
 
 struct ColorPlan {
     std::array<float, 3> wbGain{1.0f, 1.0f, 1.0f};       // normalized so min(wbGain) == 1.0 (clip ceiling = 1.0)
     float mat[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}; // WB camera RGB -> linear Rec.709 * 2^BaselineExposure
-    // Precomputed photo shoulder constants (active only when peak = max(1, 2^BaselineExposure) > 1)
-    bool hasShoulder = false;
-    float shoulderPeak = 1.0f;
-    float shoulderInvSpan = 0.0f;
-    float shoulderSlope = 1.0f;
-    float shoulderSlopeM1 = 0.0f;
+    // photoTone(y) / y over sqrt(y / peak), read with HdrTone::lookupRoot
+    std::array<float, HdrTone::kRootSteps + 1> toneGain{};
+    float invPeak = 1.0f;
 };
 
 // Derives white-balance gains and the combined WB-camera -> linear Rec.709 matrix (including BaselineExposure).
@@ -316,16 +331,11 @@ ColorPlan buildColorPlan(const DngMeta::Info& info)
                           ? std::clamp(info.baselineExposure, -16.0, 16.0)
                           : 0.0;
     const double expScale = std::exp2(ev);
-    const double peak = std::max(1.0, expScale);
-    if (peak > 1.0 + 1e-6) {
-        const double knee = double(kPhotoKnee);
-        const double span = peak - knee;
-        const double slope = span / (1.0 - knee);
-        plan.hasShoulder = true;
-        plan.shoulderPeak = float(peak);
-        plan.shoulderInvSpan = float(1.0 / span);
-        plan.shoulderSlope = float(slope);
-        plan.shoulderSlopeM1 = float(slope - 1.0);
+    plan.invPeak = float(1.0 / expScale);
+    for (int i = 1; i <= HdrTone::kRootSteps; ++i) { // [0] stays 0: the curve starts flat
+        const double root = double(i) / HdrTone::kRootSteps;
+        const double y = root * root * expScale;
+        plan.toneGain[size_t(i)] = float(photoTone(y, expScale) / y);
     }
     // Fold 1/65535 into the 3x3 matrix so demosaic and LinearRaw work directly on 0..65535 uint16_t samples
     // without an extra per-pixel float division.
@@ -1064,8 +1074,7 @@ inline int mirrorCoord(int v, int lo, int hi)
     return std::clamp(v, lo, hi);
 }
 
-// Matrix -> photo tone curve (no 0.6 video gain; identity for peak == 1, rational shoulder from knee 0.6 to 1.0 at
-// peak when peak > 1) -> HdrTone::desaturateToGamut -> BT.1886 encode LUT -> RGBA8888
+// Matrix -> photo tone on the luminance -> HdrTone::desaturateToGamut -> BT.1886 encode LUT -> RGBA8888
 inline void finishPixel(const ColorPlan& plan, const std::array<float, HdrTone::kRootSteps + 1>& enc,
                         float r, float g, float b, uint8_t* dst)
 {
@@ -1081,19 +1090,11 @@ inline void finishPixel(const ColorPlan& plan, const std::array<float, HdrTone::
         dst[3] = 255;
         return;
     }
-    float mapped = y;
-    if (plan.hasShoulder && y > kPhotoKnee) {
-        if (y >= plan.shoulderPeak) {
-            mapped = 1.0f;
-        } else {
-            const float x = (y - kPhotoKnee) * plan.shoulderInvSpan;
-            mapped = kPhotoKnee + (1.0f - kPhotoKnee) * (x * plan.shoulderSlope / (1.0f + plan.shoulderSlopeM1 * x));
-            const float k = mapped / y;
-            rgb[0] *= k;
-            rgb[1] *= k;
-            rgb[2] *= k;
-        }
-    }
+    const float gain = HdrTone::lookupRoot(plan.toneGain, y * plan.invPeak);
+    const float mapped = y * gain;
+    rgb[0] *= gain;
+    rgb[1] *= gain;
+    rgb[2] *= gain;
     HdrTone::desaturateToGamut(rgb, mapped);
     dst[0] = uint8_t(HdrTone::lookupRoot(enc, rgb[0]) * 255.0f + 0.5f);
     dst[1] = uint8_t(HdrTone::lookupRoot(enc, rgb[1]) * 255.0f + 0.5f);
