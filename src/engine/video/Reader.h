@@ -16,6 +16,7 @@
 //
 // Thread-safe: any number of threads may ask at once (MLT's render workers). No GUI dependency.
 
+#include "core/ColorSpace.h"
 #include "engine/HdrTone.h"
 
 #include <QString>
@@ -50,8 +51,11 @@ struct Info {
     int colorPrimaries = 709;     // MLT numbers: 709, 601525, 601625, 2020
     bool fullRange = false;
     // HDR transfer (HLG/PQ) of the stream: Video::toRgba and the card's LUT map it to SDR BT.709 (engine/HdrTone).
-    // The renderer clears it for a clip whose HDR -> SDR is off
+    // The renderer clears it for a clip whose input color space overrides Auto
     HdrTone::Tone tone;
+    // Per-clip input color space (Clip::inputColorSpace): Auto keeps 0.28 behaviour; explicit spaces convert via
+    // engine/ColorTransform in Video::toRgba
+    InputColorSpace inputColorSpace = InputColorSpace::Auto;
     bool hasBFrames = false;
     int64_t duration = 0;         // container duration in AV_TIME_BASE units, < 0 if unknown
     QString codec;                // decoder name

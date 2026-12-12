@@ -23,7 +23,7 @@ extern "C" {
 }
 
 #include <QApplication>
-#include <QCheckBox>
+#include <QComboBox>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QTimer>
@@ -220,19 +220,21 @@ void testProjectFile()
     Clip off = c;
     off.id = 2;
     off.start = 30;
-    off.hdrToSdr = false;
+    off.inputColorSpace = InputColorSpace::Unchanged;
     d.timeline.video.resize(1);
     d.timeline.video[0].clips << c << off;
-    CHECK(c.hdrToSdr);
+    CHECK(c.inputColorSpace == InputColorSpace::Auto);
     const QByteArray json = ProjectFile::toJson(d, "/fixtures/p.schneidi");
-    CHECK(!ProjectFile::clipJson(c).contains("hdrToSdr")); // default not written
+    CHECK(!ProjectFile::clipJson(c).contains("hdrToSdr"));        // default not written
+    CHECK(!ProjectFile::clipJson(c).contains("inputColorSpace")); // default not written
     CHECK(ProjectFile::clipJson(off).value("hdrToSdr") == false);
+    CHECK(ProjectFile::clipJson(off).value("inputColorSpace") == QStringLiteral("unchanged"));
     ProjectData back;
     QString error;
     if (CHECK(ProjectFile::fromJson(json, "/fixtures/p.schneidi", &back, &error)) && CHECK(back.timeline.video.size() == 1)
         && CHECK(back.timeline.video[0].clips.size() == 2)) {
-        CHECK(back.timeline.video[0].clips[0].hdrToSdr);
-        CHECK(!back.timeline.video[0].clips[1].hdrToSdr);
+        CHECK(back.timeline.video[0].clips[0].inputColorSpace == InputColorSpace::Auto);
+        CHECK(back.timeline.video[0].clips[1].inputColorSpace == InputColorSpace::Unchanged);
     }
 }
 
@@ -257,16 +259,16 @@ void testEditorUndo()
     const int before = p.undoStack()->index();
     CHECK_EQ(ed.setHdrToSdr({1, 2}, false), 1); // the audio clip has no picture
     CHECK_EQ(p.undoStack()->index(), before + 1);
-    CHECK(!p.timeline().video[0].clips[0].hdrToSdr);
-    CHECK(p.timeline().audio[0].clips[0].hdrToSdr);
+    CHECK(p.timeline().video[0].clips[0].inputColorSpace == InputColorSpace::Unchanged);
+    CHECK(p.timeline().audio[0].clips[0].inputColorSpace == InputColorSpace::Auto);
     CHECK_EQ(ed.setHdrToSdr({1}, false), 0); // already
     CHECK_EQ(p.undoStack()->index(), before + 1);
     p.undoStack()->undo();
-    CHECK(p.timeline().video[0].clips[0].hdrToSdr);
+    CHECK(p.timeline().video[0].clips[0].inputColorSpace == InputColorSpace::Auto);
     // Never on a locked track (the CLI passes every clip of the timeline)
     p.edit("lock", [](Timeline& tl) { tl.video[0].locked = true; });
     CHECK_EQ(ed.setHdrToSdr({1}, false), 0);
-    CHECK(p.timeline().video[0].clips[0].hdrToSdr);
+    CHECK(p.timeline().video[0].clips[0].inputColorSpace == InputColorSpace::Auto);
 }
 
 // The picture engine (CPU) with a clip's HDR -> SDR on and off: on = the mapped grey, off = the signal as it is
@@ -279,7 +281,7 @@ void testRenderer(const QString& hlg)
         c.id = 1;
         c.mediaPath = hlg;
         c.out = 4;
-        c.hdrToSdr = on;
+        c.inputColorSpace = on ? InputColorSpace::Auto : InputColorSpace::Unchanged;
         tl.video[0].clips << c;
         Picture::Options o;
         o.format = ProjectFormat{128, 72, {25, 1}};
@@ -326,18 +328,21 @@ void testScan(const QString& dir, const QString& hlg, const QString& plain)
     });
     const int undo = p.undoStack()->index();
     CHECK(p.mediaInfo(hlg)->hdr.isEmpty()); // as an old project knows it
-    // The Inspector before the scan: neither box checked and greyed out
+    // The Inspector before the scan: InputColorSpace combo shows Auto on both media clips
     Inspector insp(&ed);
     insp.resize(380, 1250);
     insp.show();
-    auto box = [&](int clip) -> QCheckBox* {
+    auto box = [&](int clip) -> QComboBox* {
         sel.set({clip});
         QCoreApplication::processEvents();
-        return insp.findChild<QCheckBox*>("HdrToSdr");
+        return insp.findChild<QComboBox*>("InputColorSpace");
     };
     const int hlgClip = p.timeline().video[0].clips[0].id, plainClip = p.timeline().video[0].clips[1].id;
     for (int id : {hlgClip, plainClip})
-        if (QCheckBox* b = box(id); CHECK(b)) CHECK(b->isEnabled() || !b->isChecked());
+        if (QComboBox* b = box(id); CHECK(b)) {
+            CHECK(b->isEnabled());
+            CHECK_EQ(b->currentData().toInt(), int(InputColorSpace::Auto));
+        }
     HdrScan scan(&p, nullptr);
     QEventLoop loop;
     QObject::connect(&scan, &HdrScan::finished, &loop, &QEventLoop::quit);
@@ -348,14 +353,21 @@ void testScan(const QString& dir, const QString& hlg, const QString& plain)
     CHECK(p.mediaInfo(plain)->hdr.isEmpty());
     CHECK_EQ(p.undoStack()->index(), undo); // not an edit
     CHECK(!p.setMediaHdr(hlg, "HLG"));      // the same: nothing
-    if (QCheckBox* b = box(hlgClip); CHECK(b)) {
-        CHECK(b->isEnabled() && b->isChecked());
-        CHECK(b->text().contains("HLG"));
+    if (QComboBox* b = box(hlgClip); CHECK(b)) {
+        CHECK(b->isEnabled());
+        CHECK_EQ(b->currentData().toInt(), int(InputColorSpace::Auto));
+        CHECK(b->itemText(0).contains("HLG"));
     }
-    if (QCheckBox* b = box(plainClip); CHECK(b)) CHECK(!b->isEnabled() && !b->isChecked());
-    // Off on an SDR clip (set by the CLI): stays switchable back
+    if (QComboBox* b = box(plainClip); CHECK(b)) {
+        CHECK(b->isEnabled());
+        CHECK(!b->itemText(0).contains("HLG"));
+    }
+    // Unchanged on an SDR clip (set by the CLI): reflected in the combo and switchable back
     ed.setHdrToSdr({plainClip}, false);
-    if (QCheckBox* b = box(plainClip); CHECK(b)) CHECK(b->isEnabled() && !b->isChecked());
+    if (QComboBox* b = box(plainClip); CHECK(b)) {
+        CHECK(b->isEnabled());
+        CHECK_EQ(b->currentData().toInt(), int(InputColorSpace::Unchanged));
+    }
 }
 
 } // namespace

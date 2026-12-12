@@ -369,7 +369,8 @@ HdrTone::Transfer Exporter::hdrPassThrough(const Timeline& tl, int from, int to,
                 const HdrTone::Transfer tr = hdr == QLatin1String("PQ")    ? HdrTone::Transfer::Pq
                                              : hdr == QLatin1String("HLG") ? HdrTone::Transfer::Hlg
                                                                            : HdrTone::Transfer::None;
-                if (tr == HdrTone::Transfer::None || c.hdrToSdr || (found != HdrTone::Transfer::None && tr != found)) {
+                if (tr == HdrTone::Transfer::None || c.inputColorSpace != InputColorSpace::Unchanged
+                    || (found != HdrTone::Transfer::None && tr != found)) {
                     mixed = true;
                     return;
                 }

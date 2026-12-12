@@ -4,6 +4,7 @@
 // Pure data model of the timeline - without Qt widgets,
 // so that engine and UI stay interchangeable independently of it.
 
+#include "core/ColorSpace.h"
 #include "core/I18n.h"
 
 #include <QColor>
@@ -659,9 +660,10 @@ struct Clip {
     // Width / height the picture is shown at instead of the file's (0 = the file's): a 4:3 game image stretched to
     // 16:9 by the recorder gets its true shape back with 4/3. Video and still clips only.
     double pictureAspect = 0;
-    // An HDR source (HLG/PQ) is shown and exported as SDR BT.709 (engine/HdrTone; nothing happens to SDR sources).
-    // false = the signal as it is (graded by hand, or a look made for it)
-    bool hdrToSdr = true;
+    // Input color space of the clip's picture (core/ColorSpace.h, 0.29): Auto matches 0.28 (YUV matrix only for SDR,
+    // HdrTone for tagged HLG/PQ); Unchanged = legacy hdrToSdr off (no transfer or primaries conversion); explicit
+    // spaces convert from that source transfer and primaries into the Rec.709 working space.
+    InputColorSpace inputColorSpace = InputColorSpace::Auto;
     // A part of the picture kept readable above a reframed copy of the same clip (core/Reframe.h keepCopy): what it
     // keeps ("killfeed", "custom"); empty = an ordinary clip. Not reframed itself; reframing its clip again with
     // keep settings replaces it.

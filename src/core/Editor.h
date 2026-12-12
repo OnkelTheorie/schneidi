@@ -850,8 +850,10 @@ public:
     // picture. With `fill` the area around the picture too (FitFill::Blur: a 4:3 picture in a 16:9 frame gets blurred
     // sides instead of black ones). One undo step; returns the number of clips changed.
     int setPictureAspect(const QVector<int>& ids, double aspect, std::optional<FitFill> fill = std::nullopt);
-    // HDR -> SDR of the clips (Clip::hdrToSdr; video clips of the open timeline, linked ones not added). One undo
-    // step; returns the number of clips changed
+    // Input color space of the clips (Clip::inputColorSpace; video media clips of the open timeline, linked ones not
+    // added). One undo step; returns the number of clips changed.
+    int setInputColorSpace(const QVector<int>& ids, InputColorSpace space);
+    // Legacy HDR -> SDR switch (Auto / Unchanged); delegates to setInputColorSpace
     int setHdrToSdr(const QVector<int>& ids, bool on);
 
     // ---- Story sections and notes of the open timeline (Timeline::sections / notes, core/Story.h). EditorStory.cpp

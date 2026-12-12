@@ -16,6 +16,7 @@
 #include "core/TimelineOps.h"
 #include "engine/BlurFill.h"
 #include "engine/ColorGrade.h"
+#include "engine/ColorTransform.h"
 #include "engine/HdrTone.h"
 #include "engine/Lumas.h"
 #include "engine/MemoryRelease.h"
@@ -954,6 +955,8 @@ struct Renderer::Impl {
                 m.e = double(dh) / img.height();
                 Compose::draw(dst, dw, dh, img.constBits(), img.width(), img.height(), m, 1.0);
             }
+            if (ColorTransform::isExplicitTransform(c.inputColorSpace))
+                ColorTransform::toRec709Rgba8(c.inputColorSpace, dst, dw, dh);
             return out;
         }
         if (!s.video) return {};
@@ -963,7 +966,7 @@ struct Renderer::Impl {
         }
         const double file = fileFrame(c, t, *s.video, ctx);
         if (file < 0) return {};
-        return videoFrame(*s.video, file, dw, dh, ctx, native, into, c.hdrToSdr);
+        return videoFrame(*s.video, file, dw, dh, ctx, native, into, c.inputColorSpace);
     }
 
     // Slow motion with in-between pictures (Clip::interpolate): where clip frame t falls between two stream frames,
@@ -997,11 +1000,13 @@ struct Renderer::Impl {
         return *frac >= 1e-3 && *frac <= 1 - 1e-3 && *i0 >= 0 && (streamLength <= 0 || *i0 + 1 < streamLength);
     }
 
-    // The stream's description as a clip shows it: without HDR -> SDR when the clip has it off (Clip::hdrToSdr)
-    static Video::Info shownInfo(const Video::Info& info, bool tone)
+    // The stream's description as a clip shows it: Auto keeps HDR -> SDR; Unchanged / explicit spaces clear stream tone
+    // and carry Clip::inputColorSpace into Video::toRgba
+    static Video::Info shownInfo(const Video::Info& info, InputColorSpace space)
     {
-        if (tone || !info.tone.active()) return info;
+        if (space == InputColorSpace::Auto) return info;
         Video::Info i = info;
+        i.inputColorSpace = space;
         i.tone = {};
         return i;
     }
@@ -1023,7 +1028,7 @@ struct Renderer::Impl {
         const auto pb = v.reader->picture(i0 + 1, fetch, &exactB);
         if (!pb || !pb->frame || !exactB) return false;
         Image a(dw, dh), b(dw, dh);
-        const Video::Info info = shownInfo(v.info, c.hdrToSdr);
+        const Video::Info info = shownInfo(v.info, c.inputColorSpace);
         if (!Video::toRgba(*pa, info, a.data(), dw, dh, ctx.preview) ||
             !Video::toRgba(*pb, info, b.data(), dw, dh, ctx.preview))
             return false;
@@ -1110,15 +1115,15 @@ struct Renderer::Impl {
     }
 
     // Frame `file` (project rate) of a video at dw x dh (into: straight into that picture, see mediaPicture)
-    // tone: HDR -> SDR for an HDR source (Clip::hdrToSdr)
+    // space: input color space of the clip (Clip::inputColorSpace)
     static Image videoFrame(const VideoSource& v, double file, int dw, int dh, const Ctx& ctx, QSize* native,
-                            uint8_t* into = nullptr, bool tone = true)
+                            uint8_t* into = nullptr, InputColorSpace space = InputColorSpace::Auto)
     {
         const auto pic = fetchPicture(v, file, ctx);
         if (!pic) return {};
         *native = QSize(pic->frame->width, pic->frame->height);
         if (dw <= 0 || dh <= 0) return {};
-        const Video::Info info = shownInfo(v.info, tone);
+        const Video::Info info = shownInfo(v.info, space);
         if (into) { // straight into the caller's picture (a layer that covers the frame)
             if (!Video::toRgba(*pic, info, into, dw, dh, ctx.preview)) return {};
             Image done;
@@ -2355,7 +2360,7 @@ struct Renderer::Impl {
         const Source s = source(c.mediaPath, lane);
         if (!s.video) return false;
         const Video::Info& info = s.video->info;
-        if (info.tone.active() && c.hdrToSdr) return false; // HDR mapped to SDR: not the planes as they are
+        if (!ColorTransform::isIdentity(c.inputColorSpace, info.tone)) return false; // HDR or explicit input color space
         auto family = [](int cs) { return cs == 170 || cs == 470 || cs == 624 ? 601 : cs == 2021 ? 2020 : cs; };
         if (family(info.colorspace) != family(t.colorspace)) return false;
         int64_t i0 = 0;
@@ -2905,6 +2910,8 @@ struct Renderer::Impl {
         if (StabilizeCorrection::of(c, options.format.rate, ctx.PH > 0 ? ctx.PW / ctx.PH : 0.0)) return false;
         // Tilted in depth: the card draws affine placements only; the CPU draws it through its homography
         if (tiltedEver(c)) return false;
+        // Explicit non-identity input color spaces run on the CPU in step C1 (GPU shader support comes in step C2)
+        if (ColorTransform::isExplicitTransform(c.inputColorSpace)) return false;
         const Source s = source(c.mediaPath, lane);
         // Larger than the card's largest texture (a panorama still; D3D11 takes 16384 px): drawn on the CPU
         const Gpu::Service* gpuNow = gpu.load(std::memory_order_relaxed);
@@ -2934,7 +2941,7 @@ struct Renderer::Impl {
             if (file < 0) return false;
             op.picture = fetchPicture(*s.video, file, ctx);
             if (!op.picture) return false;
-            op.info = shownInfo(s.video->info, c.hdrToSdr);
+            op.info = shownInfo(s.video->info, c.inputColorSpace);
             nw = op.picture->frame->width;
             nh = op.picture->frame->height;
             // Interlaced 8-bit planar 4:2:0: the chroma rows alternate between the two fields. The CPU converts it
