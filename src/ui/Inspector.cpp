@@ -341,31 +341,38 @@ Inspector::Inspector(Editor* editor, QWidget* parent) : QWidget(parent), m_edito
         shapeBox->setCurrentIndex(i);
         shapeBox->setEnabled(c->kind == ClipKind::Media);
     };
-    // HDR -> SDR (Clip::hdrToSdr): on by default; off keeps an HDR source's signal as it is. SDR files never change
-    auto* hdrBox = new QCheckBox(T("HDR als SDR zeigen"));
-    hdrBox->setObjectName("HdrToSdr");
-    hdrBox->setFocusPolicy(Qt::NoFocus);
-    hdrBox->setToolTip(T("HDR-Videos (HLG/PQ, z. B. vom Handy) werden in Vorschau und Export in normales SDR (BT.709) "
-                         "umgerechnet, damit sie nicht blass aussehen. Aus: das Signal bleibt, wie es ist (für eine LUT "
-                         "oder Korrektur, die dafür gemacht ist). Normale Videos ändert das nicht."));
-    connect(hdrBox, &QCheckBox::clicked, this, [this](bool on) { m_editor->setHdrToSdr(selectedIds(TrackKind::Video), on); });
-    crop.grid->addWidget(rowLabel(T("HDR")), crop.rows, 0);
-    crop.grid->addWidget(hdrBox, crop.rows, 1);
+    // Input color space (Clip::inputColorSpace): Auto matches 0.28 (HDR -> SDR, SDR unchanged); Unchanged disables
+    // conversion (legacy hdrToSdr off); explicit spaces convert SDR/HDR/camera log footage into the Rec.709 working space
+    auto* colorSpaceBox = new QComboBox;
+    colorSpaceBox->setObjectName("InputColorSpace");
+    colorSpaceBox->setFocusPolicy(Qt::NoFocus);
+    colorSpaceBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    for (const ColorSpace::InputInfo& info : ColorSpace::allInputs())
+        colorSpaceBox->addItem(T(info.name), int(info.space));
+    colorSpaceBox->setToolTip(
+        T("Farbraum des Quellmaterials für die Umrechnung in den Arbeitsfarbraum (Rec.709). „Automatisch“ rechnet "
+          "HDR-Videos (HLG/PQ) wie gewohnt in SDR um und lässt normale SDR-Videos unverändert. „Unverändert“ schaltet "
+          "jede Umrechnung ab (z. B. für eine eigene Log- oder HDR-LUT). Wähle Log-Profile (Apple Log, S-Log3, V-Log, "
+          "LogC3) oder andere Farbräume (Display P3, Rec.2020, sRGB, Rec.601), um das Material direkt richtig anzuzeigen."));
+    connect(colorSpaceBox, &QComboBox::activated, this, [this, colorSpaceBox](int i) {
+        m_editor->setInputColorSpace(selectedIds(TrackKind::Video),
+                                     InputColorSpace(colorSpaceBox->itemData(i).toInt()));
+    });
+    crop.grid->addWidget(rowLabel(T("Eingangs-Farbraum")), crop.rows, 0);
+    crop.grid->addWidget(colorSpaceBox, crop.rows, 1);
+    crop.grid->addWidget(resetButton([this] { m_editor->setInputColorSpace(selectedIds(TrackKind::Video), InputColorSpace::Auto); }),
+                         crop.rows, 2);
     ++crop.rows;
-    m_refreshers << [this, hdrBox] {
+    m_refreshers << [this, colorSpaceBox] {
         const Clip* c = primary(TrackKind::Video);
         if (!c) return;
-        const QSignalBlocker b(hdrBox);
-        // The file's HDR transfer in the text. An SDR file (or one not known as HDR yet: engine/HdrScan looks in the
-        // background) has nothing to map: the box is off and unchecked then - never checked and greyed out - unless
-        // the clip has it off (that stays switchable back)
+        const QSignalBlocker b(colorSpaceBox);
+        // Show detected HDR space next to "Automatisch" when known (filled by MediaProbe / engine/HdrScan)
         const MediaInfo* m = c->mediaPath.isEmpty() ? nullptr : m_editor->project()->mediaInfo(c->mediaPath);
         const QString hdr = m ? m->hdr : QString();
-        const bool hdrOn = c->inputColorSpace != InputColorSpace::Unchanged;
-        const bool usable = c->kind == ClipKind::Media && (!hdr.isEmpty() || !hdrOn);
-        hdrBox->setText(hdr.isEmpty() ? T("HDR als SDR zeigen") : T("HDR (%1) als SDR zeigen").arg(hdr));
-        hdrBox->setEnabled(usable);
-        hdrBox->setChecked(usable && hdrOn);
+        colorSpaceBox->setItemText(0, hdr.isEmpty() ? T("Automatisch") : T("Automatisch (%1)").arg(hdr));
+        colorSpaceBox->setCurrentIndex(std::max(0, colorSpaceBox->findData(int(c->inputColorSpace))));
+        colorSpaceBox->setEnabled(c->kind == ClipKind::Media);
     };
     // Cut the picture to a circle, star … (effect "clip_shape", its values then in the Effects tab): found here, where
     // one looks for the picture's outline, not only in the Effects Library

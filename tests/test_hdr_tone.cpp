@@ -23,7 +23,7 @@ extern "C" {
 }
 
 #include <QApplication>
-#include <QCheckBox>
+#include <QComboBox>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QTimer>
@@ -328,18 +328,21 @@ void testScan(const QString& dir, const QString& hlg, const QString& plain)
     });
     const int undo = p.undoStack()->index();
     CHECK(p.mediaInfo(hlg)->hdr.isEmpty()); // as an old project knows it
-    // The Inspector before the scan: neither box checked and greyed out
+    // The Inspector before the scan: InputColorSpace combo shows Auto on both media clips
     Inspector insp(&ed);
     insp.resize(380, 1250);
     insp.show();
-    auto box = [&](int clip) -> QCheckBox* {
+    auto box = [&](int clip) -> QComboBox* {
         sel.set({clip});
         QCoreApplication::processEvents();
-        return insp.findChild<QCheckBox*>("HdrToSdr");
+        return insp.findChild<QComboBox*>("InputColorSpace");
     };
     const int hlgClip = p.timeline().video[0].clips[0].id, plainClip = p.timeline().video[0].clips[1].id;
     for (int id : {hlgClip, plainClip})
-        if (QCheckBox* b = box(id); CHECK(b)) CHECK(b->isEnabled() || !b->isChecked());
+        if (QComboBox* b = box(id); CHECK(b)) {
+            CHECK(b->isEnabled());
+            CHECK_EQ(b->currentData().toInt(), int(InputColorSpace::Auto));
+        }
     HdrScan scan(&p, nullptr);
     QEventLoop loop;
     QObject::connect(&scan, &HdrScan::finished, &loop, &QEventLoop::quit);
@@ -350,14 +353,21 @@ void testScan(const QString& dir, const QString& hlg, const QString& plain)
     CHECK(p.mediaInfo(plain)->hdr.isEmpty());
     CHECK_EQ(p.undoStack()->index(), undo); // not an edit
     CHECK(!p.setMediaHdr(hlg, "HLG"));      // the same: nothing
-    if (QCheckBox* b = box(hlgClip); CHECK(b)) {
-        CHECK(b->isEnabled() && b->isChecked());
-        CHECK(b->text().contains("HLG"));
+    if (QComboBox* b = box(hlgClip); CHECK(b)) {
+        CHECK(b->isEnabled());
+        CHECK_EQ(b->currentData().toInt(), int(InputColorSpace::Auto));
+        CHECK(b->itemText(0).contains("HLG"));
     }
-    if (QCheckBox* b = box(plainClip); CHECK(b)) CHECK(!b->isEnabled() && !b->isChecked());
-    // Off on an SDR clip (set by the CLI): stays switchable back
+    if (QComboBox* b = box(plainClip); CHECK(b)) {
+        CHECK(b->isEnabled());
+        CHECK(!b->itemText(0).contains("HLG"));
+    }
+    // Unchanged on an SDR clip (set by the CLI): reflected in the combo and switchable back
     ed.setHdrToSdr({plainClip}, false);
-    if (QCheckBox* b = box(plainClip); CHECK(b)) CHECK(b->isEnabled() && !b->isChecked());
+    if (QComboBox* b = box(plainClip); CHECK(b)) {
+        CHECK(b->isEnabled());
+        CHECK_EQ(b->currentData().toInt(), int(InputColorSpace::Unchanged));
+    }
 }
 
 } // namespace

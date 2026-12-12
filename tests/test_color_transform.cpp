@@ -7,19 +7,29 @@
 // - Display P3 pure red maps to a sensible in-gamut Rec.709 red (R high, G/B low, no NaN)
 // - Apple Log (and S-Log3 / V-Log / LogC3) 18% grey maps to the expected BT.709 mid-grey from the formula
 // - 16-bit and 8-bit table paths match the exact reference within 1 code value
-#include "check.h"
+#include "render_check.h"
 
+#include "cli/Commands.h"
 #include "core/ColorSpace.h"
 #include "core/Editor.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
 #include "core/Selection.h"
 #include "engine/ColorTransform.h"
+#include "engine/GradedThumbs.h"
 #include "engine/HdrTone.h"
+#include "engine/video/Convert.h"
+#include "engine/video/Reader.h"
+#include "engine/video/Thumbnails.h"
+#include "ui/Inspector.h"
 
-#include <QCoreApplication>
+#include <QApplication>
+#include <QComboBox>
+#include <QImage>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QTemporaryDir>
 #include <QUndoStack>
 
 #include <algorithm>
@@ -396,12 +406,215 @@ void testEditorUndo()
     CHECK(p.timeline().video[0].clips[0].inputColorSpace == InputColorSpace::Auto);
 }
 
+void testRenderedFrame()
+{
+    if (!Check::haveFfmpeg()) return;
+    QTemporaryDir tmp;
+    if (!CHECK(tmp.isValid())) return;
+    Check::initEngine();
+    const ProjectFormat fmt{128, 72, {25, 1}};
+    // Synthetic 10-bit BT.709 test pattern
+    const QString vid = Check::makeMedia(
+        tmp.filePath("pattern10.mkv"),
+        {"-f", "lavfi", "-i", "testsrc2=size=128x72:rate=25:duration=0.4", "-vf",
+         "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709,format=yuv420p10le", "-c:v", "ffv1"});
+    if (!CHECK(!vid.isEmpty())) return;
+
+    auto renderWith = [&](const QString& path, InputColorSpace space) {
+        Timeline tl;
+        tl.video.resize(1);
+        Clip c;
+        c.id = 1;
+        c.mediaPath = path;
+        c.out = 5;
+        c.inputColorSpace = space;
+        tl.video[0].clips << c;
+        return Check::renderFrame(tl, fmt, 1);
+    };
+
+    const QImage imgAuto = renderWith(vid, InputColorSpace::Auto).convertToFormat(QImage::Format_RGBA8888);
+    const QImage imgRec709 = renderWith(vid, InputColorSpace::Rec709).convertToFormat(QImage::Format_RGBA8888);
+    const QImage imgUnchanged = renderWith(vid, InputColorSpace::Unchanged).convertToFormat(QImage::Format_RGBA8888);
+    const QImage imgSlog3 = renderWith(vid, InputColorSpace::SonySLog3).convertToFormat(QImage::Format_RGBA8888);
+    if (!CHECK(!imgAuto.isNull() && !imgRec709.isNull() && !imgUnchanged.isNull() && !imgSlog3.isNull())) return;
+
+    // Auto is bit-identical to direct Video::toRgba (0.28 baseline)
+    {
+        const auto reader = Video::Reader::open(vid);
+        if (CHECK(reader)) {
+            const auto pic = reader->picture(1);
+            std::vector<uint8_t> raw(size_t(fmt.width) * fmt.height * 4);
+            if (CHECK(pic && Video::toRgba(*pic, reader->info(), raw.data(), fmt.width, fmt.height, false)))
+                CHECK_EQ(std::memcmp(imgAuto.constBits(), raw.data(), raw.size()), 0);
+        }
+    }
+    // Rec.709 picked on a 709 clip and Unchanged are bit-identical to Auto (identity fast path)
+    CHECK_EQ(std::memcmp(imgAuto.constBits(), imgRec709.constBits(), size_t(imgAuto.sizeInBytes())), 0);
+    CHECK_EQ(std::memcmp(imgAuto.constBits(), imgUnchanged.constBits(), size_t(imgAuto.sizeInBytes())), 0);
+
+    // S-Log3 differs significantly from Auto
+    double diffSum = 0;
+    const uint8_t* a = imgAuto.constBits();
+    const uint8_t* b = imgSlog3.constBits();
+    const size_t pixels = size_t(fmt.width) * fmt.height;
+    for (size_t i = 0; i < pixels; ++i)
+        for (int c = 0; c < 3; ++c) diffSum += std::abs(int(a[i * 4 + c]) - int(b[i * 4 + c]));
+    const double meanDiff = diffSum / double(pixels * 3);
+    std::printf("render S-Log3 vs Auto meanDiff=%.2f\n", meanDiff);
+    CHECK(meanDiff > 15.0);
+
+    // Thumbnails (Video::stillAt) and filmstrip (GradedThumbs::apply) match explicit input space
+    const QImage thumbAuto = Video::stillAt(vid, 0.04, QSize(128, 72), InputColorSpace::Auto);
+    const QImage thumbSlog3 = Video::stillAt(vid, 0.04, QSize(128, 72), InputColorSpace::SonySLog3);
+    if (CHECK(!thumbAuto.isNull() && !thumbSlog3.isNull())) {
+        CHECK(thumbAuto != thumbSlog3);
+        Clip sc;
+        sc.id = 1;
+        sc.mediaPath = vid;
+        sc.inputColorSpace = InputColorSpace::SonySLog3;
+        const GradedThumbs::Spec spec = GradedThumbs::specAt(sc, 0);
+        CHECK(!spec.isNull());
+        const QImage filmTile = GradedThumbs::apply(thumbAuto, spec);
+        CHECK(!filmTile.isNull() && filmTile != thumbAuto);
+    }
+
+    // Still image with Display P3: pure red (255,0,0) desaturates cleanly vs Auto identity
+    const QString stillPath = tmp.filePath("red.png");
+    {
+        QImage red(64, 64, QImage::Format_RGB32);
+        red.fill(QColor(255, 0, 0));
+        CHECK(red.save(stillPath));
+    }
+    const QImage stillAuto = renderWith(stillPath, InputColorSpace::Auto);
+    const QImage stillP3 = renderWith(stillPath, InputColorSpace::DisplayP3);
+    if (CHECK(!stillAuto.isNull() && !stillP3.isNull())) {
+        const QColor ca = stillAuto.pixelColor(64, 36);
+        const QColor cp = stillP3.pixelColor(64, 36);
+        CHECK(ca.red() == 255 && ca.green() == 0 && ca.blue() == 0);
+        CHECK(cp.red() > 240 && cp.green() > 35 && cp.green() < 70 && cp.blue() > 45 && cp.blue() < 85);
+    }
+}
+
+void testCliAndInspector()
+{
+    // --- CLI op: input_color_space and legacy to_sdr / hdr_to_sdr ---
+    QTemporaryDir tmp;
+    if (!CHECK(tmp.isValid())) return;
+    const QString projPath = tmp.filePath("cs.schneidi");
+    {
+        ProjectData d;
+        d.timeline = emptyTimeline();
+        d.media << MediaInfo{"/fixtures/media/a.mov", "a.mov", 100, true, false, false};
+        Clip c;
+        c.id = 1;
+        c.mediaPath = "/fixtures/media/a.mov";
+        c.out = 50;
+        d.timeline.video[0].clips << c;
+        QString err;
+        CHECK(ProjectFile::save(d, projPath, &err));
+    }
+    auto runCli = [](const QString& name, const QJsonObject& raw) {
+        const Cli::Command* cmd = Cli::find(name);
+        Cli::Context ctx;
+        return cmd->run(Cli::normalize(*cmd, raw), ctx);
+    };
+    auto cliError = [](const QString& name, const QJsonObject& raw) -> QString {
+        try {
+            const Cli::Command* cmd = Cli::find(name);
+            Cli::Context ctx;
+            cmd->run(Cli::normalize(*cmd, raw), ctx);
+        } catch (const Cli::Error& e) {
+            return e.code;
+        }
+        return {};
+    };
+
+    auto firstClip = [&]() {
+        const QJsonObject info = runCli("info", {{"project", projPath}});
+        return info["timeline"]["tracks"].toArray().at(0).toObject()["clips"].toArray().at(0).toObject();
+    };
+
+    // Set explicit space via op 'hdr' with input_color_space
+    runCli("edit", {{"project", projPath}, {"ops", R"([{"op":"hdr","clips":[1],"input_color_space":"sony-slog3"}])"}});
+    {
+        const QJsonObject clip = firstClip();
+        CHECK_EQ(clip["input_color_space"].toString(), QStringLiteral("sony-slog3"));
+        CHECK(!clip.contains("hdr_to_sdr"));
+    }
+    // Set via alias op 'input_color_space'
+    runCli("edit", {{"project", projPath}, {"ops", R"([{"op":"input_color_space","clips":[1],"input_color_space":"apple-log"}])"}});
+    {
+        const QJsonObject clip = firstClip();
+        CHECK_EQ(clip["input_color_space"].toString(), QStringLiteral("apple-log"));
+    }
+    // Legacy hdr_to_sdr:false -> unchanged (shows both input_color_space:'unchanged' and hdr_to_sdr:false)
+    runCli("edit", {{"project", projPath}, {"ops", R"([{"op":"hdr","clips":[1],"hdr_to_sdr":false}])"}});
+    {
+        const QJsonObject clip = firstClip();
+        CHECK_EQ(clip["input_color_space"].toString(), QStringLiteral("unchanged"));
+        CHECK(clip["hdr_to_sdr"] == false);
+    }
+    // Legacy to_sdr:true -> back to auto (both fields omitted)
+    runCli("edit", {{"project", projPath}, {"ops", R"([{"op":"hdr","clips":[1],"to_sdr":true}])"}});
+    {
+        const QJsonObject clip = firstClip();
+        CHECK(!clip.contains("input_color_space"));
+        CHECK(!clip.contains("hdr_to_sdr"));
+    }
+    // Invalid color space id is rejected
+    CHECK_EQ(cliError("edit", {{"project", projPath}, {"ops", R"([{"op":"hdr","clips":[1],"input_color_space":"nope"}])"}}),
+             QStringLiteral("BAD_ARGUMENT"));
+
+    // --- Inspector combo box: detected HDR label, multi-selection, undo ---
+    Project p;
+    Selection sel;
+    Editor ed(&p, &sel);
+    MediaInfo m1{"/fixtures/media/hlg.mov", "hlg.mov", 50, true, false, false};
+    m1.hdr = QStringLiteral("HLG");
+    p.addMedia(m1);
+    p.addMedia({"/fixtures/media/sdr.mov", "sdr.mov", 50, true, false, false});
+    p.edit("setup", [&](Timeline& tl) {
+        Clip a;
+        a.id = p.newClipId();
+        a.mediaPath = m1.path;
+        a.out = 20;
+        Clip b = a;
+        b.id = p.newClipId();
+        b.mediaPath = "/fixtures/media/sdr.mov";
+        b.start = 25;
+        tl.video[0].clips << a << b;
+    });
+    Inspector insp(&ed);
+    insp.resize(380, 1250);
+    insp.show();
+    const int idA = p.timeline().video[0].clips[0].id;
+    const int idB = p.timeline().video[0].clips[1].id;
+    sel.set({idA, idB});
+    QCoreApplication::processEvents();
+    QComboBox* combo = insp.findChild<QComboBox*>("InputColorSpace");
+    if (CHECK(combo)) {
+        CHECK(combo->isEnabled());
+        CHECK(combo->itemText(0).contains("HLG"));
+        const int idx = combo->findData(int(InputColorSpace::AppleLog));
+        CHECK(idx >= 0);
+        const int undoBefore = p.undoStack()->index();
+        QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, idx));
+        QCoreApplication::processEvents();
+        CHECK_EQ(p.undoStack()->index(), undoBefore + 1);
+        CHECK(p.timeline().video[0].clips[0].inputColorSpace == InputColorSpace::AppleLog);
+        CHECK(p.timeline().video[0].clips[1].inputColorSpace == InputColorSpace::AppleLog);
+        p.undoStack()->undo();
+        CHECK(p.timeline().video[0].clips[0].inputColorSpace == InputColorSpace::Auto);
+        CHECK(p.timeline().video[0].clips[1].inputColorSpace == InputColorSpace::Auto);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
     Check::initEnv();
-    QCoreApplication app(argc, argv);
+    QApplication app(argc, argv);
     Check::initApp("color_transform");
     testColorSpaceIds();
     testTransferRoundTrips();
@@ -413,5 +626,7 @@ int main(int argc, char** argv)
     testTablesAgainstExact();
     testProjectFileRoundTrip();
     testEditorUndo();
+    testRenderedFrame();
+    testCliAndInspector();
     return Check::result();
 }

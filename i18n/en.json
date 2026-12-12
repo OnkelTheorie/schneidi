@@ -4334,5 +4334,8 @@
  "Messanzeigen sind im eigenen Fenster geöffnet.": "The scopes are open in a separate window.",
  "Messanzeigen wieder andocken": "Dock the scopes again",
  "Zurückholen": "Bring back",
- "schneidi – Messanzeigen": "schneidi – Scopes"
+ "schneidi – Messanzeigen": "schneidi – Scopes",
+ "Eingangs-Farbraum": "Input color space",
+ "Eingangs-Farbraum: %1": "Input color space: %1",
+ "Farbraum des Quellmaterials für die Umrechnung in den Arbeitsfarbraum (Rec.709). „Automatisch“ rechnet HDR-Videos (HLG/PQ) wie gewohnt in SDR um und lässt normale SDR-Videos unverändert. „Unverändert“ schaltet jede Umrechnung ab (z. B. für eine eigene Log- oder HDR-LUT). Wähle Log-Profile (Apple Log, S-Log3, V-Log, LogC3) oder andere Farbräume (Display P3, Rec.2020, sRGB, Rec.601), um das Material direkt richtig anzuzeigen.": "Source color space used when converting into the Rec.709 working space. “Automatic” maps HDR videos (HLG/PQ) to SDR as usual and leaves standard SDR videos untouched. “Unchanged” disables all conversion (e.g. for a custom Log or HDR LUT). Pick camera Log profiles (Apple Log, S-Log3, V-Log, LogC3) or other spaces (Display P3, Rec.2020, sRGB, Rec.601) to view footage accurately."
 }
