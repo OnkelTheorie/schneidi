@@ -88,7 +88,7 @@ public:
 
     explicit ScopeView(QWidget* parent = nullptr) : QWidget(parent)
     {
-        setMinimumSize(220, 160);
+        setMinimumSize(220, 140); // low enough for the Color page in a 720 px high window (test_window_fits)
         setAttribute(Qt::WA_OpaquePaintEvent);
         setToolTip(T("Mausrad: Zoom · Ziehen: Verschieben · Doppelklick: Zurücksetzen"));
     }
