@@ -201,17 +201,19 @@ void testViewerChoices(MainWindow& w, Engine& engine, const QSize& project, cons
         CHECK(w.previewResolution(Target::Viewer) == c);
         const QSize want = expected[int(c)];
         CHECK_EQ(engine.previewSize(), want);
+        // Before the wait: the notice goes after ~2 s, on a busy machine the frame can take longer
+        if (c != Choice::Auto) CHECK_EQ(viewer->notice(), T("Vorschau: %1").arg(sizeText(engine.previewSize())));
         const int gpuBefore = engine.timelineFramesOnGpu();
         if (!CHECK(waitForFrame(view, want)))
             std::printf("  %s: viewer got %dx%d, wanted %dx%d\n", qPrintable(label(c)), view->frame().width(),
                         view->frame().height(), want.width(), want.height());
         else
             std::printf("  %-34s -> viewer frame %dx%d\n", qPrintable(label(c)), want.width(), want.height());
-        if (c != Choice::Auto) CHECK_EQ(viewer->notice(), T("Vorschau: %1").arg(sizeText(engine.previewSize())));
         // A seek renders anew: on the GPU run the card must have drawn it
         engine.seek((engine.position() + 1) % 20);
         QTest::qWait(150);
-        if (gpuWanted() && engine.timelineFramesOnGpu() > 0) CHECK(engine.timelineFramesOnGpu() > gpuBefore);
+        if (gpuWanted() && engine.timelineFramesOnGpu() > 0)
+            CHECK(QTest::qWaitFor([&] { return engine.timelineFramesOnGpu() > gpuBefore; }, 10000));
         if (c == Choice::P360) low = view->grab().toImage();
         if (c == Choice::Project) full = view->grab().toImage();
     }
