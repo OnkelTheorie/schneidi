@@ -4341,5 +4341,6 @@
  "HDR (HLG/PQ) braucht ein 10-Bit-Format (H.265 10 Bit, AV1 10 Bit, ProRes, DNxHR HQX).": "HDR (HLG/PQ) needs a 10-bit format (H.265 10 bit, AV1 10 bit, ProRes, DNxHR HQX).",
  "Bei einem anderen Ausgabe-Farbraum wird alles neu kodiert.": "With a different output color space everything is re-encoded.",
  "%1 braucht ein 10-Bit-Format (H.265 10 Bit, AV1 10 Bit, ProRes, DNxHR HQX).": "%1 needs a 10-bit format (H.265 10 bit, AV1 10 bit, ProRes, DNxHR HQX).",
- "Die Timeline reicht %1-HDR unverändert durch – Ausgabe als %2 passt nicht dazu („Automatisch“ wählen oder den Clip-Farbraum umstellen).": "The timeline passes %1 HDR through unchanged – output as %2 does not match it (choose “Automatic” or change the clip color space)."
+ "Die Timeline reicht %1-HDR unverändert durch – Ausgabe als %2 passt nicht dazu („Automatisch“ wählen oder den Clip-Farbraum umstellen).": "The timeline passes %1 HDR through unchanged – output as %2 does not match it (choose “Automatic” or change the clip color space).",
+ "%1 geht mit diesem Pixelformat nicht.": "%1 is not possible with this pixel format."
 }

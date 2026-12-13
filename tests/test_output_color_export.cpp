@@ -379,6 +379,21 @@ int main(int argc, char** argv)
             CHECK(!QFileInfo::exists(s.path));
         }
 
+        // A pixel format only swscale writes: refused, or the file would be tagged BT.2020 with unconverted pixels
+        {
+            ExportSettings s;
+            s.path = tmp.filePath("refuse_440.mkv");
+            s.format = kFmt;
+            s.videoCodec = "ffv1";
+            s.pixFmt = "yuv440p";
+            s.audioCodec.clear();
+            s.outputColor = OutputColorSpace::Rec2020;
+            QString err;
+            CHECK(!runExport(tl, s, &err));
+            CHECK(err.contains("Pixelformat"));
+            CHECK(!QFileInfo::exists(s.path));
+        }
+
         // HDR pass-through timeline (PQ clip with InputColorSpace::Unchanged)
         Timeline hdrTl;
         hdrTl.video.resize(1);

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include "engine/OutputColor.h"
 #include "engine/Exporter.h"
 
 #include "core/ChannelLayout.h"
@@ -578,6 +579,12 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
             if (error)
                 *error = T("%1 braucht ein 10-Bit-Format (H.265 10 Bit, AV1 10 Bit, ProRes, DNxHR HQX).")
                              .arg(ColorSpace::label(s.outputColor));
+            return false;
+        }
+        // Pixel formats that only swscale writes are not converted: never tag a picture as something it is not
+        OutputColor::Target layout;
+        if (!OutputColor::targetOf(av_get_pix_fmt(s.pixFmt.toUtf8().constData()), layout)) {
+            if (error) *error = T("%1 geht mit diesem Pixelformat nicht.").arg(ColorSpace::label(s.outputColor));
             return false;
         }
     }
