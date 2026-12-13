@@ -1194,12 +1194,14 @@ void testDeflateBomb()
         ++patched;
     }
     CHECK(patched >= 2);
+    bytes.append(QByteArray(4 << 20, 'x')); // padding must not make the claim believable
     rusage before{}, after{};
     getrusage(RUSAGE_SELF, &before);
     const auto r = RawDevelop::developFromMemory(bytes);
     getrusage(RUSAGE_SELF, &after);
     std::printf("deflate bomb: %ld MB more at the peak, method %d\n", (after.ru_maxrss - before.ru_maxrss) / 1024, int(r.method));
     CHECK((after.ru_maxrss - before.ru_maxrss) / 1024 < 100);
+    CHECK(!r.ok());
 #endif
 }
 

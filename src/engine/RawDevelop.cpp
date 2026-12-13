@@ -915,7 +915,10 @@ bool decodeWithFfmpeg(const QString& path, const QByteArray* mem, const DngMeta:
     if (loaded) {
         const uint64_t bits = raw->width * uint64_t(raw->height) * std::max<uint64_t>(1, raw->samplesPerPixel)
                               * std::max<uint64_t>(1, raw->bitDepth());
-        loaded = bits / 8 / 1040 <= uint64_t(pkt->size);
+        // The picture's own bytes count, not padding or a preview beside them
+        uint64_t data = uint64_t(pkt->size);
+        if (raw->totalDataBytes > 0) data = std::min<uint64_t>(data, raw->totalDataBytes);
+        loaded = bits / 8 / 1040 <= data;
     }
     if (!loaded) {
         av_frame_free(&frame);
