@@ -3,6 +3,7 @@
 #include "engine/picture/gpu/Gpu.h"
 
 #include "engine/ColorGrade.h"
+#include "engine/ColorTransform.h"
 #include "engine/GpuAdapter.h"
 #include "engine/HdrTone.h"
 #include "engine/OutputColor.h"
@@ -93,7 +94,8 @@ struct Uniforms {
     float lut[4] = {};
     float crop[4] = {0, 0, -1, -1};
     float persp[4] = {0, 0, 1, 0}; // layer.frag: destination -> source w (g, h, i); affine = 0, 0, 1
-    float tone[4] = {};            // layer.frag: HDR -> SDR of Y'CbCr planes (transfer 0/1/2, BT.2020), engine/HdrTone
+    float tone[4] = {};            // layer.frag: input color space (transfer, BT.2020), engine/HdrTone + ColorTransform
+    float prim[3][4] = {};         // layer.frag: source primaries -> BT.709 (rows)
 
     // The compositing and custom shaders use ten vec4s starting after rect and target.
     // Copy each array within its own bounds, including the four vec4s in yuv.
@@ -108,7 +110,30 @@ struct Uniforms {
         std::copy_n(p + 36, 4, crop);
     }
 };
-static_assert(sizeof(Uniforms) == 224);
+static_assert(sizeof(Uniforms) == 272);
+
+// layer.frag's tone and prim for a space picked at the clip
+static void setInputSpace(Uniforms& u, InputColorSpace space)
+{
+    const auto code = [](ColorTransform::Transfer t) {
+        switch (t) {
+        case ColorTransform::Transfer::Hlg: return 1;
+        case ColorTransform::Transfer::Pq: return 2;
+        case ColorTransform::Transfer::Bt1886: return 3;
+        case ColorTransform::Transfer::Srgb: return 4;
+        case ColorTransform::Transfer::AppleLog: return 5;
+        case ColorTransform::Transfer::SonySLog3: return 6;
+        case ColorTransform::Transfer::PanasonicVLog: return 7;
+        case ColorTransform::Transfer::ArriLogC3: return 8;
+        }
+        return 0;
+    };
+    u.tone[0] = float(code(ColorTransform::transferOf(space)));
+    u.tone[1] = 1; // HLG and PQ come in BT.2020
+    const ColorTransform::Matrix3x3 m = ColorTransform::toRec709Matrix(ColorTransform::primariesOf(space));
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) u.prim[r][c] = float(m[r][c]);
+}
 
 class Texture {
 public:
@@ -935,6 +960,7 @@ void Context::draw(Texture& dst, const Layer& layer)
         u.tone[0] = float(int(s->tone.transfer));
         u.tone[1] = s->tone.bt2020 ? 1.0f : 0.0f;
     }
+    if (ColorTransform::isExplicitTransform(layer.inputSpace)) setInputSpace(u, layer.inputSpace);
     QRhiTexture* l = nullptr;
     if (layer.grade && layer.grade->tex) {
         const int n = layer.grade->size;

@@ -19,7 +19,8 @@
 namespace StorageThumbCache {
 
 namespace {
-// In the name: a new way of making them (v2: key frame at or after 1 s) leaves the old pictures to prune()
+// In the name: a new way of making them (v2: key frame at or after 1 s, v3: photos by their colour profile) leaves the
+// old pictures to prune()
 constexpr int kQuality = 85;
 constexpr qint64 kMaxBytes = 64ll << 20;
 constexpr int kUnusedDays = 60;
@@ -33,7 +34,7 @@ QString dir()
 QString fileFor(const QFileInfo& file)
 {
     const QByteArray key = (file.absoluteFilePath() + '|' + QString::number(file.size()) + '|'
-                            + QString::number(file.lastModified().toMSecsSinceEpoch()) + QStringLiteral("|v2"))
+                            + QString::number(file.lastModified().toMSecsSinceEpoch()) + QStringLiteral("|v3"))
                                .toUtf8();
     return dir() + '/' + QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex()) + ".jpg";
 }

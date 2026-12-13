@@ -22,6 +22,7 @@
 #include "engine/MemoryRelease.h"
 #include "engine/OutputColor.h"
 #include "engine/StabilizeCorrection.h"
+#include "engine/StillColor.h"
 #include "engine/StillFormat.h"
 #include "engine/VideoEffects.h"
 #include "engine/picture/CompEval.h"
@@ -523,12 +524,37 @@ struct Renderer::Impl {
         int begin = 0, end = 0;
     };
 
-    Source source(const QString& path, const QString& lane)
+    // A clip's file. A photo of a clip with an input color space picked by hand: its stored values, without its embedded
+    // profile (the choice speaks about those) - kept apart from the converted picture of the same file
+    Source source(const Clip& c, const QString& lane)
+    {
+        return source(c.mediaPath, lane, c.inputColorSpace != InputColorSpace::Auto);
+    }
+
+    Source source(const QString& path, const QString& lane, bool asStored = false)
     {
         // Before the proxy lookup: a change seen here re-resolves the file's proxy first (Engine's observer)
         const FileStamp::Stamp stamp = FileStamp::recent(path);
         const QString file = options.proxy ? options.proxy(path) : path;
-        const QString key = lane + '|' + file;
+        QString key = lane + '|' + file;
+        if (asStored) {
+            // Photos only: a video is one decoder per lane for both kinds. What is open already tells which it is
+            // (this runs for every picture; looksLikeStill opens the file)
+            const QString stored = lane + QLatin1String("~stored|") + file;
+            bool known = false;
+            {
+                std::lock_guard lock(sourceMutex);
+                const auto it = sources.find(key);
+                known = it != sources.end() && it->second.video && it->second.stamp == stamp;
+                asStored = !known;
+                if (asStored) { // opened (or found broken) as a photo before: looked at then
+                    const auto own = sources.find(stored);
+                    known = own != sources.end() && own->second.stamp == stamp;
+                }
+            }
+            if (!known) asStored = looksLikeStill(file);
+            if (asStored) key = stored;
+        }
         {
             std::vector<Source> stale; // closed outside the lock
             Source retried;            // a broken one tried again (closed outside the lock too)
@@ -612,6 +638,7 @@ struct Renderer::Impl {
             }
             stillsRead.fetch_add(1, std::memory_order_relaxed);
             QImage img = reader.read();
+            if (!asStored) img = StillColor::toSrgb(img);
             if (!img.isNull()) {
                 s.still = std::make_shared<StillSource>();
                 s.still->image = img.convertToFormat(QImage::Format_RGBA8888);
@@ -974,7 +1001,7 @@ struct Renderer::Impl {
     Image mediaPicture(const Clip& c, int t, const QString& lane, int dw, int dh, const Ctx& ctx, QSize* native,
                        uint8_t* into = nullptr)
     {
-        const Source s = source(c.mediaPath, lane);
+        const Source s = source(c, lane);
         if (s.still) {
             const QImage& img = s.still->image;
             *native = img.size();
@@ -1180,7 +1207,7 @@ struct Renderer::Impl {
     double nativeAspect(const Clip& c, const QString& lane)
     {
         if (c.pictureAspect > 0 && c.kind == ClipKind::Media) return c.pictureAspect; // a stretched recording put right
-        const Source s = source(c.mediaPath, lane);
+        const Source s = source(c, lane);
         if (s.still) return double(s.still->image.width()) / std::max(1, s.still->image.height());
         if (!s.video) return 0;
         const Video::Info& i = s.video->info;
@@ -2072,7 +2099,7 @@ struct Renderer::Impl {
                 src = mediaPicture(c, t, lane, fw, fh, ctx, &native);
             } else {
                 // At its own size (capped to what the output needs at the clip's largest zoom), placed when drawn
-                Source s = source(c.mediaPath, lane);
+                Source s = source(c, lane);
                 int nw = 0, nh = 0;
                 if (s.still) {
                     nw = s.still->image.width();
@@ -2096,7 +2123,8 @@ struct Renderer::Impl {
                 if (transform && tiltedEver(c)) scale = 1.0;
                 const int dw = scale < 1.0 ? std::max(2, int(std::ceil(nw * scale))) : nw;
                 const int dh = scale < 1.0 ? std::max(2, int(std::ceil(nh * scale))) : nh;
-                if (onto && s.still && dw == nw && dh == nh && !crop && !c.transform.hasBlurFill()) {
+                if (onto && s.still && dw == nw && dh == nh && !crop && !c.transform.hasBlurFill()
+                    && !ColorTransform::isExplicitTransform(c.inputColorSpace)) {
                     // Straight from the kept still (no copy)
                     const QImage& img = s.still->image;
                     layersDecoded.fetch_add(1, std::memory_order_relaxed);
@@ -2350,7 +2378,7 @@ struct Renderer::Impl {
         for (const EffectInstance& e : c->effects)
             if (e.enabled && e.effectId != QLatin1String(ColorGrade::EffectId)) return false;
         const QString lane = trackClipLane(tl, trackIndex, *c, prefix);
-        const Source s = source(c->mediaPath, lane);
+        const Source s = source(*c, lane);
         if (s.still) {
             if (!s.still->opaque) return false;
         } else if (!s.video || s.video->hasAlpha) {
@@ -2398,7 +2426,7 @@ struct Renderer::Impl {
         const QSizeF fit = MediaAspect::fit(nativeAspect(c, lane), QSizeF(ctx.PW, ctx.PH));
         if (std::lround(fit.width() * ctx.W / ctx.PW) != ctx.W || std::lround(fit.height() * ctx.H / ctx.PH) != ctx.H)
             return false;
-        const Source s = source(c.mediaPath, lane);
+        const Source s = source(c, lane);
         if (!s.video) return false;
         const Video::Info& info = s.video->info;
         if (!ColorTransform::isIdentity(c.inputColorSpace, info.tone)) return false; // HDR or explicit input color space
@@ -2925,6 +2953,7 @@ struct Renderer::Impl {
         Compose::Affine m;
         double opacity = 1;
         QRectF crop;
+        InputColorSpace inputSpace = InputColorSpace::Auto; // still to do on the card (op.rgba is converted already)
         bool graded = false;
         ColorGrade::Params grade;
         std::shared_ptr<const ColorGrade::Lut> gradeLut;
@@ -2951,9 +2980,7 @@ struct Renderer::Impl {
         if (StabilizeCorrection::of(c, options.format.rate, ctx.PH > 0 ? ctx.PW / ctx.PH : 0.0)) return false;
         // Tilted in depth: the card draws affine placements only; the CPU draws it through its homography
         if (tiltedEver(c)) return false;
-        // Explicit non-identity input color spaces run on the CPU in step C1 (GPU shader support comes in step C2)
-        if (ColorTransform::isExplicitTransform(c.inputColorSpace)) return false;
-        const Source s = source(c.mediaPath, lane);
+        const Source s = source(c, lane);
         // Larger than the card's largest texture (a panorama still; D3D11 takes 16384 px): drawn on the CPU
         const Gpu::Service* gpuNow = gpu.load(std::memory_order_relaxed);
         const int maxTexture = gpuNow ? gpuNow->info().maxTextureSize : 0;
@@ -2971,10 +2998,11 @@ struct Renderer::Impl {
     bool gpuMediaOp(const Clip& c, int f, const QString& lane, const Ctx& ctx, double k, GpuOp& op)
     {
         const int t = f - c.start;
-        const Source s = source(c.mediaPath, lane);
+        const Source s = source(c, lane);
         int nw = 0, nh = 0;
         if (s.still) {
             op.still = s.still;
+            op.inputSpace = c.inputColorSpace;
             nw = s.still->image.width();
             nh = s.still->image.height();
         } else if (s.video) {
@@ -2983,6 +3011,7 @@ struct Renderer::Impl {
             op.picture = fetchPicture(*s.video, file, ctx);
             if (!op.picture) return false;
             op.info = shownInfo(s.video->info, c.inputColorSpace);
+            op.inputSpace = c.inputColorSpace;
             nw = op.picture->frame->width;
             nh = op.picture->frame->height;
             // Interlaced 8-bit planar 4:2:0: the chroma rows alternate between the two fields. The CPU converts it
@@ -3000,6 +3029,7 @@ struct Renderer::Impl {
                 auto img = std::make_shared<Image>(nw, nh);
                 if (!Video::toRgba(*op.picture, op.info, img->data(), nw, nh, ctx.preview)) return false;
                 op.rgba = std::move(img);
+                op.inputSpace = InputColorSpace::Auto; // toRgba did it
             }
         }
         if (nw <= 0 || nh <= 0) return false;
@@ -3083,6 +3113,8 @@ struct Renderer::Impl {
             m.a = double(small.w) / img.width();
             m.e = double(small.h) / img.height();
             Compose::draw(small.data(), small.w, small.h, img.constBits(), img.width(), img.height(), m, 1.0);
+            if (ColorTransform::isExplicitTransform(c.inputColorSpace))
+                ColorTransform::toRec709Rgba8(c.inputColorSpace, small.data(), small.w, small.h);
         } else {
             const int w = op.picture->frame->width, h = op.picture->frame->height;
             const double k = std::min(1.0, double(kMost) / std::max(w, h));
@@ -3387,6 +3419,7 @@ struct Renderer::Impl {
             switch (op.kind) {
             case GpuOp::Draw: {
                 Gpu::TexturePtr src;
+                InputColorSpace inputSpace = op.inputSpace;
                 const bool upload = (op.rgba && !op.rgba->empty()) || op.picture || op.still;
                 if (op.rgba && !op.rgba->empty()) { // made on the CPU (also an interlaced picture, see gpuMediaOp)
                     src = g.uploadRgba(op.rgba->data(), op.rgba->w, op.rgba->h, op.premultiplied, op.mips);
@@ -3397,6 +3430,7 @@ struct Renderer::Impl {
                         std::vector<uint8_t> rgba(size_t(w) * h * 4);
                         if (Video::toRgba(*op.picture, op.info, rgba.data(), w, h, false))
                             src = g.uploadRgba(rgba.data(), w, h, false);
+                        inputSpace = InputColorSpace::Auto; // toRgba did it
                         keep.buffers.push_back(std::move(rgba));
                     }
                 } else if (op.still) {
@@ -3446,7 +3480,9 @@ struct Renderer::Impl {
                     return;
                 }
                 Gpu::LutPtr lut = op.graded ? luts.get(g, op) : nullptr;
-                g.draw(dst, {src.get(), op.m, op.opacity, lut.get(), op.crop});
+                Gpu::Context::Layer layer{src.get(), op.m, op.opacity, lut.get(), op.crop};
+                layer.inputSpace = inputSpace;
+                g.draw(dst, layer);
                 keep.textures.push_back(std::move(src));
                 break;
             }
@@ -3760,7 +3796,7 @@ void Renderer::prepare(int64_t frame)
         for (const Clip& c : clips) {
             if (!c.enabled || c.mediaPath.isEmpty() || c.isTitle() || c.isNested()) continue;
             const QString lane = d->trackClipLane(*tl, i, c, QString());
-            if (frame >= c.start - 50 && frame < c.end()) d->source(c.mediaPath, lane);
+            if (frame >= c.start - 50 && frame < c.end()) d->source(c, lane);
             // A clip starting soon: decode its first picture now (long-GOP material decodes up to seconds from the
             // keyframe before its in point; in the middle of playback the picture stood that long). Only when the
             // clip's decoder is not in use until then (a split without a jump continues on it, see clipLane).

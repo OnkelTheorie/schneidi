@@ -35,6 +35,7 @@
 // Recording: begin() starts one offscreen frame, the operations record passes, finish() submits and waits; readbacks
 //   asked for in between are filled by finish(). Keep everything of one output frame inside one begin/finish.
 
+#include "core/ColorSpace.h"
 #include "engine/video/Compose.h"
 
 #include <QRectF>
@@ -145,6 +146,9 @@ public:
         // a corner pin; Compose::draw with a Homography: mip steps by the overall shrink)
         bool projective = false;
         Compose::Homography h;
+        // Input color space picked at the clip (Auto/Unchanged/Rec.709: nothing to do; a source's own HDR signal is
+        // in its planes' description, uploadYuv). With the layer, not the texture: clips share a photo's texture
+        InputColorSpace inputSpace = InputColorSpace::Auto;
     };
     // Source over: draws the layer onto dst (premultiplied)
     void draw(Texture& dst, const Layer& layer);

@@ -300,6 +300,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/engine/LosslessJpeg.h     src/engine/LosslessJpeg.cpp
     src/engine/RawDevelop.h       src/engine/RawDevelop.cpp
     src/engine/StillFormat.h      src/engine/DngImagePlugin.cpp
+    src/engine/StillColor.h       src/engine/StillColor.cpp
     src/engine/HardwareEncoders.h src/engine/HardwareEncoders.cpp
     src/engine/Extensions.h       src/engine/Extensions.cpp
     src/engine/Inference.h        src/engine/Inference.cpp

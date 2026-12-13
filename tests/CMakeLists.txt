@@ -145,6 +145,7 @@ schneidi_test(test_hdr_tone) # HDR -> SDR (HLG/PQ): known values, tables and the
 schneidi_test(test_dng_meta) # DNG parser: all fields, embedded JPEG preview + orientation, hostile files, what FFmpeg's tiff decoder returns
 schneidi_test(test_lossless_jpeg) # own lossless JPEG (SOF3) decoder for DNG: round trip, damaged and lying streams
 schneidi_test(test_dng_import) # DNG photos as media: QImageReader plugin, probe, timeline picture, quick thumbnails, damaged files
+schneidi_test(test_still_color) # photos with an embedded colour profile (Display P3, Adobe RGB, sRGB variants, grey): shown as sRGB; a space picked by hand takes the stored values
 schneidi_test(test_raw_develop) # DNG RAW developer: WB, demosaic, matrix/Bradford, HdrTone shoulder, crop/orientation, strips/tiles/LinearRaw, fallback, 24 MP timing
 schneidi_test(test_color_transform) # per-clip input color spaces (Rec.709/sRGB/601/P3/2020/HLG/PQ/Apple Log/S-Log3/V-Log/LogC3)
 target_link_libraries(test_color_transform PRIVATE schneidi_cli_lib)

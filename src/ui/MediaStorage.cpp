@@ -7,6 +7,7 @@
 #include "core/NameMatch.h"
 #include "engine/Background.h"
 #include "engine/ProxyManager.h"
+#include "engine/StillColor.h"
 #include "engine/StillFormat.h"
 #include "engine/StorageThumbCache.h"
 #include "engine/video/Thumbnails.h"
@@ -1143,7 +1144,7 @@ void MediaStorage::nextThumb()
                     reader.setQuality(25); // speed first: a camera raw gives its embedded picture
                     const QSize size = reader.size();
                     if (size.isValid()) reader.setScaledSize(size.scaled(kThumb, Qt::KeepAspectRatio));
-                    img = reader.read();
+                    img = StillColor::toSrgb(reader.read());
                     // as framed() shows it: transparent parts over black (JPEG has no alpha), at most kThumb large
                     if (!img.isNull() && (img.width() > kThumb.width() || img.height() > kThumb.height()))
                         img = img.scaled(kThumb, Qt::KeepAspectRatio, Qt::SmoothTransformation);

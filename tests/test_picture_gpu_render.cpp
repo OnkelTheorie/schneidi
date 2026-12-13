@@ -8,6 +8,7 @@
 
 #include "check.h"
 
+#include "core/ColorSpace.h"
 #include "core/CompGraph.h"
 #include "core/EffectRegistry.h"
 #include "engine/ColorGrade.h"
@@ -20,6 +21,7 @@
 #include <QFile>
 #include <QElapsedTimer>
 #include <QGuiApplication>
+#include <QImage>
 #include <QTemporaryDir>
 
 #include <clocale>
@@ -249,6 +251,88 @@ int main(int argc, char** argv)
         const Picture::Frame a = on.render(0), b = raw.render(0);
         if (CHECK(!a.isNull() && !b.isNull()))
             CHECK(compare(a.bits(), b.bits(), size_t(a.width()) * a.height() * 4).mean > 3);
+    }
+
+    // Input color spaces picked at the clip (0.29): every one drawn by the card itself, like the CPU's tables
+    {
+        const QString deep = Check::makeMedia(
+            tmp.filePath("deep.mkv"),
+            {"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=1", "-vf",
+             "setparams=color_trc=bt709:color_primaries=bt709:colorspace=bt709,format=yuv420p10le", "-c:v", "ffv1"});
+        // A soft picture through greys and colours: no edges, so the limits can be tight
+        QImage soft(640, 360, QImage::Format_RGB32);
+        for (int y = 0; y < soft.height(); ++y)
+            for (int x = 0; x < soft.width(); ++x)
+                soft.setPixelColor(x, y, y < 120 ? QColor(x * 255 / 639, x * 255 / 639, x * 255 / 639)
+                                                 : QColor::fromHsvF(x / 640.0, (y - 120) / 240.0, 0.8));
+        const QString photo = tmp.filePath("soft.png");
+        CHECK(soft.save(photo));
+        if (CHECK(!deep.isEmpty())) {
+            for (const ColorSpace::InputInfo& info : ColorSpace::allInputs()) {
+                if (info.space == InputColorSpace::Auto) continue;
+                for (const QString& file : {deep, photo}) {
+                    const bool still = file == photo;
+                    Clip c = media(1, file, 0, 30);
+                    c.inputColorSpace = info.space;
+                    const QByteArray name = QByteArray(info.id) + (still ? " photo" : " video");
+                    // HDR and camera log curves are steep near black and for pure colours: the CPU's picture scaled
+                    // in 8 bits before the curve differs there by more than the card's (0.2 % of the pixels)
+                    const bool steep = ColorSpace::isHdrOrLog(info.space);
+                    same(name.constData(), oneTrack({c}), {0}, still ? (steep ? 0.4 : 0.2) : 1.8,
+                         still ? (steep ? 34 : 50) : (steep ? 23 : 28));
+                    Picture::Renderer r(oneTrack({c}), options(Picture::Mode::Export, true));
+                    CHECK(r.render(0).gpu());
+                    CHECK_EQ(r.stats().layersCpu, 0);
+                }
+            }
+            // With a grade on top; the same photo twice with different spaces
+            Clip graded = media(1, deep, 0, 30);
+            graded.inputColorSpace = InputColorSpace::SonySLog3;
+            grade(graded, true);
+            same("slog3 + grade", oneTrack({graded}), {0}, 1.8, 23);
+            Timeline twice = oneTrack({media(1, photo, 0, 30)});
+            twice.video.resize(2);
+            Clip half = media(2, photo, 0, 30);
+            half.inputColorSpace = InputColorSpace::AppleLog;
+            half.transform.zoomX = half.transform.zoomY = 0.5;
+            twice.video[1].clips << half;
+            same("photo in two spaces", twice, {0}, 0.4, 38);
+            // Converted by the CPU on the way (interlaced 4:2:0): not a second time by the card
+            const QString fields = Check::makeMedia(
+                tmp.filePath("fields.mp4"),
+                {"-f", "lavfi", "-i", "gradients=size=1280x720:rate=30:duration=1:seed=3", "-vf", "setfield=tff", "-c:v", "libx264",
+                 "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-flags", "+ildct+ilme", "-x264-params", "tff=1"});
+            if (CHECK(!fields.isEmpty())) {
+                Clip c = media(1, fields, 0, 20);
+                c.inputColorSpace = InputColorSpace::DisplayP3;
+                same("interlaced display-p3", oneTrack({c}), {4}, 1.0, 35);
+            }
+            // Soft transparency: converted on straight colour
+            QImage clear = soft.convertToFormat(QImage::Format_ARGB32);
+            for (int y = 0; y < clear.height(); ++y)
+                for (int x = 0; x < clear.width(); ++x) {
+                    QColor p = clear.pixelColor(x, y);
+                    p.setAlpha(64 + y * 191 / clear.height());
+                    clear.setPixelColor(x, y, p);
+                }
+            const QString clearFile = tmp.filePath("clear.png");
+            CHECK(clear.save(clearFile));
+            Timeline over = oneTrack({media(1, g_still, 0, 30)});
+            over.video.resize(2);
+            Clip top = media(2, clearFile, 0, 30);
+            top.inputColorSpace = InputColorSpace::DisplayP3;
+            over.video[1].clips << top;
+            same("transparent display-p3", over, {0}, 1.0, 35);
+            // The blurred fill behind a narrow picture is made from the converted picture too
+            for (const QString& file : {deep, photo}) {
+                Clip c = media(1, file, 0, 30);
+                c.inputColorSpace = InputColorSpace::DisplayP3;
+                c.transform.fill = FitFill::Blur;
+                c.transform.zoomX = c.transform.zoomY = 0.6;
+                c.transform.fillBlur = 40;
+                same(file == photo ? "blur fill photo p3" : "blur fill video p3", oneTrack({c}), {0}, 2.0, 28);
+            }
+        }
     }
 
     // A clip tilted in depth over a plain one: the card leaves it to the CPU (homography), the frame stays the same
