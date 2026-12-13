@@ -22,6 +22,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 #ifdef __linux__
@@ -1137,6 +1138,73 @@ void testBenchmark24Mp()
     }
 }
 
+// Calibration values no camera writes: finite as double, infinite or NaN once multiplied as float. NaN as a table index
+// read gigabytes beside the table (crash)
+void testAbsurdCalibration()
+{
+    SynthDng::Spec s;
+    s.width = 64;
+    s.height = 48;
+    s.samples.assign(size_t(s.width) * s.height, 20000);
+    s.colorMatrix1 = kXyzD65ToRec709;
+    const QByteArray bytes = SynthDng::build(s);
+    const auto good = DngMeta::readFromMemory(bytes);
+    if (!CHECK(good.has_value())) return;
+    const QImage normal = RawDevelop::developFromMemory(bytes, *good).image;
+    CHECK(!normal.isNull());
+    for (const double huge : {1e34, 1e36, 1e40, 1e300, -1e40}) {
+        DngMeta::Info info = *good;
+        info.hasForwardMatrix1 = true;
+        info.forwardMatrix1 = {huge, 0, 0, 0, huge, 0, 0, 0, huge};
+        info.hasBaselineExposure = true;
+        info.baselineExposure = 16;
+        const auto r = RawDevelop::developFromMemory(bytes, info);
+        CHECK_EQ(r.image.size(), normal.size()); // some picture, no crash
+        info = *good;
+        info.colorMatrix1 = {1 / huge, 0, 0, 0, 1 / huge, 0, 0, 0, 1 / huge};
+        CHECK_EQ(RawDevelop::developFromMemory(bytes, info).image.size(), normal.size());
+    }
+    // The table lookup itself takes any number
+    const auto& table = HdrTone::encodeBt1886Table();
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    CHECK_EQ(HdrTone::lookupRoot(table, nan), table.front());
+    CHECK_EQ(HdrTone::lookupRoot(table, -inf), table.front());
+    CHECK_EQ(HdrTone::lookupRoot(table, inf), table.back());
+}
+
+// A few KB of Deflate data that claim a 256 MP picture: refused before the memory for it is taken
+void testDeflateBomb()
+{
+#ifdef __linux__
+    SynthDng::Spec s;
+    s.width = 64;
+    s.height = 48;
+    s.compression = 8;
+    s.samples.assign(size_t(s.width) * s.height, 20000);
+    QByteArray bytes = SynthDng::build(s);
+    CHECK(RawDevelop::developFromMemory(bytes).ok());
+    int patched = 0;
+    for (qsizetype i = 0; i + 12 <= bytes.size(); ++i) { // directory entries: tag, type, count 1, value (little-endian)
+        auto* p = reinterpret_cast<uint8_t*>(bytes.data() + i);
+        const unsigned tag = p[0] | p[1] << 8, type = p[2] | p[3] << 8, count = p[4] | p[5] << 8 | p[6] << 16 | p[7] << 24;
+        const unsigned value = p[8] | p[9] << 8;
+        if ((tag != 0x100 && tag != 0x101 && tag != 0x116) || (type != 3 && type != 4) || count != 1 || (value != 64 && value != 48))
+            continue;
+        p[8] = 16000 & 255, p[9] = 16000 >> 8;
+        ++patched;
+    }
+    CHECK(patched >= 2);
+    bytes.append(QByteArray(4 << 20, 'x')); // padding must not make the claim believable
+    rusage before{}, after{};
+    getrusage(RUSAGE_SELF, &before);
+    const auto r = RawDevelop::developFromMemory(bytes);
+    getrusage(RUSAGE_SELF, &after);
+    std::printf("deflate bomb: %ld MB more at the peak, method %d\n", (after.ru_maxrss - before.ru_maxrss) / 1024, int(r.method));
+    CHECK((after.ru_maxrss - before.ru_maxrss) / 1024 < 100);
+    CHECK(!r.ok());
+#endif
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1161,6 +1229,8 @@ int main(int argc, char** argv)
     testHostileAndTruncatedInputs();
     testLosslessJpeg(dir);
     testCropOutOfRange();
+    testAbsurdCalibration();
+    testDeflateBomb();
     testBenchmark24Mp();
 
     return Check::result();

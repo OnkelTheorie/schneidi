@@ -118,7 +118,7 @@ inline constexpr int kRootSteps = 4096; // tables over sqrt(x) for x in 0..1 (fi
 
 inline float lookupRoot(const std::array<float, kRootSteps + 1>& t, float x)
 {
-    const float u = std::sqrt(std::clamp(x, 0.0f, 1.0f)) * kRootSteps;
+    const float u = x > 0.0f ? std::sqrt(std::min(x, 1.0f)) * kRootSteps : 0.0f; // (NaN: 0, never an index beside the table)
     const int i = std::min(int(u), kRootSteps - 1);
     const float f = u - float(i);
     return t[i] + (t[i + 1] - t[i]) * f;

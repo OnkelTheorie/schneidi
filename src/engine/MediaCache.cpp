@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/MediaCache.h"
 #include "core/AppPaths.h"
+#include "core/Slideshow.h"
 #include "engine/picture/MediaStills.h"
 
 #include "engine/ClipFormat.h"
@@ -276,8 +277,14 @@ QImage MediaCache::thumbnail(const QString& path, int frame, int tolerance, int 
     auto it = m_keys.find(path);
     if (it == m_keys.end()) { // first look at the file -> start the keyframe pass
         it = m_keys.insert(path, {});
-        m_stripJobs.push_back(path);
-        m_stripCond.wakeOne();
+        if (Slideshow::isImageFile(path)) {
+            // A photo has no key frames to look for: its tile comes from the picture engine, as the preview's picture
+            // does (FFmpeg reads a JPEG without its colour profile and a camera raw without our developer)
+            it->done = it->failed = true;
+        } else {
+            m_stripJobs.push_back(path);
+            m_stripCond.wakeOne();
+        }
     }
     const KeyIndex& ki = *it;
     const auto next = std::upper_bound(ki.frames.cbegin(), ki.frames.cend(), frame);
