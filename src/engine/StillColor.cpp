@@ -55,8 +55,9 @@ QImage toSrgb(const QImage& image)
     if (rgb && !changesColors(from, srgb)) return image;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     // Grey and CMYK pictures have to change their pixel format on the way
-    const QImage out = rgb && !image.isGrayscale() ? image.convertedToColorSpace(srgb)
-                                                   : image.convertedToColorSpace(srgb, QImage::Format_RGBA8888);
+    const bool grey = image.format() == QImage::Format_Grayscale8 || image.format() == QImage::Format_Grayscale16;
+    const QImage out = rgb && !grey ? image.convertedToColorSpace(srgb)
+                                    : image.convertedToColorSpace(srgb, QImage::Format_RGBA8888);
 #else
     const QImage out = image.convertedToColorSpace(srgb);
 #endif

@@ -547,9 +547,9 @@ struct Renderer::Impl {
                 const auto it = sources.find(key);
                 known = it != sources.end() && it->second.video && it->second.stamp == stamp;
                 asStored = !known;
-                if (asStored) {
+                if (asStored) { // opened (or found broken) as a photo before: looked at then
                     const auto own = sources.find(stored);
-                    known = own != sources.end() && own->second.still && own->second.stamp == stamp;
+                    known = own != sources.end() && own->second.stamp == stamp;
                 }
             }
             if (!known) asStored = looksLikeStill(file);
@@ -2123,7 +2123,8 @@ struct Renderer::Impl {
                 if (transform && tiltedEver(c)) scale = 1.0;
                 const int dw = scale < 1.0 ? std::max(2, int(std::ceil(nw * scale))) : nw;
                 const int dh = scale < 1.0 ? std::max(2, int(std::ceil(nh * scale))) : nh;
-                if (onto && s.still && dw == nw && dh == nh && !crop && !c.transform.hasBlurFill()) {
+                if (onto && s.still && dw == nw && dh == nh && !crop && !c.transform.hasBlurFill()
+                    && !ColorTransform::isExplicitTransform(c.inputColorSpace)) {
                     // Straight from the kept still (no copy)
                     const QImage& img = s.still->image;
                     layersDecoded.fetch_add(1, std::memory_order_relaxed);
@@ -2952,6 +2953,7 @@ struct Renderer::Impl {
         Compose::Affine m;
         double opacity = 1;
         QRectF crop;
+        InputColorSpace inputSpace = InputColorSpace::Auto; // still to do on the card (op.rgba is converted already)
         bool graded = false;
         ColorGrade::Params grade;
         std::shared_ptr<const ColorGrade::Lut> gradeLut;
@@ -2978,8 +2980,6 @@ struct Renderer::Impl {
         if (StabilizeCorrection::of(c, options.format.rate, ctx.PH > 0 ? ctx.PW / ctx.PH : 0.0)) return false;
         // Tilted in depth: the card draws affine placements only; the CPU draws it through its homography
         if (tiltedEver(c)) return false;
-        // Explicit non-identity input color spaces run on the CPU in step C1 (GPU shader support comes in step C2)
-        if (ColorTransform::isExplicitTransform(c.inputColorSpace)) return false;
         const Source s = source(c, lane);
         // Larger than the card's largest texture (a panorama still; D3D11 takes 16384 px): drawn on the CPU
         const Gpu::Service* gpuNow = gpu.load(std::memory_order_relaxed);
@@ -3002,6 +3002,7 @@ struct Renderer::Impl {
         int nw = 0, nh = 0;
         if (s.still) {
             op.still = s.still;
+            op.inputSpace = c.inputColorSpace;
             nw = s.still->image.width();
             nh = s.still->image.height();
         } else if (s.video) {
@@ -3010,6 +3011,7 @@ struct Renderer::Impl {
             op.picture = fetchPicture(*s.video, file, ctx);
             if (!op.picture) return false;
             op.info = shownInfo(s.video->info, c.inputColorSpace);
+            op.inputSpace = c.inputColorSpace;
             nw = op.picture->frame->width;
             nh = op.picture->frame->height;
             // Interlaced 8-bit planar 4:2:0: the chroma rows alternate between the two fields. The CPU converts it
@@ -3027,6 +3029,7 @@ struct Renderer::Impl {
                 auto img = std::make_shared<Image>(nw, nh);
                 if (!Video::toRgba(*op.picture, op.info, img->data(), nw, nh, ctx.preview)) return false;
                 op.rgba = std::move(img);
+                op.inputSpace = InputColorSpace::Auto; // toRgba did it
             }
         }
         if (nw <= 0 || nh <= 0) return false;
@@ -3110,6 +3113,8 @@ struct Renderer::Impl {
             m.a = double(small.w) / img.width();
             m.e = double(small.h) / img.height();
             Compose::draw(small.data(), small.w, small.h, img.constBits(), img.width(), img.height(), m, 1.0);
+            if (ColorTransform::isExplicitTransform(c.inputColorSpace))
+                ColorTransform::toRec709Rgba8(c.inputColorSpace, small.data(), small.w, small.h);
         } else {
             const int w = op.picture->frame->width, h = op.picture->frame->height;
             const double k = std::min(1.0, double(kMost) / std::max(w, h));
@@ -3414,6 +3419,7 @@ struct Renderer::Impl {
             switch (op.kind) {
             case GpuOp::Draw: {
                 Gpu::TexturePtr src;
+                InputColorSpace inputSpace = op.inputSpace;
                 const bool upload = (op.rgba && !op.rgba->empty()) || op.picture || op.still;
                 if (op.rgba && !op.rgba->empty()) { // made on the CPU (also an interlaced picture, see gpuMediaOp)
                     src = g.uploadRgba(op.rgba->data(), op.rgba->w, op.rgba->h, op.premultiplied, op.mips);
@@ -3424,6 +3430,7 @@ struct Renderer::Impl {
                         std::vector<uint8_t> rgba(size_t(w) * h * 4);
                         if (Video::toRgba(*op.picture, op.info, rgba.data(), w, h, false))
                             src = g.uploadRgba(rgba.data(), w, h, false);
+                        inputSpace = InputColorSpace::Auto; // toRgba did it
                         keep.buffers.push_back(std::move(rgba));
                     }
                 } else if (op.still) {
@@ -3473,7 +3480,9 @@ struct Renderer::Impl {
                     return;
                 }
                 Gpu::LutPtr lut = op.graded ? luts.get(g, op) : nullptr;
-                g.draw(dst, {src.get(), op.m, op.opacity, lut.get(), op.crop});
+                Gpu::Context::Layer layer{src.get(), op.m, op.opacity, lut.get(), op.crop};
+                layer.inputSpace = inputSpace;
+                g.draw(dst, layer);
                 keep.textures.push_back(std::move(src));
                 break;
             }

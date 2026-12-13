@@ -492,6 +492,17 @@ void testRenderedFrame()
         const QColor cp = stillP3.pixelColor(64, 36);
         CHECK(ca.red() == 255 && ca.green() == 0 && ca.blue() == 0);
         CHECK(cp.red() > 240 && cp.green() > 35 && cp.green() < 70 && cp.blue() > 45 && cp.blue() < 85);
+        // Smaller in the frame, drawn from the kept picture at its own size: the same colour
+        Timeline tl;
+        tl.video.resize(1);
+        Clip c;
+        c.id = 1;
+        c.mediaPath = stillPath;
+        c.out = 5;
+        c.inputColorSpace = InputColorSpace::DisplayP3;
+        c.transform.zoomX = c.transform.zoomY = 0.95;
+        tl.video[0].clips << c;
+        CHECK_EQ(Check::renderFrame(tl, fmt, 1).pixelColor(64, 36).name(), cp.name());
     }
 }
 

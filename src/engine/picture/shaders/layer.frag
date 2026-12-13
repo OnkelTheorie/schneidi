@@ -20,7 +20,9 @@ layout(std140, binding = 0) uniform Uniforms {
     vec4 lut;     // 3D LUT: scale, offset; source texels of the mip level per target pixel along source x, y
     vec4 crop;    // source pixels kept: x0, y0, x1, y1 (x1 < x0 = no crop)
     vec4 persp;   // destination -> source w = dot(persp.xyz, (x, y, 1)) (projective; affine: 0, 0, 1)
-    vec4 tone;    // HDR -> SDR of Y'CbCr: transfer (0 none, 1 HLG, 2 PQ), BT.2020 primaries (1) or BT.709 (0)
+    vec4 tone;    // input color space -> BT.709: transfer (0 none, 1 HLG, 2 PQ, 3 BT.1886, 4 sRGB, 5 Apple Log,
+                  // 6 S-Log3, 7 V-Log, 8 LogC3), for 1 and 2 BT.2020 primaries (1) or BT.709 (0)
+    vec4 prim[3]; // for 3 and up: linear source RGB -> linear BT.709, rows
 };
 layout(binding = 1) uniform sampler2D tex0;
 layout(binding = 2) uniform sampler2D tex1;
@@ -83,6 +85,59 @@ vec4 sampleAt(vec2 q, ivec2 size, int lod, int mode)
     return vec4(ysum, uv * alpha, alpha);
 }
 
+// Linear BT.709 light of luminance m (0..1): out-of-gamut colours towards their luminance, then BT.1886 inverse
+// (engine/HdrTone desaturateToGamut)
+vec3 gamutEncode(vec3 lin, float m)
+{
+    if (m <= 0.0) return vec3(0.0);
+    if (m >= 1.0) return vec3(1.0);
+    float lo = min(lin.r, min(lin.g, lin.b));
+    if (lo < 0.0) lin = m + (lin - m) * (m / (m - lo));
+    float hi = max(lin.r, max(lin.g, lin.b));
+    if (hi > 1.0) lin = m + (lin - m) * ((1.0 - m) / (hi - m));
+    return pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.4));
+}
+
+// Linear BT.709 light (1 = reference white) -> tone curve on the luminance -> signal (engine/HdrTone toneMapRec709)
+vec3 toneEncode(vec3 lin)
+{
+    lin *= 0.6; // HdrTone kGain
+    float y = dot(vec3(0.2126, 0.7152, 0.0722), lin);
+    if (y <= 0.0) return vec3(0.0);
+    const float knee = 0.45, peak = 1000.0 / 203.0 * 0.6, slope = (peak - knee) / (1.0 - knee);
+    float x = (y - knee) / (peak - knee);
+    float m = y <= knee ? y : knee + (1.0 - knee) * (x * slope / (1.0 + (slope - 1.0) * x));
+    return gamutEncode(lin * (m / y), m);
+}
+
+// Input color spaces picked at the clip, the same calculation as engine/ColorTransform (keep both alike): display
+// spaces (3, 4) keep their light, camera logs (5 and up) take HDR's tone curve
+vec3 fromSpace(vec3 c)
+{
+    vec3 lin;
+    if (tone.x < 3.5) {
+        lin = pow(c, vec3(2.4));
+    } else if (tone.x < 4.5) {
+        lin = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
+    } else if (tone.x < 5.5) { // Apple Log
+        const float r0 = -0.05641088, rt = 0.01, k = 47.28711236;
+        const float pt = k * (rt - r0) * (rt - r0);
+        lin = mix(exp2((c - 0.69336945) / 0.08550479) - 0.00964052, sqrt(c / k) + r0, lessThan(c, vec3(pt)));
+    } else if (tone.x < 6.5) { // S-Log3
+        vec3 code = c * 1023.0;
+        lin = mix((code - 95.0) * 0.01125 / (171.2102946929 - 95.0), pow(vec3(10.0), (code - 420.0) / 261.5) * 0.19 - 0.01,
+                  greaterThanEqual(code, vec3(171.2102946929)));
+    } else if (tone.x < 7.5) { // V-Log
+        lin = mix(pow(vec3(10.0), (c - 0.598206) / 0.241514) - 0.00873, (c - 0.125) / 5.6, lessThan(c, vec3(0.181)));
+    } else { // LogC3 EI 800
+        lin = mix((c - 0.092809) / 5.367655, (pow(vec3(10.0), (c - 0.385537) / 0.247190) - 0.052272) / 5.555556,
+                  greaterThan(c, vec3(5.367655 * 0.010591 + 0.092809)));
+    }
+    lin = max(lin, 0.0);
+    lin = vec3(dot(prim[0].xyz, lin), dot(prim[1].xyz, lin), dot(prim[2].xyz, lin));
+    return tone.x < 4.5 ? gamutEncode(lin, dot(vec3(0.2126, 0.7152, 0.0722), lin)) : toneEncode(lin);
+}
+
 // HDR -> SDR, the same calculation as engine/HdrTone (keep both alike): signal R'G'B' -> relative display light
 // (HLG: inverse OETF + OOTF for 1000 nits, PQ: EOTF; 1 = reference white 203 nits) -> BT.709 primaries -> tone curve on
 // the luminance -> out-of-gamut colours towards their luminance -> BT.1886 inverse
@@ -101,20 +156,10 @@ vec3 hdrToSdr(vec3 c)
     if (wide)
         lin = vec3(dot(vec3(1.660491, -0.587641, -0.072850), lin), dot(vec3(-0.124550, 1.132900, -0.008349), lin),
                    dot(vec3(-0.018151, -0.100579, 1.118730), lin));
-    lin *= 0.6; // HdrTone kGain
-    float y = dot(vec3(0.2126, 0.7152, 0.0722), lin);
-    if (y <= 0.0) return vec3(0.0);
-    const float knee = 0.45, peak = 1000.0 / 203.0 * 0.6, slope = (peak - knee) / (1.0 - knee);
-    float x = (y - knee) / (peak - knee);
-    float m = y <= knee ? y : knee + (1.0 - knee) * (x * slope / (1.0 + (slope - 1.0) * x));
-    if (m >= 1.0) return vec3(1.0);
-    lin *= m / y;
-    float lo = min(lin.r, min(lin.g, lin.b));
-    if (lo < 0.0) lin = m + (lin - m) * (m / (m - lo));
-    float hi = max(lin.r, max(lin.g, lin.b));
-    if (hi > 1.0) lin = m + (lin - m) * ((1.0 - m) / (hi - m));
-    return pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.4));
+    return toneEncode(lin);
 }
+
+vec3 toRec709(vec3 c) { return tone.x < 2.5 ? hdrToSdr(c) : fromSpace(c); }
 
 // Share of source position st (pixels of level 0) kept by the crop (area share like Compose::crop; 1 = no crop)
 float cropShare(vec2 st)
@@ -160,9 +205,11 @@ void main()
     vec4 color;
     if (mode <= 1) {
         color = acc;
-        if (chroma.w > 0.5 && color.a > 0.0) { // grade on straight colour
+        if ((chroma.w > 0.5 || tone.x > 0.5) && color.a > 0.0) { // on straight colour
             vec3 c = clamp(color.rgb / color.a, 0.0, 1.0);
-            color.rgb = texture(lut3, c * lut.x + lut.y).rgb * color.a;
+            if (tone.x > 0.5) c = toRec709(c);
+            if (chroma.w > 0.5) c = texture(lut3, c * lut.x + lut.y).rgb;
+            color.rgb = c * color.a;
         }
     } else {
         float alpha = acc.a;
@@ -170,7 +217,7 @@ void main()
         float Y = acc.r / alpha * chroma.z;
         vec2 uv = acc.gb / alpha * chroma.z;
         vec3 c = clamp((yuv * vec4(Y, uv, 1.0)).rgb, 0.0, 1.0);
-        if (tone.x > 0.5) c = hdrToSdr(c);
+        if (tone.x > 0.5) c = toRec709(c);
         if (chroma.w > 0.5) c = texture(lut3, c * lut.x + lut.y).rgb;
         color = vec4(c * alpha, alpha);
     }

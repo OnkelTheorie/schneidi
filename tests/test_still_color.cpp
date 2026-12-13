@@ -186,12 +186,25 @@ void testKinds(const QTemporaryDir& tmp)
     // Grey with a profile: stays grey and is there
     QImage grey(kFormat.width, kFormat.height, QImage::Format_Grayscale8);
     grey.fill(100);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     grey.setColorSpace(QColorSpace(QPointF(0.3127, 0.3290), QColorSpace::TransferFunction::Linear));
+#else
+    grey.setColorSpace(QColorSpace(QColorSpace::SRgbLinear));
+#endif
     const QImage g = StillColor::toSrgb(grey);
     CHECK(!g.isNull() && g.size() == grey.size());
     const QColor c = g.pixelColor(5, 5);
     CHECK(c.red() == c.green() && c.green() == c.blue());
     CHECK(std::abs(c.red() - int(std::lround(255 * srgbEncode(100 / 255.0)))) <= 2);
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    // An HDR profile would only be clipped: left as it is
+    for (const auto curve : {QColorSpace::TransferFunction::St2084, QColorSpace::TransferFunction::Hlg}) {
+        QImage hdr = stripes({8, 8});
+        hdr.setColorSpace(QColorSpace(QColorSpace::Primaries::Bt2020, curve));
+        CHECK(hdr.colorSpace().isValid() && StillColor::toSrgb(hdr).constBits() == hdr.constBits());
+    }
+#endif
 
     // Nothing to convert: the same picture, not a copy
     const QImage none = stripes({8, 8});
