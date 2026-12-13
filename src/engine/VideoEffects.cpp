@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/VideoEffects.h"
 
+#include "engine/HdrTone.h"
 #include "engine/video/Blend.h"
 #include "engine/video/Compose.h"
 #include "engine/video/Distance.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -746,11 +748,63 @@ void alphaOps(uint8_t* rgba, int width, int height, const AlphaParams& p)
     }
 }
 
+namespace {
+
+const std::array<float, 256>& decodeBt1886Table()
+{
+    static const std::array<float, 256> t = [] {
+        std::array<float, 256> out{};
+        for (int v = 0; v < 256; ++v) out[v] = float(std::pow(v / 255.0, HdrTone::kDisplayGamma));
+        return out;
+    }();
+    return t;
+}
+
+inline float clamp01(float v) { return v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f; }
+
+} // namespace
+
+void colorMatrix(uint8_t* rgba, int width, int height, const ColorMatrixParams& p)
+{
+    if (!rgba || width <= 0 || height <= 0) return;
+    constexpr double kEps = 1e-9;
+    bool identity = true;
+    for (int i = 0; i < 3 && identity; ++i) {
+        if (std::abs(p.offset[i]) > kEps) identity = false;
+        for (int j = 0; j < 3 && identity; ++j)
+            if (std::abs(p.m[i][j] - (i == j ? 1.0 : 0.0)) > kEps) identity = false;
+    }
+    if (identity) return;
+
+    const auto& dec = decodeBt1886Table();
+    const auto& enc = HdrTone::encodeBt1886Table();
+    const float m00 = float(p.m[0][0]), m01 = float(p.m[0][1]), m02 = float(p.m[0][2]);
+    const float m10 = float(p.m[1][0]), m11 = float(p.m[1][1]), m12 = float(p.m[1][2]);
+    const float m20 = float(p.m[2][0]), m21 = float(p.m[2][1]), m22 = float(p.m[2][2]);
+    const float o0 = float(p.offset[0]), o1 = float(p.offset[1]), o2 = float(p.offset[2]);
+
+    const int minRows = std::max(1, 65536 / std::max(1, width));
+    Compose::forRows(height, minRows, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            uint8_t* px = rgba + size_t(y) * width * 4;
+            for (int x = 0; x < width; ++x, px += 4) {
+                const float r = dec[px[0]], g = dec[px[1]], b = dec[px[2]];
+                const float nr = clamp01(m00 * r + m01 * g + m02 * b + o0);
+                const float ng = clamp01(m10 * r + m11 * g + m12 * b + o1);
+                const float nb = clamp01(m20 * r + m21 * g + m22 * b + o2);
+                px[0] = uint8_t(HdrTone::lookupRoot(enc, nr) * 255.0f + 0.5f);
+                px[1] = uint8_t(HdrTone::lookupRoot(enc, ng) * 255.0f + 0.5f);
+                px[2] = uint8_t(HdrTone::lookupRoot(enc, nb) * 255.0f + 0.5f);
+            }
+        }
+    });
+}
+
 // ---- By effect id ----
 
 namespace {
 
-enum class Kind { Key, Glow, Halftone, Noise, Scanlines, NoSync, Gradient, Alpha };
+enum class Kind { Key, Glow, Halftone, Noise, Scanlines, NoSync, Gradient, Alpha, ColorMatrix };
 struct Entry {
     const char* id;
     Kind kind;
@@ -764,6 +818,7 @@ constexpr Entry kEntries[] = {
     {"frei0r.nosync0r", Kind::NoSync},
     {"frei0r.cairogradient", Kind::Gradient},
     {"frei0r.alpha0ps_alpha0ps", Kind::Alpha},
+    {"color_matrix", Kind::ColorMatrix},
 };
 
 const Entry* entry(const QString& id)
@@ -834,6 +889,17 @@ bool apply(const QString& effectId, uint8_t* img, int w, int h, const Params& pa
         p.amount = c.num("4", p.amount);
         p.invert = c.flag("5", p.invert);
         alphaOps(img, w, h, p);
+        break;
+    }
+    case Kind::ColorMatrix: {
+        ColorMatrixParams p;
+        p.m[0][0] = c.num("rr", 1.0); p.m[0][1] = c.num("rg", 0.0); p.m[0][2] = c.num("rb", 0.0);
+        p.m[1][0] = c.num("gr", 0.0); p.m[1][1] = c.num("gg", 1.0); p.m[1][2] = c.num("gb", 0.0);
+        p.m[2][0] = c.num("br", 0.0); p.m[2][1] = c.num("bg", 0.0); p.m[2][2] = c.num("bb", 1.0);
+        p.offset[0] = c.num("offset_r", 0.0);
+        p.offset[1] = c.num("offset_g", 0.0);
+        p.offset[2] = c.num("offset_b", 0.0);
+        colorMatrix(img, w, h, p);
         break;
     }
     }

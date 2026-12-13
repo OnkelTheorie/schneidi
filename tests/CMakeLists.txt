@@ -628,6 +628,8 @@ target_link_libraries(test_edit_op_keys PRIVATE schneidi_cli_lib)
 schneidi_test(test_keyframes_border_key) # keyframes for border, background (title box + blur fill), and green screen (CPU/GPU, file, CLI, Inspector)
 target_link_libraries(test_keyframes_border_key PRIVATE schneidi_cli_lib)
 set_tests_properties(test_keyframes_border_key PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SCHNEIDI_AUDIO_DEVICE=null")
+schneidi_test(test_color_matrix) # color_matrix effect: linear BT.1886 3x3 matrix + RGB offset, identity bit-exact, swap, exact formula, keyframes, undo, project round trip, CLI
+target_link_libraries(test_color_matrix PRIVATE schneidi_cli_lib)
 
 # Every test_*.cpp without a schneidi_test() line above (CONFIGURE_DEPENDS: a new file is picked up by the next build)
 file(GLOB _schneidi_test_sources CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/test_*.cpp)

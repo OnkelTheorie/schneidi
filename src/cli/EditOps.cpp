@@ -1597,6 +1597,8 @@ QVector<OpDef> makeOps()
          "becomes transparent; gray is at ~0.6, skin ~0.75), softness = soft edge, spill = removes the key color's "
          "fringe near the edge (1 = fully), spill_range = how far from the key color spill is removed (1 = everywhere), "
          "spill_edge = limit spill removal to a band around keyed pixels (0 = everywhere, 0.3 = 3 % of shorter side). "
+         "color_matrix: 3x3 matrix (rr..bb, -4..4, default identity) + RGB offset (offset_r/g/b, -1..1, default 0) in "
+         "linear light (BT.1886); alpha unchanged; all 12 params take keyframes. "
          "No effect blurs faces by itself: a `window` with fill 'blur', "
          "`track_window` makes it follow the face; player names in game clips: `blur_names`. "
          "Video effects go on video clips, audio effects (kind 'audio' in `effects`, e.g. denoise) on audio clips. "

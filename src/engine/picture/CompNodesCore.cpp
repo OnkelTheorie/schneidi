@@ -436,6 +436,7 @@ const QStringList& fxEffects()
                                     "frei0r.nosync0r",
                                     "frei0r.cairogradient",
                                     "frei0r.alpha0ps_alpha0ps",
+                                    "color_matrix",
                                     "chromakey",
                                     "ffmpeg_filter",
                                     "shader"};
