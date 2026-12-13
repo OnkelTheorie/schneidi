@@ -1719,6 +1719,9 @@ QJsonObject cmdEffects(const QJsonObject& a, Context&)
         if (d.id == "chromakey")
             o["note"] = "own keyer (chroma distance, soft edge, spill suppression); fixed stage after the grade; "
                         "distance, softness, spill, spill_range and spill_edge take keyframes";
+        if (d.id == QLatin1String("color_matrix"))
+            o["note"] = "3x3 matrix (rr..bb, -4..4, identity default) + RGB offset (offset_r/g/b, -1..1) in linear light "
+                        "(BT.1886 decode -> matrix + offset -> clamp -> encode); alpha unchanged; all 12 params take keyframes";
         if (d.id == Stabilizer::EffectId)
             o["note"] = "needs an analysis pass (background in the app, before encoding in `render`)";
         // Custom effects (0.19): what the code may use, and whether this machine renders them

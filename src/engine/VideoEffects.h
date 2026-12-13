@@ -74,6 +74,15 @@ struct AlphaParams {
 // Operations on the alpha channel (shrink, grow, soften the key's edge) and ways to look at it
 void alphaOps(uint8_t* rgba, int width, int height, const AlphaParams& p);
 
+// ---- Color matrix ("color_matrix"): 3x3 matrix + RGB offset in linear light (BT.1886) ----
+struct ColorMatrixParams {
+    double m[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    double offset[3] = {0, 0, 0};
+};
+// Applied in linear light: BT.1886 decode (table) -> matrix + offset -> clamp -> BT.1886 encode; alpha unchanged.
+// Identity is a no-op (bit-identical to the input).
+void colorMatrix(uint8_t* rgba, int width, int height, const ColorMatrixParams& p);
+
 // ---- By effect id ----
 // Parameter values of an own effect by property name ("0", "softness", … as in EffectRegistry's mltProperty, the
 // key old projects and presets use): the picture engine reads the clip's values. has() false = default.

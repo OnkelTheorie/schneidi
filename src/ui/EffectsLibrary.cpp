@@ -486,6 +486,12 @@ QPixmap ownLookIcon(const QString& id)
                 const int v = sun ? 235 : 25;
                 img.setPixelColor(x, y, QColor(v, v, v));
             }
+    } else if (id == "color_matrix") {
+        VideoEffects::ColorMatrixParams m;
+        m.m[0][0] = 0.2; m.m[0][1] = 0.0; m.m[0][2] = 0.9;
+        m.m[1][0] = 0.8; m.m[1][1] = 0.2; m.m[1][2] = 0.0;
+        m.m[2][0] = 0.0; m.m[2][1] = 0.9; m.m[2][2] = 0.1;
+        VideoEffects::colorMatrix(px, w, h, m);
     }
     return QPixmap::fromImage(img.scaled(kIcon, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
 }

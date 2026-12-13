@@ -146,6 +146,39 @@ EffectDescriptor clipShapeEffect()
     return d;
 }
 
+// Linear-light 3x3 color matrix + RGB offset (engine/VideoEffects): building block for advanced users.
+// Applied in linear light: BT.1886 decode -> matrix + offset -> clamp -> BT.1886 encode; alpha unchanged.
+EffectDescriptor colorMatrixEffect()
+{
+    const QString id = QStringLiteral("color_matrix");
+    auto number = [&](const char* key, const QString& label, double def, double lo, double hi, double step, int decimals) {
+        return EffectParam{key, label, key, EffectParam::Double, def, lo, hi, Keys::effectParam(id, key), step, decimals};
+    };
+    EffectDescriptor d;
+    d.id = id;
+    d.name = T("Farbmatrix");
+    d.description = T("3×3-Farbmatrix mit Versatz im linearen Licht (BT.1886): Kanäle mischen, tauschen oder Farbprofile nachbauen");
+    d.params = {
+        number("rr", T("%1 aus %2").arg("R", "R"), 1.0, -4.0, 4.0, 0.005, 3),
+        number("rg", T("%1 aus %2").arg("R", "G"), 0.0, -4.0, 4.0, 0.005, 3),
+        number("rb", T("%1 aus %2").arg("R", "B"), 0.0, -4.0, 4.0, 0.005, 3),
+        number("gr", T("%1 aus %2").arg("G", "R"), 0.0, -4.0, 4.0, 0.005, 3),
+        number("gg", T("%1 aus %2").arg("G", "G"), 1.0, -4.0, 4.0, 0.005, 3),
+        number("gb", T("%1 aus %2").arg("G", "B"), 0.0, -4.0, 4.0, 0.005, 3),
+        number("br", T("%1 aus %2").arg("B", "R"), 0.0, -4.0, 4.0, 0.005, 3),
+        number("bg", T("%1 aus %2").arg("B", "G"), 0.0, -4.0, 4.0, 0.005, 3),
+        number("bb", T("%1 aus %2").arg("B", "B"), 1.0, -4.0, 4.0, 0.005, 3),
+        number("offset_r", T("Versatz") + " R", 0.0, -1.0, 1.0, 0.002, 3),
+        number("offset_g", T("Versatz") + " G", 0.0, -1.0, 1.0, 0.002, 3),
+        number("offset_b", T("Versatz") + " B", 0.0, -1.0, 1.0, 0.002, 3),
+    };
+    d.keywords = {"Matrix", "Farbmatrix", "Kanal", "Kanalmixer", "Linear", "RGB", "color matrix", "channel mixer", "swap"};
+    d.library = true;
+    d.fixed = false;
+    d.category = EffectCategory::Color;
+    return d;
+}
+
 // Own picture effects in place of the frei0r plugins schneidi offered (engine/VideoEffects). Same ids, parameter keys
 // and value ranges as the plugins, so old projects, keyframes and Kdenlive/Shotcut presets keep working; the
 // service stays the frei0r name for the preset files.
@@ -357,7 +390,7 @@ const QVector<EffectDescriptor>& registry()
         {"comp", T("Compositing"), {}, true, {}, false,
          T("Ebenen, Masken, Keying und Tracking als Knoten (Seite Compositing)"), true, EffectCategory::Keying},
     }) + ownLooks() // after the built-in ones: the Effects Library lists them behind blur and color correction
-                   + customEffects() + QVector<EffectDescriptor>{clipShapeEffect()}; });
+                   + customEffects() + QVector<EffectDescriptor>{clipShapeEffect(), colorMatrixEffect()}; });
 }
 
 } // namespace
