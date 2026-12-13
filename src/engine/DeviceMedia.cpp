@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/DeviceMedia.h"
+#include "engine/StillColor.h"
 #include "engine/StillFormat.h"
 
 #include <QDir>
@@ -232,7 +233,7 @@ QImage thumbnail(const DeviceMediaItem& item, const QSize& size)
     reader.setQuality(25); // speed first: a camera raw gives its embedded picture
     const QSize full = reader.size();
     if (full.isValid()) reader.setScaledSize(full.scaled(size, Qt::KeepAspectRatioByExpanding));
-    return reader.read();
+    return StillColor::toSrgb(reader.read());
 }
 
 bool hasPermission() { return true; }

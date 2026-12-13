@@ -22,6 +22,7 @@
 #include "engine/MemoryRelease.h"
 #include "engine/OutputColor.h"
 #include "engine/StabilizeCorrection.h"
+#include "engine/StillColor.h"
 #include "engine/StillFormat.h"
 #include "engine/VideoEffects.h"
 #include "engine/picture/CompEval.h"
@@ -523,12 +524,37 @@ struct Renderer::Impl {
         int begin = 0, end = 0;
     };
 
-    Source source(const QString& path, const QString& lane)
+    // A clip's file. A photo of a clip with an input color space picked by hand: its stored values, without its embedded
+    // profile (the choice speaks about those) - kept apart from the converted picture of the same file
+    Source source(const Clip& c, const QString& lane)
+    {
+        return source(c.mediaPath, lane, c.inputColorSpace != InputColorSpace::Auto);
+    }
+
+    Source source(const QString& path, const QString& lane, bool asStored = false)
     {
         // Before the proxy lookup: a change seen here re-resolves the file's proxy first (Engine's observer)
         const FileStamp::Stamp stamp = FileStamp::recent(path);
         const QString file = options.proxy ? options.proxy(path) : path;
-        const QString key = lane + '|' + file;
+        QString key = lane + '|' + file;
+        if (asStored) {
+            // Photos only: a video is one decoder per lane for both kinds. What is open already tells which it is
+            // (this runs for every picture; looksLikeStill opens the file)
+            const QString stored = lane + QLatin1String("~stored|") + file;
+            bool known = false;
+            {
+                std::lock_guard lock(sourceMutex);
+                const auto it = sources.find(key);
+                known = it != sources.end() && it->second.video && it->second.stamp == stamp;
+                asStored = !known;
+                if (asStored) {
+                    const auto own = sources.find(stored);
+                    known = own != sources.end() && own->second.still && own->second.stamp == stamp;
+                }
+            }
+            if (!known) asStored = looksLikeStill(file);
+            if (asStored) key = stored;
+        }
         {
             std::vector<Source> stale; // closed outside the lock
             Source retried;            // a broken one tried again (closed outside the lock too)
@@ -612,6 +638,7 @@ struct Renderer::Impl {
             }
             stillsRead.fetch_add(1, std::memory_order_relaxed);
             QImage img = reader.read();
+            if (!asStored) img = StillColor::toSrgb(img);
             if (!img.isNull()) {
                 s.still = std::make_shared<StillSource>();
                 s.still->image = img.convertToFormat(QImage::Format_RGBA8888);
@@ -974,7 +1001,7 @@ struct Renderer::Impl {
     Image mediaPicture(const Clip& c, int t, const QString& lane, int dw, int dh, const Ctx& ctx, QSize* native,
                        uint8_t* into = nullptr)
     {
-        const Source s = source(c.mediaPath, lane);
+        const Source s = source(c, lane);
         if (s.still) {
             const QImage& img = s.still->image;
             *native = img.size();
@@ -1180,7 +1207,7 @@ struct Renderer::Impl {
     double nativeAspect(const Clip& c, const QString& lane)
     {
         if (c.pictureAspect > 0 && c.kind == ClipKind::Media) return c.pictureAspect; // a stretched recording put right
-        const Source s = source(c.mediaPath, lane);
+        const Source s = source(c, lane);
         if (s.still) return double(s.still->image.width()) / std::max(1, s.still->image.height());
         if (!s.video) return 0;
         const Video::Info& i = s.video->info;
@@ -2072,7 +2099,7 @@ struct Renderer::Impl {
                 src = mediaPicture(c, t, lane, fw, fh, ctx, &native);
             } else {
                 // At its own size (capped to what the output needs at the clip's largest zoom), placed when drawn
-                Source s = source(c.mediaPath, lane);
+                Source s = source(c, lane);
                 int nw = 0, nh = 0;
                 if (s.still) {
                     nw = s.still->image.width();
@@ -2350,7 +2377,7 @@ struct Renderer::Impl {
         for (const EffectInstance& e : c->effects)
             if (e.enabled && e.effectId != QLatin1String(ColorGrade::EffectId)) return false;
         const QString lane = trackClipLane(tl, trackIndex, *c, prefix);
-        const Source s = source(c->mediaPath, lane);
+        const Source s = source(*c, lane);
         if (s.still) {
             if (!s.still->opaque) return false;
         } else if (!s.video || s.video->hasAlpha) {
@@ -2398,7 +2425,7 @@ struct Renderer::Impl {
         const QSizeF fit = MediaAspect::fit(nativeAspect(c, lane), QSizeF(ctx.PW, ctx.PH));
         if (std::lround(fit.width() * ctx.W / ctx.PW) != ctx.W || std::lround(fit.height() * ctx.H / ctx.PH) != ctx.H)
             return false;
-        const Source s = source(c.mediaPath, lane);
+        const Source s = source(c, lane);
         if (!s.video) return false;
         const Video::Info& info = s.video->info;
         if (!ColorTransform::isIdentity(c.inputColorSpace, info.tone)) return false; // HDR or explicit input color space
@@ -2953,7 +2980,7 @@ struct Renderer::Impl {
         if (tiltedEver(c)) return false;
         // Explicit non-identity input color spaces run on the CPU in step C1 (GPU shader support comes in step C2)
         if (ColorTransform::isExplicitTransform(c.inputColorSpace)) return false;
-        const Source s = source(c.mediaPath, lane);
+        const Source s = source(c, lane);
         // Larger than the card's largest texture (a panorama still; D3D11 takes 16384 px): drawn on the CPU
         const Gpu::Service* gpuNow = gpu.load(std::memory_order_relaxed);
         const int maxTexture = gpuNow ? gpuNow->info().maxTextureSize : 0;
@@ -2971,7 +2998,7 @@ struct Renderer::Impl {
     bool gpuMediaOp(const Clip& c, int f, const QString& lane, const Ctx& ctx, double k, GpuOp& op)
     {
         const int t = f - c.start;
-        const Source s = source(c.mediaPath, lane);
+        const Source s = source(c, lane);
         int nw = 0, nh = 0;
         if (s.still) {
             op.still = s.still;
@@ -3760,7 +3787,7 @@ void Renderer::prepare(int64_t frame)
         for (const Clip& c : clips) {
             if (!c.enabled || c.mediaPath.isEmpty() || c.isTitle() || c.isNested()) continue;
             const QString lane = d->trackClipLane(*tl, i, c, QString());
-            if (frame >= c.start - 50 && frame < c.end()) d->source(c.mediaPath, lane);
+            if (frame >= c.start - 50 && frame < c.end()) d->source(c, lane);
             // A clip starting soon: decode its first picture now (long-GOP material decodes up to seconds from the
             // keyframe before its in point; in the middle of playback the picture stood that long). Only when the
             // clip's decoder is not in use until then (a split without a jump continues on it, see clipLane).

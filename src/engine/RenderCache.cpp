@@ -9,6 +9,7 @@
 #include "core/I18n.h"
 #include "core/Keyframes.h"
 #include "core/ProjectFile.h"
+#include "core/Slideshow.h"
 #include "core/EffectRegistry.h"
 #include "engine/Bundle.h"
 #include "engine/Exporter.h"
@@ -51,6 +52,8 @@ constexpr const char* kStabilizeVersion = "stab2";
 constexpr const char* kRetimeVersion = "time2";
 // Since 0.24 HDR sources are mapped to SDR (engine/HdrTone): only cache files of HDR clips are stale
 constexpr const char* kToneVersion = "tone1";
+// Since 0.29 photos are shown by their embedded colour profile (engine/StillColor): only cache files of photos are stale
+constexpr const char* kPhotoVersion = "icc1";
 
 QString modeId(RenderCache::Mode m)
 {
@@ -199,6 +202,9 @@ QString RenderCache::key(const Clip& c, const ProjectFormat& f)
                                            != HdrTone::Transfer::None
                                 ? QByteArray(kToneVersion)
                                 : QByteArray();
+    const QByteArray photo = c.inputColorSpace == InputColorSpace::Auto && Slideshow::isImageFile(c.mediaPath)
+                                 ? QByteArray(kPhotoVersion)
+                                 : QByteArray();
     // Files the effects read (a LUT): edited or replaced under the same name, the cached render is stale. The clip
     // JSON has only their paths. Nothing added without such files: other keys stay as they were
     QString files;
@@ -225,7 +231,8 @@ QString RenderCache::key(const Clip& c, const ProjectFormat& f)
                 if (!path.isEmpty()) addFile(path);
             }
     }
-    return QCryptographicHash::hash(id.toUtf8() + crop + key + stab + retime + tone + trust + files.toUtf8() + clip, QCryptographicHash::Sha1)
+    return QCryptographicHash::hash(id.toUtf8() + crop + key + stab + retime + tone + photo + trust + files.toUtf8() + clip,
+                                    QCryptographicHash::Sha1)
         .toHex();
 }
 
