@@ -27,9 +27,11 @@
 #include "engine/video/Convert.h"
 #include "engine/video/Reader.h"
 #include "ui/DeliverPanel.h"
+#include "ui/RenderQueuePanel.h"
 
 extern "C" {
 #include <libavutil/frame.h>
+#include <libavutil/pixdesc.h>
 #include <libavutil/pixfmt.h>
 }
 
@@ -544,7 +546,8 @@ int main(int argc, char** argv)
         const QString projPath = tmp.filePath("cli.schneidi");
         Project proj;
         proj.load(ProjectData{kFmt, 0, {{sdrClip, "sdr.mp4", kFrames, true, false, false}}, {}, tl, 10, 0});
-        CHECK(ProjectFile::save(projPath, proj.data()));
+        QString saveError;
+        CHECK(ProjectFile::save(proj.data(), projPath, &saveError));
 
         // Valid PQ render via CLI
         QString code, msg;
