@@ -1367,6 +1367,11 @@ const QVector<Command>& commands()
            "image sequence (out 'x.png' writes x/x_00001.png …); audio only: aac, mp3, opus, wav, aiff, flac, alac; "
            "srt = only the subtitle files (the visible track into out, every other track with entries next to it as "
            "<name>.<track name>.srt, listed in srt_more); vtt = the same as WebVTT"},
+          {"output_color", T::String,
+           "output color space of a video file: auto (default: Rec.709, or HDR pass-through when every clip passes HDR "
+           "through), rec2020 (SDR BT.1886 with BT.2020 primaries and matrix; 8 or 10 bit), hlg (BT.2100 HLG, SDR white "
+           "at 75 % / 203 nits; needs a 10-bit format: h265-10, av1-10, prores*, dnxhr-hqx), pq (BT.2100 PQ / ST 2084, "
+           "SDR white at 203 nits; needs a 10-bit format). Not for audio-only, GIF, image sequences or srt/vtt"},
           {"quality", T::String, "high (default, or 0), medium (1), small (2), web (3): high with a bit rate cap like YouTube "
                                  "recommends (H.264/H.265 only; the YouTube and phone presets use it), source (4): the "
                                  "video bit rate of the recordings used (weighted by how long each shows, scaled to the "

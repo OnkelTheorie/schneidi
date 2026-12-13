@@ -20,6 +20,7 @@
 
 #include "engine/ExportHints.h"
 #include "core/Chapters.h"
+#include "core/ColorSpace.h"
 #include "core/ProjectFormat.h"
 #include "core/Subtitles.h"
 #include "engine/SmartRender.h"
@@ -52,10 +53,10 @@ public:
         QString sampleFormat;  // sample format of the audio encoder (FFmpeg name)
         int audioBitrateK = 0; // 0 = codec default
         int audioRate = 48000, audioChannels = 2;
-        // HDR passed through (Exporter: HDR sources shown as they are, a 10-bit format): the transfer tag
-        // (AVColorTransferCharacteristic: 16 PQ, 18 HLG; 0 = the colour standard's) and the source's mastering display
-        // and content light (raw AVMasteringDisplayMetadata / AVContentLightMetadata; empty = none), into the encoder's
-        // SEI and the container
+        // HDR passed through (Exporter: HDR sources shown as they are, a 10-bit format) or converted output color:
+        // transfer tag (AVColorTransferCharacteristic: 16 PQ, 18 HLG; 0 = the colour standard's), optional Rec.709 ->
+        // Rec.2020/HLG/PQ conversion in OutputColor, and source mastering display / content light metadata (empty = none)
+        OutputColorSpace outputColor = OutputColorSpace::Auto;
         int colorTransfer = 0;
         QByteArray masteringDisplay, contentLight;
         // Separate audio tracks (Audio::Mixer::Options::tapTracks): the stream titles - the mix's, then one per stem

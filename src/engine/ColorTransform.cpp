@@ -283,6 +283,18 @@ Matrix3x3 toRec709Matrix(Primaries p)
     return {{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
 }
 
+Matrix3x3 fromRec709Matrix(Primaries p)
+{
+    if (p == Primaries::Rec709) return {{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+    if (p == Primaries::Rec2020) {
+        // Exact SMPTE RP 177 derivation from ITU-R BT.2020 primaries (0.708, 0.292; 0.170, 0.797; 0.131, 0.046; D65)
+        // so rows sum to 1.0 to machine precision (neutral grey stays exact grey) and match ITU-R BT.2087 Table 3.
+        static const Matrix3x3 m = invert3x3(primariesToRec709(0.708, 0.292, 0.170, 0.797, 0.131, 0.046));
+        return m;
+    }
+    return invert3x3(toRec709Matrix(p));
+}
+
 Transfer transferOf(InputColorSpace space)
 {
     switch (space) {

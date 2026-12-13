@@ -117,6 +117,8 @@ QString videoEncoderLabel(VideoEncoder e)
 
 bool RenderSettings::audioOnly() const { return !*renderFormat(format).videoCodec; }
 
+bool RenderSettings::canOutputColor() const { return kind() == RenderKind::Video; }
+
 bool RenderSettings::hasAudio() const { return *renderFormat(format).audioCodec; }
 
 RenderKind RenderSettings::kind() const { return renderFormat(format).kind; }
@@ -273,6 +275,7 @@ QString RenderSettings::summary(QSize output, int sourceBitrateK, bool withLimit
     const RenderFormatInfo& f = renderFormat(format);
     QStringList parts{T(f.label)};
     if (!audioOnly()) parts << resolutionLabel(output.width(), output.height());
+    if (canOutputColor() && outputColor != OutputColorSpace::Auto) parts << ColorSpace::label(outputColor);
     if (hasMaxMb()) {
         if (withLimit) parts << sizeLimitLabel();
     } else if (sourceQuality())
@@ -316,6 +319,7 @@ QJsonObject RenderSettings::toJson() const
     if (separateAudio) o["separateAudio"] = true;
     o["encoder"] = videoEncoderId(encoder);
     if (!smartRender) o["smartRender"] = false;
+    if (outputColor != OutputColorSpace::Auto) o["outputColor"] = QString::fromLatin1(ColorSpace::id(outputColor));
     if (maxMb > 0) o["maxMb"] = maxMb;
     if (size.isValid() && !size.isEmpty()) {
         o["width"] = size.width();
@@ -355,6 +359,7 @@ RenderSettings RenderSettings::fromJson(const QJsonObject& o)
     // Older files know only the software encoder: keep it, so nothing changes for them
     s.encoder = videoEncoderFromId(o.value("encoder").toString(), VideoEncoder::Software);
     s.smartRender = o.value("smartRender").toBool(true);
+    if (const auto oc = ColorSpace::outputFromId(o.value("outputColor").toString())) s.outputColor = *oc;
     if (const double mb = o.value("maxMb").toDouble(); mb > 0 && mb <= 1e6) s.maxMb = mb;
     return s;
 }
@@ -399,7 +404,10 @@ bool RenderSettings::operator==(const RenderSettings& o) const
            && quality == o.quality && audioBitrateK == o.audioBitrateK && subtitles == o.subtitles
            && embedSubtitles == o.embedSubtitles && chapters == o.chapters && chaptersFile == o.chaptersFile
            && separateAudio == o.separateAudio
-           && audioBits == o.audioBits && audioChannels == o.audioChannels && audioFormat == o.audioFormat && encoder == o.encoder && smartRender == o.smartRender && maxMb == o.maxMb && maxFps == o.maxFps && rateNum == o.rateNum && (rateNum <= 0 || rateDen == o.rateDen);
+           && audioBits == o.audioBits && audioChannels == o.audioChannels && audioFormat == o.audioFormat
+           && encoder == o.encoder && smartRender == o.smartRender && outputColor == o.outputColor
+           && maxMb == o.maxMb && maxFps == o.maxFps && rateNum == o.rateNum
+           && (rateNum <= 0 || rateDen == o.rateDen);
 }
 
 // --- Presets

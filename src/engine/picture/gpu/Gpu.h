@@ -177,9 +177,13 @@ public:
     TexturePtr customPass(const QByteArray& key, const QShader& frag, QSize size, const float p[40], const Texture* t0);
 
     // Readbacks, filled by the next finish(); the memory must stay valid until then
-    // Straight RGBA, width*height*4 bytes
+    // Straight RGBA, width*height*4 bytes (RGBA8 target)
     void readRgba(const Texture& t, uint8_t* out);
-    // Encoder planes (OutputColor::Target: Yuv420 or Nv12, 8 bit); false = layout not supported (CPU fromRgba)
+    // Straight 16-bit RGBA (0..65535 per channel, width*height*4 uint16_t words) from an RGBA16F target;
+    // false = not an RGBA16F target
+    bool readRgba16(const Texture& t, uint16_t* out);
+    // Encoder planes (OutputColor::Target: Yuv420 or Nv12, 8 or 10 bit, Auto output space only);
+    // false = layout or output space not supported (CPU fromRgba / fromRgba16)
     bool readYuv(const Texture& t, const OutputColor::Target& target);
 
     struct Stats {
@@ -197,6 +201,8 @@ private:
 };
 
 QSize size(const Texture& t);
+// True when the target texture is RGBA16F (half-float precision)
+bool isHalf(const Texture& t);
 
 // uploadYuv() takes pictures of this pixel format (AVPixelFormat number)
 bool canUpload(int avPixelFormat);

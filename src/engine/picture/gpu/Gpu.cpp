@@ -1079,6 +1079,39 @@ TexturePtr Context::customPass(const QByteArray& key, const QShader& frag, QSize
     return out;
 }
 
+namespace {
+
+// IEEE 754 binary16 (RGBA16F readback) -> single-precision float
+inline float halfToFloat(uint16_t h)
+{
+    const uint32_t sign = uint32_t(h & 0x8000u) << 16;
+    const uint32_t exp = (h >> 10) & 0x1fu;
+    const uint32_t mant = h & 0x03ffu;
+    uint32_t bits = 0;
+    if (exp == 0) {
+        if (mant != 0) {
+            uint32_t m = mant;
+            int e = -14;
+            while ((m & 0x0400u) == 0) {
+                m <<= 1;
+                --e;
+            }
+            bits = sign | (uint32_t(e + 127) << 23) | ((m & 0x03ffu) << 13);
+        } else {
+            bits = sign;
+        }
+    } else if (exp == 31) {
+        bits = sign | 0x7f800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + 112u) << 23) | (mant << 13);
+    }
+    float out;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+} // namespace
+
 void Context::readRgba(const Texture& t, uint8_t* out)
 {
     if (!d->recording || !out || t.kind != Texture::Target || t.half) return;
@@ -1102,10 +1135,47 @@ void Context::readRgba(const Texture& t, uint8_t* out)
     });
 }
 
+bool Context::readRgba16(const Texture& t, uint16_t* out)
+{
+    if (!d->recording || !out || t.kind != Texture::Target || !t.half) return false;
+    const QSize sz = t.size;
+    d->readback(const_cast<Texture&>(t), [dst = out, sz](const QByteArray& data) {
+        uint16_t* out = dst;
+        const size_t n = size_t(sz.width()) * sz.height();
+        if (size_t(data.size()) < n * 8) return false;
+        const auto* s = reinterpret_cast<const uint16_t*>(data.constData());
+        for (size_t i = 0; i < n; ++i, s += 4, out += 4) { // premultiplied half-float -> straight uint16
+            const float rawA = halfToFloat(s[3]);
+            const float a = rawA > 0.0f ? std::min(rawA, 1.0f) : 0.0f;
+            if (a >= 1.0f - 1e-6f) {
+                for (int c = 0; c < 3; ++c) {
+                    const float f = halfToFloat(s[c]);
+                    const float v = f > 0.0f ? std::min(f, 1.0f) : 0.0f;
+                    out[c] = uint16_t(std::floor(v * 65535.0f + 0.5f));
+                }
+                out[3] = 65535;
+            } else if (a <= 1e-6f) {
+                out[0] = out[1] = out[2] = out[3] = 0;
+            } else {
+                const float invA = 1.0f / a;
+                for (int c = 0; c < 3; ++c) {
+                    const float f = halfToFloat(s[c]) * invA;
+                    const float v = f > 0.0f ? std::min(f, 1.0f) : 0.0f;
+                    out[c] = uint16_t(std::floor(v * 65535.0f + 0.5f));
+                }
+                out[3] = uint16_t(std::floor(a * 65535.0f + 0.5f));
+            }
+        }
+        return true;
+    });
+    return true;
+}
+
 bool Context::readYuv(const Texture& t, const OutputColor::Target& out)
 {
     using OutputColor::Layout;
-    if (!d->recording || t.kind != Texture::Target || (out.bits != 8 && out.bits != 10)
+    if (!d->recording || t.kind != Texture::Target || out.space != OutputColorSpace::Auto
+        || (out.bits != 8 && out.bits != 10)
         || (out.layout != Layout::Yuv420 && out.layout != Layout::Nv12))
         return false;
     const bool ten = out.bits == 10;
@@ -1181,6 +1251,7 @@ Context::Stats Context::stats() const
 }
 
 QSize size(const Texture& t) { return t.size; }
+bool isHalf(const Texture& t) { return t.half; }
 
 bool canUpload(int avPixelFormat)
 {
@@ -1643,9 +1714,11 @@ TexturePtr Context::compTarget(QSize, const float*) { return {}; }
 TexturePtr Context::compPass(CompShader, QSize, const float*, const Texture*, const Texture*, const Texture*) { return {}; }
 TexturePtr Context::customPass(const QByteArray&, const QShader&, QSize, const float*, const Texture*) { return {}; }
 void Context::readRgba(const Texture&, uint8_t*) {}
+bool Context::readRgba16(const Texture&, uint16_t*) { return false; }
 bool Context::readYuv(const Texture&, const OutputColor::Target&) { return false; }
 Context::Stats Context::stats() const { return {}; }
 QSize size(const Texture& t) { return t.size; }
+bool isHalf(const Texture&) { return false; }
 bool canUpload(int) { return false; }
 void Service::prepare(bool) {}
 void Service::setDeferredPrepare(bool, Scheduler) {}

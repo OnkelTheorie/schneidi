@@ -558,6 +558,29 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
                                 .arg(QFileInfo(target).fileName());
         return false;
     }
+    // Output color space validation (before stabilization analyses or writing any files):
+    // - Pass-through wins: if the timeline passes HDR through, a conflicting explicit outputColor is refused;
+    //   the matching HDR transfer is handled as pass-through below.
+    // - HLG and PQ require a 10-bit pixel format (Rec.2020 SDR allows 8 or 10 bit).
+    if (!s.videoCodec.isEmpty() && s.output == ExportSettings::Output::File && s.outputColor != OutputColorSpace::Auto) {
+        if (s.hdr != HdrTone::Transfer::None) {
+            const bool sameTransfer = (s.hdr == HdrTone::Transfer::Pq && s.outputColor == OutputColorSpace::Pq)
+                                      || (s.hdr == HdrTone::Transfer::Hlg && s.outputColor == OutputColorSpace::Hlg);
+            if (!sameTransfer) {
+                if (error)
+                    *error = T("Die Timeline reicht %1-HDR unverändert durch – Ausgabe als %2 passt nicht dazu "
+                               "(„Automatisch“ wählen oder den Clip-Farbraum umstellen).")
+                                 .arg(QString::fromLatin1(HdrTone::name(s.hdr)), ColorSpace::label(s.outputColor));
+                return false;
+            }
+        }
+        if (ColorSpace::isHdr(s.outputColor) && !tenBitFormat(s.pixFmt)) {
+            if (error)
+                *error = T("%1 braucht ein 10-Bit-Format (H.265 10 Bit, AV1 10 Bit, ProRes, DNxHR HQX).")
+                             .arg(ColorSpace::label(s.outputColor));
+            return false;
+        }
+    }
     // Stabilization needs its analysis pass: run what is missing first, never export unstabilized silently
     if (!std::exchange(m_analysisDone, false) && runAnalyses(tl, s)) return true;
 
@@ -727,20 +750,29 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
         }
     }
     m_settings.audioChannels = audioChannels;
-    // HDR passed through: 10-bit formats are tagged PQ/HLG with the source's metadata, 8-bit ones stay SDR (a note)
+    // HDR passed through (wins over matching outputColor) or explicit output color space conversion
     m_hdrTransfer = 0;
+    m_outputColor = OutputColorSpace::Auto;
     m_masteringDisplay.clear();
     m_contentLight.clear();
-    if (s.hdr != HdrTone::Transfer::None && !s.videoCodec.isEmpty() && s.output == ExportSettings::Output::File) {
-        if (tenBitFormat(s.pixFmt)) {
-            m_hdrTransfer = s.hdr == HdrTone::Transfer::Pq ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
-            readHdrMetadata(s.hdrSource, &m_masteringDisplay, &m_contentLight);
-            qInfo("Export: HDR %s passed through%s", HdrTone::name(s.hdr),
-                  m_masteringDisplay.isEmpty() ? "" : " with mastering display metadata");
-        } else {
-            const QString why = T("HDR-Clips: für ein HDR-Video ein 10-Bit-Format wählen (H.265 10 Bit, AV1 10 Bit, "
-                                  "ProRes) – so ist es als SDR gekennzeichnet.");
-            m_note = m_note.isEmpty() ? why : m_note + ' ' + why;
+    if (!s.videoCodec.isEmpty() && s.output == ExportSettings::Output::File) {
+        if (s.hdr != HdrTone::Transfer::None) {
+            if (tenBitFormat(s.pixFmt)) {
+                m_hdrTransfer = s.hdr == HdrTone::Transfer::Pq ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
+                readHdrMetadata(s.hdrSource, &m_masteringDisplay, &m_contentLight);
+                qInfo("Export: HDR %s passed through%s", HdrTone::name(s.hdr),
+                      m_masteringDisplay.isEmpty() ? "" : " with mastering display metadata");
+            } else {
+                const QString why = T("HDR-Clips: für ein HDR-Video ein 10-Bit-Format wählen (H.265 10 Bit, AV1 10 Bit, "
+                                      "ProRes) – so ist es als SDR gekennzeichnet.");
+                m_note = m_note.isEmpty() ? why : m_note + ' ' + why;
+            }
+        } else if (s.outputColor != OutputColorSpace::Auto) {
+            m_outputColor = s.outputColor;
+            if (s.outputColor == OutputColorSpace::Pq) m_hdrTransfer = AVCOL_TRC_SMPTE2084;
+            else if (s.outputColor == OutputColorSpace::Hlg) m_hdrTransfer = AVCOL_TRC_ARIB_STD_B67;
+            // PQ without source metadata: no mastering display or content light level is invented
+            qInfo("Export: output color space %s", ColorSpace::id(m_outputColor));
         }
     }
     // Quality "like source": the bit rate of the media shown, at the output's size and frame rate
@@ -793,7 +825,8 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
     m_copy.clear();
     const bool sameSize = out.size() == s.format.size();
     // (not with x264/x265 of the extension: its program encodes the whole video in one go)
-    if (s.smartRender && !s.overlay && SmartRender::enabled() && s.output == ExportSettings::Output::File && !s.videoCodec.isEmpty()
+    if (s.smartRender && !s.overlay && s.outputColor == OutputColorSpace::Auto && SmartRender::enabled()
+        && s.output == ExportSettings::Output::File && !s.videoCodec.isEmpty()
         && !convertRate && sameSize && HardwareEncoders::externalProgram(s.videoCodec).isEmpty()
         && !ExportWriter::isOwnH264(s.videoCodec)) // (the own encoder has no pieces to put between copies)
         m_copy = SmartRender::spans(tl, m_from, m_length, s.burnSubtitles);
@@ -875,7 +908,7 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
         }
         m_renderer = std::move(graph->renderer);
         m_mixer = std::move(graph->mixer);
-        m_colorspace = m_hdrTransfer ? 2020 : graph->colorspace; // (HDR sources: BT.2020 primaries and matrix)
+        m_colorspace = (m_hdrTransfer || m_outputColor != OutputColorSpace::Auto) ? 2020 : graph->colorspace; // (BT.2020 primaries + matrix)
         m_length = graph->length;
         QString error;
         if (!launch(&error)) {
@@ -1207,6 +1240,7 @@ bool Exporter::startWriter(const QString& codec, QString* error)
         o.rate = m_outRate;
         o.timelineRate = s.format.rate;
         o.colorspace = m_colorspace;
+        w.outputColor = m_outputColor;
         w.colorTransfer = m_hdrTransfer;
         w.masteringDisplay = m_masteringDisplay;
         w.contentLight = m_contentLight;

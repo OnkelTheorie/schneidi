@@ -695,6 +695,23 @@ int main(int argc, char** argv)
             if (kind == 1) {
                 CHECK(levels.size() > 600);
                 CHECK(off <= 3);
+                // Non-Auto output color space: readYuv refuses, readRgba16 keeps >8-bit precision for CPU fromRgba16
+                std::vector<uint16_t> rgba16(size_t(rw) * rh * 4, 0);
+                OutputColor::Target pqTarget = ot;
+                pqTarget.colorspace = 2020;
+                pqTarget.space = OutputColorSpace::Pq;
+                gpu->begin();
+                Gpu::TexturePtr t2 = gpu->uploadYuv(pic->frame, info);
+                Gpu::TexturePtr c2 = gpu->target(QSize(rw, rh), nullptr, true);
+                if (CHECK(c2 && t2 && Gpu::isHalf(*c2))) {
+                    gpu->draw(*c2, {t2.get(), {}, 1.0, nullptr, {}});
+                    CHECK(!gpu->readYuv(*c2, pqTarget));
+                    CHECK(gpu->readRgba16(*c2, rgba16.data()));
+                }
+                CHECK(gpu->finish());
+                OutputColor::fromRgba16(rgba16.data(), rw, rh, rw * 8, pqTarget);
+                std::set<int> pqLevels(y.begin() + rw * 4, y.begin() + rw * 5);
+                CHECK(pqLevels.size() > 400); // >8-bit precision preserved into 10-bit PQ
             } else {
                 CHECK(levels.size() > 200 && levels.size() <= 260); // the 8-bit frame rounds to 256 steps
                 CHECK(off <= 3);

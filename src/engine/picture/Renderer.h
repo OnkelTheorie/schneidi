@@ -67,9 +67,11 @@ public:
     bool isNull() const { return !m_buffer && !m_yuvWritten; }
     int width() const { return m_width; }
     int height() const { return m_height; }
-    int stride() const { return m_width * 4; }           // bytes per row (rows are tightly packed)
-    const uint8_t* bits() const;                         // RGBA, straight alpha, width*height*4 bytes
-    uint8_t* bits();                                     // writable only while you hold the only reference
+    int stride() const { return m_width * (m_sixteen ? 8 : 4); } // bytes per row (rows are tightly packed)
+    const uint8_t* bits() const;                                 // 8-bit RGBA, straight alpha (nullptr if 16-bit)
+    uint8_t* bits();                                             // writable only while you hold the only reference
+    const uint16_t* bits16() const;                              // 16-bit RGBA (0..65535, straight alpha; nullptr if 8-bit)
+    bool is16Bit() const { return m_sixteen; }
     int64_t position() const { return m_position; }      // timeline frame it shows
     const ColorInfo& color() const { return m_color; }
     // Fully opaque everywhere (no transparent background, nothing see-through at the bottom)
@@ -95,6 +97,7 @@ private:
     bool m_opaque = false;
     bool m_exact = true;
     bool m_yuvWritten = false;
+    bool m_sixteen = false;
     bool m_gpu = false;
 };
 

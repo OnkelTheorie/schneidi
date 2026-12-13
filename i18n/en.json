@@ -4334,5 +4334,12 @@
  "Farbraum des Quellmaterials für die Umrechnung in den Arbeitsfarbraum (Rec.709). „Automatisch“ rechnet HDR-Videos (HLG/PQ) wie gewohnt in SDR um und lässt normale SDR-Videos unverändert. „Unverändert“ schaltet jede Umrechnung ab (z. B. für eine eigene Log- oder HDR-LUT). Wähle Log-Profile (Apple Log, S-Log3, V-Log, LogC3) oder andere Farbräume (Display P3, Rec.2020, sRGB, Rec.601), um das Material direkt richtig anzuzeigen.": "Source color space used when converting into the Rec.709 working space. “Automatic” maps HDR videos (HLG/PQ) to SDR as usual and leaves standard SDR videos untouched. “Unchanged” disables all conversion (e.g. for a custom Log or HDR LUT). Pick camera Log profiles (Apple Log, S-Log3, V-Log, LogC3) or other spaces (Display P3, Rec.2020, sRGB, Rec.601) to view footage accurately.",
  "Farbmatrix": "Color matrix",
  "3×3-Farbmatrix mit Versatz im linearen Licht (BT.1886): Kanäle mischen, tauschen oder Farbprofile nachbauen": "3×3 color matrix with offset in linear light (BT.1886): mix or swap channels, or recreate color profiles",
- "%1 aus %2": "%1 from %2"
+ "%1 aus %2": "%1 from %2",
+ "Automatisch (Rec.709)": "Automatic (Rec.709)",
+ "Farbraum": "Color space",
+ "Ausgabe-Farbraum der Videodatei: „Automatisch (Rec.709)“ exportiert wie gewohnt in Rec.709 (oder reicht unverändertes HDR durch). Rec.2020, HDR – HLG und HDR – PQ rechnen das Rec.709-Bild farbtreu in BT.2020 um (SDR-Weiß = 203 Nits; HLG/PQ nur in 10-Bit-Formaten).": "Output color space of the video file: “Automatic (Rec.709)” exports in Rec.709 as usual (or passes untouched HDR through). Rec.2020, HDR – HLG and HDR – PQ convert the Rec.709 picture accurately into BT.2020 (SDR white = 203 nits; HLG/PQ require a 10-bit format).",
+ "HDR (HLG/PQ) braucht ein 10-Bit-Format (H.265 10 Bit, AV1 10 Bit, ProRes, DNxHR HQX).": "HDR (HLG/PQ) needs a 10-bit format (H.265 10 bit, AV1 10 bit, ProRes, DNxHR HQX).",
+ "Bei einem anderen Ausgabe-Farbraum wird alles neu kodiert.": "With a different output color space everything is re-encoded.",
+ "%1 braucht ein 10-Bit-Format (H.265 10 Bit, AV1 10 Bit, ProRes, DNxHR HQX).": "%1 needs a 10-bit format (H.265 10 bit, AV1 10 bit, ProRes, DNxHR HQX).",
+ "Die Timeline reicht %1-HDR unverändert durch – Ausgabe als %2 passt nicht dazu („Automatisch“ wählen oder den Clip-Farbraum umstellen).": "The timeline passes %1 HDR through unchanged – output as %2 does not match it (choose “Automatic” or change the clip color space)."
 }

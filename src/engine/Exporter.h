@@ -83,6 +83,10 @@ struct ExportSettings {
     // Titles and graphics on top are written as they are drawn (SDR white = the HDR signal's peak).
     HdrTone::Transfer hdr = HdrTone::Transfer::None;
     QString hdrSource;
+    // Output color space (core/ColorSpace.h, 0.29 C4): Auto keeps today's behaviour (Rec.709 SDR, or HDR pass-through
+    // via `hdr`); Rec2020 (SDR BT.1886, 8 or 10 bit), Hlg and Pq (BT.2100, 10-bit format required) convert the Rec.709
+    // picture into BT.2020 primaries + matrix and tag stream/container/encoder accordingly.
+    OutputColorSpace outputColor = OutputColorSpace::Auto;
     int from = 0, to = -1; // range (frames, inclusive); to < 0 = until the end of the timeline
     int threads = 0;       // threads (logical processors) for rendering (images in parallel, decoder, encoder); 0 = all
     // Length of each media file in frames of the project rate (Project::media()), for the audio mixer: reversed
@@ -319,9 +323,10 @@ private:
     std::shared_ptr<Picture::Renderer> m_renderer;
     std::shared_ptr<Audio::Mixer> m_mixer;
     QStringList m_stemNames; // separate audio tracks tapped on m_mixer
-    // HDR passed through (ExportSettings::hdr with a 10-bit format): the file's transfer tag (AVColorTransfer…, 0 =
-    // SDR) and the source's metadata (ExportWriter::Settings)
+    // HDR passed through (ExportSettings::hdr with a 10-bit format) or converted output color space (Hlg/Pq):
+    // transfer tag (AVColorTransfer…, 0 = colour standard's), active OutputColor conversion, and source metadata
     int m_hdrTransfer = 0;
+    OutputColorSpace m_outputColor = OutputColorSpace::Auto;
     QByteArray m_masteringDisplay, m_contentLight;
     QSize m_outSize;
     FrameRate m_outRate;
