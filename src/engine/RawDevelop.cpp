@@ -356,6 +356,13 @@ ColorPlan buildColorPlan(const DngMeta::Info& info)
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 3; ++c)
             plan.mat[r][c] = float(wbCamToRec709[size_t(r * 3 + c)] * u16Scale);
+    // Calibration values no camera writes (damaged or made up): finite as double, but infinite or NaN in the pixel loop's
+    // floats. Then no colour conversion rather than a black or random picture
+    const bool sane = std::all_of(wbCamToRec709.begin(), wbCamToRec709.end(),
+                                  [](double v) { return std::isfinite(v) && std::abs(v) < 1e6; });
+    if (!sane)
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) plan.mat[r][c] = r == c ? float(u16Scale) : 0.0f;
     return plan;
 }
 
@@ -903,6 +910,16 @@ bool decodeWithFfmpeg(const QString& path, const QByteArray* mem, const DngMeta:
             }
         }
     }
+    // Deflate reaches 1032:1 at most, JPEG less: a small file claiming a huge picture is refused before FFmpeg and we take
+    // gigabytes for it (the uncompressed and lossless paths check their byte counts as well)
+    if (loaded) {
+        const uint64_t bits = raw->width * uint64_t(raw->height) * std::max<uint64_t>(1, raw->samplesPerPixel)
+                              * std::max<uint64_t>(1, raw->bitDepth());
+        // The picture's own bytes count, not padding or a preview beside them
+        uint64_t data = uint64_t(pkt->size);
+        if (raw->totalDataBytes > 0) data = std::min<uint64_t>(data, raw->totalDataBytes);
+        loaded = bits / 8 / 1040 <= data;
+    }
     if (!loaded) {
         av_frame_free(&frame);
         av_packet_free(&pkt);
@@ -1098,7 +1115,7 @@ inline void finishPixel(const ColorPlan& plan, const std::array<float, HdrTone::
     };
     const float y = float(HdrTone::kLuma709[0]) * rgb[0] + float(HdrTone::kLuma709[1]) * rgb[1]
                   + float(HdrTone::kLuma709[2]) * rgb[2];
-    if (y <= 0.0f) {
+    if (!(y > 0.0f)) { // (NaN too)
         dst[0] = dst[1] = dst[2] = 0;
         dst[3] = 255;
         return;

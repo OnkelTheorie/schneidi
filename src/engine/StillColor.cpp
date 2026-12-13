@@ -2,6 +2,8 @@
 #include "engine/StillColor.h"
 
 #include <QColorSpace>
+#include <QMutex>
+#include <QSet>
 
 #include <algorithm>
 #include <cstdlib>
@@ -37,7 +39,23 @@ bool changesColors(const QColorSpace& from, const QColorSpace& srgb)
     return false;
 }
 
+QMutex g_mutex;
+QSet<QString> g_converted;
+
 } // namespace
+
+void noteConverted(const QString& file, bool converted)
+{
+    QMutexLocker lock(&g_mutex);
+    if (converted) g_converted.insert(file);
+    else g_converted.remove(file);
+}
+
+bool wasConverted(const QString& file)
+{
+    QMutexLocker lock(&g_mutex);
+    return g_converted.contains(file);
+}
 
 QImage toSrgb(const QImage& image)
 {

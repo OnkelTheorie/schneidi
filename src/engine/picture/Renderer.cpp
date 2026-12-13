@@ -642,7 +642,11 @@ struct Renderer::Impl {
             }
             stillsRead.fetch_add(1, std::memory_order_relaxed);
             QImage img = reader.read();
-            if (!asStored) img = StillColor::toSrgb(img);
+            if (!asStored && !img.isNull()) {
+                const qint64 stored = img.cacheKey();
+                img = StillColor::toSrgb(img);
+                StillColor::noteConverted(path, img.cacheKey() != stored);
+            }
             if (!img.isNull()) {
                 s.still = std::make_shared<StillSource>();
                 s.still->image = img.convertToFormat(QImage::Format_RGBA8888);

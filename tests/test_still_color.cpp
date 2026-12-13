@@ -7,13 +7,17 @@
 #include "render_check.h"
 
 #include "engine/ColorTransform.h"
+#include "engine/GradedThumbs.h"
+#include "engine/MediaCache.h"
 #include "engine/StillColor.h"
 
 #include <QColorSpace>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QImage>
 #include <QImageReader>
 #include <QTemporaryDir>
+#include <QTest>
 
 #include <algorithm>
 #include <cmath>
@@ -140,6 +144,31 @@ void testProfiles(const QTemporaryDir& tmp)
     CHECK(render(variant) == asStored);
 }
 
+// The timeline's tile of a photo comes out of the same engine (FFmpeg's own JPEG decoder knows no profiles)
+void testTimelineTile(const QTemporaryDir& tmp)
+{
+    const QString path = tmp.filePath("p3.jpg");
+    MediaCache cache;
+    cache.setFormat(kFormat);
+    QImage tile;
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < 10000 && (tile = cache.thumbnail(path, 0)).isNull()) QTest::qWait(20);
+    if (!CHECK(!tile.isNull())) return;
+    for (int i = 0; i < kPatches; ++i) {
+        const QColor expected = converted(kPatch[i], kP3, srgbDecode);
+        if (!CHECK(distance(at(tile, i), expected) <= 6))
+            std::printf("  tile %s, expected %s\n", qPrintable(at(tile, i).name()), qPrintable(expected.name()));
+    }
+    // A space picked by hand on the clip: the tile is converted already, not a second time
+    Clip c = clipOf(path, InputColorSpace::DisplayP3);
+    const GradedThumbs::Spec spec = GradedThumbs::specAt(c, 0);
+    const QImage shown = spec.isNull() ? tile : GradedThumbs::apply(tile, spec);
+    for (int i = 0; i < kPatches; ++i) CHECK(distance(at(shown, i), at(tile, i)) <= 2);
+    // Without a profile the choice shows on the tile
+    CHECK(!GradedThumbs::specAt(clipOf(tmp.filePath("plain.png"), InputColorSpace::DisplayP3), 0).isNull());
+}
+
 // One file twice on a track, by its profile and as stored, in either order
 void testBothOnOneTrack(const QTemporaryDir& tmp)
 {
@@ -222,6 +251,7 @@ int main(int argc, char** argv)
     Check::initEngine();
     testProfiles(tmp);
     testBothOnOneTrack(tmp);
+    testTimelineTile(tmp);
     testKinds(tmp);
     return Check::result();
 }
