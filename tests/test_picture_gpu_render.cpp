@@ -285,7 +285,7 @@ int main(int argc, char** argv)
                     CHECK_EQ(r.stats().layersCpu, 0);
                 }
             }
-            // With a grade on top; the same photo twice with different spaces; over a blurred fill
+            // With a grade on top; the same photo twice with different spaces
             Clip graded = media(1, deep, 0, 30);
             graded.inputColorSpace = InputColorSpace::SonySLog3;
             grade(graded, true);
@@ -297,6 +297,41 @@ int main(int argc, char** argv)
             half.transform.zoomX = half.transform.zoomY = 0.5;
             twice.video[1].clips << half;
             same("photo in two spaces", twice, {0}, 0.4, 38);
+            // Converted by the CPU on the way (interlaced 4:2:0): not a second time by the card
+            const QString fields = Check::makeMedia(
+                tmp.filePath("fields.mp4"),
+                {"-f", "lavfi", "-i", "gradients=size=1280x720:rate=30:duration=1:seed=3", "-vf", "setfield=tff", "-c:v", "libx264",
+                 "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-flags", "+ildct+ilme", "-x264-params", "tff=1"});
+            if (CHECK(!fields.isEmpty())) {
+                Clip c = media(1, fields, 0, 20);
+                c.inputColorSpace = InputColorSpace::DisplayP3;
+                same("interlaced display-p3", oneTrack({c}), {4}, 1.0, 35);
+            }
+            // Soft transparency: converted on straight colour
+            QImage clear = soft.convertToFormat(QImage::Format_ARGB32);
+            for (int y = 0; y < clear.height(); ++y)
+                for (int x = 0; x < clear.width(); ++x) {
+                    QColor p = clear.pixelColor(x, y);
+                    p.setAlpha(64 + y * 191 / clear.height());
+                    clear.setPixelColor(x, y, p);
+                }
+            const QString clearFile = tmp.filePath("clear.png");
+            CHECK(clear.save(clearFile));
+            Timeline over = oneTrack({media(1, g_still, 0, 30)});
+            over.video.resize(2);
+            Clip top = media(2, clearFile, 0, 30);
+            top.inputColorSpace = InputColorSpace::DisplayP3;
+            over.video[1].clips << top;
+            same("transparent display-p3", over, {0}, 1.0, 35);
+            // The blurred fill behind a narrow picture is made from the converted picture too
+            for (const QString& file : {deep, photo}) {
+                Clip c = media(1, file, 0, 30);
+                c.inputColorSpace = InputColorSpace::DisplayP3;
+                c.transform.fill = FitFill::Blur;
+                c.transform.zoomX = c.transform.zoomY = 0.6;
+                c.transform.fillBlur = 40;
+                same(file == photo ? "blur fill photo p3" : "blur fill video p3", oneTrack({c}), {0}, 2.0, 28);
+            }
         }
     }
 
