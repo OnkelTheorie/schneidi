@@ -141,6 +141,7 @@ private:
         QMap<AnimParam, KeyTrack> keys;
         QMap<QString, CurveKeyTrack> curveKeys;
         InputColorSpace inputColorSpace = InputColorSpace::Auto;
+        bool profiled = false; // StillColor::wasConverted: known once the tile is there
         bool animated = false;
         Spec spec;
         qint64 settledAt = 0;

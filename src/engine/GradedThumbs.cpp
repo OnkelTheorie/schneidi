@@ -10,6 +10,7 @@
 #include "engine/ColorTransform.h"
 #include "engine/Engine.h"
 #include "engine/MediaProbe.h"
+#include "engine/StillColor.h"
 #include "engine/ProxyManager.h"
 #include "engine/picture/Renderer.h"
 
@@ -98,7 +99,9 @@ GradedThumbs::Spec GradedThumbs::specAt(const Clip& c, double t)
     const bool fileAlreadyHdr = ColorSpace::isHdr(c.inputColorSpace) && !c.mediaPath.isEmpty()
                                 && MediaProbe::hdrTransferCached(c.mediaPath).value_or(HdrTone::Transfer::None)
                                        != HdrTone::Transfer::None;
-    if (ColorTransform::isExplicitTransform(c.inputColorSpace) && !fileAlreadyHdr) s.inputColorSpace = c.inputColorSpace;
+    // A photo's tile is converted by its embedded profile (engine/StillColor): not a second time either
+    if (ColorTransform::isExplicitTransform(c.inputColorSpace) && !fileAlreadyHdr && !StillColor::wasConverted(c.mediaPath))
+        s.inputColorSpace = c.inputColorSpace;
     const EffectInstance* e = EffectRegistry::instance(c, ColorGrade::EffectId);
     const bool hasGrade = e && e->enabled;
     if (!hasGrade && s.inputColorSpace == InputColorSpace::Auto) return s;
@@ -269,15 +272,18 @@ GradedThumbs::ClipGrade GradedThumbs::forClip(const Clip& c)
     const bool hasGrade = e != c.effects.cend() && e->enabled;
     if (!hasGrade && !ColorTransform::isExplicitTransform(c.inputColorSpace)) return g;
     // Unchanged clips compare in no time: their effects and keyframes still share the data with the memo
+    const bool profiled = ColorTransform::isExplicitTransform(c.inputColorSpace) && StillColor::wasConverted(c.mediaPath);
     auto it = m_memos.find(c.id);
     if (it == m_memos.end() || it->effects != c.effects || it->keys != c.keys || it->curveKeys != c.curveKeys
-        || it->mediaPath != c.mediaPath || it->inputColorSpace != c.inputColorSpace) {
+        || it->mediaPath != c.mediaPath || it->inputColorSpace != c.inputColorSpace
+        || it->profiled != profiled) {
         Memo m;
         m.mediaPath = c.mediaPath;
         m.effects = c.effects;
         m.keys = c.keys;
         m.curveKeys = c.curveKeys;
         m.inputColorSpace = c.inputColorSpace;
+        m.profiled = profiled;
         m.animated = hasGrade && animated(c);
         if (!m.animated) m.spec = specAt(c, 0);
         // A changed grade waits until it has been still for a moment (dragging a wheel); first sight: right away

@@ -6,6 +6,7 @@
 // values as stored in the file.
 
 #include <QImage>
+#include <QString>
 
 namespace StillColor {
 
@@ -13,5 +14,10 @@ namespace StillColor {
 // with one that means sRGB (also the many variants that differ by rounding only), with an HDR one (PQ, HLG: needs a
 // tone curve, not a clipped conversion) and with one Qt cannot use.
 QImage toSrgb(const QImage& image);
+
+// Whether the file's picture was converted by its profile when the picture engine last loaded it (false: no, or not
+// loaded yet). The timeline's tiles come from there: a tile of such a photo has its colours already
+void noteConverted(const QString& file, bool converted);
+bool wasConverted(const QString& file);
 
 } // namespace StillColor

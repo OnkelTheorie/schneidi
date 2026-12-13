@@ -828,6 +828,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
         m_scopesWindow->setClosingForHost(true);
         m_scopesWindow->close();
         delete m_scopesWindow.data();
+        m_scopes = nullptr; // it was in there
     }
     event->accept();
 }
