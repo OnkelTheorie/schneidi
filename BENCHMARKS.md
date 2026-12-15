@@ -69,6 +69,7 @@ large project, all threads: s / peak RAM (MB) | memory peak / after giving back 
 | 0.26.0 (d61bf445) [i] | 2026-11-25 | 0.5 | 249 / 241 | 0.44 | 31.9 / 33.2 | 115 / 241 | 58 / 20.2 | 2.18 | 38.9 / 1568 | 1177 / 636 | 19.11 / 30.98 |
 | 0.27.0 [j] | 2026-12-01 | 3.5 | 237 / 257 | 0.34 | 31.4 / 33.2 | 136 / 229 | 60.5 / 19.6 | 2.08 | 37.94 / 1907 | 1166 / 655 | 19.12 / 31.04 |
 | 0.28.0 [k] | 2026-12-08 | 0.4 | 249 / 252 | 0.37 | 32.2 / 32.8 | 131 / 242 | 58.2 / 21.5 | 2.09 | 37.77 / 1540 | 1168 / 657 | 19.33 / 30.99 |
+| 0.29.0 [l] | 2026-12-15 | 0.5 | 266 / 251 | 0.34 | 31.6 / 33.3 | 126 / 229 | 57.9 / 22.3 | 2.09 | 38.78 / 1556 | 1171 / 623 | 19.35 / 30.81 |
 
 Notes on rows:
 
@@ -99,6 +100,8 @@ Notes on rows:
 - **[k]** Same speed as 0.27.0. The small project's render peak with all threads came out as 1045 MB (median of three
   runs); two repeats of only that step gave 713 / 715 / 1051 and 713 / 1049 / 1055 MB. This peak has two levels, about
   710 and about 1050 MB, and lands on either – 0.26.0's main run also gave 1034 MB – so it is no regression.
+- **[l]** Same speed as 0.28.0. Compositing is the median of three runs right after the full one (22.92, 19.35 and 19.16 ms for
+  RGBA): the full run had ended with 22.25 / 33.81 ms, as 0.19.0 once did.
 - **[j]** The large project's render peak (1907 MB) is the median of 1540, 1907 and 1918 MB; 0.26.0 gave 2318, 1563 and
   1568 MB, then 1566, 1561 and 1933 MB on a repeat – with all threads this peak swings by about 350 MB from run to run,
   so it is no regression. Load 3.5 before the run (the bench build had just ended); the times show no sign of it.
