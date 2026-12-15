@@ -429,6 +429,10 @@ endforeach()
 set_tests_properties(test_av_sync test_preview_audio test_play_end test_play_loop test_play_start test_proxy_hint
                      PROPERTIES RUN_SERIAL TRUE) # preview timing
 
+# Encode and render for a minute or two, several threads each: PROCESSORS keeps a parallel ctest from starting too much
+# beside them (0.29.0: all three ran into 300 s with -j8 on 8 cores, 67-134 s alone)
+set_tests_properties(test_h264_encoder test_render_max_mb test_short PROPERTIES PROCESSORS 4 TIMEOUT 600)
+
 # Label "timing": tests that measure real time or wait for other processes. They fail when the machine is busy (other
 # builds, a game, a parallel ctest), not when the code is wrong. tools/run_tests.py runs everything else in parallel,
 # then these one by one, and once more what failed (ctest -LE timing / -L timing work by hand too).
