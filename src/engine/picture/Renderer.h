@@ -67,9 +67,11 @@ public:
     bool isNull() const { return !m_buffer && !m_yuvWritten; }
     int width() const { return m_width; }
     int height() const { return m_height; }
-    int stride() const { return m_width * 4; }           // bytes per row (rows are tightly packed)
-    const uint8_t* bits() const;                         // RGBA, straight alpha, width*height*4 bytes
-    uint8_t* bits();                                     // writable only while you hold the only reference
+    int stride() const { return m_width * (m_sixteen ? 8 : 4); } // bytes per row (rows are tightly packed)
+    const uint8_t* bits() const;                                 // 8-bit RGBA, straight alpha (nullptr if 16-bit)
+    uint8_t* bits();                                             // writable only while you hold the only reference
+    const uint16_t* bits16() const;                              // 16-bit RGBA (0..65535, straight alpha; nullptr if 8-bit)
+    bool is16Bit() const { return m_sixteen; }
     int64_t position() const { return m_position; }      // timeline frame it shows
     const ColorInfo& color() const { return m_color; }
     // Fully opaque everywhere (no transparent background, nothing see-through at the bottom)
@@ -95,6 +97,7 @@ private:
     bool m_opaque = false;
     bool m_exact = true;
     bool m_yuvWritten = false;
+    bool m_sixteen = false;
     bool m_gpu = false;
 };
 
@@ -149,9 +152,11 @@ struct RenderHints {
     bool nearest = false;
     // Set by the caller when the frame is not wanted any more: decoding for it stops, render() returns soon (null)
     const std::atomic<bool>* cancel = nullptr;
-    // Export: the encoder's planes are written straight into this target (8-bit 4:2:0 / NV12 only; Frame::yuvWritten()
+    // Export: the encoder's planes are written straight into this target (8 or 10 bit 4:2:0 / NV12; Frame::yuvWritten()
     // then): a frame that is just one plain video at output size in this layout gets the decoded planes as they are,
     // the GPU path writes them itself (no RGBA readback, no conversion on the CPU). Must stay valid during render().
+    // A 10-bit target with an output color space in another layout (4:2:2, 4:4:4) may come back as 16-bit RGBA:
+    // Frame::is16Bit(), read it with bits16() - bits() is then nullptr and view() empty.
     const OutputColor::Target* yuv = nullptr;
 };
 

@@ -3,6 +3,7 @@
 // Deliver page like DaVinci: render settings, presets (built-in + own) and render queue.
 // Data + JSON only; rendering happens in engine/RenderQueue (via the Exporter).
 
+#include "core/ColorSpace.h"
 #include "core/ProjectFormat.h"
 
 #include <QJsonArray>
@@ -33,6 +34,7 @@ struct RenderFormatInfo {
     const char* options;    // further encoder settings (AVOptions), "key=value key=value"
 
     bool hasQuality() const { return crf[0] > 0; }
+    bool isTenBit() const { return QLatin1String(pixFmt).contains(QLatin1String("10")); }
 };
 const QVector<RenderFormatInfo>& renderFormats();
 
@@ -98,6 +100,10 @@ struct RenderSettings {
     // quality choice only (hasMaxMb)
     double maxMb = 0;
     bool hasMaxMb() const; // maxMb set and the format takes it
+
+    // Output color space for video files (core/ColorSpace.h): Auto (Rec.709 / HDR pass-through), Rec2020, Hlg, Pq
+    OutputColorSpace outputColor = OutputColorSpace::Auto;
+    bool canOutputColor() const; // video files only (hidden for audio-only, GIF, image sequences)
 
     bool audioOnly() const;
     bool hasAudio() const;          // GIF and image sequences have no sound

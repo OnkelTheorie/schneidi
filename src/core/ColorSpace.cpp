@@ -32,11 +32,29 @@ const InputInfo& infoOf(InputColorSpace s)
     return kInputs[0];
 }
 
+constexpr std::array<OutputInfo, 4> kOutputs = {{
+    {OutputColorSpace::Auto,    "auto",    N_("Automatisch (Rec.709)"), false},
+    {OutputColorSpace::Rec2020, "rec2020", "Rec.2020",                  false},
+    {OutputColorSpace::Hlg,     "hlg",     "HDR – HLG",                 true},
+    {OutputColorSpace::Pq,      "pq",      "HDR – PQ",                  true},
+}};
+
+const OutputInfo& outputInfoOf(OutputColorSpace s)
+{
+    for (const OutputInfo& info : kOutputs)
+        if (info.space == s) return info;
+    return kOutputs[0];
+}
+
 } // namespace
 
 const std::array<InputInfo, 14>& allInputs() { return kInputs; }
 
+const std::array<OutputInfo, 4>& allOutputs() { return kOutputs; }
+
 const char* id(InputColorSpace s) { return infoOf(s).id; }
+
+const char* id(OutputColorSpace s) { return outputInfoOf(s).id; }
 
 std::optional<InputColorSpace> fromId(QStringView text)
 {
@@ -73,10 +91,32 @@ std::optional<InputColorSpace> fromId(QStringView text)
 
 const char* name(InputColorSpace s) { return infoOf(s).name; }
 
+const char* name(OutputColorSpace s) { return outputInfoOf(s).name; }
+
 QString label(InputColorSpace s) { return T(infoOf(s).name); }
+
+QString label(OutputColorSpace s) { return T(outputInfoOf(s).name); }
 
 bool isHdr(InputColorSpace s) { return infoOf(s).isHdr; }
 
+bool isHdr(OutputColorSpace s) { return outputInfoOf(s).isHdr; }
+
 bool isLog(InputColorSpace s) { return infoOf(s).isLog; }
+
+std::optional<OutputColorSpace> outputFromId(QStringView text)
+{
+    QString norm = text.trimmed().toString().toLower();
+    norm.replace(QLatin1Char('_'), QLatin1Char('-'));
+    if (norm.isEmpty()) return std::nullopt;
+    for (const OutputInfo& info : kOutputs)
+        if (norm == QLatin1String(info.id)) return info.space;
+    if (norm == QLatin1String("rec2020-sdr") || norm == QLatin1String("bt2020") || norm == QLatin1String("bt2020-sdr"))
+        return OutputColorSpace::Rec2020;
+    if (norm == QLatin1String("rec2020-hlg") || norm == QLatin1String("bt2100-hlg"))
+        return OutputColorSpace::Hlg;
+    if (norm == QLatin1String("rec2020-pq") || norm == QLatin1String("bt2100-pq") || norm == QLatin1String("st2084"))
+        return OutputColorSpace::Pq;
+    return std::nullopt;
+}
 
 } // namespace ColorSpace

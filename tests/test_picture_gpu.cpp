@@ -591,6 +591,56 @@ int main(int argc, char** argv)
         }
     }
 
+    // 7c. Export color spaces (0.29: Rec.2020, HLG, PQ) written by the card against OutputColor::fromRgba, which
+    // test_output_color checks against the formulas: every layout and bit depth an encoder takes from readYuv
+    for (const OutputColorSpace space : {OutputColorSpace::Rec2020, OutputColorSpace::Hlg, OutputColorSpace::Pq})
+        for (const int bits : {8, 10})
+            for (const bool nv : {false, true}) {
+                if (bits == 8 && space != OutputColorSpace::Rec2020) continue; // HDR is 10 bit only
+                const int w = 320, h = 180, bytes = bits > 8 ? 2 : 1;
+                std::vector<uint8_t> src = testRgba(w, h, false, 5);
+                for (int x = 0; x < w; ++x) // a grey ramp and the dark end, where HLG and PQ are steepest
+                    for (int c = 0; c < 3; ++c) {
+                        src[size_t(x) * 4 + c] = uint8_t(x * 255 / (w - 1));
+                        src[(size_t(w) + x) * 4 + c] = uint8_t(c == x % 3 ? x / 20 : 0);
+                    }
+                std::vector<uint8_t> cpu[3], card[3];
+                OutputColor::Target ct;
+                ct.layout = nv ? OutputColor::Layout::Nv12 : OutputColor::Layout::Yuv420;
+                ct.bits = bits;
+                ct.msb = nv && bits > 8;
+                ct.colorspace = 2020;
+                ct.space = space;
+                OutputColor::Target gt = ct;
+                for (int i = 0; i < (nv ? 2 : 3); ++i) {
+                    const int stride = (i == 0 || nv ? w : w / 2) * bytes;
+                    const size_t size = size_t(stride) * (i == 0 ? h : h / 2);
+                    cpu[i].assign(size, 0), card[i].assign(size, 0);
+                    ct.planes[i] = cpu[i].data(), gt.planes[i] = card[i].data();
+                    ct.strides[i] = gt.strides[i] = stride;
+                }
+                OutputColor::fromRgba(src.data(), w, h, w * 4, ct);
+                gpu->begin();
+                Gpu::TexturePtr t = gpu->uploadRgba(src.data(), w, h, false);
+                Gpu::TexturePtr canvas = gpu->target(QSize(w, h), nullptr, bits > 8);
+                if (CHECK(t && canvas)) {
+                    gpu->draw(*canvas, {t.get(), {}, 1.0, nullptr, {}});
+                    CHECK(gpu->readYuv(*canvas, gt));
+                }
+                CHECK(gpu->finish());
+                int worst[3] = {};
+                for (int i = 0; i < (nv ? 2 : 3); ++i)
+                    for (size_t k = 0; k < cpu[i].size(); k += size_t(bytes)) {
+                        const auto value = [&](const std::vector<uint8_t>& v) {
+                            return bytes == 1 ? int(v[k]) : (int(v[k]) | int(v[k + 1]) << 8) >> (ct.msb ? 6 : 0);
+                        };
+                        worst[i] = std::max(worst[i], std::abs(value(cpu[i]) - value(card[i])));
+                    }
+                std::printf("  to %-8s %2d bit %-8s  max diff Y %d  C %d %d\n", ColorSpace::id(space), bits, nv ? "nv12" : "yuv420p",
+                            worst[0], worst[1], worst[2]);
+                CHECK(worst[0] <= 1 && worst[1] <= 1 && worst[2] <= 1);
+            }
+
     // 7b. 10-bit output (0.24: H.265/AV1 10 bit): planes of 16-bit words. (a) An RGBA picture written as yuv420p10le
     // and P010 against OutputColor::fromRgba (10 bit = 8-bit code values times 4): at most one step apart, P010 in the
     // top bits; also an odd size (the reference: the picture with its last column/row repeated, as the card clamps)
@@ -695,6 +745,48 @@ int main(int argc, char** argv)
             if (kind == 1) {
                 CHECK(levels.size() > 600);
                 CHECK(off <= 3);
+                // Output color space in a layout readYuv does not write (4:2:2): refused, readRgba16 keeps >8-bit precision for CPU fromRgba16
+                std::vector<uint16_t> rgba16(size_t(rw) * rh * 4, 0);
+                OutputColor::Target pqTarget = ot;
+                pqTarget.colorspace = 2020;
+                pqTarget.space = OutputColorSpace::Pq;
+                gpu->begin();
+                Gpu::TexturePtr t2 = gpu->uploadYuv(pic->frame, info);
+                Gpu::TexturePtr c2 = gpu->target(QSize(rw, rh), nullptr, true);
+                if (CHECK(c2 && t2 && Gpu::isHalf(*c2))) {
+                    gpu->draw(*c2, {t2.get(), {}, 1.0, nullptr, {}});
+                    OutputColor::Target wide = pqTarget;
+                    wide.layout = OutputColor::Layout::Yuv422;
+                    CHECK(!gpu->readYuv(*c2, wide));
+                    CHECK(gpu->readRgba16(*c2, rgba16.data()));
+                }
+                CHECK(gpu->finish());
+                OutputColor::fromRgba16(rgba16.data(), rw, rh, rw * 8, pqTarget);
+                std::set<int> pqLevels(y.begin() + rw * 4, y.begin() + rw * 5);
+                CHECK(pqLevels.size() > 400); // >8-bit precision preserved into 10-bit PQ
+                // The card's own planes from the same RGBA16F frame: as fine, and the same values as the CPU makes of it
+                for (const OutputColorSpace space : {OutputColorSpace::Rec2020, OutputColorSpace::Hlg, OutputColorSpace::Pq}) {
+                    pqTarget.space = space;
+                    OutputColor::fromRgba16(rgba16.data(), rw, rh, rw * 8, pqTarget);
+                    const std::vector<uint16_t> cpuY = y;
+                    std::fill(y.begin(), y.end(), uint16_t(0));
+                    OutputColor::Target card = pqTarget;
+                    card.colorspace = 709; // an output color space always means the BT.2020 matrix
+                    gpu->begin();
+                    Gpu::TexturePtr t3 = gpu->uploadYuv(pic->frame, info);
+                    Gpu::TexturePtr c3 = gpu->target(QSize(rw, rh), nullptr, true);
+                    if (CHECK(t3 && c3)) {
+                        gpu->draw(*c3, {t3.get(), {}, 1.0, nullptr, {}});
+                        CHECK(gpu->readYuv(*c3, card));
+                    }
+                    CHECK(gpu->finish());
+                    int worst = 0;
+                    for (size_t i = 0; i < y.size(); ++i) worst = std::max(worst, std::abs(int(y[i]) - int(cpuY[i])));
+                    const size_t fine = std::set<int>(y.begin() + rw * 4, y.begin() + rw * 5).size();
+                    std::printf("  10-bit ramp to %-8s on the card   %zu levels, max %d from the CPU\n", ColorSpace::id(space), fine, worst);
+                    CHECK(fine > 400);
+                    CHECK(worst <= 1);
+                }
             } else {
                 CHECK(levels.size() > 200 && levels.size() <= 260); // the 8-bit frame rounds to 256 steps
                 CHECK(off <= 3);

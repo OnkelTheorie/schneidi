@@ -86,6 +86,7 @@ ExportSettings RenderQueue::exportSettings(const RenderJob& job, const ProjectFo
     s.output = f.kind == RenderKind::Gif             ? ExportSettings::Output::Gif
                : f.kind == RenderKind::ImageSequence ? ExportSettings::Output::ImageSequence
                                                      : ExportSettings::Output::File;
+    s.outputColor = job.settings.canOutputColor() ? job.settings.outputColor : OutputColorSpace::Auto;
     s.codecOptions = QString(f.options).split(' ', Qt::SkipEmptyParts);
     s.crf = job.settings.crf();
     s.audioBitrateK = job.settings.audioBitrateK;
@@ -98,7 +99,7 @@ ExportSettings RenderQueue::exportSettings(const RenderJob& job, const ProjectFo
     // H.264/H.265 at quality "High", "Web" or "Like source": copied pictures keep the file's bit rate (a camera or game
     // recording often has 50–130 Mbit/s), so "Medium"/"Small" encode everything and "Web" copies only below its cap
     // (ExportWriter); "Like source" aims at the files' rate anyway
-    s.smartRender = job.settings.smartRender && f.hardware
+    s.smartRender = job.settings.smartRender && s.outputColor == OutputColorSpace::Auto && f.hardware
                     && (job.settings.quality == 0 || job.settings.quality == RenderSettings::kQualityWeb
                         || job.settings.quality == RenderSettings::kQualitySource);
     s.sourceQuality = job.settings.sourceQuality();
@@ -123,6 +124,7 @@ void RenderQueue::makeReview(ExportSettings& s)
 {
     // Small and fast: every frame is drawn on (nothing copied), the fastest encoder setting
     s.smartRender = false;
+    s.outputColor = OutputColorSpace::Auto;
     s.preset = "ultrafast";
     s.crf = std::max(s.crf, 28);
     s.sourceQuality = false; // quality "Like source" would aim at the recordings' full bit rate: a constant quality

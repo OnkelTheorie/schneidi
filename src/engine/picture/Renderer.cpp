@@ -442,12 +442,16 @@ void drawTilted(uint8_t* dst, int dw, int dh, const uint8_t* src, int sw, int sh
 
 // ---- Frame ----
 
-const uint8_t* Frame::bits() const { return m_buffer ? m_buffer->data.data() : nullptr; }
-uint8_t* Frame::bits() { return m_buffer ? m_buffer->data.data() : nullptr; }
+const uint8_t* Frame::bits() const { return m_buffer && !m_sixteen ? m_buffer->data.data() : nullptr; }
+uint8_t* Frame::bits() { return m_buffer && !m_sixteen ? m_buffer->data.data() : nullptr; }
+const uint16_t* Frame::bits16() const
+{
+    return m_buffer && m_sixteen ? reinterpret_cast<const uint16_t*>(m_buffer->data.data()) : nullptr;
+}
 
 QImage Frame::view() const
 {
-    if (!m_buffer) return {};
+    if (!m_buffer || m_sixteen) return {};
     return QImage(m_buffer->data.data(), m_width, m_height, m_width * 4, QImage::Format_RGBA8888);
 }
 
@@ -2405,7 +2409,8 @@ struct Renderer::Impl {
     // plain FFmpeg transcode). false = render it normally.
     bool passThrough(int f, const Ctx& ctx, const OutputColor::Target& t)
     {
-        if (options.mode != Mode::Export || options.transparent || (t.bits != 8 && t.bits != 10)
+        if (options.mode != Mode::Export || options.transparent || t.space != OutputColorSpace::Auto
+            || (t.bits != 8 && t.bits != 10)
             || (t.layout != OutputColor::Layout::Yuv420 && t.layout != OutputColor::Layout::Nv12))
             return false;
         const Timeline& tl = *ctx.root;
@@ -3540,12 +3545,16 @@ struct Renderer::Impl {
                     && (hints.yuv->layout == OutputColor::Layout::Yuv420 || hints.yuv->layout == OutputColor::Layout::Nv12)
                 ? hints.yuv
                 : nullptr;
-        // A 10-bit output (H.265/AV1 10 bit): the frame in RGBA16F where the card can (else RGBA8: the planes are then
-        // 8-bit precise), so a 10-bit source keeps its precision up to the planes (layers drawn straight onto it;
-        // groups and transitions still pass an 8-bit target). Only through readYuv: when that fails, the CPU path
-        const bool ten = yuv && yuv->bits == 10;
-        if (!yuv) f.m_buffer = pool().take(size_t(ctx.W) * ctx.H * 4);
+        // A 10-bit output (H.265/AV1 10 bit, ProRes, DNxHR HQX): the frame in RGBA16F where the card can (else RGBA8:
+        // the planes are then 8-bit precise), so a 10-bit source keeps its precision up to the planes (layers drawn
+        // straight onto it; groups and transitions still pass an 8-bit target). 4:2:0 only through readYuv; an output
+        // color space in a layout it does not write (4:2:2/4:4:4: ProRes, DNxHR) is read back as 16-bit RGBA (when
+        // available, else 8-bit) and converted on the CPU (OutputColor::fromRgba16 / fromRgba).
+        const bool want16 = !yuv && hints.yuv && hints.yuv->space != OutputColorSpace::Auto && hints.yuv->bits == 10;
+        const bool ten = (yuv && yuv->bits == 10) || want16;
+        if (!yuv && !want16) f.m_buffer = pool().take(size_t(ctx.W) * ctx.H * 4);
         uint8_t* rgba = f.m_buffer ? f.m_buffer->data.data() : nullptr;
+        bool sixteen = false;
         const bool ran = gpu.run([&](Gpu::Context& g) {
             const float black[4] = {0, 0, 0, 1};
             Gpu::TexturePtr canvas = g.target(size, transparent ? nullptr : black, ten);
@@ -3554,8 +3563,18 @@ struct Renderer::Impl {
             if (keep.compRefused || keep.refused) return;
             if (yuv) yuvDone = g.readYuv(*canvas, *yuv);
             if (!yuvDone) {
-                if (!rgba || ten) return; // the card could not write the planes after all: CPU path
-                g.readRgba(*canvas, rgba);
+                if (want16 && Gpu::isHalf(*canvas)) {
+                    f.m_buffer = pool().take(size_t(ctx.W) * ctx.H * 8);
+                    sixteen = true;
+                    if (!g.readRgba16(*canvas, reinterpret_cast<uint16_t*>(f.m_buffer->data.data()))) return;
+                } else {
+                    if (yuv && ten) return; // 10-bit: the card could not write the planes after all: CPU path
+                    if (!rgba) {
+                        f.m_buffer = pool().take(size_t(ctx.W) * ctx.H * 4);
+                        rgba = f.m_buffer->data.data();
+                    }
+                    g.readRgba(*canvas, rgba);
+                }
             }
             keep.textures.push_back(std::move(canvas));
             ok = true;
@@ -3567,6 +3586,7 @@ struct Renderer::Impl {
             return false;
         }
         f.m_yuvWritten = yuvDone;
+        f.m_sixteen = sixteen;
         f.m_gpu = true;
         framesGpu.fetch_add(1, std::memory_order_relaxed);
         return true;
@@ -3705,7 +3725,7 @@ Frame Renderer::renderFrame(int64_t frame, const RenderHints& hints)
             f.m_height = ctx.H;
             f.m_position = frame;
             f.m_opaque = !d->options.transparent
-                         || (f.m_buffer && fullyOpaque(f.m_buffer->data.data(), size_t(ctx.W) * ctx.H));
+                         || (f.m_buffer && !f.m_sixteen && fullyOpaque(f.m_buffer->data.data(), size_t(ctx.W) * ctx.H));
             d->framesRendered.fetch_add(1, std::memory_order_relaxed);
             return f;
         }

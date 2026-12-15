@@ -1142,6 +1142,31 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         fail("EXISTS", "output exists (pass overwrite to replace it): " + out);
     job.path = out;
     if (!srtOnly) job.settings.format = formatId;
+    if (a.contains("output_color")) {
+        const auto oc = ColorSpace::outputFromId(a["output_color"].toString());
+        if (!oc) fail("BAD_ARGUMENT", "output_color must be auto, rec2020, hlg or pq");
+        if (*oc != OutputColorSpace::Auto && (srtOnly || sheet || renderFormat(formatId).kind != RenderKind::Video))
+            fail("BAD_ARGUMENT", "output_color needs a video format (not audio only, GIF, image sequence or subtitles)");
+        if (ColorSpace::isHdr(*oc) && !renderFormat(formatId).isTenBit())
+            fail("BAD_ARGUMENT",
+                 QString("output_color %1 needs a 10-bit video format (h265-10, av1-10, prores, prores422, proreslt, "
+                         "proresproxy, prores4444 or dnxhr-hqx)")
+                     .arg(ColorSpace::id(*oc)));
+        if (*oc != OutputColorSpace::Auto && reviewVideo)
+            fail("BAD_ARGUMENT", "output_color is not for review renders (they are always Rec.709)");
+        job.settings.outputColor = *oc;
+    } else if (const OutputColorSpace oc = job.settings.outputColor; oc != OutputColorSpace::Auto) {
+        // From the preset: another format or a review render may not take it - back to Auto, like the Deliver page
+        const bool fits = !srtOnly && job.settings.canOutputColor()
+                          && (!ColorSpace::isHdr(oc) || renderFormat(formatId).isTenBit());
+        if (!fits || sheet || reviewVideo) {
+            job.settings.outputColor = OutputColorSpace::Auto;
+            if (!srtOnly && !sheet)
+                s.notes << QString("output_color %1 of the preset not used: %2").arg(ColorSpace::id(oc),
+                               reviewVideo ? QStringLiteral("review renders are always Rec.709")
+                                           : QString("format %1 cannot carry it").arg(formatId));
+        }
+    }
     if (a.contains("quality")) {
         // A name or its number (older callers send 0-3)
         static const QStringList names{"high", "medium", "small", "web", "source"};
@@ -1498,6 +1523,8 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         o["pattern"] = QFileInfo(imageSequencePattern(out)).fileName();
     }
     if (!ex.note().isEmpty()) o["encoder_note"] = ex.note();
+    if (es.outputColor != OutputColorSpace::Auto && !srtOnly && !marks)
+        o["output_color"] = QString::fromLatin1(ColorSpace::id(es.outputColor));
     if (job.settings.hasAudio() && !srtOnly) o["channels"] = ex.audioChannels() == 1 ? QStringLiteral("mono") : ChannelLayout::name(ex.audioChannels());
     if (job.settings.hasAudio() && !srtOnly && !job.settings.audioFormat.isEmpty()) o["audio_codec"] = job.settings.audioCodec();
     if (job.settings.sourceQuality() && !marks) {

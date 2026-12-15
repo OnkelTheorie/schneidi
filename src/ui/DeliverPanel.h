@@ -126,6 +126,7 @@ private:
     QString m_autoName; // what updateName() put into m_name last (still that = not typed over)
     QLineEdit* m_folder;
     QComboBox* m_format;
+    QComboBox* m_outputColor = nullptr; // output color space (RenderSettings::outputColor; video files only)
     QComboBox* m_resolution; // data: QSize
     QComboBox* m_rate; // output frame rate, data = QSize(num, den), empty = timeline
     QSize m_timelineSize; // last known timeline resolution

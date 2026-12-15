@@ -48,6 +48,8 @@ double encodeTransfer(Transfer t, double x);
 // 3x3 row-major matrix converting linear RGB in `p` to linear Rec.709 (all supported primaries share D65).
 using Matrix3x3 = std::array<std::array<double, 3>, 3>;
 Matrix3x3 toRec709Matrix(Primaries p);
+// 3x3 row-major matrix converting linear Rec.709 RGB to linear RGB in `p` (SMPTE RP 177 exact inverse; row sums = 1).
+Matrix3x3 fromRec709Matrix(Primaries p);
 
 // Components of an explicit InputColorSpace (Auto / Unchanged return Bt1886 + Rec709).
 Transfer transferOf(InputColorSpace space);

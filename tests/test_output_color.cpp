@@ -7,6 +7,9 @@
 
 #include "check.h"
 
+#include "core/ColorSpace.h"
+#include "engine/ColorTransform.h"
+#include "engine/HdrTone.h"
 #include "engine/OutputColor.h"
 
 extern "C" {
@@ -267,6 +270,205 @@ void testPacked()
     CHECK(!OutputColor::targetOf(AV_PIX_FMT_GBRP, t));
 }
 
+// Exact double-precision reference: BT.1886 decode -> BT.709->BT.2020 primaries -> target transfer encode -> BT.2020 Y'CbCr
+Ycc exactOutput(double r, double g, double b, OutputColorSpace space, int bits, bool full)
+{
+    double lin[3] = {
+        ColorTransform::decodeTransfer(ColorTransform::Transfer::Bt1886, r),
+        ColorTransform::decodeTransfer(ColorTransform::Transfer::Bt1886, g),
+        ColorTransform::decodeTransfer(ColorTransform::Transfer::Bt1886, b),
+    };
+    const auto m = ColorTransform::fromRec709Matrix(ColorTransform::Primaries::Rec2020);
+    double c2020[3] = {
+        std::clamp(m[0][0] * lin[0] + m[0][1] * lin[1] + m[0][2] * lin[2], 0.0, 1.0),
+        std::clamp(m[1][0] * lin[0] + m[1][1] * lin[1] + m[1][2] * lin[2], 0.0, 1.0),
+        std::clamp(m[2][0] * lin[0] + m[2][1] * lin[1] + m[2][2] * lin[2], 0.0, 1.0),
+    };
+    double enc[3] = {};
+    if (space == OutputColorSpace::Rec2020) {
+        for (int i = 0; i < 3; ++i) enc[i] = ColorTransform::encodeTransfer(ColorTransform::Transfer::Bt1886, c2020[i]);
+    } else if (space == OutputColorSpace::Pq) {
+        for (int i = 0; i < 3; ++i)
+            enc[i] = ColorTransform::encodeTransfer(ColorTransform::Transfer::Pq,
+                                                    c2020[i] * (HdrTone::kReferenceWhite / 10000.0));
+    } else { // Hlg: inverse OOTF for 1000-nit display (gamma 1.2) -> HLG OETF
+        constexpr double kGamma = 1.2;
+        double fd[3];
+        for (int i = 0; i < 3; ++i) fd[i] = c2020[i] * (HdrTone::kReferenceWhite / HdrTone::kPeak);
+        const double yd = HdrTone::kLuma2020[0] * fd[0] + HdrTone::kLuma2020[1] * fd[1] + HdrTone::kLuma2020[2] * fd[2];
+        const double k = yd > 0.0 ? std::pow(yd, 1.0 / kGamma - 1.0) : 0.0;
+        for (int i = 0; i < 3; ++i)
+            enc[i] = ColorTransform::encodeTransfer(ColorTransform::Transfer::Hlg, std::clamp(fd[i] * k, 0.0, 1.0));
+    }
+    return encode(enc[0] * 255.0, enc[1] * 255.0, enc[2] * 255.0, 2020, bits, full);
+}
+
+void testOutputColorIds()
+{
+    const auto& all = ColorSpace::allOutputs();
+    CHECK_EQ(int(all.size()), 4);
+    for (const ColorSpace::OutputInfo& info : all) {
+        const auto parsed = ColorSpace::outputFromId(QString::fromLatin1(info.id));
+        CHECK(parsed.has_value() && *parsed == info.space);
+        CHECK_EQ(QByteArray(ColorSpace::id(info.space)), QByteArray(info.id));
+        CHECK(!ColorSpace::label(info.space).isEmpty());
+    }
+    CHECK(!ColorSpace::outputFromId(QStringLiteral("unknown")).has_value());
+    CHECK(!ColorSpace::outputFromId(QStringLiteral("")).has_value());
+    CHECK(!ColorSpace::isHdr(OutputColorSpace::Auto));
+    CHECK(!ColorSpace::isHdr(OutputColorSpace::Rec2020));
+    CHECK(ColorSpace::isHdr(OutputColorSpace::Hlg));
+    CHECK(ColorSpace::isHdr(OutputColorSpace::Pq));
+}
+
+void testOutputSpacesExact()
+{
+    // Broad palette: primaries, secondaries, greys, near-black, midtones, saturated mixes
+    std::vector<std::array<int, 3>> palette(kColors.begin(), kColors.end());
+    for (int v : {1, 2, 5, 16, 32, 64, 96, 128, 160, 192, 224, 250, 254}) palette.push_back({v, v, v});
+    uint32_t rng = 98765;
+    for (int i = 0; i < 64; ++i) {
+        auto next = [&] { return int(((rng = rng * 1103515245u + 12345u) >> 16) & 0xff); };
+        palette.push_back({next(), next(), next()});
+    }
+    const int w = 2 * int(palette.size()), h = 2;
+    std::vector<uint8_t> rgba(size_t(w) * h * 4);
+    std::vector<uint16_t> rgba16(size_t(w) * h * 4);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const auto& c = palette[size_t(x / 2)];
+            uint8_t* p = &rgba[(size_t(y) * w + x) * 4];
+            p[0] = uint8_t(c[0]), p[1] = uint8_t(c[1]), p[2] = uint8_t(c[2]), p[3] = 255;
+            uint16_t* q = &rgba16[(size_t(y) * w + x) * 4];
+            q[0] = uint16_t(c[0] * 257), q[1] = uint16_t(c[1] * 257), q[2] = uint16_t(c[2] * 257), q[3] = 65535;
+        }
+    // 10-bit formats: all three non-Auto spaces within 1 code value of the exact double formula (both 8-bit and 16-bit input)
+    const Format tenBitFormats[] = {kFormats[6], kFormats[7], kFormats[8], kFormats[10]};
+    for (OutputColorSpace sp : {OutputColorSpace::Rec2020, OutputColorSpace::Hlg, OutputColorSpace::Pq}) {
+        for (const Format& f : tenBitFormats) {
+            for (bool sixteen : {false, true}) {
+                Planes out(f, w, h, 2020);
+                out.target.space = sp;
+                if (sixteen) OutputColor::fromRgba16(rgba16.data(), w, h, w * 8, out.target);
+                else OutputColor::fromRgba(rgba.data(), w, h, w * 4, out.target);
+                const int shift = f.msb ? 6 : 0;
+                const int sx = w / out.cw, sy = h / out.ch;
+                double worst = 0;
+                for (int y = 0; y < h; ++y)
+                    for (int x = 0; x < w; ++x) {
+                        const auto& c = palette[size_t(x / 2)];
+                        const Ycc want = exactOutput(c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, sp, f.bits, f.full);
+                        worst = std::max(worst, std::abs(out.y(x, y, shift) - want.y));
+                        if (x % sx == 0 && y % sy == 0) {
+                            worst = std::max(worst, std::abs(out.cb(x / sx, y / sy, shift) - want.cb));
+                            worst = std::max(worst, std::abs(out.cr(x / sx, y / sy, shift) - want.cr));
+                        }
+                    }
+                if (!CHECK(worst <= 1.0))
+                    std::printf("       %s (%s, %s): worst diff %.3f (> 1.0)\n", ColorSpace::id(sp), f.name,
+                                sixteen ? "16-bit" : "8-bit", worst);
+            }
+        }
+    }
+    // 8-bit Rec.2020 SDR within 1 code value as well
+    for (const Format& f : {kFormats[0], kFormats[9]}) {
+        Planes out(f, w, h, 2020);
+        out.target.space = OutputColorSpace::Rec2020;
+        OutputColor::fromRgba(rgba.data(), w, h, w * 4, out.target);
+        const int sx = w / out.cw, sy = h / out.ch;
+        double worst = 0;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const auto& c = palette[size_t(x / 2)];
+                const Ycc want = exactOutput(c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, OutputColorSpace::Rec2020, 8, false);
+                worst = std::max(worst, std::abs(out.y(x, y, 0) - want.y));
+                if (x % sx == 0 && y % sy == 0) {
+                    worst = std::max(worst, std::abs(out.cb(x / sx, y / sy, 0) - want.cb));
+                    worst = std::max(worst, std::abs(out.cr(x / sx, y / sy, 0) - want.cr));
+                }
+            }
+        CHECK(worst <= 1.0);
+    }
+    // Fine 16-bit near-black values (sub-8-bit steps) through fromRgba16 stay within 1 code value at 10 bit
+    {
+        const int nw = 64, nh = 2;
+        std::vector<uint16_t> dark(size_t(nw) * nh * 4);
+        for (int y = 0; y < nh; ++y)
+            for (int x = 0; x < nw; ++x) {
+                const uint16_t v = uint16_t((x / 2) * 32); // 0..992 in 16-bit (~0..3.9 in 8-bit)
+                uint16_t* q = &dark[(size_t(y) * nw + x) * 4];
+                q[0] = v, q[1] = uint16_t(v / 2), q[2] = uint16_t(v * 2), q[3] = 65535;
+            }
+        for (OutputColorSpace sp : {OutputColorSpace::Rec2020, OutputColorSpace::Hlg, OutputColorSpace::Pq}) {
+            Planes out(kFormats[6], nw, nh, 2020);
+            out.target.space = sp;
+            OutputColor::fromRgba16(dark.data(), nw, nh, nw * 8, out.target);
+            double worst = 0;
+            for (int x = 0; x < nw; x += 2) {
+                const uint16_t* q = &dark[size_t(x) * 4];
+                const Ycc want = exactOutput(q[0] / 65535.0, q[1] / 65535.0, q[2] / 65535.0, sp, 10, false);
+                worst = std::max(worst, std::abs(out.y(x, 0, 0) - want.y));
+                worst = std::max(worst, std::abs(out.cb(x / 2, 0, 0) - want.cb));
+                worst = std::max(worst, std::abs(out.cr(x / 2, 0, 0) - want.cr));
+            }
+            if (!CHECK(worst <= 1.0))
+                std::printf("       dark 16-bit %s: worst diff %.3f\n", ColorSpace::id(sp), worst);
+        }
+    }
+}
+
+void testGreyAndWhiteAnchors()
+{
+    // Every 8-bit grey level stays strictly neutral (Cb = Cr = 512 in 10 bit, 128 in 8 bit)
+    const int w = 512, h = 2;
+    std::vector<uint8_t> grey(size_t(w) * h * 4);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const uint8_t v = uint8_t(x / 2);
+            uint8_t* p = &grey[(size_t(y) * w + x) * 4];
+            p[0] = p[1] = p[2] = v, p[3] = 255;
+        }
+    for (OutputColorSpace sp : {OutputColorSpace::Rec2020, OutputColorSpace::Hlg, OutputColorSpace::Pq}) {
+        Planes out(kFormats[6], w, h, 2020);
+        out.target.space = sp;
+        OutputColor::fromRgba(grey.data(), w, h, w * 4, out.target);
+        bool neutral = true;
+        for (int cx = 0; cx < w / 2; ++cx)
+            neutral &= (out.cb(cx, 0, 0) == 512 && out.cr(cx, 0, 0) == 512);
+        CHECK(neutral);
+        // Black -> Y = 64
+        CHECK_EQ(out.y(0, 0, 0), 64);
+        // White (255, 255, 255): check reference anchors
+        const int whiteY = out.y(w - 1, 0, 0);
+        if (sp == OutputColorSpace::Rec2020) {
+            CHECK_EQ(whiteY, 940);
+        } else if (sp == OutputColorSpace::Pq) {
+            // ST 2084 signal of 203 nits (~0.580689 -> limited 10-bit Y = 64 + 876 * 0.580689 = 572.68 -> 573)
+            const double sig = ColorTransform::encodeTransfer(ColorTransform::Transfer::Pq, HdrTone::kReferenceWhite / 10000.0);
+            const int want = int(std::lround(64.0 + 876.0 * sig));
+            CHECK(std::abs(whiteY - want) <= 1);
+            CHECK_EQ(whiteY, 573);
+        } else { // HLG: 100 % SDR white lands on 75 % signal (limited 10-bit Y = 64 + 876 * 0.75 = 721)
+            const double yNorm = (whiteY - 64.0) / 876.0;
+            CHECK(std::abs(yNorm - 0.75) < 0.002);
+            CHECK_EQ(whiteY, 721);
+        }
+    }
+    // Row bands with non-Auto spaces match one pass bit-for-bit
+    const int bw = 64, bh = 38;
+    std::vector<uint8_t> noise(size_t(bw) * bh * 4);
+    uint32_t s = 54321;
+    for (uint8_t& v : noise) v = uint8_t((s = s * 1103515245u + 12345u) >> 16);
+    for (OutputColorSpace sp : {OutputColorSpace::Rec2020, OutputColorSpace::Hlg, OutputColorSpace::Pq}) {
+        Planes whole(kFormats[6], bw, bh, 2020), bands(kFormats[6], bw, bh, 2020);
+        whole.target.space = bands.target.space = sp;
+        OutputColor::fromRgba(noise.data(), bw, bh, bw * 4, whole.target);
+        for (int y0 = 0; y0 < bh; y0 += 10)
+            OutputColor::fromRgba(noise.data(), bw, bh, bw * 4, bands.target, y0, y0 + 10);
+        CHECK(whole.p[0] == bands.p[0] && whole.p[1] == bands.p[1] && whole.p[2] == bands.p[2]);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -279,5 +481,8 @@ int main(int argc, char** argv)
     testChromaMean();
     testBands();
     testPacked();
+    testOutputColorIds();
+    testOutputSpacesExact();
+    testGreyAndWhiteAnchors();
     return Check::result();
 }

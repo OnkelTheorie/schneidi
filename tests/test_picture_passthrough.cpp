@@ -120,6 +120,22 @@ int main(int argc, char** argv)
     bool passed = false;
     const Planes plain = render(one([](Clip&) {}), &passed);
     CHECK(passed);
+    // Non-Auto output color space disables plane pass-through so OutputColor converts on the CPU
+    {
+        Picture::Options o;
+        o.format = kFmt;
+        o.mode = Picture::Mode::Export;
+        o.gpu = false;
+        Picture::Renderer r(one([](Clip&) {}), o);
+        Planes p;
+        OutputColor::Target t = p.target();
+        t.colorspace = 2020;
+        t.space = OutputColorSpace::Rec2020;
+        Picture::RenderHints h;
+        h.yuv = &t;
+        const Picture::Frame f = r.render(5, h);
+        CHECK(!f.isNull() && !f.yuvWritten() && f.bits() != nullptr);
+    }
     bool converted = true;
     const Planes zoomed = render(one([](Clip& c) { c.transform.zoomX = c.transform.zoomY = 1.0001; }), &converted);
     CHECK(!converted);

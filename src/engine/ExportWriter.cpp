@@ -663,7 +663,8 @@ struct ExportWriter::Impl {
         if (frame.yuvWritten()) {
             // done
         } else if (direct) {
-            OutputColor::fromRgba(frame.bits(), width, height, frame.stride(), t);
+            if (frame.bits16()) OutputColor::fromRgba16(frame.bits16(), width, height, frame.stride(), t);
+            else OutputColor::fromRgba(frame.bits(), width, height, frame.stride(), t);
         } else {
             // Rare formats: swscale, one context per worker thread
             thread_local SwsContext* sws = nullptr;
@@ -679,6 +680,12 @@ struct ExportWriter::Impl {
             const uint8_t* src[4] = {frame.bits(), nullptr, nullptr, nullptr};
             const int srcStride[4] = {frame.stride(), 0, 0, 0};
             sws_scale(sws, src, srcStride, 0, height, f->data, f->linesize);
+        }
+        if (target.space != OutputColorSpace::Auto || s.colorTransfer > 0) {
+            f->colorspace = matrixOf(colorspace, height);
+            f->color_trc = transfer();
+            f->color_primaries = primariesOf(colorspace, height);
+            f->color_range = target.fullRange ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
         }
         f->pts = i;
         return f;
@@ -1883,6 +1890,11 @@ struct ExportWriter::Impl {
                 av_free(copy);
         }
         if (s.colorTransfer > 0) par->color_trc = AVColorTransferCharacteristic(s.colorTransfer);
+        if (s.outputColor != OutputColorSpace::Auto || s.colorTransfer > 0) {
+            if (par->color_primaries == AVCOL_PRI_UNSPECIFIED) par->color_primaries = primariesOf(colorspace, height);
+            if (par->color_space == AVCOL_SPC_UNSPECIFIED) par->color_space = matrixOf(colorspace, height);
+            if (par->color_trc == AVCOL_TRC_UNSPECIFIED) par->color_trc = transfer();
+        }
     }
 
     bool writeHeader()
@@ -2398,6 +2410,7 @@ ExportWriter::ExportWriter(const Settings& s, Own own) : d(std::make_unique<Impl
         d->target.colorspace = d->colorspace;
         d->direct = OutputColor::targetOf(d->inputFmt, d->target);
         d->target.colorspace = d->colorspace; // targetOf only sets the layout
+        d->target.space = s.outputColor;
         d->frameBytes = av_image_get_buffer_size(d->inputFmt, d->width, d->height, 32);
         if (d->frameBytes > 0) d->framePool = av_buffer_pool_init(size_t(d->frameBytes), nullptr);
     }
@@ -2436,6 +2449,7 @@ ExportWriter::ExportWriter(const Settings& s, Own own) : d(std::make_unique<Impl
             if (k > 0 && k < s.length) d->ownKey[size_t(k)] = 1;
     }
     d->smart = !s.copy.isEmpty() && d->o.renderer && d->o.rate == d->o.timelineRate && s.externalProgram.isEmpty() && !d->own
+               && s.outputColor == OutputColorSpace::Auto
                && (d->codecId == AV_CODEC_ID_H264 || d->codecId == AV_CODEC_ID_HEVC)
                && (streamFormat(d->pixFmt) == AV_PIX_FMT_YUV420P || streamFormat(d->pixFmt) == AV_PIX_FMT_YUV420P10LE);
     if (d->o.renderer) {

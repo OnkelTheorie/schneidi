@@ -133,6 +133,7 @@ The short version, one line per item. **Every detail is in [FEATURES.md](FEATURE
 - Stills gallery with a before/after wipe
 - HDR phone footage (HLG/PQ) shown and exported as SDR without a setting
 - An input color space per clip: camera log (Apple Log, S-Log3, V-Log, LogC3), Display P3, Rec.2020 and more look right with one choice
+- Export as Rec.709, Rec.2020, HLG or PQ
 - Photos by their color profile (phones save Display P3), camera raw photos (DNG)
 - Curves with keyframes, a color matrix effect, scopes in a window of their own with zoom
 
@@ -195,7 +196,7 @@ edges; never a default.
 | Translate and dub subtitles | 0.27 | experimental | Tried with test data only, not yet with every AI provider and Piper voice |
 | Separate audio tracks, HDR pass-through, proxies on the graphics card, "Fix" in the export check | 0.28 | young | Proxies with QSV, VAAPI and AMF only tested by their arguments, not on such a card |
 | Voice input in the AI chat, subtitle copy/paste and style per cue, automation Latch | 0.28 | young | Voice input tested with recordings, not yet with many microphones |
-| Input color spaces, photo color profiles, color matrix, curve keyframes, scope window | 0.29 | young | Everything is still worked on in 8-bit Rec.709 (no wide-gamut working space yet); the log curves are checked against the makers' formulas, less against real footage; the color matrix runs on the processor |
+| Input and export color spaces, photo color profiles, color matrix, curve keyframes, scope window | 0.29 | young | Everything is still worked on in 8-bit Rec.709 (no wide-gamut working space yet); the log curves are checked against the makers' formulas, less against real footage; the color matrix runs on the processor; HLG/PQ export carries the SDR picture, it adds no HDR highlights |
 | Camera raw photos (DNG) | 0.29 | young | Photos only, no CinemaDNG video; no raw controls (exposure, white balance) yet; lens corrections and color profiles inside the file are not used, so some phones look a little paler or darker at the corners than their own JPEG |
 | Windows build | 0.5 | young | No download yet, build it yourself; tested less than Linux and not in CI |
 | Translations | 0.6 – 0.21 | young | Most languages beyond English and German are translated by AI |

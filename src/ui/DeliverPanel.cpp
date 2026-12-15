@@ -78,6 +78,7 @@ bool sameOutput(const RenderSettings& a, const RenderSettings& b, QSize timeline
 {
     if (a.format != b.format) return false;
     const RenderFormatInfo& f = renderFormat(a.format);
+    if (a.canOutputColor() && a.outputColor != b.outputColor) return false;
     if (!a.audioOnly() && a.outputSize(timeline) != b.outputSize(timeline)) return false;
     if (f.hasQuality() && a.quality != b.quality) return false;
     if (f.hardware && a.encoder != b.encoder) return false;
@@ -243,6 +244,15 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
                                     "Kameramaterial und mit fester Qualität; nur 8 Bit 4:2:0."),
                                   Qt::ToolTipRole);
     }
+
+    m_outputColor = new QComboBox;
+    m_outputColor->setObjectName("renderOutputColor");
+    for (const ColorSpace::OutputInfo& info : ColorSpace::allOutputs())
+        m_outputColor->addItem(T(info.name), int(info.space));
+    m_outputColor->setToolTip(
+        T("Ausgabe-Farbraum der Videodatei: „Automatisch (Rec.709)“ exportiert wie gewohnt in Rec.709 (oder reicht "
+          "unverändertes HDR durch). Rec.2020, HDR – HLG und HDR – PQ rechnen das Rec.709-Bild farbtreu in BT.2020 um "
+          "(SDR-Weiß = 203 Nits; HLG/PQ nur in 10-Bit-Formaten)."));
 
     m_resolution = new QComboBox;
     m_resolution->setObjectName("renderResolution");
@@ -422,6 +432,7 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     form->addRow(T("Dateiname"), m_name);
     form->addRow(T("Ort"), folderRow);
     form->addRow(T("Format"), m_format);
+    form->addRow(T("Farbraum"), m_outputColor);
     form->addRow(T("Auflösung"), m_resolution);
     form->addRow(T("Bildrate"), m_rate);
     form->addRow(T("Qualität"), m_quality);
@@ -511,7 +522,7 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     lay->addWidget(m_status);
 
     connect(m_preset, qOverload<int>(&QComboBox::activated), this, &DeliverPanel::applyPreset);
-    for (QComboBox* c : {m_format, m_resolution, m_rate, m_quality, m_encoder, m_audioFormat, m_audioBitrate, m_audioBits, m_subtitles})
+    for (QComboBox* c : {m_format, m_outputColor, m_resolution, m_rate, m_quality, m_encoder, m_audioFormat, m_audioBitrate, m_audioBits, m_subtitles})
         connect(c, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
             updateControls();
             syncPresetToSettings();
@@ -737,6 +748,9 @@ RenderSettings DeliverPanel::settings() const
 {
     RenderSettings s;
     s.format = m_format->currentData().toString();
+    s.outputColor = s.canOutputColor() && m_outputColor
+                        ? OutputColorSpace(m_outputColor->currentData().toInt())
+                        : OutputColorSpace::Auto;
     s.quality = m_quality->currentIndex();
     if (m_encoder->currentIndex() >= 0) s.encoder = VideoEncoder(m_encoder->currentData().toInt());
     s.audioBitrateK = m_audioBitrate->currentData().toInt();
@@ -779,7 +793,8 @@ void DeliverPanel::setSettings(const RenderSettings& s)
     m_quality->setCurrentIndex(std::clamp(s.quality, 0, RenderSettings::kQualitySource));
     const int br = m_audioBitrate->findData(s.audioBitrateK);
     m_audioBitrate->setCurrentIndex(br >= 0 ? br : m_audioBitrate->count() - 1);
-    updateControls(); // Bit depths of the format
+    updateControls(); // Bit depths and output color entries of the format
+    if (m_outputColor) m_outputColor->setCurrentIndex(std::max(0, m_outputColor->findData(int(s.outputColor))));
     if (const int b = m_audioBits->findData(s.audioBits); b >= 0) m_audioBits->setCurrentIndex(b);
     m_rate->setCurrentIndex(s.rateNum > 0 ? std::max(0, m_rate->findData(QSize(s.rateNum, s.rateDen))) : 0);
     m_subtitles->setCurrentIndex(std::max(0, m_subtitles->findData(s.subtitles)));
@@ -815,6 +830,26 @@ void DeliverPanel::updateControls()
 {
     const RenderFormatInfo& f = renderFormat(m_format->currentData().toString());
     const bool video = *f.videoCodec;
+    const bool videoFile = f.kind == RenderKind::Video;
+    const bool tenBit = f.isTenBit();
+    if (m_form && m_outputColor) m_form->setRowVisible(m_outputColor, videoFile);
+    if (m_outputColor) {
+        const QString hdrTip = T("HDR (HLG/PQ) braucht ein 10-Bit-Format (H.265 10 Bit, AV1 10 Bit, ProRes, DNxHR HQX).");
+        if (auto* model = qobject_cast<QStandardItemModel*>(m_outputColor->model())) {
+            for (int i = 0; i < m_outputColor->count(); ++i) {
+                const auto sp = OutputColorSpace(m_outputColor->itemData(i).toInt());
+                if (!ColorSpace::isHdr(sp)) continue;
+                if (QStandardItem* item = model->item(i)) {
+                    item->setEnabled(tenBit);
+                    item->setToolTip(tenBit ? QString() : hdrTip);
+                }
+            }
+        }
+        if (!tenBit && ColorSpace::isHdr(OutputColorSpace(m_outputColor->currentData().toInt()))) {
+            const QSignalBlocker block(m_outputColor);
+            m_outputColor->setCurrentIndex(0);
+        }
+    }
     m_resolution->setEnabled(video);
     // A size limit replaces the quality (formats with a quality choice only)
     const bool sized = f.kind == RenderKind::Video && f.hasQuality();
@@ -831,13 +866,16 @@ void DeliverPanel::updateControls()
     updateSourceBitrate();
     updateEncoders();
     const bool copies = smartQuality(m_quality->currentIndex());
-    m_smart->setEnabled(f.hardware && copies && !limit); // H.264/H.265 (a size limit encodes everything)
+    const bool nonAutoColor =
+        videoFile && m_outputColor && OutputColorSpace(m_outputColor->currentData().toInt()) != OutputColorSpace::Auto;
+    m_smart->setEnabled(f.hardware && copies && !limit && !nonAutoColor); // H.264/H.265 (size limit / color conversion encodes everything)
     {
-        // Greyed and checked read as "still applies": unchecked under a size limit, the user's choice again without
+        // Greyed and checked read as "still applies": unchecked under a size limit or color conversion, the user's choice again without
         const QSignalBlocker block(m_smart);
-        m_smart->setChecked(m_smartWanted && !limit);
+        m_smart->setChecked(m_smartWanted && !limit && !nonAutoColor);
     }
-    m_smart->setToolTip(copies || !f.hardware
+    m_smart->setToolTip(nonAutoColor     ? T("Bei einem anderen Ausgabe-Farbraum wird alles neu kodiert.")
+                        : copies || !f.hardware
                             ? smartTip()
                             : T("Bei „Mittel“ und „Klein“ wird alles neu kodiert: kopierte Stellen behielten die Bitrate "
                                 "der Originaldatei."));
@@ -884,6 +922,7 @@ void DeliverPanel::updateControls()
     const bool review = m_review->isEnabled() && m_review->isChecked();
     m_resolution->setEnabled(video && !review);
     m_resolution->setToolTip(review ? T("Prüf-Render: immer 540p") : QString());
+    if (m_outputColor) m_outputColor->setEnabled(!review);
     if (review) m_smart->setEnabled(false);
 }
 
@@ -1157,7 +1196,9 @@ RenderJob DeliverPanel::makeJob() const
     const int idx = currentPreset();
     if (idx >= 0 && idx < m_presets.size()) job.preset = m_presets[idx].name;
     if (!job.settings.audioOnly()) job.size = m_resolution->currentData().toSize();
-    if (job.review) { // 540 p like `render review:"video"` (a smaller timeline keeps its size)
+    if (job.review) {
+        job.settings.outputColor = OutputColorSpace::Auto; // (RenderQueue::makeReview renders Rec.709: say so in the queue)
+        // 540 p like `render review:"video"` (a smaller timeline keeps its size)
         const QSize tl = m_project->timelineFormat().size();
         job.size = std::min(tl.width(), tl.height()) > 540 ? sizeForShortSide(tl, 540) : tl;
     }
