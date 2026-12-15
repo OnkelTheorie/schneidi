@@ -1473,7 +1473,7 @@
  "Farbkorrektur – Fenster %1": "Цветокоррекция – окно %1",
  "Farbkorrektur – Qualifier": "Цветокоррекция – квалификатор",
  "Farbmatrix": "Цветовая матрица",
- "Farbraum": "Цветовое пространство",
+ "Farbraum": "Цвет. пространство",
  "Farbraum des Quellmaterials für die Umrechnung in den Arbeitsfarbraum (Rec.709). „Automatisch“ rechnet HDR-Videos (HLG/PQ) wie gewohnt in SDR um und lässt normale SDR-Videos unverändert. „Unverändert“ schaltet jede Umrechnung ab (z. B. für eine eigene Log- oder HDR-LUT). Wähle Log-Profile (Apple Log, S-Log3, V-Log, LogC3) oder andere Farbräume (Display P3, Rec.2020, sRGB, Rec.601), um das Material direkt richtig anzuzeigen.": "Цветовое пространство исходного материала для преобразования в рабочее пространство (Rec.709). «Автоматически» преобразует HDR-видео (HLG/PQ) в SDR, как обычно, и не трогает обычное SDR-видео. «Без изменений» отключает любое преобразование (например, для собственной Log- или HDR-LUT). Выберите Log-профили (Apple Log, S-Log3, V-Log, LogC3) или другие пространства (Display P3, Rec.2020, sRGB, Rec.601), чтобы сразу правильно видеть материал.",
  "Farbräder, Master-Räder und Regler": "Цветовые круги, мастер-круги и регуляторы",
  "Farbsaum entfernen": "Убрать засветку",
