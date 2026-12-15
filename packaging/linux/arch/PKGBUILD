@@ -4,7 +4,7 @@
 # Build:  makepkg -si      (see README.md next to this file; a local checkout: make-local-tarball.sh)
 
 pkgname=schneidi
-pkgver=0.28.0
+pkgver=0.29.0
 pkgrel=1
 pkgdesc='Fast, light video editor that an AI assistant can edit with'
 arch=('x86_64' 'aarch64')

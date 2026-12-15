@@ -110,6 +110,15 @@
   </requires>
 
   <releases>
+    <release version="0.29.0" date="2026-12-15">
+      <description>
+        <p>Color: an input color space per clip (camera log, Display P3, Rec.2020, HLG, PQ), photos shown by their color
+        profile, camera raw photos (DNG), export in Rec.2020, HLG or PQ on the graphics card, keyframes for every color
+        curve, a color matrix effect and scopes in their own window with zoom; coarse thumbnails first for very long
+        files, and proxies that pause while the preview plays.</p>
+      </description>
+      <url type="details">https://github.com/OnkelTheorie/schneidi/releases/tag/v0.29.0</url>
+    </release>
     <release version="0.28.0" date="2026-12-08">
       <description>
         <p>Export: every audio track as a stream of its own next to the mix, HDR footage stays HDR in a 10-bit export,
