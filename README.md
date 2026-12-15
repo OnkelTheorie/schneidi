@@ -11,7 +11,7 @@ schneidi has seven pages – Media, Edit, Compositing, Color, Studio, Direct and
 
 **Try the AI in two minutes:** make the AppImage executable (`chmod +x schneidi-*.AppImage`) and start it, open a video, click **✧ AI** at the top and pick a provider – a local model through [Ollama](https://ollama.com) needs no account (`ollama pull qwen3`, and start Ollama with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`: the tools and the editing guide do not fit its default context), Claude or an OpenAI-compatible service needs a key. Then type what you want: "remove the pauses", "cut it to the beat".
 
-> Status: early development (0.x). The project file format may still change between versions.
+> Status: alpha (0.x). New things arrive with every version, and the project file format may still change between versions.
 
 ![An AI assistant edits live in schneidi: keeps the speech, adds b-roll with dissolves, subtitles, a title, ducked music and a grade](screenshots/demo.gif)
 
@@ -358,9 +358,16 @@ claude mcp add --transport http schneidi http://127.0.0.1:8642/mcp
 What comes next. Plans can still change, and there are no dates. What earlier versions brought is in the
 [release notes](https://github.com/OnkelTheorie/schneidi/releases).
 
-### Next: 0.30 – Studio 2
-Automation curves edited in the Edit timeline, surround panning with depth and center over time, loudness of the whole
-timeline measured in the background, a de-esser as a clip effect.
+### Next: 0.30 – AI
+An AI can write an effect as code and place it as a clip that stays editable on the timeline. Measured before and after, on
+the same tasks, against an AI without an editor.
+
+### After that
+- **0.31 – Speed:** shorts, the start of an export and the analyses faster
+- **0.32 – Picture quality:** video noise reduction, several corrections in a row on the Color page, adjustment clips
+- **0.33 – Studio 2:** VST3 and LV2 audio plugins, automation curves edited in the Edit timeline
+- **0.34 – Plugins:** OpenFX effects and own extensions
+- **1.0 beta**, then **1.0:** only fixes from the beta on; the project format stays compatible from there
 
 ### Ideas for later (no order, not promised)
 - A wide-gamut working color space (Rec.2020 or linear) with more than 8 bits all the way
