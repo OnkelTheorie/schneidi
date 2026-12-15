@@ -664,7 +664,8 @@ void testFfmpegTiffContract(const QString& dir)
 
     // 1. CFA 16-bit RGGB with BlackLevel=1024, WhiteLevel=60000
     // Observed FFmpeg 7.1 contract: outputs bayer_rggb16le, ALREADY applies BlackLevel & WhiteLevel and scales
-    // linearly to [0, 65535]: round((raw - BL) / (WL - BL) * 65535). No metadata or side data for DNG color tags.
+    // linearly to [0, 65535]: round((raw - BL) / (WL - BL) * 65535). Newer FFmpeg (seen with 9.1) also attaches the
+    // orientation as a display matrix; RawDevelop turns the picture itself and does not look at it (test_raw_develop: 1..8).
     {
         SynthDng::Spec s;
         s.width = 16;
@@ -681,7 +682,6 @@ void testFfmpegTiffContract(const QString& dir)
         CHECK_EQ(d.width, 16);
         CHECK_EQ(d.height, 16);
         CHECK_EQ(d.pixFmt, QString("bayer_rggb16le"));
-        CHECK_EQ(d.sideDataCount, 0);
         if (CHECK(d.topRowU16.size() >= 2 && d.row1U16.size() >= 2)) {
             CHECK_EQ(int(d.topRowU16[0]), 0);     // (1024-1024)/58976*65535
             CHECK_EQ(int(d.topRowU16[1]), 9974);  // (10000-1024)/58976*65535 = 9974.26
@@ -736,11 +736,10 @@ void testFfmpegTiffContract(const QString& dir)
         const FfmpegDecoded direct = decodeDirectAvcodec(p);
         printContract("SubIFD(LONG) CFA 16-bit + Orient=6 direct avcodec", direct);
         CHECK(viaPipe.ok && direct.ok);
-        // FFmpeg descends into the 32x24 SubIFD0 RAW (skipping IFD0's 8x8 JPEG) and does NOT rotate or attach DisplayMatrix
+        // FFmpeg descends into the 32x24 SubIFD0 RAW (skipping IFD0's 8x8 JPEG) and does NOT rotate the pixels
         CHECK_EQ(direct.width, 32);
         CHECK_EQ(direct.height, 24);
         CHECK_EQ(direct.pixFmt, QString("bayer_rggb16le"));
-        CHECK(!direct.hasDisplayMatrix);
         if (CHECK(direct.topRowU16.size() >= 2 && direct.row1U16.size() >= 2)) {
             CHECK_EQ(int(direct.topRowU16[0]), 0);
             CHECK_EQ(int(direct.topRowU16[1]), 15997);
