@@ -297,6 +297,30 @@ int main(int argc, char** argv)
                         maxDiff = std::max(maxDiff, std::abs(got[i][size_t(c)] - sdrBaseline[i][size_t(c)]));
                 std::printf("       Rec.2020 (%s) round-trip max diff: %d / 255\n", tenBit ? "10-bit" : "8-bit",
                             maxDiff);
+                // 8 bit is too coarse for this way back: a dark Rec.709 channel of a saturated color is a small difference
+                // of large Rec.2020 values (ideal maths + rounding alone: green 40,200,41 -> 29,200,40). So 8 bit is
+                // compared in the space the file stores, where a rounding step stays a step.
+                if (!tenBit) {
+                    const auto m = ColorTransform::fromRec709Matrix(ColorTransform::Primaries::Rec2020);
+                    const auto stored = [&m](const std::array<int, 3>& rgb) {
+                        std::array<double, 3> out{};
+                        for (size_t r = 0; r < 3; ++r) {
+                            double l = 0;
+                            for (size_t c = 0; c < 3; ++c)
+                                l += m[r][c] * ColorTransform::decodeTransfer(ColorTransform::Transfer::Bt1886, rgb[c] / 255.0);
+                            out[r] = 255.0 * ColorTransform::encodeTransfer(ColorTransform::Transfer::Bt1886, l);
+                        }
+                        return out;
+                    };
+                    double storedDiff = 0;
+                    for (size_t i = 0; i < kPatches.size(); ++i) {
+                        const auto a = stored(got[i]), b = stored(sdrBaseline[i]);
+                        for (size_t c = 0; c < 3; ++c) storedDiff = std::max(storedDiff, std::abs(a[c] - b[c]));
+                    }
+                    std::printf("       as stored (Rec.2020): %.1f / 255\n", storedDiff);
+                    CHECK(storedDiff <= 3);
+                    continue;
+                }
                 CHECK(maxDiff <= 4);
             }
         }
