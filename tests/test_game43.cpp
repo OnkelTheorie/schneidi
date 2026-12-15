@@ -28,6 +28,7 @@
 #include "engine/video/Thumbnails.h"
 #include "ui/Inspector.h"
 
+#include <QElapsedTimer>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -650,6 +651,10 @@ void testLayout(const QString& stretched)
         QCoreApplication::processEvents();
         if (auto* shape = insp.findChild<QComboBox*>("PictureAspect"); CHECK(shape)) {
             CHECK_EQ(shape->currentIndex(), 2); // 4:3 with blurred sides
+            // The layout may need one more round of events after the first (seen on CI: 144 of 166 px, full width right after)
+            QElapsedTimer settle;
+            settle.start();
+            while (shape->width() < shape->sizeHint().width() && settle.elapsed() < 2000) QCoreApplication::processEvents();
             // Every entry fits the box: the layout gives it at least its size hint, which covers the longest entry
             // with the style's arrow and frame (a fixed allowance for them failed on fonts and styles where they are
             // narrower)

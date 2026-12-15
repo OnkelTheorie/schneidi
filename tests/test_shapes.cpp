@@ -438,7 +438,8 @@ void testFastPaths()
         CHECK(most <= (amount < 10 ? 0 : 12));
     }
     // Perf guard: a strong blur over most of a 1080p frame was ~50 ms (full-size blur on one thread), now a few ms.
-    // Best of five against a bound that only the old way misses, even on a loaded machine
+    // Best of at least five against a bound that only the old way misses; on a machine busy with other work (a package
+    // build at idle priority: 25 and 38 ms) it gets up to three seconds for one undisturbed run
     {
         ShapeStyle s;
         s.kind = ShapeKind::Ellipse;
@@ -450,7 +451,9 @@ void testFastPaths()
         const Shapes::Outline o = Shapes::placed(s, p);
         std::vector<uint8_t> img = busyPicture(w, h);
         double best = 1e9;
-        for (int i = 0; i < 5; ++i) {
+        QElapsedTimer all;
+        all.start();
+        for (int i = 0; i < 5 || (best >= 25 && all.elapsed() < 3000); ++i) {
             QElapsedTimer t;
             t.start();
             Picture::ShapePaint::below(img.data(), w, h, o, s, 1.0, 1.0);
