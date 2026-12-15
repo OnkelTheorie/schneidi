@@ -643,6 +643,12 @@ int main(int argc, char** argv)
                &code, &msg);
         CHECK_EQ(code, QString("BAD_ARGUMENT"));
 
+        code.clear(); // (Rec.2020 passes the 10-bit rule: refused for the review alone)
+        runCli("render",
+               {{"project", projPath}, {"out", tmp.filePath("bad6.mp4")}, {"format", "h264"}, {"review", "video"}, {"output_color", "rec2020"}},
+               &code, &msg);
+        CHECK_EQ(code, QString("BAD_ARGUMENT"));
+
         // A preset with PQ, then an 8-bit format: the color space goes back to Auto (like the Deliver page), with a note
         RenderPreset hdr;
         hdr.name = "HDR PQ CLI";

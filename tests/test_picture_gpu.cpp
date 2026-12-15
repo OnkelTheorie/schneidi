@@ -764,6 +764,29 @@ int main(int argc, char** argv)
                 OutputColor::fromRgba16(rgba16.data(), rw, rh, rw * 8, pqTarget);
                 std::set<int> pqLevels(y.begin() + rw * 4, y.begin() + rw * 5);
                 CHECK(pqLevels.size() > 400); // >8-bit precision preserved into 10-bit PQ
+                // The card's own planes from the same RGBA16F frame: as fine, and the same values as the CPU makes of it
+                for (const OutputColorSpace space : {OutputColorSpace::Rec2020, OutputColorSpace::Hlg, OutputColorSpace::Pq}) {
+                    pqTarget.space = space;
+                    OutputColor::fromRgba16(rgba16.data(), rw, rh, rw * 8, pqTarget);
+                    const std::vector<uint16_t> cpuY = y;
+                    std::fill(y.begin(), y.end(), uint16_t(0));
+                    OutputColor::Target card = pqTarget;
+                    card.colorspace = 709; // an output color space always means the BT.2020 matrix
+                    gpu->begin();
+                    Gpu::TexturePtr t3 = gpu->uploadYuv(pic->frame, info);
+                    Gpu::TexturePtr c3 = gpu->target(QSize(rw, rh), nullptr, true);
+                    if (CHECK(t3 && c3)) {
+                        gpu->draw(*c3, {t3.get(), {}, 1.0, nullptr, {}});
+                        CHECK(gpu->readYuv(*c3, card));
+                    }
+                    CHECK(gpu->finish());
+                    int worst = 0;
+                    for (size_t i = 0; i < y.size(); ++i) worst = std::max(worst, std::abs(int(y[i]) - int(cpuY[i])));
+                    const size_t fine = std::set<int>(y.begin() + rw * 4, y.begin() + rw * 5).size();
+                    std::printf("  10-bit ramp to %-8s on the card   %zu levels, max %d from the CPU\n", ColorSpace::id(space), fine, worst);
+                    CHECK(fine > 400);
+                    CHECK(worst <= 1);
+                }
             } else {
                 CHECK(levels.size() > 200 && levels.size() <= 260); // the 8-bit frame rounds to 256 steps
                 CHECK(off <= 3);
