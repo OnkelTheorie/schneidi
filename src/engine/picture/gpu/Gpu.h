@@ -182,8 +182,8 @@ public:
     // Straight 16-bit RGBA (0..65535 per channel, width*height*4 uint16_t words) from an RGBA16F target;
     // false = not an RGBA16F target
     bool readRgba16(const Texture& t, uint16_t* out);
-    // Encoder planes (OutputColor::Target: Yuv420 or Nv12, 8 or 10 bit, Auto output space only);
-    // false = layout or output space not supported (CPU fromRgba / fromRgba16)
+    // Encoder planes (OutputColor::Target: Yuv420 or Nv12, 8 or 10 bit, every output color space);
+    // false = layout not supported (CPU fromRgba / fromRgba16)
     bool readYuv(const Texture& t, const OutputColor::Target& target);
 
     struct Stats {

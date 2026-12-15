@@ -3541,17 +3541,16 @@ struct Renderer::Impl {
         bool ok = false;
         GpuKeep keep;
         const OutputColor::Target* yuv =
-            hints.yuv && hints.yuv->space == OutputColorSpace::Auto
-                    && (hints.yuv->bits == 8 || hints.yuv->bits == 10)
+            hints.yuv && (hints.yuv->bits == 8 || hints.yuv->bits == 10)
                     && (hints.yuv->layout == OutputColor::Layout::Yuv420 || hints.yuv->layout == OutputColor::Layout::Nv12)
                 ? hints.yuv
                 : nullptr;
         // A 10-bit output (H.265/AV1 10 bit, ProRes, DNxHR HQX): the frame in RGBA16F where the card can (else RGBA8:
         // the planes are then 8-bit precise), so a 10-bit source keeps its precision up to the planes (layers drawn
-        // straight onto it; groups and transitions still pass an 8-bit target). For Auto, only through readYuv; for
-        // non-Auto output color spaces, readYuv cannot convert yet, so read back RGBA16F as 16-bit RGBA (when
-        // available, else 8-bit RGBA) and let OutputColor::fromRgba16 / fromRgba convert on the CPU.
-        const bool want16 = hints.yuv && hints.yuv->space != OutputColorSpace::Auto && hints.yuv->bits == 10;
+        // straight onto it; groups and transitions still pass an 8-bit target). 4:2:0 only through readYuv; an output
+        // color space in a layout it does not write (4:2:2/4:4:4: ProRes, DNxHR) is read back as 16-bit RGBA (when
+        // available, else 8-bit) and converted on the CPU (OutputColor::fromRgba16 / fromRgba).
+        const bool want16 = !yuv && hints.yuv && hints.yuv->space != OutputColorSpace::Auto && hints.yuv->bits == 10;
         const bool ten = (yuv && yuv->bits == 10) || want16;
         if (!yuv && !want16) f.m_buffer = pool().take(size_t(ctx.W) * ctx.H * 4);
         uint8_t* rgba = f.m_buffer ? f.m_buffer->data.data() : nullptr;
@@ -3569,7 +3568,7 @@ struct Renderer::Impl {
                     sixteen = true;
                     if (!g.readRgba16(*canvas, reinterpret_cast<uint16_t*>(f.m_buffer->data.data()))) return;
                 } else {
-                    if (yuv && ten) return; // Auto 10-bit: the card could not write the planes after all: CPU path
+                    if (yuv && ten) return; // 10-bit: the card could not write the planes after all: CPU path
                     if (!rgba) {
                         f.m_buffer = pool().take(size_t(ctx.W) * ctx.H * 4);
                         rgba = f.m_buffer->data.data();

@@ -1174,15 +1174,14 @@ bool Context::readRgba16(const Texture& t, uint16_t* out)
 bool Context::readYuv(const Texture& t, const OutputColor::Target& out)
 {
     using OutputColor::Layout;
-    if (!d->recording || t.kind != Texture::Target || out.space != OutputColorSpace::Auto
-        || (out.bits != 8 && out.bits != 10)
+    if (!d->recording || t.kind != Texture::Target || (out.bits != 8 && out.bits != 10)
         || (out.layout != Layout::Yuv420 && out.layout != Layout::Nv12))
         return false;
     const bool ten = out.bits == 10;
     const int w = t.size.width(), h = t.size.height();
     // RGB -> Y'CbCr code values / 255 (OutputColor's coefficients, floating point)
     double kr, kb;
-    weights(out.colorspace, kr, kb);
+    weights(out.space != OutputColorSpace::Auto ? 2020 : out.colorspace, kr, kb);
     const double kg = 1 - kr - kb;
     const double ly = (out.fullRange ? 255.0 : 219.0) / 255.0, lc = (out.fullRange ? 255.0 : 224.0) / 255.0;
     Uniforms u;
@@ -1190,6 +1189,9 @@ bool Context::readYuv(const Texture& t, const OutputColor::Target& out)
     m[0] = float(kr * ly), m[1] = float(kg * ly), m[2] = float(kb * ly), m[3] = float((out.fullRange ? 0 : 16) / 255.0);
     m[4] = float(-kr / (2 * (1 - kb)) * lc), m[5] = float(-kg / (2 * (1 - kb)) * lc), m[6] = float(0.5 * lc), m[7] = float(128 / 255.0);
     m[8] = float(0.5 * lc), m[9] = float(-kg / (2 * (1 - kr)) * lc), m[10] = float(-kb / (2 * (1 - kr)) * lc), m[11] = float(128 / 255.0);
+    u.chroma[0] = out.space == OutputColorSpace::Rec2020 ? 1 : out.space == OutputColorSpace::Hlg ? 2
+                  : out.space == OutputColorSpace::Pq    ? 3
+                                                         : 0;
     d->flushClear(const_cast<Texture&>(t));
     const bool nv = out.layout == Layout::Nv12;
     struct Plane {

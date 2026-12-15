@@ -152,9 +152,11 @@ struct RenderHints {
     bool nearest = false;
     // Set by the caller when the frame is not wanted any more: decoding for it stops, render() returns soon (null)
     const std::atomic<bool>* cancel = nullptr;
-    // Export: the encoder's planes are written straight into this target (8-bit 4:2:0 / NV12 only; Frame::yuvWritten()
+    // Export: the encoder's planes are written straight into this target (8 or 10 bit 4:2:0 / NV12; Frame::yuvWritten()
     // then): a frame that is just one plain video at output size in this layout gets the decoded planes as they are,
     // the GPU path writes them itself (no RGBA readback, no conversion on the CPU). Must stay valid during render().
+    // A 10-bit target with an output color space in another layout (4:2:2, 4:4:4) may come back as 16-bit RGBA:
+    // Frame::is16Bit(), read it with bits16() - bits() is then nullptr and view() empty.
     const OutputColor::Target* yuv = nullptr;
 };
 
