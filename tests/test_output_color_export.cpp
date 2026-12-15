@@ -528,6 +528,18 @@ int main(int argc, char** argv)
             }
             CHECK(panel.deletePreset(int(panel.presets().size()) - 1));
 
+            // A review render is always Rec.709 (RenderQueue::makeReview): its job must not say PQ in the queue
+            auto* review = panel.findChild<QCheckBox*>("renderReview");
+            if (CHECK(review != nullptr)) {
+                review->setChecked(true);
+                CHECK(panel.addToQueue(false));
+                const RenderJob job = proj.renderQueue().last();
+                CHECK(job.review);
+                CHECK(job.settings.outputColor == OutputColorSpace::Auto);
+                review->setChecked(false);
+                CHECK(panel.settings().outputColor == OutputColorSpace::Pq); // the choice itself stays
+            }
+
             // Switching from 10-bit PQ to 8-bit resets output color back to Auto
             fmt->setCurrentIndex(fmt->findData(QString("h264")));
             CHECK(panel.settings().outputColor == OutputColorSpace::Auto);
@@ -600,6 +612,33 @@ int main(int argc, char** argv)
         runCli("render", {{"project", projPath}, {"out", tmp.filePath("bad4.mp4")}, {"format", "h264"}, {"output_color", "bogus"}},
                &code, &msg);
         CHECK_EQ(code, QString("BAD_ARGUMENT"));
+        // A review video is always Rec.709: asking for another color space is refused, not ignored
+        code.clear();
+        runCli("render",
+               {{"project", projPath}, {"out", tmp.filePath("bad5.mp4")}, {"format", "h265-10"}, {"review", "video"}, {"output_color", "pq"}},
+               &code, &msg);
+        CHECK_EQ(code, QString("BAD_ARGUMENT"));
+
+        // A preset with PQ, then an 8-bit format: the color space goes back to Auto (like the Deliver page), with a note
+        RenderPreset hdr;
+        hdr.name = "HDR PQ CLI";
+        hdr.settings.format = "h265-10";
+        hdr.settings.outputColor = OutputColorSpace::Pq;
+        RenderPresets::saveUser({hdr});
+        for (const bool asReview : {false, true}) {
+            code.clear();
+            msg.clear();
+            const QString file = tmp.filePath(asReview ? "preset_review.mp4" : "preset_8bit.mp4");
+            QJsonObject args{{"project", projPath}, {"out", file}, {"preset", hdr.name}, {"encoder", "software"}};
+            if (asReview) args["review"] = "video";
+            else args["format"] = "h264";
+            const QJsonObject r = runCli("render", args, &code, &msg);
+            if (!CHECK(code.isEmpty())) std::printf("       preset: %s %s\n", qPrintable(code), qPrintable(msg));
+            CHECK(!r.contains("output_color"));
+            CHECK(QJsonDocument(r).toJson().contains("output_color")); // named in the notes
+            const auto sdr = Video::Reader::open(file);
+            if (CHECK(sdr != nullptr)) CHECK(sdr->info().colorTrc != int(AVCOL_TRC_SMPTE2084));
+        }
     }
 
     return Check::result();

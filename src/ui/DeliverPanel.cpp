@@ -1196,7 +1196,9 @@ RenderJob DeliverPanel::makeJob() const
     const int idx = currentPreset();
     if (idx >= 0 && idx < m_presets.size()) job.preset = m_presets[idx].name;
     if (!job.settings.audioOnly()) job.size = m_resolution->currentData().toSize();
-    if (job.review) { // 540 p like `render review:"video"` (a smaller timeline keeps its size)
+    if (job.review) {
+        job.settings.outputColor = OutputColorSpace::Auto; // (RenderQueue::makeReview renders Rec.709: say so in the queue)
+        // 540 p like `render review:"video"` (a smaller timeline keeps its size)
         const QSize tl = m_project->timelineFormat().size();
         job.size = std::min(tl.width(), tl.height()) > 540 ? sizeForShortSide(tl, 540) : tl;
     }
