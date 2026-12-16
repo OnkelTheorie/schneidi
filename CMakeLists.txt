@@ -42,6 +42,13 @@ if(UNIX AND NOT APPLE AND NOT ANDROID)
 endif()
 find_package(PkgConfig REQUIRED)
 # Decoding, encoding, scaling and resampling: FFmpeg libraries directly
+# FFmpeg 7.0 = libavcodec 61: said here in words, an older one otherwise fails in the middle of the build
+pkg_check_modules(FFMPEG_VERSION_CHECK QUIET libavcodec)
+if(FFMPEG_VERSION_CHECK_FOUND AND FFMPEG_VERSION_CHECK_VERSION VERSION_LESS 61)
+    message(FATAL_ERROR "schneidi needs FFmpeg 7 or newer (libavcodec 61), this system has libavcodec "
+        "${FFMPEG_VERSION_CHECK_VERSION}. Ubuntu 24.04 and Linux Mint 22 are too old to build it: use the AppImage "
+        "from https://github.com/OnkelTheorie/schneidi/releases/latest")
+endif()
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libswresample libswscale libavutil)
 # GPL-free build (0.14; the packages' GPL_ENCODERS=0 variant): refuses an FFmpeg configured with
 # --enable-gpl/--enable-nonfree (point PKG_CONFIG_PATH at the prefix of GPL_ENCODERS=0 packaging/linux/build-ffmpeg-lgpl.sh).
