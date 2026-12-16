@@ -1821,6 +1821,11 @@ void testMemory()
         CHECK(!ask("a").contains("PROJEKT-EINS"));
         CHECK(!ask("b").contains("PROJEKT-EINS"));
         CHECK_EQ(count(chat, AiChat::Entry::Kind::Notice), notices + 1);
+        // Another project with other foreign rules: said again
+        project->setAiRules("PROJEKT-ZWEI");
+        CHECK(!ask("b2").contains("PROJEKT-ZWEI"));
+        CHECK_EQ(count(chat, AiChat::Entry::Kind::Notice), notices + 2);
+        project->setAiRules("PROJEKT-EINS");
         CHECK(AiMemory::trustProjectRules("PROJEKT-EINS"));
         CHECK(ask("c").contains("PROJEKT-EINS"));
         CHECK(!ask("d").contains("PROJEKT-EINS")); // it knows them

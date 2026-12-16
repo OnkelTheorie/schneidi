@@ -1803,7 +1803,7 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
     if (root.value("importPresets").isObject())
         d.importPresets = StreamPresets::fromJson(root.value("importPresets").toObject());
     if (root.value("brand").isObject()) d.brand = Brand::fromJson(root.value("brand").toObject(), &projectDir, preferBundledFiles);
-    d.aiRules = root.value("aiRules").toString().left(AiMemory::kMaxFile);
+    d.aiRules = root.value("aiRules").toString().left(AiMemory::kMaxFile).trimmed();
     d.direction = root.value("direction").toObject(); // absent: none
     d.automationWriteMode = root.value("automationWriteMode").toString() == QLatin1String("latch")
                                 ? AutoWriteMode::Latch

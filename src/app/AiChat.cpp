@@ -285,10 +285,10 @@ bool AiChat::send(const QString& text, const Ai::Endpoint& endpoint, Mode mode)
                           "project rules told before:\n" + text);
             m_toldRules = rules.text;
         }
-        if (rules.untrusted && !m_foreignSaid)
+        if (!rules.foreign.isEmpty() && rules.foreign != m_foreignSaid)
             addNotice(T("Dieses Projekt bringt Regeln für die KI mit, die du noch nicht freigegeben hast. Sie gelten "
                         "nicht. Ansehen: ⋯ › Regeln und Notizen…"));
-        m_foreignSaid = rules.untrusted;
+        m_foreignSaid = rules.foreign;
     }
     if (!m_notes.isEmpty()) {
         QStringList notes;
@@ -901,7 +901,7 @@ void AiChat::clear()
     m_entries.clear();
     m_notes.clear();
     m_toldRules.clear();
-    m_foreignSaid = false;
+    m_foreignSaid.clear();
     m_system.clear();
     m_chatTools = {};
     m_compact = false;

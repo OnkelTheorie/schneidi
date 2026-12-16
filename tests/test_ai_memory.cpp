@@ -210,6 +210,16 @@ void projectRules()
         Cli::Sandbox::configure({});
     }
 
+    save("  \n ");
+    CHECK(!QJsonDocument(run("info", {{"project", path}})).toJson().contains("not accepted")); // nothing but spaces: none
+    {
+        ProjectData d;
+        d.aiRules = " mit Rand \n";
+        QString err;
+        CHECK(ProjectFile::save(d, path, &err) && ProjectFile::load(path, &d, &err));
+        CHECK_EQ(d.aiRules, QString("mit Rand")); // as setAiRules keeps it: OK without a change is no undo step
+    }
+
     Project p;
     const int steps = p.undoStack()->count();
     p.setAiRules("  eins ");
@@ -233,6 +243,25 @@ void projectRules()
         dlg.accept();
         CHECK(!AiMemory::projectRulesTrusted("von wem anders"));
         CHECK_EQ(dlg.projectRules(), QString("von wem anders")); // stay in the project
+    }
+    {
+        // Changed here = the user's own, ticked; back to what came = foreign again
+        AiMemoryDialog dlg(QString("von wem anders"));
+        auto* accept = dlg.findChild<QCheckBox*>("ai_project_accept");
+        auto* edit = dlg.findChild<QPlainTextEdit*>("ai_project_rules");
+        edit->setPlainText("umgeschrieben");
+        CHECK(accept->isChecked());
+        edit->setPlainText("von wem anders");
+        CHECK(!accept->isChecked());
+        // Ticked, but the notes cannot be saved: the dialog stays open, after Cancel nothing is accepted
+        accept->setChecked(true);
+        write(AiMemory::notesPath(), "{ kaputt");
+        dlg.findChild<QCheckBox*>("ai_notes_enabled")->setChecked(false);
+        dlg.accept();
+        CHECK(dlg.result() != int(QDialog::Accepted));
+        dlg.reject();
+        CHECK(!AiMemory::projectRulesTrusted("von wem anders"));
+        QFile::remove(AiMemory::notesPath());
     }
     {
         AiMemoryDialog dlg(QString("von wem anders"));

@@ -80,10 +80,11 @@ public:
     // Goes to the model with the next request ("the user discarded your changes")
     void addNote(const QString& text) { m_notes << text; }
     // The open project's own rules for AIs (asked with every request): the model hears them with the first request and
-    // again when they changed or another project is open. untrusted = there are some the user has not accepted
+    // again when they changed or another project is open. foreign = those the user has not accepted (instead of
+    // text): never sent, only used to tell the user once
     struct ProjectRules {
         QString text;
-        bool untrusted = false;
+        QString foreign;
     };
     void setProjectRules(const std::function<ProjectRules()>& rules) { m_projectRules = rules; }
     void addNotice(const QString& text); // shown only
@@ -189,7 +190,7 @@ private:
     QStringList m_notes;
     std::function<ProjectRules()> m_projectRules;
     QString m_toldRules;       // what the model was told of them
-    bool m_foreignSaid = false; // the user was told that the project brings rules of someone else
+    QString m_foreignSaid;     // the unaccepted rules the user was told about
     QString m_request;
     Ai::Endpoint m_endpoint;
     Mode m_mode = Mode::Auto;

@@ -99,7 +99,8 @@ AiMemoryDialog::AiMemoryDialog(const std::optional<QString>& projectRules, QWidg
             m_tabs->widget(1)->layout()->addWidget(m_accept);
             m_tabs->setCurrentIndex(1); // to be read first
             // Rewritten here they are the user's own: the tick shows that they will hold
-            connect(m_project.edit, &QPlainTextEdit::textChanged, this, [this] { m_accept->setChecked(true); });
+            connect(m_project.edit, &QPlainTextEdit::textChanged, this, 
+                    [this] { m_accept->setChecked(m_project.text() != m_project.opened); });
         }
     }
 
@@ -218,9 +219,6 @@ void AiMemoryDialog::accept()
         m_general.opened = rules;
         m_changed = true;
     }
-    // The project's rules written or accepted here hold from now on; foreign ones left alone do not
-    if (!m_accept || m_accept->isChecked())
-        if (!AiMemory::trustProjectRules(m_project.text(), &err)) return failed();
     if (m_enabled->isChecked() != m_opened.enabled) {
         if (!AiMemory::setNotesEnabled(m_enabled->isChecked(), &err)) return failed();
         m_opened.enabled = m_enabled->isChecked();
@@ -237,5 +235,9 @@ void AiMemoryDialog::accept()
         n.text = text;
         m_changed = true;
     }
+    // The project's rules written or accepted here hold from now on; foreign ones left alone do not. Last: nothing can
+    // fail (and be cancelled) after it
+    if (!m_accept || m_accept->isChecked())
+        if (!AiMemory::trustProjectRules(m_project.text(), &err)) return failed();
     QDialog::accept();
 }

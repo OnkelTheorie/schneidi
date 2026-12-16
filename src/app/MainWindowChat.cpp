@@ -167,7 +167,8 @@ void MainWindow::setupChat()
     connect(m_chatPanel, &AiChatPanel::settingsRequested, this, [this] { settingsDialog(1); });
     m_chat->setProjectRules([this] {
         const QString rules = m_project->aiRules();
-        return AiChat::ProjectRules{AiMemory::projectRules(rules), !AiMemory::projectRulesTrusted(rules)};
+        return AiMemory::projectRulesTrusted(rules) ? AiChat::ProjectRules{AiMemory::projectRules(rules), {}}
+                                                    : AiChat::ProjectRules{{}, rules};
     });
     connect(m_chatPanel, &AiChatPanel::memoryRequested, this, &MainWindow::editAiMemory);
     connect(m_chatPanel, &AiChatPanel::extensionsRequested, this, [this] {
