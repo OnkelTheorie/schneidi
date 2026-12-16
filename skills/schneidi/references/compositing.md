@@ -72,7 +72,12 @@ authority when this list and the build differ. Inputs in brackets.
   mask: sticker look / frame around a mask; `width`, `color`, `position` outside|inside|center, `soft`, `opacity`),
   `light_wrap` [fg, bg] (background light spilling onto the keyed foreground's edge, alpha kept; `width`, `strength`,
   `mode` screen|normal), `glitch` [src] (mild by default: `strength`, `rgb`, `blocks`, `lines`, `noise`, `seed`).
-- **Follow something:** `tracker` [src] (passes its picture through; mode point, two or face; start points `ax, ay`
+- **Depth and perspective:** `corner_pin` [src] (lays a picture or video onto four corners `c0x c0y` … `c3x c3y`, from
+  the top left clockwise: a screen, a sign, a wall; `follow` = a tracker with mode quad carries the corners; recipe
+  `screen_replace`), `camera` (no input, no picture: moves every layer whose depth `z` is above 0, near ones more than
+  far ones; `pan_x pan_y push zoom tilt_x tilt_y roll fov`, steady moves without keyframes `drift_x drift_y
+  drift_push`; recipe `parallax_photo`).
+- **Follow something:** `tracker` [src] (passes its picture through; mode point, two, face or quad = four corners of a surface; start points `ax, ay`
   and for two points `bx, by`; `size` = the search square, 0..1 of the width) - see below.
 
 ## How to build

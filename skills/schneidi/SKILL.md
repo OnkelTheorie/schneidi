@@ -35,7 +35,7 @@ node kinds and blend modes.
 | Wanted | Way |
 |---|---|
 | Blend mode (normal, add, screen, multiply, overlay, darken, lighten, difference) of two pictures | node `merge`, value `mode`. Stacked clips: op `comp_from`, then set `mode` on the merge node with op `node`. One clip with a file over it (light leak, sparks on black = `screen`): op `comp` with `clip`, `media`, `merge` |
-| Color gradient over one clip (more modes: softlight, hardlight, colordodge …) | op `effect` with `frei0r.cairogradient`, value `blend` |
+| Color gradient over one clip (more modes: softlight, hardlight, colordodge …) | op `effect` with `frei0r.cairogradient`, value `blend_mode` |
 | Glitch, RGB split | node `glitch`, recipe `glitch_title`; RGB split alone: `ffmpeg_filter` with `rgbashift` |
 | Sharpen, vignette, edges, pixelate, lens distortion | op `effect` with `ffmpeg_filter`, chain `unsharp`, `cas`, `vignette`, `edgedetect`, `pixelize`, `lenscorrection` |
 | Glow, halftone, noise, scan lines | op `effect` (`effects` lists the ids) |

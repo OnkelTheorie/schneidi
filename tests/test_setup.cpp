@@ -7,7 +7,10 @@
 #include "cli/CommandsDetail.h"
 #include "cli/Guide.h"
 
+#include "core/CompRecipes.h"
+#include "core/EffectRegistry.h"
 #include "engine/picture/CompNodes.h"
+#include "engine/picture/CustomEffects.h"
 
 #include "check.h"
 
@@ -21,6 +24,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTemporaryDir>
 
 namespace {
@@ -83,8 +87,8 @@ int main(int argc, char** argv)
         }
 
         // What an AI looks for is found where it reads first: every blend mode in the guide, in `help edit --op comp`
-        // and in `effects`, every node kind in the guide's technique list or in `effects`. The names come from the
-        // node registry, so a new mode or node without a word in the docs fails here.
+        // and in `effects`, every node kind in `effects` and in the compositing guide. The names come from the node
+        // registry, so a new mode or node without a word in the docs fails here.
         {
             namespace PC = Picture::Comp;
             const PC::NodeType* merge = PC::find("merge");
@@ -99,16 +103,45 @@ int main(int argc, char** argv)
                 const QJsonObject graph =
                     Cli::execute(*effects, Cli::normalize(*effects, {}), ctx)["compositing"].toObject();
                 const QJsonArray modes = graph["blend_modes"].toArray(), nodes = graph["nodes"].toArray();
-                const auto names = [](const QString& text, const QString& word) {
-                    return text.contains(QRegularExpression("\\b" + QRegularExpression::escape(word) + "\\b"));
+                // the modes as one list ("normal, add, …"), not as words that also stand elsewhere
+                const auto lists = [&mode](QString text) {
+                    text.replace(" or ", ", ");
+                    return text.simplified().contains(mode->choices.join(", "));
                 };
-                for (const QString& m : mode->choices) {
-                    if (!CHECK(names(main, m))) std::printf("       guide: no blend mode %s\n", qPrintable(m));
-                    if (!CHECK(names(comp, m))) std::printf("       help comp: no blend mode %s\n", qPrintable(m));
-                    if (!CHECK(modes.contains(m))) std::printf("       effects: no blend mode %s\n", qPrintable(m));
-                }
+                CHECK(lists(main));
+                CHECK(lists(comp));
+                for (const QString& m : mode->choices) CHECK(modes.contains(m));
+                const QString guide = Cli::Guide::text("compositing");
                 for (const PC::NodeType& n : PC::all())
-                    if (!CHECK(nodes.contains(n.id))) std::printf("       effects: no node %s\n", qPrintable(n.id));
+                    if (!CHECK(nodes.contains(n.id) && guide.contains("`" + n.id + "`")))
+                        std::printf("       effects or guide compositing: no node %s\n", qPrintable(n.id));
+
+                // Every name in the guide's table "What does what" exists: an op or its key, a node or its value, an
+                // effect or its parameter, a recipe, an allowed FFmpeg filter, a command
+                QSet<QString> known;
+                for (const Cli::detail::OpDef& d : Cli::detail::editOps()) {
+                    known << d.name;
+                    for (const QString& k : Cli::detail::editOpKeys(d.name)) known << k;
+                }
+                for (const PC::NodeType& n : PC::all()) {
+                    known << n.id;
+                    for (const EffectParam& p : n.params) known << p.key;
+                }
+                for (const EffectDescriptor& d : EffectRegistry::all()) {
+                    known << d.id;
+                    for (const EffectParam& p : d.params) known << p.name();
+                }
+                for (const CompRecipe& r : CompRecipes::all()) known << r.id;
+                for (const QString& f : Picture::Custom::allowedFilters()) known << f;
+                for (const Cli::Command& c : Cli::commands()) known << c.name;
+                for (const QString& m : mode->choices) known << m;
+                const QString table = main.section("## What does what", 1).section("\nDetails:", 0, 0);
+                int checked = 0;
+                static const QRegularExpression quoted("`([^`]+)`");
+                for (auto it = quoted.globalMatch(table); it.hasNext(); ++checked)
+                    if (const QString w = it.next().captured(1); !CHECK(known.contains(w)))
+                        std::printf("       guide table: '%s' does not exist\n", qPrintable(w));
+                CHECK(checked > 30);
             }
         }
 
