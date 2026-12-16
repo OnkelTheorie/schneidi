@@ -15,6 +15,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QShortcut>
+#include <QTabWidget>
 #include <QVBoxLayout>
 
 namespace {
@@ -37,21 +38,24 @@ QLabel* wrapped(const QString& text)
 
 } // namespace
 
-AiMemoryDialog::AiMemoryDialog(QWidget* parent)
-    : QDialog(parent), m_opened(AiMemory::notes()), m_openedRules(AiMemory::rulesText())
-{
-    setWindowTitle(T("Regeln und Notizen für die KI"));
-    auto* layout = new QVBoxLayout(this);
+QString AiMemoryDialog::Page::text() const { return edit ? edit->toPlainText().trimmed() : QString(); }
 
-    layout->addWidget(heading(T("Deine Regeln")));
-    layout->addWidget(wrapped(T("Daran hält sich jede KI, in allen Projekten. Sie ändert hier nie etwas.")));
-    m_rules = new QPlainTextEdit(m_openedRules);
-    m_rules->setObjectName("ai_rules");
-    m_rules->setPlaceholderText(T("Zum Beispiel:\n- Untertitel immer gelb, höchstens 4 Wörter\n- Keine Zooms auf Gesichter\n"
-                                  "- Musik leiser als die Stimme"));
-    m_rules->setTabChangesFocus(true);
-    m_rules->setMinimumSize(300, 120);
-    layout->addWidget(m_rules, 3);
+bool AiMemoryDialog::Page::tooLong() const { return text().size() > AiMemory::kMaxRules && text() != opened; }
+
+AiMemoryDialog::Page AiMemoryDialog::makePage(const QString& title, const QString& hint, const QString& rules, const QString& name)
+{
+    Page p;
+    p.opened = rules.trimmed();
+    auto* page = new QWidget;
+    auto* layout = new QVBoxLayout(page);
+    layout->addWidget(wrapped(hint));
+    p.edit = new QPlainTextEdit(p.opened);
+    p.edit->setObjectName(name);
+    p.edit->setPlaceholderText(T("Zum Beispiel:\n- Untertitel immer gelb, höchstens 4 Wörter\n- Keine Zooms auf Gesichter\n"
+                                 "- Musik leiser als die Stimme"));
+    p.edit->setTabChangesFocus(true);
+    p.edit->setMinimumSize(300, 120);
+    layout->addWidget(p.edit, 1);
     auto* row = new QHBoxLayout;
     auto* load = new QPushButton(T("Aus Datei laden…"));
     load->setAutoDefault(false);
@@ -60,12 +64,44 @@ AiMemoryDialog::AiMemoryDialog(QWidget* parent)
                                                           T("Textdateien") + " (*.md *.txt)");
         if (!path.isEmpty()) loadRules(path);
     });
-    m_count = new QLabel;
-    m_count->setObjectName("ai_rules_count");
+    p.count = new QLabel;
+    p.count->setObjectName(name + "_count");
     row->addWidget(load);
     row->addStretch(1);
-    row->addWidget(m_count);
+    row->addWidget(p.count);
     layout->addLayout(row);
+    connect(p.edit, &QPlainTextEdit::textChanged, this, &AiMemoryDialog::updateState);
+    m_tabs->addTab(page, title);
+    return p;
+}
+
+QString AiMemoryDialog::projectRules() const { return m_project.text(); }
+
+AiMemoryDialog::AiMemoryDialog(const std::optional<QString>& projectRules, QWidget* parent)
+    : QDialog(parent), m_opened(AiMemory::notes())
+{
+    setWindowTitle(T("Regeln und Notizen für die KI"));
+    auto* layout = new QVBoxLayout(this);
+
+    layout->addWidget(heading(T("Deine Regeln")));
+    m_tabs = new QTabWidget;
+    m_tabs->setObjectName("ai_rules_tabs");
+    layout->addWidget(m_tabs, 3);
+    m_general = makePage(T("Alle Projekte"), T("Daran hält sich jede KI, in allen Projekten. Sie ändert hier nie etwas."),
+                         AiMemory::rulesText(), "ai_rules");
+    if (projectRules) {
+        m_project = makePage(T("Nur dieses Projekt"), T("Gehen vor die allgemeinen Regeln. Sie liegen in der Projektdatei: "
+                                                        "Wer das Projekt bekommt, kann sie lesen."),
+                             *projectRules, "ai_project_rules");
+        if (!AiMemory::projectRulesTrusted(m_project.opened)) {
+            m_accept = new QCheckBox(T("Diese Regeln kamen mit dem Projekt. Sie sollen gelten"));
+            m_accept->setObjectName("ai_project_accept");
+            m_tabs->widget(1)->layout()->addWidget(m_accept);
+            m_tabs->setCurrentIndex(1); // to be read first
+            // Rewritten here they are the user's own: the tick shows that they will hold
+            connect(m_project.edit, &QPlainTextEdit::textChanged, this, [this] { m_accept->setChecked(true); });
+        }
+    }
 
     layout->addSpacing(8);
     layout->addWidget(heading(T("Notizen der KI")));
@@ -100,7 +136,7 @@ AiMemoryDialog::AiMemoryDialog(QWidget* parent)
     layout->addWidget(m_delete, 0, Qt::AlignLeft);
 
     layout->addSpacing(8);
-    layout->addWidget(wrapped(T("Beides liegt nur auf diesem Gerät. Arbeitest du mit einer KI, geht der Text mit jeder "
+    layout->addWidget(wrapped(T("Allgemeine Regeln und Notizen liegen nur auf diesem Gerät. Arbeitest du mit einer KI, geht der Text mit jeder "
                                 "Anfrage an ihren Anbieter.")));
     m_message = wrapped({});
     m_message->setObjectName("ai_memory_message");
@@ -115,7 +151,6 @@ AiMemoryDialog::AiMemoryDialog(QWidget* parent)
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(buttons);
 
-    connect(m_rules, &QPlainTextEdit::textChanged, this, &AiMemoryDialog::updateState);
     connect(m_enabled, &QCheckBox::toggled, this, &AiMemoryDialog::updateState);
     connect(m_notes, &QListWidget::itemSelectionChanged, this, &AiMemoryDialog::updateState);
     updateState();
@@ -124,12 +159,15 @@ AiMemoryDialog::AiMemoryDialog(QWidget* parent)
 
 void AiMemoryDialog::updateState()
 {
-    const qsizetype n = m_rules->toPlainText().trimmed().size();
-    const bool tooLong = n > AiMemory::kMaxRules;
-    m_count->setText(T("%1 von %2 Zeichen").arg(n).arg(AiMemory::kMaxRules));
-    m_count->setStyleSheet(tooLong ? QString("color: %1").arg(Theme::warning.name()) : QString());
-    // A file that was too long already may stay so (its start counts) while only the notes are changed
-    m_ok->setEnabled(!tooLong || m_rules->toPlainText().trimmed() == m_openedRules);
+    if (!m_ok) return; // (still being built)
+    for (const Page* p : {&m_general, &m_project}) {
+        if (!p->edit) continue;
+        const qsizetype n = p->text().size();
+        p->count->setText(T("%1 von %2 Zeichen").arg(n).arg(AiMemory::kMaxRules));
+        p->count->setStyleSheet(n > AiMemory::kMaxRules ? QString("color: %1").arg(Theme::warning.name()) : QString());
+    }
+    // A text that was too long already may stay so (its start counts) while something else is changed
+    m_ok->setEnabled(!m_general.tooLong() && !m_project.tooLong());
     const bool any = m_notes->count() > 0;
     m_empty->setVisible(!any);
     m_notes->setVisible(any);
@@ -150,7 +188,7 @@ bool AiMemoryDialog::loadRules(const QString& path)
     QString text = QString::fromUtf8(f.read(AiMemory::kMaxFile));
     if (text.startsWith(QChar(0xfeff))) text.remove(0, 1);
     m_message->hide();
-    m_rules->setPlainText(text.trimmed()); // Ctrl+Z is gone after setPlainText, Cancel keeps the old rules
+    (m_project.edit && m_tabs->currentIndex() == 1 ? m_project : m_general).edit->setPlainText(text.trimmed()); // Ctrl+Z is gone after setPlainText, Cancel keeps the old rules
     return true;
 }
 
@@ -174,13 +212,15 @@ void AiMemoryDialog::accept()
             m_message->show();
             return;
         }
-    const QString rules = m_rules->toPlainText().trimmed();
-    if (rules != m_openedRules && rules.size() > AiMemory::kMaxRules) return; // (OK is off then)
-    if (rules != m_openedRules) {
+    if (m_general.tooLong() || m_project.tooLong()) return; // (OK is off then)
+    if (const QString rules = m_general.text(); rules != m_general.opened) {
         if (!AiMemory::setRules(rules, &err)) return failed();
-        m_openedRules = rules;
+        m_general.opened = rules;
         m_changed = true;
     }
+    // The project's rules written or accepted here hold from now on; foreign ones left alone do not
+    if (!m_accept || m_accept->isChecked())
+        if (!AiMemory::trustProjectRules(m_project.text(), &err)) return failed();
     if (m_enabled->isChecked() != m_opened.enabled) {
         if (!AiMemory::setNotesEnabled(m_enabled->isChecked(), &err)) return failed();
         m_opened.enabled = m_enabled->isChecked();

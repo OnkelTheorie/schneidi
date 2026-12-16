@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include "core/AiMemory.h"
 #include "core/ProjectFile.h"
 
 #include "core/Automation.h"
@@ -1380,6 +1381,7 @@ QByteArray toJson(const ProjectData& data, const QString& projectPath)
     if (data.importPresets) root["importPresets"] = data.importPresets->toJson(); // optional
     // The project's own brand kit (optional, 0.18; older versions ignore it): files also relative to the project
     if (data.brand) root["brand"] = Brand::toJson(*data.brand, &projectDir);
+    if (!data.aiRules.isEmpty()) root["aiRules"] = data.aiRules; // optional, 0.30; older versions ignore it
     // Color page stills (optional, 0.24; older versions ignore them): picture as JPEG in base64, grade as a clip
     if (!data.stills.isEmpty()) {
         QJsonArray stills;
@@ -1801,6 +1803,7 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
     if (root.value("importPresets").isObject())
         d.importPresets = StreamPresets::fromJson(root.value("importPresets").toObject());
     if (root.value("brand").isObject()) d.brand = Brand::fromJson(root.value("brand").toObject(), &projectDir, preferBundledFiles);
+    d.aiRules = root.value("aiRules").toString().left(AiMemory::kMaxFile);
     d.direction = root.value("direction").toObject(); // absent: none
     d.automationWriteMode = root.value("automationWriteMode").toString() == QLatin1String("latch")
                                 ? AutoWriteMode::Latch

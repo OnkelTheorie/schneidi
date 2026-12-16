@@ -6,6 +6,7 @@
 #include "cli/Sandbox.h"
 
 #include "core/Accents.h"
+#include "core/AiMemory.h"
 #include "core/ChannelLayout.h"
 #include "core/Chapters.h"
 #include "core/CodeTrust.h"
@@ -413,6 +414,12 @@ QJsonObject cmdInfo(const QJsonObject& a, Context&)
     if (s.live) o["app"] = s.app; // open in the app: what the user sees there
     QJsonArray notes = s.notes; // the file did not open as written
     if (const QString silent = silentMixNote(s.project.timeline()); !silent.isEmpty()) notes << silent;
+    // The user's rules for this project (core/AiMemory.h); in a work folder no one can say whose they are
+    if (const QString rules = s.project.aiRules(); !rules.isEmpty() && !Sandbox::active()) {
+        if (const QString ok = AiMemory::projectRules(rules); !ok.isEmpty()) o["project_rules"] = ok;
+        else notes << "this project brings rules for AIs the user has not accepted: they are not shown; the user can "
+                      "look at them in the app (Workspace > Rules and Notes for the AI)";
+    }
     if (!notes.isEmpty()) o["notes"] = notes;
     // Color page stills: id, label and the clip their grade came from (`frames` still:id shows one)
     if (!s.project.stills().isEmpty()) {

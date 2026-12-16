@@ -79,6 +79,13 @@ public:
     void clear(); // a new chat
     // Goes to the model with the next request ("the user discarded your changes")
     void addNote(const QString& text) { m_notes << text; }
+    // The open project's own rules for AIs (asked with every request): the model hears them with the first request and
+    // again when they changed or another project is open. untrusted = there are some the user has not accepted
+    struct ProjectRules {
+        QString text;
+        bool untrusted = false;
+    };
+    void setProjectRules(const std::function<ProjectRules()>& rules) { m_projectRules = rules; }
     void addNotice(const QString& text); // shown only
     void addError(const QString& text);
     // Plans (shown as a card): a new one, and what became of it (state Done with the steps run, Stopped, Failed with
@@ -180,6 +187,9 @@ private:
     QVector<Entry> m_entries;
     QVector<Ai::Message> m_history;
     QStringList m_notes;
+    std::function<ProjectRules()> m_projectRules;
+    QString m_toldRules;       // what the model was told of them
+    bool m_foreignSaid = false; // the user was told that the project brings rules of someone else
     QString m_request;
     Ai::Endpoint m_endpoint;
     Mode m_mode = Mode::Auto;

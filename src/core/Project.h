@@ -282,6 +282,11 @@ public:
     void setBrand(const std::optional<BrandKit>& brand);
     void applyBrand(const std::optional<BrandKit>& brand); // only for undo
     BrandKit effectiveBrand() const { return Brand::effective(m_brand); }
+    // The user's rules for AIs in this project (Markdown; empty = none), one undo step. They may have come with someone
+    // else's file: what an AI gets is AiMemory::projectRules() of them
+    const QString& aiRules() const { return m_aiRules; }
+    void setAiRules(const QString& rules);
+    void applyAiRules(const QString& rules); // only for undo
     // Color page stills (core/GradeStills): replaced as a whole, one undo step (unchanged = none)
     const QVector<GradeStill>& stills() const { return m_stills; }
     void setStills(const QVector<GradeStill>& stills, const QString& text);
@@ -375,6 +380,7 @@ private:
     bool m_fixedFrameRate = false;
     std::optional<StreamPresets> m_importPresets;
     std::optional<BrandKit> m_brand;
+    QString m_aiRules;
     QVector<GradeStill> m_stills;
     QJsonObject m_direction;
     AutoWriteMode m_automationWriteMode = AutoWriteMode::Touch;

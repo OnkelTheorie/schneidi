@@ -3,6 +3,7 @@
 
 #include "core/AppPaths.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -59,6 +60,22 @@ QString rulesText()
 }
 
 namespace {
+
+QString trustedPath() { return inDataFolder("ai-rules-trusted.json"); }
+
+QString hashOf(const QString& text)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(text.trimmed().toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
+QStringList trustedHashes() // oldest first; unreadable = none (asks again)
+{
+    QFile f(trustedPath());
+    QStringList out;
+    if (f.open(QIODevice::ReadOnly))
+        for (const QJsonValue& v : QJsonDocument::fromJson(f.readAll()).array()) out << v.toString();
+    return out;
+}
 
 // False = the file is there but is not ours to read (broken by hand): it stays as it is
 bool readNotes(Notes* out, QString* err)
@@ -149,6 +166,31 @@ bool setRules(const QString& text, QString* err)
         return false;
     }
     return writeFile(rulesPath(), s.toUtf8() + '\n', err);
+}
+
+bool projectRulesTrusted(const QString& text)
+{
+    return text.trimmed().isEmpty() || trustedHashes().contains(hashOf(text));
+}
+
+bool trustProjectRules(const QString& text, QString* err)
+{
+    if (projectRulesTrusted(text)) return true;
+    QDir().mkpath(QFileInfo(trustedPath()).absolutePath());
+    QLockFile lock(trustedPath() + ".lock");
+    if (!lock.tryLock(3000)) {
+        set(err, "the settings are being changed by another schneidi, try again");
+        return false;
+    }
+    QStringList all = trustedHashes();
+    all << hashOf(text);
+    while (all.size() > kMaxTrusted) all.removeFirst();
+    return writeFile(trustedPath(), QJsonDocument(QJsonArray::fromStringList(all)).toJson(QJsonDocument::Compact), err);
+}
+
+QString projectRules(const QString& text)
+{
+    return projectRulesTrusted(text) ? firstChars(text.trimmed(), kMaxRules) : QString();
 }
 
 Notes notes()

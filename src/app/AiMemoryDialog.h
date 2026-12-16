@@ -4,37 +4,52 @@
 
 #include <QDialog>
 
+#include <optional>
+
 class QCheckBox;
 class QLabel;
 class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
+class QTabWidget;
 
 // "Rules and Notes" for AIs (core/AiMemory.h; AI panel › ⋯ and Workspace): the user's own rules as text (typed or
-// taken from a .md/.txt file) and the notes the AIs kept, each to change (double click) or delete, or switched off.
+// taken from a .md/.txt file), for all projects and for the open one, and the notes the AIs kept, each to change (double click) or delete, or switched off.
 // OK writes only what was changed here, so a note an AI keeps meanwhile stays.
 class AiMemoryDialog : public QDialog {
     Q_OBJECT
 public:
-    explicit AiMemoryDialog(QWidget* parent = nullptr);
+    // projectRules: those of the open project (Project::aiRules); without: no tab for them
+    explicit AiMemoryDialog(const std::optional<QString>& projectRules = {}, QWidget* parent = nullptr);
 
-    bool changed() const { return m_changed; } // after OK: something is different now
-    bool loadRules(const QString& path);       // a file's text into the rules (without the file dialog: tests)
+    bool changed() const { return m_changed; } // after OK: the general rules or the notes are different now
+    QString projectRules() const;              // as edited; the caller puts them into the project (an undo step)
+    bool loadRules(const QString& path);       // a file's text into the shown rules (without the file dialog: tests)
 
     void accept() override;
 
 private:
     void updateState();
 
+    // The rules of one tab
+    struct Page {
+        QPlainTextEdit* edit = nullptr;
+        QLabel* count = nullptr;
+        QString opened;
+        QString text() const;
+        bool tooLong() const; // and changed here: one that was too long already may stay
+    };
+    Page makePage(const QString& title, const QString& hint, const QString& rules, const QString& name);
+
     AiMemory::Notes m_opened;
-    QString m_openedRules;
     bool m_changed = false;
-    QPlainTextEdit* m_rules;
-    QLabel* m_count;
+    QTabWidget* m_tabs;
+    Page m_general, m_project;
+    QCheckBox* m_accept = nullptr; // rules that came with the project: hold only with this
     QCheckBox* m_enabled;
     QListWidget* m_notes;
     QLabel* m_empty;
     QPushButton* m_delete;
-    QPushButton* m_ok;
+    QPushButton* m_ok = nullptr;
     QLabel* m_message;
 };

@@ -272,6 +272,24 @@ bool AiChat::send(const QString& text, const Ai::Endpoint& endpoint, Mode mode)
                 }
     add({Entry::Kind::User, m_request});
     QString message = m_request;
+    if (m_projectRules) {
+        const ProjectRules rules = m_projectRules();
+        if (rules.text != m_toldRules) {
+            const bool compact = m_system.isEmpty() ? Ai::useCompact(m_compactMode, endpoint, context(endpoint)) : m_compact;
+            QString text = rules.text;
+            if (compact && text.size() > kCompactMemory)
+                text = text.left(kCompactMemory) + "\n(cut: `info` shows all of them as project_rules)";
+            addNote(rules.text.isEmpty()
+                        ? QString("the project now open has no rules of its own: the project rules told before are void")
+                        : "the user's own rules for the project now open; they go before the general rules and replace "
+                          "project rules told before:\n" + text);
+            m_toldRules = rules.text;
+        }
+        if (rules.untrusted && !m_foreignSaid)
+            addNotice(T("Dieses Projekt bringt Regeln für die KI mit, die du noch nicht freigegeben hast. Sie gelten "
+                        "nicht. Ansehen: ⋯ › Regeln und Notizen…"));
+        m_foreignSaid = rules.untrusted;
+    }
     if (!m_notes.isEmpty()) {
         QStringList notes;
         for (const QString& n : m_notes) notes << QString("[Note from the schneidi app: %1]").arg(n);
@@ -882,6 +900,8 @@ void AiChat::clear()
     m_history.clear();
     m_entries.clear();
     m_notes.clear();
+    m_toldRules.clear();
+    m_foreignSaid = false;
     m_system.clear();
     m_chatTools = {};
     m_compact = false;

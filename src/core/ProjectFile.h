@@ -61,6 +61,8 @@ struct ProjectData {
     int lastSequenceId = 0;
     // The project's own brand kit (core/BrandKit.h, optional): replaces the global one for this project
     std::optional<BrandKit> brand;
+    // The user's rules for AIs in this project (core/AiMemory.h, optional, 0.30)
+    QString aiRules;
     // A content template's own description (core/TemplateLibrary.h, optional; "templateInfo" in the file)
     std::optional<TemplateInfo> templateInfo;
     QVector<SavedView> views; // per timeline (optional; UI state, not part of the edit)

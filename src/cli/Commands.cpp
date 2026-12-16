@@ -1182,7 +1182,8 @@ const QVector<Command>& commands()
                  "watched folders and the revision of the newest file they brought in (see `watch`). A clip effect with "
                  "\"available\": false is not in this version (a plugin of an older project): it stays in the "
                  "project but renders as if switched off. \"untrusted\": true = custom code not confirmed: skipped "
-                 "(see trust_custom_code).",
+                 "(see trust_custom_code). 'project_rules': the user's own rules for AIs in this project, they go before "
+                 "their general ones (`memory`).",
          {{"project", T::Path, "project file", true, true},
           {"summary", T::Boolean, "short form: length, counts of clips/tracks/markers, no clip list (track states and "
                                   "master stay)"},

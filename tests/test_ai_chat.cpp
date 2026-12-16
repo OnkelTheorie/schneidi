@@ -1808,6 +1808,26 @@ void testMemory()
         CHECK(waitFor([&] { return !chat->busy(); }));
         CHECK_EQ(count(chat, AiChat::Entry::Kind::Change), lines);
 
+        // The project's own rules: foreign ones are only announced (once), accepted ones told once and again when changed
+        Project* project = w.liveProject();
+        const auto ask = [&](const QString& text) {
+            fake.script = {anthropicText("Ok.")};
+            panel->sendText(text);
+            CHECK(waitFor([&] { return !chat->busy(); }));
+            return lastUserText(fake.requests.last().body);
+        };
+        project->setAiRules("PROJEKT-EINS");
+        const int notices = count(chat, AiChat::Entry::Kind::Notice);
+        CHECK(!ask("a").contains("PROJEKT-EINS"));
+        CHECK(!ask("b").contains("PROJEKT-EINS"));
+        CHECK_EQ(count(chat, AiChat::Entry::Kind::Notice), notices + 1);
+        CHECK(AiMemory::trustProjectRules("PROJEKT-EINS"));
+        CHECK(ask("c").contains("PROJEKT-EINS"));
+        CHECK(!ask("d").contains("PROJEKT-EINS")); // it knows them
+        project->setAiRules({});
+        CHECK(ask("e").contains("project rules told before are void"));
+        CHECK_EQ(fake.requests.last().body["system"][0]["text"].toString(), system);
+
         // A new chat with the short request has them as well
         chat->clear();
         s.compact = Ai::Compact::On;

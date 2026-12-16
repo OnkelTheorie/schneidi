@@ -43,6 +43,14 @@ QString rulesText(); // all of the file, also what is too much (for editing it)
 // Empty removes the file. False with *err: too long or not writable (the old rules stay)
 bool setRules(const QString& text, QString* err = nullptr);
 
+// Rules of one project (Project::aiRules, in its file). A project from someone else may bring some: an AI gets them
+// only when this user wrote or accepted exactly this text here (fingerprints in ai-rules-trusted.json, the newest
+// kMaxTrusted); any other text counts as foreign, also after a change elsewhere
+constexpr int kMaxTrusted = 200;
+bool projectRulesTrusted(const QString& text); // empty = true
+bool trustProjectRules(const QString& text, QString* err = nullptr);
+QString projectRules(const QString& text); // what an AI gets: trusted, at most kMaxRules; else empty
+
 Notes notes();
 // Every change reads the file anew under a lock, so the app and an AI do not undo each other's. False/0 with *err and
 // *code (OFF, TOO_LONG, FULL, NOT_FOUND, EMPTY, SAVE_FAILED); an unreadable file is never overwritten

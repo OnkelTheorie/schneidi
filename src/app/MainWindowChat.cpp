@@ -165,6 +165,10 @@ void MainWindow::buildChat()
 void MainWindow::setupChat()
 {
     connect(m_chatPanel, &AiChatPanel::settingsRequested, this, [this] { settingsDialog(1); });
+    m_chat->setProjectRules([this] {
+        const QString rules = m_project->aiRules();
+        return AiChat::ProjectRules{AiMemory::projectRules(rules), !AiMemory::projectRulesTrusted(rules)};
+    });
     connect(m_chatPanel, &AiChatPanel::memoryRequested, this, &MainWindow::editAiMemory);
     connect(m_chatPanel, &AiChatPanel::extensionsRequested, this, [this] {
         ExtensionsDialog ext(this);
@@ -235,8 +239,9 @@ void MainWindow::forgetAiNote(int id)
 
 void MainWindow::editAiMemory()
 {
-    AiMemoryDialog dlg(this);
-    dlg.exec();
+    AiMemoryDialog dlg(m_project->aiRules(), this);
+    // The project's rules: one undo step; the chat hears them with its next request (AiChat::setProjectRules)
+    if (dlg.exec() == QDialog::Accepted) m_project->setAiRules(dlg.projectRules());
     // The instructions of a running chat stay as they are (providers cache them): it hears the new state as a note
     if (!dlg.changed() || !m_chat || m_chat->history().isEmpty()) return;
     const QString now = AiMemory::prompt(m_chat->compact() ? AiChat::kCompactMemory : 0);

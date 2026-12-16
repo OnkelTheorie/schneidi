@@ -124,6 +124,19 @@ private:
     std::optional<BrandKit> m_before, m_after;
 };
 
+// The project's own rules for AIs (Project::setAiRules)
+class AiRulesCommand : public QUndoCommand {
+public:
+    AiRulesCommand(Project* p, const QString& text, QString before, QString after)
+        : QUndoCommand(text), m_project(p), m_before(std::move(before)), m_after(std::move(after)) {}
+    void undo() override { m_project->applyAiRules(m_before); }
+    void redo() override { m_project->applyAiRules(m_after); }
+
+private:
+    Project* m_project;
+    QString m_before, m_after;
+};
+
 // Change Media Pool organization (bins, clip colors, flags) - undoable as in DaVinci
 class PoolCommand : public QUndoCommand {
 public:
@@ -174,6 +187,7 @@ public:
         PoolState pool;
         std::optional<BrandKit> brand; // the project's own kit (Project::setBrand is a step of the history too)
         QVector<GradeStill> stills;    // likewise the Color page stills
+        QString aiRules;               // and the rules for AIs
     };
     CombinedCommand(Project* p, const QString& text, State before, State after, MediaChange media)
         : QUndoCommand(text), m_project(p), m_before(std::move(before)), m_after(std::move(after)),
@@ -191,7 +205,7 @@ public:
 
     static State capture(const Project& p)
     {
-        return {p.format(), p.sequences(), p.currentSequence(), p.poolState(), p.brand(), p.stills()};
+        return {p.format(), p.sequences(), p.currentSequence(), p.poolState(), p.brand(), p.stills(), p.aiRules()};
     }
 
 private:
@@ -202,6 +216,7 @@ private:
         m_project->applyPool(s.pool);
         if (s.brand != m_project->brand()) m_project->applyBrand(s.brand);
         if (s.stills != m_project->stills()) m_project->applyStills(s.stills);
+        if (s.aiRules != m_project->aiRules()) m_project->applyAiRules(s.aiRules);
     }
 
     Project* m_project;
@@ -331,6 +346,7 @@ ProjectData Project::data() const
     d.fixedFrameRate = m_fixedFrameRate;
     d.importPresets = m_importPresets;
     d.brand = m_brand;
+    d.aiRules = m_aiRules;
     d.stills = m_stills;
     d.direction = m_direction;
     d.automationWriteMode = m_automationWriteMode;
@@ -435,6 +451,7 @@ void Project::load(const ProjectData& d)
     m_fixedFrameRate = d.fixedFrameRate;
     m_importPresets = d.importPresets;
     m_brand = d.brand;
+    m_aiRules = d.aiRules;
     m_stills = d.stills;
     m_direction = d.direction;
     m_automationWriteMode = d.automationWriteMode == AutoWriteMode::Latch ? AutoWriteMode::Latch : AutoWriteMode::Touch;
@@ -1257,6 +1274,15 @@ void Project::setBrand(const std::optional<BrandKit>& brand)
     if (b == m_brand) return;
     m_undo->push(new BrandCommand(this, b ? T("Branding des Projekts") : T("Globales Branding verwenden"), m_brand, b));
 }
+
+void Project::setAiRules(const QString& rules)
+{
+    const QString r = rules.trimmed();
+    if (r == m_aiRules) return;
+    m_undo->push(new AiRulesCommand(this, T("Regeln des Projekts für die KI"), m_aiRules, r));
+}
+
+void Project::applyAiRules(const QString& rules) { m_aiRules = rules; }
 
 void Project::setStills(const QVector<GradeStill>& stills, const QString& text)
 {

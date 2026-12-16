@@ -10,18 +10,22 @@
 #include "cli/Commands.h"
 #include "cli/Sandbox.h"
 #include "core/AiMemory.h"
+#include "core/Project.h"
+#include "core/ProjectFile.h"
 
 #include <QApplication>
 #include <QCheckBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTemporaryDir>
+#include <QUndoStack>
 
 namespace {
 
@@ -175,6 +179,79 @@ void commands()
     CHECK(AiMemory::notes().list.isEmpty());
 }
 
+// Rules of one project: in its file, one undo step, only those written or accepted here reach an AI
+void projectRules()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath("p.schneidi");
+    run("new", {{"project", path}, {"template", "neutral"}});
+    CHECK(!run("info", {{"project", path}}).contains("project_rules"));
+    const auto save = [&path](const QString& rules) {
+        ProjectData d;
+        QString err;
+        if (!CHECK(ProjectFile::load(path, &d, &err))) return;
+        d.aiRules = rules;
+        CHECK(ProjectFile::save(d, path, &err));
+    };
+    save("- fremde Regel");
+    QJsonObject o = run("info", {{"project", path}});
+    CHECK(!o.contains("project_rules"));
+    CHECK(QJsonDocument(o).toJson().contains("not accepted") && !QJsonDocument(o).toJson().contains("fremde Regel"));
+    CHECK(AiMemory::projectRules("- fremde Regel").isEmpty());
+    CHECK(AiMemory::trustProjectRules("- fremde Regel"));
+    CHECK_EQ(run("info", {{"project", path}})["project_rules"].toString(), QString("- fremde Regel"));
+    save("- fremde Regel, heimlich geändert"); // another text: asks again
+    CHECK(!run("info", {{"project", path}}).contains("project_rules"));
+    save("- fremde Regel");
+    {
+        Cli::Sandbox::configure({dir.path(), {}, false});
+        o = run("info", {{"project", path}});
+        CHECK(!o.contains("project_rules") && !QJsonDocument(o).toJson().contains("fremde Regel"));
+        Cli::Sandbox::configure({});
+    }
+
+    Project p;
+    const int steps = p.undoStack()->count();
+    p.setAiRules("  eins ");
+    CHECK_EQ(p.aiRules(), QString("eins"));
+    p.setAiRules("eins");
+    CHECK_EQ(p.undoStack()->count(), steps + 1);
+    p.undoStack()->undo();
+    CHECK(p.aiRules().isEmpty());
+    p.undoStack()->redo();
+    CHECK_EQ(p.aiRules(), QString("eins"));
+
+    // The dialog: foreign rules come first, hold only with the tick
+    const QString shots = qEnvironmentVariable("AI_MEMORY_SHOT");
+    {
+        AiMemoryDialog dlg(QString("von wem anders"));
+        dlg.show();
+        auto* accept = dlg.findChild<QCheckBox*>("ai_project_accept");
+        if (!CHECK(accept)) return;
+        CHECK(!accept->isChecked() && accept->isVisible());
+        if (!shots.isEmpty()) dlg.grab().save(shots + "/ai-memory-foreign.png");
+        dlg.accept();
+        CHECK(!AiMemory::projectRulesTrusted("von wem anders"));
+        CHECK_EQ(dlg.projectRules(), QString("von wem anders")); // stay in the project
+    }
+    {
+        AiMemoryDialog dlg(QString("von wem anders"));
+        dlg.findChild<QCheckBox*>("ai_project_accept")->setChecked(true);
+        dlg.accept();
+        CHECK(AiMemory::projectRulesTrusted("von wem anders"));
+    }
+    {
+        AiMemoryDialog dlg(QString{});
+        CHECK(!dlg.findChild<QCheckBox*>("ai_project_accept"));
+        dlg.findChild<QPlainTextEdit*>("ai_project_rules")->setPlainText("selbst geschrieben");
+        dlg.reject();
+        CHECK(!AiMemory::projectRulesTrusted("selbst geschrieben"));
+        dlg.accept();
+        CHECK(AiMemory::projectRulesTrusted("selbst geschrieben"));
+        CHECK(!dlg.changed()); // the general rules and notes are as they were
+    }
+}
+
 void dialog()
 {
     const QString shots = qEnvironmentVariable("AI_MEMORY_SHOT");
@@ -284,6 +361,7 @@ int main(int argc, char** argv)
     core();
     prompt();
     commands();
+    projectRules();
     dialog();
     return Check::result();
 }
