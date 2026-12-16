@@ -370,7 +370,22 @@ int main(int argc, char** argv)
         CHECK_EQ(r.out["claude_code"]["state"].toString(), QString("failed"));
         CHECK(r.out["claude_code"]["message"].toString().contains("claude mcp add --scope user schneidi --"));
         CHECK_EQ(readFile(codeConfig), QByteArray("{ \"mcpServers\": "));
+        for (const char* odd : {"[]", R"({"mcpServers":[]})", R"({"mcpServers":null})"}) {
+            writeFile(codeConfig, odd);
+            const Run o = setup({"claude", "--only", "code"}, false);
+            CHECK_EQ(o.exit, 1);
+            CHECK(!o.out["claude_code"]["message"].toString().contains("no error"));
+            CHECK_EQ(readFile(codeConfig), QByteArray(odd));
+        }
+    }
+    // --remove changes nothing where schneidi is not in it, and makes no file
+    {
+        writeFile(codeConfig, R"({"mcpServers":{}})");
+        CHECK_EQ(setup({"claude", "--only", "code", "--remove"}, false).exit, 0);
+        CHECK_EQ(readFile(codeConfig), QByteArray(R"({"mcpServers":{}})"));
         QFile::remove(codeConfig);
+        CHECK_EQ(setup({"claude", "--only", "code", "--remove"}, false).exit, 0);
+        CHECK(!QFile::exists(codeConfig));
     }
 
     // `claude` only in ~/.local/bin, where its installer puts it (an app started from the desktop lacks it in PATH)

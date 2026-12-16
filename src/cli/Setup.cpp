@@ -16,6 +16,7 @@
 #include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QThread>
 
 #include <cstdio>
 #include <mutex>
@@ -78,7 +79,7 @@ bool runClaude(const QString& exe, const QStringList& args, QString* output)
 // Without the `claude` command (the Claude desktop app brings Claude Code along and puts none on the PATH): the entry
 // `claude mcp add --scope user` makes, written straight into ~/.claude.json. Everything else in there stays; a file
 // that is no JSON object is left alone. A running Claude Code writes that file too: when it changed between reading
-// and writing, once more from the start.
+// and writing, or is held open by it (Windows), a moment later once more from the start.
 bool editCodeConfig(bool remove, QString* error)
 {
     const QString file = claudeCodeConfig(), shown = QDir::toNativeSeparators(file);
@@ -89,14 +90,19 @@ bool editCodeConfig(bool remove, QString* error)
         *data = f.readAll();
         return f.error() == QFileDevice::NoError;
     };
-    for (int attempt = 0; attempt < 5; ++attempt) {
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        if (attempt > 0) QThread::msleep(150);
         QByteArray before;
-        if (!read(&before)) return *error = "cannot read " + shown, false;
+        if (!read(&before)) {
+            *error = "cannot read " + shown;
+            continue;
+        }
         const bool isNew = before.trimmed().isEmpty();
         QJsonParseError err;
         const QJsonDocument doc = QJsonDocument::fromJson(before, &err);
         if (!isNew && !doc.isObject())
-            return *error = shown + " is not valid JSON (" + err.errorString() + "); left unchanged", false;
+            return *error = shown + (doc.isNull() ? " is not valid JSON (" + err.errorString() + ")" : QString(" is no JSON object"))
+                            + "; left unchanged", false;
         QJsonObject config = doc.object();
         if (config.contains("mcpServers") && !config["mcpServers"].isObject())
             return *error = "\"mcpServers\" in " + shown + " is no object; left unchanged", false;
@@ -114,18 +120,20 @@ bool editCodeConfig(bool remove, QString* error)
         }
         config["mcpServers"] = servers;
         QSaveFile out(file); // (keeps the permissions of a file that is there)
-        if (!out.open(QIODevice::WriteOnly) || out.write(QJsonDocument(config).toJson(QJsonDocument::Indented)) < 0)
+        if (!out.open(QIODevice::WriteOnly) || out.write(QJsonDocument(config).toJson(QJsonDocument::Indented)) < 0
+            || !out.flush())
             return *error = "cannot write " + shown, false;
         if (!QFileInfo::exists(file)) out.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
         QByteArray now;
         if (!read(&now) || now != before) {
             out.cancelWriting();
+            *error = shown + " keeps changing (close Claude and try again)";
             continue;
         }
-        if (!out.commit()) return *error = "cannot write " + shown, false;
-        return true;
+        if (out.commit()) return true;
+        *error = "cannot write " + shown + " (close Claude and try again)";
     }
-    return *error = shown + " keeps changing (close Claude and try again)", false;
+    return false;
 }
 
 QJsonObject setupCode(bool remove)
