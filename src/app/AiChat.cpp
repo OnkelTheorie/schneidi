@@ -4,6 +4,7 @@
 #include "app/AiClient.h"
 #include "app/AiLog.h"
 #include "app/McpClient.h"
+#include "core/AiMemory.h"
 #include "core/I18n.h"
 
 #include <QBuffer>
@@ -41,7 +42,7 @@ QString callKey(const Ai::ToolCall& c)
 // imports templates)
 bool changesState(const QString& tool)
 {
-    static const QStringList tools{"edit", "import", "new", "restore", "app", "watch", "brand", "templates"};
+    static const QStringList tools{"edit", "import", "new", "restore", "app", "watch", "brand", "templates", "memory"};
     return tools.contains(tool);
 }
 
@@ -413,6 +414,8 @@ QString AiChat::systemPrompt() const
                "(absolute paths) and its clips with their ids. Make tool calls; do not write them as text.\n";
     app += modeNote(m_mode, false);
     parts << app;
+    // The user's rules and notes (core/AiMemory.h), as they are when the chat starts
+    if (const QString memory = AiMemory::prompt(m_compact ? kCompactMemory : 0); !memory.isEmpty()) parts << memory;
     return parts.join("\n\n");
 }
 
@@ -779,6 +782,12 @@ void AiChat::toolDone(int entry, const Ai::ToolCall& call, const QString& text, 
             if (QImage pic = QImage::fromData(QByteArray::fromBase64(img.base64)); !pic.isNull())
                 e.images << pic.scaledToHeight(std::min(pic.height(), 360), Qt::SmoothTransformation);
     });
+    // A note the AI kept shows as its own line, with a button that forgets it again
+    if (!error && !m_stopped && call.name == "memory" && call.input["action"].toString().trimmed().toLower() == "add") {
+        const QJsonObject o = QJsonDocument::fromJson(text.toUtf8()).object();
+        if (const int id = o["id"].toInt(); id > 0 && !o["known"].toBool())
+            addChange(T("Gemerkt: %1").arg(call.input["text"].toString().simplified()), -id);
+    }
     if (error && !m_stopped && !m_failedCalls.contains(callKey(call)))
         m_failedCalls.insert(callKey(call), cut(errorOf(text), 300));
     // A change succeeded: what failed before may work now (the timeline it missed was made), so it may be tried again
@@ -922,6 +931,7 @@ QString AiChat::toolLine(const QString& tool, const QJsonObject& args)
         {"backups", N_("Sieht sich die Sicherungen an")}, {"restore", N_("Stellt einen gesicherten Stand her")},
         {"templates", N_("Sieht sich die Startvorlagen an")},
         {"watch", N_("Sieht in überwachten Ordnern nach")}, {"brand", N_("Arbeitet mit dem Branding")},
+        {"memory", N_("Sieht in Regeln und Notizen nach")},
     };
     QString line;
     const QString plan = args["plan_id"].toString().trimmed();
@@ -930,6 +940,8 @@ QString AiChat::toolLine(const QString& tool, const QJsonObject& args)
     else if (tool == "edit" && args["plan"].toBool()) line = T("Plant: %1").arg(opsOf(args));
     else if (tool == "edit") line = T("Bearbeitet: %1").arg(opsOf(args));
     else if (tool == "app") line = T("Steuert die App: %1").arg(args["action"].toString());
+    else if (const QString a = args["action"].toString(); tool == "memory" && !a.isEmpty() && a != "show")
+        line = a == "remove" ? T("Löscht eine Notiz") : a == "change" ? T("Ändert eine Notiz") : T("Merkt sich etwas");
     else if (steps.contains(tool)) line = T(steps.value(tool));
     else line = capitalized(AiLog::jobText(tool)); // analyses, render … (same words as the AI log)
     if (tool == "guide" && !args["topic"].toString().isEmpty()) return line + " · " + args["topic"].toString();

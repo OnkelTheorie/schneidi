@@ -82,6 +82,8 @@ public:
     static void warmUpVideoDecoding();
     // Workspace › Brand Kit…: the dialog; the result is saved and applied to the open project (one undo step)
     void editBrandKit();
+    void editAiMemory();          // the rules and notes for AIs (AiMemoryDialog)
+    void forgetAiNote(int id);    // "Gemerkt: …" in the AI chat taken back
     // Timeline of another editor (FCP7 XML, OTIO, EDL) as a new timeline; false = not readable (message shown)
     bool importTimelineFile(const QString& path);
 

@@ -46,7 +46,7 @@ public:
         int percent = -1; // Tool: progress while it runs
         QJsonObject plan; // Plan: the plan as `edit` answered it {id, steps:[{n, op, why, summary, changes}], summary}
         QVector<int> ran; // Plan: the steps that were run (Done)
-        int change = 0;   // Change: the window's number for undoing it (Running = can be undone, Stopped = undone)
+        int change = 0;   // Change: the window's number for undoing it (< 0: the kept note -change) (Running = can be undone, Stopped = undone)
     };
     // How the user wants the AI's changes: right away, reviewed at the end of a request, or as a plan first
     enum class Mode { Auto, Review, Plan };
@@ -143,6 +143,7 @@ public:
     static constexpr qint64 kFitShare = 75;
     static constexpr int kMaxRecalls = 3; // calls of a removed result again per request, then it ends
     static const QString kRemovedResult;
+    static constexpr qsizetype kCompactMemory = 1000; // characters of rules and notes in the short request
 
 signals:
     void entryAdded(int index);

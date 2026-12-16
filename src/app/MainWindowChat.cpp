@@ -7,6 +7,7 @@
 #include "app/AiChatPanel.h"
 #include "app/AiChatVoice.h"
 #include "app/AiKeys.h"
+#include "app/AiMemoryDialog.h"
 #include "app/ExtensionsDialog.h"
 #include "app/McpClient.h"
 #include "app/ToolErrors.h"
@@ -26,6 +27,7 @@
 #include <QPointer>
 #include <QSettings>
 #include <QSplitter>
+#include <QStatusBar>
 #include <QStackedWidget>
 #include <QTimer>
 #include <QToolButton>
@@ -163,6 +165,7 @@ void MainWindow::buildChat()
 void MainWindow::setupChat()
 {
     connect(m_chatPanel, &AiChatPanel::settingsRequested, this, [this] { settingsDialog(1); });
+    connect(m_chatPanel, &AiChatPanel::memoryRequested, this, &MainWindow::editAiMemory);
     connect(m_chatPanel, &AiChatPanel::extensionsRequested, this, [this] {
         ExtensionsDialog ext(this);
         ext.exec();
@@ -175,7 +178,10 @@ void MainWindow::setupChat()
     });
     connect(m_chatPanel, &AiChatPanel::hideRequested, this, [this] { showAiChat(false); });
     // "KI: … · Rückgängig" of a setting the AI changed (MainWindowCommands.cpp)
-    connect(m_chatPanel, &AiChatPanel::changeUndoRequested, this, [this](int token) { undoCommandChange(token); });
+    connect(m_chatPanel, &AiChatPanel::changeUndoRequested, this, [this](int token) {
+        if (token < 0) forgetAiNote(-token);
+        else undoCommandChange(token);
+    });
     connect(m_chatToggle, &QToolButton::toggled, this, [this](bool on) {
         if (on) QTimer::singleShot(0, this, &MainWindow::applyChatWidth); // after the splitter saw it appear
     });
@@ -214,6 +220,29 @@ void MainWindow::setAiChatTools(const QStringList& command, const QHash<QString,
 }
 
 void MainWindow::setAiChatOffline(bool on) { m_chat->setOffline(on); }
+
+// "Gemerkt: …" in the chat taken back: the note goes, the model hears it with the next request
+void MainWindow::forgetAiNote(int id)
+{
+    QString err, code;
+    if (!AiMemory::removeNote(id, &err, &code) && code != QLatin1String("NOT_FOUND")) {
+        statusBar()->showMessage(T("Nicht rückgängig gemacht: %1").arg(err), 6000);
+        return;
+    }
+    m_chat->changeUndone(-id, T("Notiz wieder gelöscht"));
+    m_chat->addNote(QString("The user deleted the note [%1] you kept: do not follow it and do not keep it again.").arg(id));
+}
+
+void MainWindow::editAiMemory()
+{
+    AiMemoryDialog dlg(this);
+    dlg.exec();
+    // The instructions of a running chat stay as they are (providers cache them): it hears the new state as a note
+    if (!dlg.changed() || !m_chat || m_chat->history().isEmpty()) return;
+    const QString now = AiMemory::prompt(m_chat->compact() ? AiChat::kCompactMemory : 0);
+    m_chat->addNote("the user changed their rules and notes for AIs; this replaces what you were told about them before:\n"
+                    + (now.isEmpty() ? QString("(none)") : now));
+}
 
 void MainWindow::showAiChat(bool on)
 {

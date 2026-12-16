@@ -39,6 +39,8 @@
 #include "app/SettingsDialog.h"
 #include "app/Theme.h"
 #include "cli/Live.h"
+#include "core/AiMemory.h"
+#include "core/AppPaths.h"
 #include "core/I18n.h"
 #include "core/Project.h"
 #include "engine/Engine.h"
@@ -61,6 +63,7 @@
 #include <QPushButton>
 #include <QHash>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QShortcut>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -1735,6 +1738,94 @@ void test(const QString& dir)
     dlg.hide();
 }
 
+// The user's rules and the AI's notes (core/AiMemory.h) in the chat: both in the instructions, full and short; a note
+// the AI keeps shows as "Gemerkt: …" and its button forgets it, the AI hears of it
+void testMemory()
+{
+    // The tool server's names and folders (the test's own XDG folders): both read the same files
+    QStandardPaths::setTestModeEnabled(false);
+    const QString appName = QCoreApplication::applicationName(), orgName = QCoreApplication::organizationName();
+    QCoreApplication::setOrganizationName({});
+    AppPaths::setProgramNames();
+    if (!CHECK(AiMemory::rulesPath().startsWith(qEnvironmentVariable("XDG_DATA_HOME")))) return;
+    CHECK(AiMemory::setRules("REGEL-EINS nie zoomen"));
+    const int old = AiMemory::addNote("NOTIZ-ALT Untertitel gelb");
+    {
+        Engine engine;
+        QString err;
+        if (!CHECK(engine.init(&err))) return;
+        std::setlocale(LC_NUMERIC, "C");
+        MainWindow w(&engine);
+        w.disableAutosave();
+        FakeProvider fake;
+        Cli::Live::Server server(&w);
+        if (!CHECK(server.start(&err))) return;
+        w.setAiChatTools({Check::cliPath(), "mcp"}, server.chatEnvironment());
+        AiChat* chat = w.aiChat();
+        AiChatPanel* panel = w.aiChatPanel();
+        w.resize(1400, 900);
+        w.show();
+        w.showAiChat(true);
+        AiSettings s = w.aiSettings();
+        s.chatProvider = "claude";
+        s.chatAddress = fake.address();
+        s.approval = AiSettings::Approval::Auto;
+        s.compact = Ai::Compact::Off;
+        w.setAiSettings(s);
+        panel->showSetup(false);
+
+        fake.script = {anthropicTool("toolu_m1", "memory", {{"action", "add"}, {"text", "NOTIZ-NEU Logo am Ende"}}),
+                       anthropicText("Gemerkt.")};
+        panel->sendText("Merk dir: Logo am Ende");
+        CHECK(waitFor([&] { return !chat->busy(); }));
+        if (!CHECK_EQ(fake.requests.size(), 2)) return;
+        const QString system = fake.requests[0].body["system"][0]["text"].toString();
+        CHECK(system.contains("REGEL-EINS") && system.contains("NOTIZ-ALT"));
+        if (!CHECK_EQ(AiMemory::notes().list.size(), 2)) return;
+        const int id = AiMemory::notes().list[1].id;
+        const AiChat::Entry* line = lastOf(chat, AiChat::Entry::Kind::Change);
+        if (!CHECK(line)) return;
+        CHECK_EQ(line->text, T("Gemerkt: %1").arg("NOTIZ-NEU Logo am Ende"));
+        CHECK_EQ(line->change, -id);
+        dump(panel, "ai-memory-line.png");
+        // Taken back with the line's button: only this note goes, the model hears it
+        emit panel->changeUndoRequested(line->change);
+        if (CHECK_EQ(AiMemory::notes().list.size(), 1)) CHECK_EQ(AiMemory::notes().list[0].id, old);
+        CHECK(lastOf(chat, AiChat::Entry::Kind::Change)->state == AiChat::Entry::State::Stopped);
+        fake.script = {anthropicText("Ok.")};
+        panel->sendText("Weiter");
+        CHECK(waitFor([&] { return !chat->busy(); }));
+        CHECK(lastUserText(fake.requests.last().body).contains(QString("deleted the note [%1]").arg(id)));
+        // The instructions stay the chat's (the provider caches them)
+        CHECK_EQ(fake.requests.last().body["system"][0]["text"].toString(), system);
+
+        // The same note again and a refused one: no line
+        const int lines = count(chat, AiChat::Entry::Kind::Change);
+        fake.script = {anthropicTool("toolu_m2", "memory", {{"action", "add"}, {"text", "notiz-alt untertitel gelb"}}),
+                       anthropicTool("toolu_m3", "memory", {{"action", "add"}, {"text", QString(400, 'x')}}),
+                       anthropicText("Ok.")};
+        panel->sendText("Nochmal");
+        CHECK(waitFor([&] { return !chat->busy(); }));
+        CHECK_EQ(count(chat, AiChat::Entry::Kind::Change), lines);
+
+        // A new chat with the short request has them as well
+        chat->clear();
+        s.compact = Ai::Compact::On;
+        w.setAiSettings(s);
+        fake.script = {anthropicText("Ok.")};
+        panel->sendText("Hallo");
+        CHECK(waitFor([&] { return !chat->busy(); }));
+        CHECK(chat->compact());
+        const QString small = fake.requests.last().body["system"][0]["text"].toString();
+        CHECK(small.contains("REGEL-EINS") && small.contains("NOTIZ-ALT"));
+    }
+    CHECK(AiMemory::setRules({}));
+    CHECK(AiMemory::removeNote(old));
+    QCoreApplication::setApplicationName(appName);
+    QCoreApplication::setOrganizationName(orgName);
+    QStandardPaths::setTestModeEnabled(true);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1757,6 +1848,7 @@ int main(int argc, char** argv)
     testClient();
     testBrokenTools();
     test(tmp.path());
+    testMemory();
     QSettings().remove("ai");
     return Check::result();
 }

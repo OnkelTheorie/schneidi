@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The user's rules and the AI's notes (core/AiMemory.h): files in the app data folder, limits, what a broken or too
+// long file does, a note said twice, switched off; the `memory` command, what `guide` hands on, nothing of it in a
+// work folder; the prompt part in full and short; the dialog (only what was changed is written).
+// AI_MEMORY_SHOT=<folder> saves pictures of the dialog. The chat's side: test_ai_chat.
+#include "check.h"
+
+#include "app/AiMemoryDialog.h"
+#include "app/Theme.h"
+#include "cli/Commands.h"
+#include "cli/Sandbox.h"
+#include "core/AiMemory.h"
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QLabel>
+#include <QListWidget>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QTemporaryDir>
+
+namespace {
+
+QJsonObject run(const QString& name, const QJsonObject& args, QString* code = nullptr)
+{
+    const Cli::Command* cmd = Cli::find(name);
+    if (!CHECK(cmd)) return {};
+    Cli::Context ctx;
+    try {
+        return Cli::execute(*cmd, Cli::normalize(*cmd, args), ctx);
+    } catch (const Cli::Error& e) {
+        if (code) *code = e.code;
+        else if (!CHECK(false)) std::printf("       %s: %s\n", qPrintable(e.code), qPrintable(e.message));
+        return {};
+    }
+}
+
+QString errorOf(const QString& name, const QJsonObject& args)
+{
+    QString code;
+    run(name, args, &code);
+    return code;
+}
+
+void write(const QString& path, const QByteArray& data)
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile f(path);
+    if (CHECK(f.open(QIODevice::WriteOnly))) f.write(data);
+}
+
+void core()
+{
+    CHECK(AiMemory::rules().isEmpty());
+    CHECK(AiMemory::notes().list.isEmpty() && AiMemory::notes().enabled);
+    CHECK(AiMemory::setRules("  - keine Zooms ä\n"));
+    CHECK_EQ(AiMemory::rules(), QString("- keine Zooms ä"));
+    QString err, code;
+    CHECK(!AiMemory::setRules(QString(AiMemory::kMaxRules + 1, 'x'), &err) && !err.isEmpty());
+    CHECK_EQ(AiMemory::rules(), QString("- keine Zooms ä")); // refused: the old ones stay
+    // A file written elsewhere: BOM and Windows line ends; too long = its start, and that is said
+    write(AiMemory::rulesPath(), "\xef\xbb\xbf" "eins\r\nzwei\r\n");
+    CHECK_EQ(AiMemory::rules(), QString("eins\nzwei"));
+    CHECK(!AiMemory::rulesCut());
+    write(AiMemory::rulesPath(), QByteArray(int(AiMemory::kMaxRules) + 500, 'y'));
+    CHECK_EQ(AiMemory::rules().size(), AiMemory::kMaxRules);
+    CHECK(AiMemory::rulesCut());
+    CHECK(AiMemory::prompt().contains("Not everything fits"));
+    CHECK(AiMemory::setRules(""));
+    CHECK(!QFileInfo::exists(AiMemory::rulesPath()));
+
+    const int a = AiMemory::addNote("  Untertitel\n immer gelb ");
+    const int b = AiMemory::addNote("Keine Musik unter Interviews");
+    CHECK(a > 0 && b > a);
+    CHECK_EQ(AiMemory::notes().list[0].text, QString("Untertitel immer gelb")); // one line
+    bool known = false;
+    CHECK_EQ(AiMemory::addNote("untertitel IMMER gelb", &err, &code, &known), a);
+    CHECK(known);
+    CHECK_EQ(AiMemory::notes().list.size(), 2);
+    CHECK(AiMemory::removeNote(b));
+    CHECK(AiMemory::addNote("neu") > b); // an id is never given twice
+    CHECK(!AiMemory::removeNote(b, &err, &code));
+    CHECK_EQ(code, QString("NOT_FOUND"));
+    CHECK_EQ(AiMemory::addNote(QString(AiMemory::kMaxNote + 1, 'x'), &err, &code), 0);
+    CHECK_EQ(code, QString("TOO_LONG"));
+    while (AiMemory::notes().list.size() < AiMemory::kMaxNotes)
+        if (!CHECK(AiMemory::addNote(QString("Notiz %1").arg(AiMemory::notes().lastId)))) return;
+    CHECK_EQ(AiMemory::addNote("eine zu viel", &err, &code), 0);
+    CHECK_EQ(code, QString("FULL"));
+
+    // A broken file is never overwritten
+    write(AiMemory::notesPath(), "{ kaputt");
+    CHECK_EQ(AiMemory::addNote("weg damit", &err, &code), 0);
+    CHECK_EQ(code, QString("SAVE_FAILED"));
+    QFile f(AiMemory::notesPath());
+    CHECK(f.open(QIODevice::ReadOnly) && f.readAll() == "{ kaputt");
+    f.close();
+    QFile::remove(AiMemory::notesPath());
+}
+
+void prompt()
+{
+    CHECK(AiMemory::prompt().contains("`memory`")); // nothing kept yet: how to keep a note
+    CHECK(AiMemory::setRules("REGEL " + QString(700, 'r')));
+    const int old = AiMemory::addNote("ALT " + QString(200, 'a'));
+    AiMemory::addNote("NEU " + QString(200, 'n'));
+    const QString all = AiMemory::prompt();
+    CHECK(all.contains("REGEL") && all.contains("ALT") && all.contains("NEU") && !all.contains("Not everything"));
+    CHECK(all.contains(QString("[%1] ALT").arg(old)));
+    // Short: rules first, then the newest notes; what is missing is said
+    const QString small = AiMemory::prompt(1000);
+    CHECK(small.contains("REGEL") && small.contains("NEU") && !small.contains("ALT") && small.contains("Not everything"));
+    CHECK(small.size() < 1900); // the frame is small as well
+    CHECK(AiMemory::setNotesEnabled(false));
+    const QString off = AiMemory::prompt();
+    CHECK(off.contains("REGEL") && !off.contains("NEU") && !off.contains("`memory`"));
+    CHECK(AiMemory::setRules({}));
+    CHECK(AiMemory::prompt().isEmpty());
+    CHECK(AiMemory::setNotesEnabled(true));
+    for (const AiMemory::Note& n : AiMemory::notes().list) CHECK(AiMemory::removeNote(n.id));
+}
+
+void commands()
+{
+    CHECK(!run("guide", {}).contains("user_rules") && !run("guide", {}).contains("user_notes"));
+    CHECK(AiMemory::setRules("Immer 9:16"));
+    const int id = run("memory", {{"action", "add"}, {"text", "Schrift Inter"}})["id"].toInt();
+    CHECK(id > 0);
+    CHECK(run("memory", {{"action", "add"}, {"text", "schrift inter"}})["known"].toBool());
+    QJsonObject o = run("memory", {});
+    CHECK_EQ(o["rules"].toString(), QString("Immer 9:16"));
+    CHECK_EQ(o["notes"].toArray().size(), 1);
+    o = run("guide", {});
+    CHECK_EQ(o["user_rules"].toString(), QString("Immer 9:16"));
+    CHECK_EQ(o["user_notes"][0]["text"].toString(), QString("Schrift Inter"));
+    run("memory", {{"action", "change"}, {"id", id}, {"text", "Schrift Serif"}});
+    CHECK_EQ(AiMemory::notes().list[0].text, QString("Schrift Serif"));
+    CHECK_EQ(errorOf("memory", {{"action", "add"}}), QString("BAD_ARGUMENT"));
+    CHECK_EQ(errorOf("memory", {{"action", "remove"}}), QString("BAD_ARGUMENT"));
+    CHECK_EQ(errorOf("memory", {{"action", "remove"}, {"id", 999}}), QString("NOT_FOUND"));
+    CHECK_EQ(errorOf("memory", {{"action", "rules"}, {"text", "x"}}), QString("BAD_ARGUMENT")); // rules: never by an AI
+
+    // A client of a work-folder server: not its user's rules and notes
+    {
+        QTemporaryDir root;
+        Cli::Sandbox::configure({root.path(), {}, false});
+        const QJsonObject g = run("guide", {});
+        CHECK(!g.contains("user_rules") && !g.contains("user_notes"));
+        o = run("memory", {});
+        CHECK(o["rules"].toString().isEmpty() && o["notes"].toArray().isEmpty() && !o.contains("rules_file"));
+        CHECK_EQ(errorOf("memory", {{"action", "add"}, {"text", "x"}}), QString("READ_ONLY"));
+        CHECK_EQ(errorOf("memory", {{"action", "remove"}, {"id", id}}), QString("READ_ONLY"));
+        Cli::Sandbox::configure({});
+    }
+    CHECK_EQ(AiMemory::notes().list.size(), 1);
+
+    CHECK(AiMemory::setNotesEnabled(false));
+    CHECK_EQ(errorOf("memory", {{"action", "add"}, {"text", "x"}}), QString("NOTES_OFF"));
+    CHECK(run("memory", {})["notes"].toArray().isEmpty());
+    CHECK(!run("guide", {}).contains("user_notes"));
+    CHECK(AiMemory::setNotesEnabled(true));
+    run("memory", {{"action", "remove"}, {"id", id}});
+    CHECK(AiMemory::notes().list.isEmpty());
+}
+
+void dialog()
+{
+    const QString shots = qEnvironmentVariable("AI_MEMORY_SHOT");
+    CHECK(AiMemory::setRules("alte Regel"));
+    {
+        AiMemoryDialog empty;
+        empty.show();
+        CHECK(!empty.findChild<QListWidget*>("ai_notes")->isVisible());
+        if (!shots.isEmpty()) empty.grab().save(shots + "/ai-memory-empty.png");
+    }
+    const int a = AiMemory::addNote("Untertitel immer gelb, höchstens vier Wörter auf einmal");
+    const int b = AiMemory::addNote("Keine Musik unter Interviews");
+    const int c = AiMemory::addNote("Am Ende das Logo, zwei Sekunden");
+    AiMemoryDialog dlg;
+    dlg.show();
+    auto* rules = dlg.findChild<QPlainTextEdit*>("ai_rules");
+    auto* list = dlg.findChild<QListWidget*>("ai_notes");
+    auto* del = dlg.findChild<QPushButton*>("ai_notes_delete");
+    CHECK_EQ(rules->toPlainText(), QString("alte Regel"));
+    CHECK_EQ(list->count(), 3);
+    CHECK(!del->isEnabled());
+    // Too long: OK waits
+    rules->setPlainText(QString(AiMemory::kMaxRules + 1, 'x'));
+    QPushButton* ok = nullptr;
+    for (QPushButton* p : dlg.findChildren<QPushButton*>())
+        if (p->isDefault()) ok = p;
+    if (CHECK(ok)) CHECK(!ok->isEnabled());
+    QTemporaryDir dir;
+    write(dir.filePath("regeln.md"), "# Stil\n- Schnitt auf den Takt\n- Keine Zooms auf Gesichter\n");
+    CHECK(dlg.loadRules(dir.filePath("regeln.md")));
+    CHECK(!dlg.loadRules(dir.filePath("gibtsnicht.md")));
+    CHECK(rules->toPlainText().startsWith("# Stil"));
+    CHECK(ok && ok->isEnabled());
+    CHECK(dlg.loadRules(dir.filePath("regeln.md")));
+    if (!shots.isEmpty()) dlg.grab().save(shots + "/ai-memory.png");
+    list->item(1)->setSelected(true);
+    CHECK(del->isEnabled());
+    del->click();
+    CHECK_EQ(list->count(), 2);
+    list->item(1)->setText("Am Ende das Logo, drei Sekunden");
+    CHECK_EQ(AiMemory::notes().list.size(), 3); // nothing before OK
+    const int d = AiMemory::addNote("von einer KI, während der Dialog offen ist");
+    CHECK(AiMemory::removeNote(a)); // and one it took back meanwhile: no error
+    list->item(0)->setText("geändert, aber schon weg");
+    dlg.accept();
+    CHECK_EQ(dlg.result(), int(QDialog::Accepted));
+    CHECK(dlg.changed());
+    CHECK(AiMemory::rules().startsWith("# Stil"));
+    const QVector<AiMemory::Note> now = AiMemory::notes().list;
+    if (CHECK_EQ(now.size(), 2)) {
+        CHECK_EQ(now[0].id, c);
+        CHECK_EQ(now[0].text, QString("Am Ende das Logo, drei Sekunden"));
+        CHECK_EQ(now[1].id, d);
+    }
+    CHECK(b > 0);
+    AiMemoryDialog same;
+    same.accept();
+    CHECK(!same.changed());
+    AiMemoryDialog off;
+    off.findChild<QCheckBox*>("ai_notes_enabled")->setChecked(false);
+    off.accept();
+    CHECK(!AiMemory::notes().enabled);
+    CHECK_EQ(AiMemory::notes().list.size(), 2); // switched off, not deleted
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    Check::initEnv();
+    QTemporaryDir data;
+    qputenv("XDG_DATA_HOME", data.path().toUtf8());
+    QApplication app(argc, argv);
+    Theme::apply(app);
+    if (!CHECK(AiMemory::rulesPath().startsWith(data.path()))) return Check::result(); // never the user's own files
+    core();
+    prompt();
+    commands();
+    dialog();
+    return Check::result();
+}

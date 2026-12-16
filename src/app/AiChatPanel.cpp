@@ -537,6 +537,7 @@ AiChatPanel::AiChatPanel(AiChat* chat, QWidget* parent) : QWidget(parent), m_cha
     m_right->setCheckable(true);
     m_right->setChecked(true);
     menu->addSeparator();
+    menu->addAction(T("Regeln und Notizen…"), this, &AiChatPanel::memoryRequested);
     menu->addAction(T("Einstellungen…"), this, &AiChatPanel::settingsRequested);
     menu->addAction(T("Ausblenden"), this, &AiChatPanel::hideRequested);
     m_menuButton->setMenu(menu);

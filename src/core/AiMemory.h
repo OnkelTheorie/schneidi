@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+// What every AI that works with schneidi should know about this user, in two files of the app data folder (all
+// projects; the same for the app's AI chat, schneidi-cli and MCP):
+// - ai-rules.md: the user's own rules ("no zooms", "captions always yellow"), plain text/Markdown. Only the user writes
+//   it (app/AiMemoryDialog.h or any editor); the command `memory` reads it, never changes it.
+// - ai-notes.json: short notes an AI keeps because the user said so ("remember that …"). The user sees every one, can
+//   change, delete or switch them off altogether (then none is kept or handed on).
+// Both reach an AI with `guide` (user_rules, user_notes) and in the chat's instructions (prompt()). They go to the AI
+// provider with each request, so both are bounded.
+
+#include <QDate>
+#include <QString>
+#include <QVector>
+
+namespace AiMemory {
+
+constexpr qsizetype kMaxRules = 4000; // characters
+constexpr qsizetype kMaxNote = 300;
+constexpr int kMaxNotes = 40;
+
+struct Note {
+    int id = 0; // never given twice
+    QString text;
+    QDate date;
+    bool operator==(const Note&) const = default;
+};
+
+struct Notes {
+    bool enabled = true;
+    int lastId = 0;
+    QVector<Note> list;
+};
+
+QString rulesPath();
+QString notesPath();
+
+// The rules, trimmed; a file written elsewhere may be longer than kMaxRules: what counts is its start (rulesCut)
+QString rules();
+bool rulesCut();
+// Empty removes the file. False with *err: too long or not writable (the old rules stay)
+bool setRules(const QString& text, QString* err = nullptr);
+
+Notes notes();
+// Every change reads the file anew under a lock, so the app and an AI do not undo each other's. False/0 with *err and
+// *code (OFF, TOO_LONG, FULL, NOT_FOUND, EMPTY, SAVE_FAILED); an unreadable file is never overwritten
+int addNote(const QString& text, QString* err = nullptr, QString* code = nullptr, bool* known = nullptr);
+bool changeNote(int id, const QString& text, QString* err = nullptr, QString* code = nullptr);
+bool removeNote(int id, QString* err = nullptr, QString* code = nullptr);
+bool setNotesEnabled(bool on, QString* err = nullptr);
+
+// Rules and notes as a part of an AI's instructions (English frame, the user's words as they are), with how to keep
+// a note. maxChars > 0 (small models): the rules first, then notes from the newest, what does not fit is named
+QString prompt(qsizetype maxChars = 0);
+
+} // namespace AiMemory

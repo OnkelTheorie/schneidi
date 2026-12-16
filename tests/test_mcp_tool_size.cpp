@@ -139,6 +139,7 @@ int main(int argc, char** argv)
             {"transcribe/captions", {"karaoke", "word", "beat"}},
             {"direct/recipe", {"short", "highlights", "talk", "template", "script"}},
             {"brand/action", {"show", "set", "apply", "unset", "logo", "intro_outro"}},
+            {"memory/action", {"show", "add", "change", "remove"}},
             {"app/page", {"media", "direct", "edit", "comp", "color", "studio", "deliver"}},
             {"effects/kind", {"sfx", "music", "nodes", "recipes"}},
         };

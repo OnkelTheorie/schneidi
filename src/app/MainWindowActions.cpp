@@ -1133,6 +1133,8 @@ void MainWindow::buildActions()
     makeAction(workspace, "design", T("Design…"), QKeySequence(), [this] {
         if (DesignDialog(this).exec() == QDialog::Accepted) applyLookChange();
     });
+    // What every AI should know about this user (also in the AI panel's menu)
+    makeAction(workspace, "ai_memory", T("Regeln und Notizen für die KI…"), QKeySequence(), [this] { editAiMemory(); });
     // Brand kit (0.18): the global kit or the project's own; titles that reference it follow (one undo step). Logo and
     // intro/outro go into the timeline only when asked for here.
     QMenu* brandMenu = workspace->addMenu(T("Branding"));

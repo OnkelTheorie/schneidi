@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "app/AiMemoryDialog.h"
+
+#include "app/Theme.h"
+#include "core/I18n.h"
+
+#include <QCheckBox>
+#include <QDialogButtonBox>
+#include <QFile>
+#include <QFileDialog>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QListWidget>
+#include <QLocale>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QShortcut>
+#include <QVBoxLayout>
+
+namespace {
+
+QLabel* heading(const QString& text)
+{
+    auto* l = new QLabel(text);
+    QFont f = l->font();
+    f.setBold(true);
+    l->setFont(f);
+    return l;
+}
+
+QLabel* wrapped(const QString& text)
+{
+    auto* l = new QLabel(text);
+    l->setWordWrap(true);
+    return l;
+}
+
+} // namespace
+
+AiMemoryDialog::AiMemoryDialog(QWidget* parent)
+    : QDialog(parent), m_opened(AiMemory::notes()), m_openedRules(AiMemory::rules())
+{
+    setWindowTitle(T("Regeln und Notizen für die KI"));
+    auto* layout = new QVBoxLayout(this);
+
+    layout->addWidget(heading(T("Deine Regeln")));
+    layout->addWidget(wrapped(T("Daran hält sich jede KI, in allen Projekten. Sie ändert hier nie etwas.")));
+    m_rules = new QPlainTextEdit(m_openedRules);
+    m_rules->setObjectName("ai_rules");
+    m_rules->setPlaceholderText(T("Zum Beispiel:\n- Untertitel immer gelb, höchstens 4 Wörter\n- Keine Zooms auf Gesichter\n"
+                                  "- Musik leiser als die Stimme"));
+    m_rules->setTabChangesFocus(true);
+    m_rules->setMinimumSize(300, 120);
+    layout->addWidget(m_rules, 3);
+    auto* row = new QHBoxLayout;
+    auto* load = new QPushButton(T("Aus Datei laden…"));
+    load->setAutoDefault(false);
+    connect(load, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, T("Regeln aus Datei laden"), {},
+                                                          T("Textdateien") + " (*.md *.txt)");
+        if (!path.isEmpty()) loadRules(path);
+    });
+    m_count = new QLabel;
+    m_count->setObjectName("ai_rules_count");
+    row->addWidget(load);
+    row->addStretch(1);
+    row->addWidget(m_count);
+    layout->addLayout(row);
+
+    layout->addSpacing(8);
+    layout->addWidget(heading(T("Notizen der KI")));
+    m_enabled = new QCheckBox(T("Die KI darf sich merken, was ich ihr sage"));
+    m_enabled->setObjectName("ai_notes_enabled");
+    m_enabled->setChecked(m_opened.enabled);
+    layout->addWidget(m_enabled);
+    m_empty = wrapped(T("Noch nichts gemerkt. Sag der KI zum Beispiel: „Merk dir: keine Musik unter Interviews.“"));
+    layout->addWidget(m_empty);
+    m_notes = new QListWidget;
+    m_notes->setObjectName("ai_notes");
+    m_notes->setWordWrap(true);
+    m_notes->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_notes->setMinimumHeight(90);
+    for (const AiMemory::Note& n : m_opened.list) {
+        auto* item = new QListWidgetItem(n.text, m_notes);
+        item->setData(Qt::UserRole, n.id);
+        item->setFlags(item->flags() | Qt::ItemIsEditable);
+        item->setToolTip(T("Gemerkt am %1. Doppelklick zum Ändern.").arg(QLocale().toString(n.date, QLocale::ShortFormat)));
+    }
+    layout->addWidget(m_notes, 2);
+    m_delete = new QPushButton(T("Löschen"));
+    m_delete->setObjectName("ai_notes_delete");
+    m_delete->setAutoDefault(false);
+    const auto removeSelected = [this] {
+        qDeleteAll(m_notes->selectedItems());
+        updateState();
+    };
+    connect(m_delete, &QPushButton::clicked, this, removeSelected);
+    auto* del = new QShortcut(QKeySequence::Delete, m_notes, nullptr, nullptr, Qt::WidgetShortcut);
+    connect(del, &QShortcut::activated, this, removeSelected);
+    layout->addWidget(m_delete, 0, Qt::AlignLeft);
+
+    layout->addSpacing(8);
+    layout->addWidget(wrapped(T("Beides liegt nur auf diesem Gerät. Arbeitest du mit einer KI, geht der Text mit jeder "
+                                "Anfrage an ihren Anbieter.")));
+    m_message = wrapped({});
+    m_message->setObjectName("ai_memory_message");
+    m_message->setStyleSheet(QString("color: %1").arg(Theme::warning.name()));
+    m_message->hide();
+    layout->addWidget(m_message);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    m_ok = buttons->button(QDialogButtonBox::Ok);
+    buttons->button(QDialogButtonBox::Cancel)->setText(T("Abbrechen"));
+    connect(buttons, &QDialogButtonBox::accepted, this, &AiMemoryDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    connect(m_rules, &QPlainTextEdit::textChanged, this, &AiMemoryDialog::updateState);
+    connect(m_enabled, &QCheckBox::toggled, this, &AiMemoryDialog::updateState);
+    connect(m_notes, &QListWidget::itemSelectionChanged, this, &AiMemoryDialog::updateState);
+    updateState();
+    resize(520, 560);
+}
+
+void AiMemoryDialog::updateState()
+{
+    const qsizetype n = m_rules->toPlainText().trimmed().size();
+    const bool tooLong = n > AiMemory::kMaxRules;
+    m_count->setText(T("%1 von %2 Zeichen").arg(n).arg(AiMemory::kMaxRules));
+    m_count->setStyleSheet(tooLong ? QString("color: %1").arg(Theme::warning.name()) : QString());
+    m_ok->setEnabled(!tooLong);
+    const bool any = m_notes->count() > 0;
+    m_empty->setVisible(!any);
+    m_notes->setVisible(any);
+    m_delete->setVisible(any);
+    m_notes->setEnabled(m_enabled->isChecked());
+    m_delete->setEnabled(!m_notes->selectedItems().isEmpty());
+}
+
+bool AiMemoryDialog::loadRules(const QString& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        m_message->setText(T("Datei nicht lesbar: %1").arg(path));
+        m_message->show();
+        return false;
+    }
+    // More than fits is loaded too (the counter says so, OK waits): the user decides what to shorten
+    QString text = QString::fromUtf8(f.read(256 * 1024));
+    if (text.startsWith(QChar(0xfeff))) text.remove(0, 1);
+    m_message->hide();
+    m_rules->setPlainText(text.trimmed()); // Ctrl+Z is gone after setPlainText, Cancel keeps the old rules
+    return true;
+}
+
+void AiMemoryDialog::accept()
+{
+    QString err;
+    const auto failed = [&] {
+        m_message->setText(T("Nicht gespeichert: %1").arg(err));
+        m_message->show();
+    };
+    const QString rules = m_rules->toPlainText().trimmed();
+    if (rules != m_openedRules) {
+        if (!AiMemory::setRules(rules, &err)) return failed();
+        m_openedRules = rules;
+        m_changed = true;
+    }
+    if (m_enabled->isChecked() != m_opened.enabled) {
+        if (!AiMemory::setNotesEnabled(m_enabled->isChecked(), &err)) return failed();
+        m_opened.enabled = m_enabled->isChecked();
+        m_changed = true;
+    }
+    for (AiMemory::Note& n : m_opened.list) {
+        QString text, code;
+        for (int i = 0; i < m_notes->count(); ++i)
+            if (m_notes->item(i)->data(Qt::UserRole).toInt() == n.id) text = m_notes->item(i)->text().simplified();
+        if (text == n.text) continue;
+        // Emptied = deleted; one an AI removed meanwhile (NOT_FOUND) is gone as well
+        const bool ok = text.isEmpty() ? AiMemory::removeNote(n.id, &err, &code) : AiMemory::changeNote(n.id, text, &err, &code);
+        if (!ok && code != QLatin1String("NOT_FOUND")) return failed();
+        n.text = text;
+        m_changed = true;
+    }
+    QDialog::accept();
+}

@@ -97,6 +97,7 @@ public:
 signals:
     void setupDone(const SetupChoice& choice);
     void settingsRequested();
+    void memoryRequested(); // the rules and notes for AIs (AiMemoryDialog)
     void sideRequested(bool left);
     void hideRequested();
     void approved();
