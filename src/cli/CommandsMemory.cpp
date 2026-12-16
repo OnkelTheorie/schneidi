@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// `memory`: the user's rules for AIs (read only) and the notes an AI keeps for them (core/AiMemory.h). Also what
+// `memory`: the user's rules for AIs (read only; an AI may suggest some, the user decides) and the notes an AI keeps for them (core/AiMemory.h). Also what
 // `guide` hands on of them. In a work folder (Sandbox) both are the server user's, not the client's: neither is shown
 // or changed there, also not with --allow-library-writes (that is for templates and the brand kit).
 #include "cli/CommandsDetail.h"
@@ -40,14 +40,22 @@ void addUserMemory(QJsonObject& guide)
 QJsonObject cmdMemory(const QJsonObject& a, Context&)
 {
     const QString action = a["action"].toString("show").trimmed().toLower();
-    static const QStringList actions{"show", "add", "change", "remove"};
-    if (!actions.contains(action)) fail("BAD_ARGUMENT", "action: show, add, change or remove");
-    const bool needsText = action == "add" || action == "change", needsId = action == "change" || action == "remove";
-    if (needsText && a["text"].toString().trimmed().isEmpty()) fail("BAD_ARGUMENT", action + " needs text (the note)");
+    static const QStringList actions{"show", "add", "change", "remove", "suggest"};
+    if (!actions.contains(action)) fail("BAD_ARGUMENT", "action: show, add, change, remove or suggest (the user's rules are only theirs to change)");
+    const bool needsText = action == "add" || action == "change" || action == "suggest",
+               needsId = action == "change" || action == "remove";
+    if (needsText && a["text"].toString().trimmed().isEmpty()) fail("BAD_ARGUMENT", action + (action == "suggest" ? " needs text (the rules)" : " needs text (the note)"));
     if (needsId && !a.contains("id")) fail("BAD_ARGUMENT", action + " needs id (of a note, see action 'show')");
     if (hiddenHere()) {
-        if (action != "show") fail("READ_ONLY", "memory " + action + ": the notes are the server user's own, not the work folder's");
+        if (action != "show") fail("READ_ONLY", "memory " + action + ": rules and notes are the server user's own, not the work folder's");
         return {{"rules", ""}, {"notes", QJsonArray()}, {"note", "not available in a work folder"}};
+    }
+    if (action == "suggest") {
+        QString err, code;
+        if (!AiMemory::suggestRules(a["text"].toString(), &err, &code)) fail(code == "SAVE_FAILED" ? code : "BAD_ARGUMENT", err);
+        return {{"suggested_rules", AiMemory::suggestedRules()},
+                {"note", "waits for the user and does not hold yet: they take it or discard it in the app, AI panel › "
+                         "Rules and Notes (tell them)"}};
     }
     // Switched off: an AI does not see the notes, so it does not change them either (the user can, in the app)
     if (action != "show" && !AiMemory::notes().enabled) fail("NOTES_OFF", "the user switched notes off: nothing is kept or changed");
@@ -71,6 +79,7 @@ QJsonObject cmdMemory(const QJsonObject& a, Context&)
     out["notes"] = notesJson(n);
     out["notes_enabled"] = n.enabled;
     if (action == "show") {
+        if (const QString s = AiMemory::suggestedRules(); !s.isEmpty()) out["suggested_rules"] = s; // not accepted yet
         out["rules"] = AiMemory::rules();
         out["rules_file"] = QDir::toNativeSeparators(AiMemory::rulesPath());
         if (AiMemory::rulesCut())

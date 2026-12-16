@@ -15,6 +15,7 @@ class QTabWidget;
 
 // "Rules and Notes" for AIs (core/AiMemory.h; AI panel › ⋯ and Workspace): the user's own rules as text (typed or
 // taken from a .md/.txt file), for all projects and for the open one, and the notes the AIs kept, each to change (double click) or delete, or switched off.
+// Rules an AI suggested come first: added to the shown rules or discarded, like everything here only with OK.
 // OK writes only what was changed here, so a note an AI keeps meanwhile stays.
 class AiMemoryDialog : public QDialog {
     Q_OBJECT
@@ -26,10 +27,17 @@ public:
     QString projectRules() const;              // as edited; the caller puts them into the project (an undo step)
     bool loadRules(const QString& path);       // a file's text into the shown rules (without the file dialog: tests)
 
+    // What OK did with the suggestion of an AI (None: there was none, or it still waits)
+    enum class Suggestion { None, Taken, Discarded };
+    Suggestion suggestion() const { return m_suggestion; }
+
     void accept() override;
 
 private:
     void updateState();
+    QWidget* makeSuggestion();
+    void takeSuggestion();
+    bool projectShown() const;
 
     // The rules of one tab
     struct Page {
@@ -43,6 +51,10 @@ private:
 
     AiMemory::Notes m_opened;
     bool m_changed = false;
+    QString m_suggested; // as it was when the dialog opened
+    Suggestion m_suggestion = Suggestion::None;
+    QWidget* m_suggestBox = nullptr;
+    QPushButton* m_take = nullptr;
     QTabWidget* m_tabs;
     Page m_general, m_project;
     QCheckBox* m_accept = nullptr; // rules that came with the project: hold only with this

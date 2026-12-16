@@ -152,6 +152,19 @@ void commands()
     CHECK_EQ(errorOf("memory", {{"action", "remove"}, {"id", 999}}), QString("NOT_FOUND"));
     CHECK_EQ(errorOf("memory", {{"action", "rules"}, {"text", "x"}}), QString("BAD_ARGUMENT")); // rules: never by an AI
 
+    // Suggested rules wait: nothing hands them on as rules, the user's own stay
+    CHECK_EQ(errorOf("memory", {{"action", "suggest"}, {"text", "  "}}), QString("BAD_ARGUMENT"));
+    CHECK(!run("memory", {}).contains("suggested_rules"));
+    run("memory", {{"action", "suggest"}, {"text", "VORSCHLAG-ALT"}});
+    CHECK_EQ(errorOf("memory", {{"action", "suggest"}, {"text", QString(AiMemory::kMaxSuggestion + 1, 'x')}}), QString("BAD_ARGUMENT"));
+    run("memory", {{"action", "suggest"}, {"text", "# Stil\r\n- VORSCHLAG-NEU\n"}});
+    o = run("memory", {});
+    CHECK_EQ(o["suggested_rules"].toString(), QString("# Stil\n- VORSCHLAG-NEU"));
+    CHECK_EQ(o["rules"].toString(), QString("Immer 9:16"));
+    CHECK(!QJsonDocument(run("guide", {})).toJson().contains("VORSCHLAG"));
+    CHECK(!AiMemory::prompt().contains("VORSCHLAG"));
+    CHECK(run("guide", {{"topic", "style"}})["guide"].toString().contains("`memory` `action:\"suggest\"`"));
+
     // A client of a work-folder server: not its user's rules and notes, also where it may change the template library
     for (const bool libraryWrites : {false, true}) {
         QTemporaryDir root;
@@ -159,6 +172,8 @@ void commands()
         const QJsonObject g = run("guide", {});
         CHECK(!g.contains("user_rules") && !g.contains("user_notes"));
         o = run("memory", {});
+        CHECK(!o.contains("suggested_rules"));
+        CHECK_EQ(errorOf("memory", {{"action", "suggest"}, {"text", "x"}}), QString("READ_ONLY"));
         CHECK(o["rules"].toString().isEmpty() && o["notes"].toArray().isEmpty() && !o.contains("rules_file"));
         CHECK_EQ(errorOf("memory", {{"action", "add"}, {"text", "x"}}), QString("READ_ONLY"));
         CHECK_EQ(errorOf("memory", {{"action", "remove"}, {"id", id}}), QString("READ_ONLY"));
@@ -168,6 +183,9 @@ void commands()
 
     CHECK(AiMemory::setNotesEnabled(false));
     CHECK_EQ(errorOf("memory", {{"action", "add"}, {"text", "x"}}), QString("NOTES_OFF"));
+    run("memory", {{"action", "suggest"}, {"text", "ohne Notizen"}}); // the switch is for notes; the user decides on each suggestion
+    CHECK_EQ(AiMemory::suggestedRules(), QString("ohne Notizen"));
+    CHECK(AiMemory::dropSuggestion("ohne Notizen") && AiMemory::suggestedRules().isEmpty());
     // Notes the AI does not get to see are not its to change either
     CHECK_EQ(errorOf("memory", {{"action", "change"}, {"id", id}, {"text", "x"}}), QString("NOTES_OFF"));
     CHECK_EQ(errorOf("memory", {{"action", "remove"}, {"id", id}}), QString("NOTES_OFF"));
@@ -281,6 +299,73 @@ void projectRules()
     }
 }
 
+// What an AI suggests: shown first, only OK decides, foreign project rules are not accepted along with it
+void suggestion()
+{
+    const QString shots = qEnvironmentVariable("AI_MEMORY_SHOT");
+    const QString text = "# Stil: schnelle Erklärvideos (aus 3 Videos)\n- Neues Bild alle 0,8–1,5 s\n- Keine Pause über 0,2 s";
+    using Result = AiMemoryDialog::Suggestion;
+    const auto button = [](AiMemoryDialog& d, const char* name) { return d.findChild<QPushButton*>(name); };
+    CHECK(AiMemory::setRules("alte Regel"));
+    {
+        AiMemoryDialog none(QString{});
+        CHECK(!button(none, "ai_suggestion_take"));
+    }
+    CHECK(AiMemory::suggestRules(text));
+    {
+        // Taken, then Cancel: still waits
+        AiMemoryDialog dlg(QString{});
+        dlg.show();
+        if (!CHECK(button(dlg, "ai_suggestion_take"))) return;
+        CHECK_EQ(dlg.findChild<QPlainTextEdit*>("ai_suggestion_text")->toPlainText(), text);
+        if (!shots.isEmpty()) dlg.grab().save(shots + "/ai-memory-suggestion.png");
+        button(dlg, "ai_suggestion_take")->click();
+        CHECK(!dlg.findChild<QWidget*>("ai_suggestion")->isVisible());
+        dlg.reject();
+        CHECK_EQ(AiMemory::rules(), QString("alte Regel"));
+        CHECK_EQ(AiMemory::suggestedRules(), text);
+    }
+    {
+        // Left alone: OK keeps it waiting
+        AiMemoryDialog dlg;
+        dlg.accept();
+        CHECK(dlg.suggestion() == Result::None && AiMemory::suggestedRules() == text);
+    }
+    {
+        AiMemoryDialog dlg(QString{});
+        button(dlg, "ai_suggestion_take")->click();
+        dlg.accept();
+        CHECK(dlg.suggestion() == Result::Taken && dlg.changed());
+        CHECK_EQ(AiMemory::rules(), "alte Regel\n\n" + text);
+        CHECK(dlg.projectRules().isEmpty());
+        CHECK(AiMemory::suggestedRules().isEmpty());
+    }
+    CHECK(AiMemory::suggestRules(text));
+    {
+        // Into a project with foreign rules: its tick stays off, the rules there do not hold by this
+        AiMemoryDialog dlg(QString("von ganz wem anders"));
+        auto* accept = dlg.findChild<QCheckBox*>("ai_project_accept");
+        button(dlg, "ai_suggestion_take")->click();
+        CHECK(!accept->isChecked());
+        CHECK_EQ(dlg.projectRules(), "von ganz wem anders\n\n" + text);
+        // One that came while the dialog was open waits for the next time
+        CHECK(AiMemory::suggestRules("neuer Vorschlag"));
+        dlg.accept();
+        CHECK(!AiMemory::projectRulesTrusted(dlg.projectRules()));
+        CHECK(!dlg.changed());
+        CHECK_EQ(AiMemory::suggestedRules(), QString("neuer Vorschlag"));
+    }
+    {
+        AiMemoryDialog dlg;
+        button(dlg, "ai_suggestion_discard")->click();
+        CHECK_EQ(AiMemory::suggestedRules(), QString("neuer Vorschlag")); // nothing before OK
+        dlg.accept();
+        CHECK(dlg.suggestion() == Result::Discarded && !dlg.changed());
+        CHECK(AiMemory::suggestedRules().isEmpty());
+        CHECK(!AiMemory::rules().contains("neuer Vorschlag"));
+    }
+}
+
 void dialog()
 {
     const QString shots = qEnvironmentVariable("AI_MEMORY_SHOT");
@@ -391,6 +476,7 @@ int main(int argc, char** argv)
     prompt();
     commands();
     projectRules();
+    suggestion();
     dialog();
     return Check::result();
 }

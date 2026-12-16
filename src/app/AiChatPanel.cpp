@@ -335,6 +335,10 @@ public:
         m_text->setText(open ? e.text + " ·" : e.text);
         m_undo->setVisible(open);
         if (m_token < 0) m_undo->setToolTip(T("Diese Notiz der KI wieder löschen"));
+        if (m_token == AiChat::kSuggestion) {
+            m_undo->setText(T("Ansehen…"));
+            m_undo->setToolTip(T("Den Vorschlag lesen und übernehmen oder verwerfen. Vorher gilt er nicht."));
+        }
     }
 
 private:
@@ -995,7 +999,10 @@ void AiChatPanel::addEntry(int index)
         view = card;
     } else if (e.kind == Entry::Kind::Change) {
         auto* line = new ChangeLine;
-        line->undo = [this](int token) { emit changeUndoRequested(token); };
+        line->undo = [this](int token) {
+            if (token == AiChat::kSuggestion) emit memoryRequested();
+            else emit changeUndoRequested(token);
+        };
         view = line;
     } else {
         view = new EntryView(e.kind);

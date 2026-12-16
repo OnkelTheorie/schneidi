@@ -243,6 +243,12 @@ void MainWindow::editAiMemory()
     AiMemoryDialog dlg(m_project->aiRules(), this);
     // The project's rules: one undo step; the chat hears them with its next request (AiChat::setProjectRules)
     if (dlg.exec() == QDialog::Accepted) m_project->setAiRules(dlg.projectRules());
+    if (m_chat && dlg.suggestion() != AiMemoryDialog::Suggestion::None && dlg.result() == QDialog::Accepted) {
+        const bool taken = dlg.suggestion() == AiMemoryDialog::Suggestion::Taken;
+        m_chat->changeUndone(AiChat::kSuggestion, taken ? T("Vorschlag zu den Regeln hinzugefügt") : T("Vorschlag verworfen"));
+        if (!taken && !m_chat->history().isEmpty())
+            m_chat->addNote("the user discarded the rules you suggested: do not follow them and do not suggest them again unasked");
+    }
     // The instructions of a running chat stay as they are (providers cache them): it hears the new state as a note
     if (!dlg.changed() || !m_chat || m_chat->history().isEmpty()) return;
     const QString now = AiMemory::prompt(m_chat->compact() ? AiChat::kCompactMemory : 0);

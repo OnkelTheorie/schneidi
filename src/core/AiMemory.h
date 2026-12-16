@@ -6,6 +6,8 @@
 //   it (app/AiMemoryDialog.h or any editor); the command `memory` reads it, never changes it.
 // - ai-notes.json: short notes an AI keeps because the user said so ("remember that …"). The user sees every one, can
 //   change, delete or switch them off altogether (then none is kept or handed on).
+// - ai-rules-suggested.md: rules an AI proposes (a style sheet measured from example videos). They hold for nobody until
+//   the user takes them into their rules in the dialog; one at a time, a newer one replaces it.
 // Both reach an AI with `guide` (user_rules, user_notes) and in the chat's instructions (prompt()). They go to the AI
 // provider with each request, so both are bounded.
 
@@ -18,6 +20,7 @@ namespace AiMemory {
 constexpr qsizetype kMaxRules = 4000; // characters
 constexpr qsizetype kMaxNote = 300;
 constexpr int kMaxNotes = 40;
+constexpr qsizetype kMaxSuggestion = 2000; // half of the rules: the user's own keep their room
 constexpr qint64 kMaxFile = 256 * 1024; // bytes read of a rules file
 
 struct Note {
@@ -50,6 +53,12 @@ constexpr int kMaxTrusted = 200;
 bool projectRulesTrusted(const QString& text); // empty = true
 bool trustProjectRules(const QString& text, QString* err = nullptr);
 QString projectRules(const QString& text); // what an AI gets: trusted, at most kMaxRules; else empty
+
+// The proposed rules that wait for the user (empty = none). suggestRules: false with *err/*code (EMPTY, TOO_LONG,
+// SAVE_FAILED). dropSuggestion removes it once decided, only while it is still this text: one that came meanwhile stays
+QString suggestedRules();
+bool suggestRules(const QString& text, QString* err = nullptr, QString* code = nullptr);
+bool dropSuggestion(const QString& text, QString* err = nullptr);
 
 Notes notes();
 // Every change reads the file anew under a lock, so the app and an AI do not undo each other's. False/0 with *err and

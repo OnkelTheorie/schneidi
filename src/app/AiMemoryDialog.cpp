@@ -16,6 +16,7 @@
 #include <QPushButton>
 #include <QShortcut>
 #include <QTabWidget>
+#include <QTextCursor>
 #include <QVBoxLayout>
 
 namespace {
@@ -75,14 +76,70 @@ AiMemoryDialog::Page AiMemoryDialog::makePage(const QString& title, const QStrin
     return p;
 }
 
+bool AiMemoryDialog::projectShown() const { return m_project.edit && m_tabs->currentIndex() == 1; }
+
+QWidget* AiMemoryDialog::makeSuggestion()
+{
+    auto* box = new QWidget;
+    box->setObjectName("ai_suggestion");
+    auto* layout = new QVBoxLayout(box);
+    layout->setContentsMargins(0, 0, 0, 8);
+    layout->addWidget(heading(T("Vorschlag einer KI")));
+    layout->addWidget(wrapped(T("Gilt erst, wenn du ihn zu deinen Regeln hinzufügst. Dort kannst du ihn noch ändern.")));
+    auto* text = new QPlainTextEdit(m_suggested);
+    text->setObjectName("ai_suggestion_text");
+    text->setReadOnly(true);
+    text->setTabChangesFocus(true);
+    text->setMinimumSize(300, 110);
+    layout->addWidget(text, 1);
+    auto* row = new QHBoxLayout;
+    m_take = new QPushButton;
+    m_take->setObjectName("ai_suggestion_take");
+    m_take->setAutoDefault(false);
+    connect(m_take, &QPushButton::clicked, this, &AiMemoryDialog::takeSuggestion);
+    auto* discard = new QPushButton(T("Verwerfen"));
+    discard->setObjectName("ai_suggestion_discard");
+    discard->setAutoDefault(false);
+    connect(discard, &QPushButton::clicked, this, [this] {
+        m_suggestion = Suggestion::Discarded;
+        m_suggestBox->hide();
+    });
+    row->addWidget(m_take);
+    row->addWidget(discard);
+    row->addStretch(1);
+    layout->addLayout(row);
+    return box;
+}
+
+void AiMemoryDialog::takeSuggestion()
+{
+    const bool project = projectShown();
+    QPlainTextEdit* edit = (project ? m_project : m_general).edit;
+    // Rules that came with the project stay as undecided as they were: adding to them is not reading them
+    const bool accepted = m_accept && m_accept->isChecked();
+    // Not setPlainText: Ctrl+Z takes it out again
+    QTextCursor end(edit->document());
+    end.movePosition(QTextCursor::End);
+    end.insertText((edit->toPlainText().trimmed().isEmpty() ? QString() : QString("\n\n")) + m_suggested);
+    edit->setTextCursor(end);
+    if (project && m_accept) m_accept->setChecked(accepted);
+    m_suggestion = Suggestion::Taken;
+    m_suggestBox->hide();
+    edit->setFocus();
+}
+
 QString AiMemoryDialog::projectRules() const { return m_project.text(); }
 
 AiMemoryDialog::AiMemoryDialog(const std::optional<QString>& projectRules, QWidget* parent)
-    : QDialog(parent), m_opened(AiMemory::notes())
+    : QDialog(parent), m_opened(AiMemory::notes()), m_suggested(AiMemory::suggestedRules())
 {
     setWindowTitle(T("Regeln und Notizen für die KI"));
     auto* layout = new QVBoxLayout(this);
 
+    if (!m_suggested.isEmpty()) {
+        m_suggestBox = makeSuggestion();
+        layout->addWidget(m_suggestBox, 2);
+    }
     layout->addWidget(heading(T("Deine Regeln")));
     m_tabs = new QTabWidget;
     m_tabs->setObjectName("ai_rules_tabs");
@@ -153,9 +210,10 @@ AiMemoryDialog::AiMemoryDialog(const std::optional<QString>& projectRules, QWidg
     layout->addWidget(buttons);
 
     connect(m_enabled, &QCheckBox::toggled, this, &AiMemoryDialog::updateState);
+    connect(m_tabs, &QTabWidget::currentChanged, this, &AiMemoryDialog::updateState);
     connect(m_notes, &QListWidget::itemSelectionChanged, this, &AiMemoryDialog::updateState);
     updateState();
-    resize(520, 560);
+    resize(520, m_suggestBox ? 740 : 560);
 }
 
 void AiMemoryDialog::updateState()
@@ -167,6 +225,7 @@ void AiMemoryDialog::updateState()
         p->count->setText(T("%1 von %2 Zeichen").arg(n).arg(AiMemory::kMaxRules));
         p->count->setStyleSheet(n > AiMemory::kMaxRules ? QString("color: %1").arg(Theme::warning.name()) : QString());
     }
+    if (m_take) m_take->setText(projectShown() ? T("Zu den Regeln dieses Projekts hinzufügen") : T("Zu den Regeln für alle Projekte hinzufügen"));
     // A text that was too long already may stay so (its start counts) while something else is changed
     m_ok->setEnabled(!m_general.tooLong() && !m_project.tooLong());
     const bool any = m_notes->count() > 0;
@@ -189,7 +248,7 @@ bool AiMemoryDialog::loadRules(const QString& path)
     QString text = QString::fromUtf8(f.read(AiMemory::kMaxFile));
     if (text.startsWith(QChar(0xfeff))) text.remove(0, 1);
     m_message->hide();
-    (m_project.edit && m_tabs->currentIndex() == 1 ? m_project : m_general).edit->setPlainText(text.trimmed()); // Ctrl+Z is gone after setPlainText, Cancel keeps the old rules
+    (projectShown() ? m_project : m_general).edit->setPlainText(text.trimmed()); // Ctrl+Z is gone after setPlainText, Cancel keeps the old rules
     return true;
 }
 
@@ -235,6 +294,8 @@ void AiMemoryDialog::accept()
         n.text = text;
         m_changed = true;
     }
+    // (a suggestion replaced by a newer one meanwhile: that one waits for the next time)
+    if (m_suggestion != Suggestion::None && !AiMemory::dropSuggestion(m_suggested, &err)) return failed();
     // The project's rules written or accepted here hold from now on; foreign ones left alone do not. Last: nothing can
     // fail (and be cancelled) after it
     if (!m_accept || m_accept->isChecked())

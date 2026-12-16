@@ -155,7 +155,7 @@ int AiChat::addChange(const QString& text, int token)
 void AiChat::changeUndone(int token, const QString& text)
 {
     for (int i = 0; i < m_entries.size(); ++i)
-        if (m_entries[i].kind == Entry::Kind::Change && m_entries[i].change == token)
+        if (m_entries[i].kind == Entry::Kind::Change && m_entries[i].change == token && m_entries[i].state == Entry::State::Running)
             change(i, [&text](Entry& e) {
                 e.state = Entry::State::Stopped;
                 if (!text.isEmpty()) e.text = text;
@@ -806,6 +806,11 @@ void AiChat::toolDone(int entry, const Ai::ToolCall& call, const QString& text, 
         if (const int id = o["id"].toInt(); id > 0 && !o["known"].toBool())
             addChange(T("Gemerkt: %1").arg(call.input["text"].toString().simplified()), -id);
     }
+    // Rules it suggests: a line with a button to the dialog; only the newest one waits there
+    if (!error && !m_stopped && call.name == "memory" && call.input["action"].toString().trimmed().toLower() == "suggest") {
+        changeUndone(kSuggestion, T("Vorschlag für Regeln ersetzt"));
+        addChange(T("Vorschlag für deine Regeln"), kSuggestion);
+    }
     if (error && !m_stopped && !m_failedCalls.contains(callKey(call)))
         m_failedCalls.insert(callKey(call), cut(errorOf(text), 300));
     // A change succeeded: what failed before may work now (the timeline it missed was made), so it may be tried again
@@ -961,7 +966,8 @@ QString AiChat::toolLine(const QString& tool, const QJsonObject& args)
     else if (tool == "edit") line = T("Bearbeitet: %1").arg(opsOf(args));
     else if (tool == "app") line = T("Steuert die App: %1").arg(args["action"].toString());
     else if (const QString a = args["action"].toString(); tool == "memory" && !a.isEmpty() && a != "show")
-        line = a == "remove" ? T("Löscht eine Notiz") : a == "change" ? T("Ändert eine Notiz") : T("Merkt sich etwas");
+        line = a == "remove" ? T("Löscht eine Notiz") : a == "change" ? T("Ändert eine Notiz")
+             : a == "suggest" ? T("Schlägt Regeln vor") : T("Merkt sich etwas");
     else if (steps.contains(tool)) line = T(steps.value(tool));
     else line = capitalized(AiLog::jobText(tool)); // analyses, render … (same words as the AI log)
     if (tool == "guide" && !args["topic"].toString().isEmpty()) return line + " · " + args["topic"].toString();

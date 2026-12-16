@@ -46,7 +46,7 @@ public:
         int percent = -1; // Tool: progress while it runs
         QJsonObject plan; // Plan: the plan as `edit` answered it {id, steps:[{n, op, why, summary, changes}], summary}
         QVector<int> ran; // Plan: the steps that were run (Done)
-        int change = 0;   // Change: the window's number for undoing it (< 0: the kept note -change) (Running = can be undone, Stopped = undone)
+        int change = 0;   // Change: the window's number for undoing it (< 0: the kept note -change, kSuggestion: suggested rules) (Running = can be undone, Stopped = undone)
     };
     // How the user wants the AI's changes: right away, reviewed at the end of a request, or as a plan first
     enum class Mode { Auto, Review, Plan };
@@ -99,6 +99,7 @@ public:
     void stopPlans(const QString& text);
     // A setting/switch the AI changed (text "KI: Ton beim Scrubben aus"), undoable by its own button: `token` is the
     // window's number for it (AiChatPanel::changeUndoRequested); changeUndone marks it done (button gone)
+    static constexpr int kSuggestion = 0; // token of rules the AI suggests: its button opens the dialog for them
     int addChange(const QString& text, int token);
     void changeUndone(int token, const QString& text = {});
 

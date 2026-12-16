@@ -50,14 +50,22 @@ QString firstChars(const QString& s, qsizetype n)
 
 } // namespace
 
-QString rulesText()
+namespace {
+
+QString suggestionPath() { return inDataFolder("ai-rules-suggested.md"); }
+
+QString readText(const QString& path)
 {
-    QFile f(rulesPath());
+    QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return {};
     QString s = QString::fromUtf8(f.read(kMaxFile));
     if (s.startsWith(QChar(0xfeff))) s.remove(0, 1);
     return s.replace("\r\n", "\n").trimmed();
 }
+
+} // namespace
+
+QString rulesText() { return readText(rulesPath()); }
 
 namespace {
 
@@ -191,6 +199,32 @@ bool trustProjectRules(const QString& text, QString* err)
 QString projectRules(const QString& text)
 {
     return projectRulesTrusted(text) ? firstChars(text.trimmed(), kMaxRules) : QString();
+}
+
+// (longer only when written by hand: its start, as suggestRules would have refused it)
+QString suggestedRules() { return firstChars(readText(suggestionPath()), kMaxSuggestion); }
+
+bool suggestRules(const QString& text, QString* err, QString* code)
+{
+    const QString s = QString(text).replace("\r\n", "\n").trimmed();
+    if (s.isEmpty() || s.size() > kMaxSuggestion) {
+        set(err, s.isEmpty() ? QString("the suggested rules are empty")
+                             : QString("the suggested rules have %1 characters, at most %2 are possible: keep what makes the "
+                                       "style, leave out the rest").arg(s.size()).arg(kMaxSuggestion));
+        set(code, s.isEmpty() ? "EMPTY" : "TOO_LONG");
+        return false;
+    }
+    if (writeFile(suggestionPath(), s.toUtf8() + '\n', err)) return true;
+    set(code, "SAVE_FAILED");
+    return false;
+}
+
+bool dropSuggestion(const QString& text, QString* err)
+{
+    if (!QFileInfo::exists(suggestionPath()) || suggestedRules() != text.trimmed()) return true;
+    if (QFile::remove(suggestionPath())) return true;
+    set(err, "cannot remove " + suggestionPath());
+    return false;
 }
 
 Notes notes()

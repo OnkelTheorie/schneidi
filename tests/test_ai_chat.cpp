@@ -39,6 +39,7 @@
 #include "app/SettingsDialog.h"
 #include "app/Theme.h"
 #include "cli/Live.h"
+#include "app/AiMemoryDialog.h"
 #include "core/AiMemory.h"
 #include "core/AppPaths.h"
 #include "core/I18n.h"
@@ -1807,6 +1808,40 @@ void testMemory()
         panel->sendText("Nochmal");
         CHECK(waitFor([&] { return !chat->busy(); }));
         CHECK_EQ(count(chat, AiChat::Entry::Kind::Change), lines);
+
+        // Rules it suggests: one line with a button to the dialog, a newer one replaces it; the rules stay
+        fake.script = {anthropicTool("toolu_m4", "memory", {{"action", "suggest"}, {"text", "STIL-EINS"}}),
+                       anthropicTool("toolu_m5", "memory", {{"action", "suggest"}, {"text", "STIL-ZWEI"}}),
+                       anthropicText("Ok.")};
+        panel->sendText("Lern den Stil");
+        CHECK(waitFor([&] { return !chat->busy(); }));
+        CHECK_EQ(count(chat, AiChat::Entry::Kind::Change), lines + 2);
+        line = lastOf(chat, AiChat::Entry::Kind::Change);
+        CHECK(line->change == AiChat::kSuggestion && line->state == AiChat::Entry::State::Running);
+        CHECK_EQ(std::count_if(chat->entries().begin(), chat->entries().end(), [](const AiChat::Entry& e) {
+                     return e.kind == AiChat::Entry::Kind::Change && e.change == AiChat::kSuggestion
+                            && e.state == AiChat::Entry::State::Running;
+                 }), 1);
+        CHECK_EQ(AiMemory::suggestedRules(), QString("STIL-ZWEI"));
+        CHECK_EQ(AiMemory::rules(), QString("REGEL-EINS nie zoomen"));
+        dump(panel, "ai-suggestion-line.png");
+        // Its button opens the dialog; discarded there, the line is done and the model hears it
+        QTimer::singleShot(0, &w, [&w] {
+            auto* dlg = w.findChild<AiMemoryDialog*>();
+            if (!CHECK(dlg)) return;
+            dlg->findChild<QPushButton*>("ai_suggestion_discard")->click();
+            dlg->accept();
+        });
+        QPushButton* open = nullptr;
+        for (QPushButton* b : panel->findChildren<QPushButton*>("ai_change_undo"))
+            if (b->isVisibleTo(panel)) open = b;
+        if (CHECK(open)) open->click();
+        CHECK(AiMemory::suggestedRules().isEmpty());
+        CHECK(lastOf(chat, AiChat::Entry::Kind::Change)->state == AiChat::Entry::State::Stopped);
+        fake.script = {anthropicText("Ok.")};
+        panel->sendText("Und nun");
+        CHECK(waitFor([&] { return !chat->busy(); }));
+        CHECK(lastUserText(fake.requests.last().body).contains("discarded the rules you suggested"));
 
         // The project's own rules: foreign ones are only announced (once), accepted ones told once and again when changed
         Project* project = w.liveProject();
