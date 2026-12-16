@@ -318,14 +318,59 @@ int main(int argc, char** argv)
         CHECK(config["mcpServers"].toObject().contains("other"));
     }
 
-    // Claude Code without its command (only ~/.claude): skill yes, the MCP command to run is in the message
+    // Claude Code without its command: the Claude desktop app brings Claude Code along, but puts no `claude` anywhere.
+    // The MCP server goes straight into ~/.claude.json, everything else in there stays (report of a Windows user
+    // 17.12.: only the skill came, the answer said ok)
+    const QString codeConfig = home + "/.claude.json";
     {
+        writeFile(codeConfig, R"({"numStartups":7,"bigId":9007199254740993,"ratio":0.25,"mcpServers":{"other":{"command":"x"}},)"
+                              R"("projects":{"/p":{"allowedTools":["a"]}}})");
+        QFile(codeConfig).setPermissions(QFile::ReadOwner | QFile::WriteOwner);
         const Run r = setup({"claude", "--only", "code"}, false);
         CHECK_EQ(r.exit, 0);
-        CHECK_EQ(r.out["claude_code"]["state"].toString(), QString("partly"));
-        CHECK(r.out["claude_code"]["message"].toString().contains("claude mcp add --scope user schneidi --"));
+        CHECK_EQ(r.out["claude_code"]["state"].toString(), QString("done"));
+        CHECK(r.out["claude_code"]["message"].toString().contains("new Claude Code sessions"));
         CHECK(QFile::exists(home + "/.claude/skills/schneidi/SKILL.md"));
         CHECK(!r.out.contains("claude_desktop"));
+        const QJsonObject config = QJsonDocument::fromJson(readFile(codeConfig)).object();
+        const QJsonValue server = config["mcpServers"]["schneidi"];
+        CHECK_EQ(server["type"].toString(), QString("stdio"));
+        CHECK_EQ(server["command"].toString(), Check::cliPath());
+        CHECK_EQ(server["args"].toArray(), QJsonArray({"mcp"}));
+        CHECK_EQ(config["mcpServers"]["other"]["command"].toString(), QString("x"));
+        CHECK_EQ(config["numStartups"].toInt(), 7);
+        CHECK_EQ(config["bigId"].toInteger(), qint64(9007199254740993));
+        CHECK_EQ(config["ratio"].toDouble(), 0.25);
+        CHECK_EQ(config["projects"]["/p"]["allowedTools"].toArray(), QJsonArray({"a"}));
+        // (it can hold credentials: not readable for others afterwards either)
+        CHECK(!(QFile::permissions(codeConfig) & (QFile::ReadGroup | QFile::ReadOther)));
+    }
+    // … and out again, the rest stays
+    {
+        const Run r = setup({"claude", "--only", "code", "--remove"}, false);
+        CHECK_EQ(r.exit, 0);
+        const QJsonObject servers = QJsonDocument::fromJson(readFile(codeConfig)).object()["mcpServers"].toObject();
+        CHECK(!servers.contains("schneidi"));
+        CHECK(servers.contains("other"));
+        CHECK(!QFile::exists(home + "/.claude/skills/schneidi"));
+    }
+    // No ~/.claude.json yet: made, for the user alone
+    {
+        QFile::remove(codeConfig);
+        CHECK_EQ(setup({"claude", "--only", "code"}, false).exit, 0);
+        CHECK(QJsonDocument::fromJson(readFile(codeConfig)).object()["mcpServers"].toObject().contains("schneidi"));
+        CHECK(!(QFile::permissions(codeConfig) & (QFile::ReadGroup | QFile::ReadOther)));
+    }
+    // A file that is not understood is left alone; that is no success, and the command to run is in the message
+    {
+        writeFile(codeConfig, "{ \"mcpServers\": ");
+        const Run r = setup({"claude", "--only", "code"}, false);
+        CHECK_EQ(r.exit, 1);
+        CHECK(!r.out["ok"].toBool());
+        CHECK_EQ(r.out["claude_code"]["state"].toString(), QString("failed"));
+        CHECK(r.out["claude_code"]["message"].toString().contains("claude mcp add --scope user schneidi --"));
+        CHECK_EQ(readFile(codeConfig), QByteArray("{ \"mcpServers\": "));
+        QFile::remove(codeConfig);
     }
 
     // `claude` only in ~/.local/bin, where its installer puts it (an app started from the desktop lacks it in PATH)
