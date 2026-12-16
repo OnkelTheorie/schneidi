@@ -27,7 +27,30 @@ ones and the `help` call to make).
   to see only the answer. Plain numbers as times in edit ops are frames in the project's rate (`"hold":0.3` is
   refused) - seconds are written `"0.3s"`.
 
-Both take the same parameters. `effects` lists effect ids, LUTs and transition types.
+Both take the same parameters. `effects` lists effect ids, LUTs and transition types, and under `compositing` the
+node kinds and blend modes.
+
+## What does what (look here before you say "schneidi cannot do that")
+
+| Wanted | Way |
+|---|---|
+| Blend mode (normal, add, screen, multiply, overlay, darken, lighten, difference) of two pictures | node `merge`, value `mode`. Stacked clips: op `comp_from`, then set `mode` on the merge node with op `node`. One clip with a file over it (light leak, sparks on black = `screen`): op `comp` with `clip`, `media`, `merge` |
+| Color gradient over one clip (more modes: softlight, hardlight, colordodge …) | op `effect` with `frei0r.cairogradient`, value `blend` |
+| Glitch, RGB split | node `glitch`, recipe `glitch_title`; RGB split alone: `ffmpeg_filter` with `rgbashift` |
+| Sharpen, vignette, edges, pixelate, lens distortion | op `effect` with `ffmpeg_filter`, chain `unsharp`, `cas`, `vignette`, `edgedetect`, `pixelize`, `lenscorrection` |
+| Glow, halftone, noise, scan lines | op `effect` (`effects` lists the ids) |
+| Text behind a person or object, sticker on a surface, screen replacement, blurred face, clone | op `comp` with a `recipe` |
+| Cut out a person without a green screen | node `cutout`, then op `cutout_node` |
+| Depth from a photo, camera move through layers, tilt in space | recipe `parallax_photo`, node `camera`, node `transform` (`tilt_x`, `tilt_y`) |
+| 3D text | op `title` with `text3d`; turning: node `text3d` with keyframes |
+| Shapes, arrows, lines that draw themselves | op `shape` (`reveal`, `draw_on`), op `draw` |
+| Word-by-word captions, the spoken word lit up | op `captions` |
+| Speed ramp, freeze frame, reverse | op `speed_ramp`, op `speed` |
+| Zoom punch on hits or beats | op `accent` |
+| A picture formula of your own | op `effect` with `shader` (needs a graphics card) |
+| Animated drawn graphics (explainer cards, charts, user interfaces) | simple ones: `shape` + `title` + `keyframe`; larger ones: compute a video outside (HTML, Python) and place it as a clip |
+
+Details: [references/compositing.md](references/compositing.md); every value: `effects` with `kind:'nodes'`.
 
 ## How to work
 

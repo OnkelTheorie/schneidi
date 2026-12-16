@@ -37,6 +37,7 @@
 #include "engine/ExportWriter.h"
 #include "engine/Exporter.h"
 #include "engine/HardwareEncoders.h"
+#include "engine/picture/CompNodes.h"
 #include "engine/picture/CustomEffects.h"
 #include "engine/ClipFormat.h"
 #include "engine/ProxyCleanup.h"
@@ -1806,7 +1807,19 @@ QJsonObject cmdEffects(const QJsonObject& a, Context&)
     QJsonArray accents;
     for (const Accents::Preset& p : Accents::presets())
         accents << QJsonObject{{"preset", p.id}, {"description", p.description}};
+    // What only the compositing graph does (blend modes, masks, tracking …): named here too, or an AI that reads this
+    // list alone takes it for missing
+    QJsonArray nodes;
+    for (const Picture::Comp::NodeType& n : Picture::Comp::all()) nodes << n.id;
+    const Picture::Comp::NodeType* merge = Picture::Comp::find("merge");
+    const EffectParam* mode = merge ? merge->param("mode") : nullptr;
+    const QJsonObject compositing{
+        {"nodes", nodes},
+        {"blend_modes", QJsonArray::fromStringList(mode ? mode->choices : QStringList())},
+        {"note", "node kinds of the edit ops 'comp' and 'node' (inputs and values: kind:'nodes'; ready graphs: "
+                 "kind:'recipes'); blend_modes = value 'mode' of node 'merge'"}};
     return {{"effects", list},
+            {"compositing", compositing},
             {"luts", assetsJson(EffectFolders::builtinLuts() + EffectFolders::userLuts(), EffectFolders::LutPrefix)},
             {"transition_types", types},
             {"lumas", assetsJson(EffectFolders::builtinTransitions() + EffectFolders::userTransitions(), "luma:")},

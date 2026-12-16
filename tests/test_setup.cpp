@@ -4,7 +4,10 @@
 // that config stay, a broken config is left alone, --remove takes everything out again. Runs the real schneidi-cli
 // in a fake home with a fake `claude` command that only logs its arguments.
 #include "cli/Commands.h"
+#include "cli/CommandsDetail.h"
 #include "cli/Guide.h"
+
+#include "engine/picture/CompNodes.h"
 
 #include "check.h"
 
@@ -17,6 +20,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 
 namespace {
@@ -76,6 +80,36 @@ int main(int argc, char** argv)
                 CHECK(e.message.contains("highlights"));
             }
             CHECK_EQ(code, QString("NOT_FOUND"));
+        }
+
+        // What an AI looks for is found where it reads first: every blend mode in the guide, in `help edit --op comp`
+        // and in `effects`, every node kind in the guide's technique list or in `effects`. The names come from the
+        // node registry, so a new mode or node without a word in the docs fails here.
+        {
+            namespace PC = Picture::Comp;
+            const PC::NodeType* merge = PC::find("merge");
+            const EffectParam* mode = merge ? merge->param("mode") : nullptr;
+            Cli::Context ctx;
+            const Cli::Command* effects = Cli::find("effects");
+            if (CHECK(mode && mode->choices.size() >= 8) && CHECK(effects)) {
+                const QString main = Cli::Guide::text();
+                QString comp;
+                for (const Cli::detail::OpDef& d : Cli::detail::editOps())
+                    if (d.name == "comp") comp = d.usage + d.summary + d.details;
+                const QJsonObject graph =
+                    Cli::execute(*effects, Cli::normalize(*effects, {}), ctx)["compositing"].toObject();
+                const QJsonArray modes = graph["blend_modes"].toArray(), nodes = graph["nodes"].toArray();
+                const auto names = [](const QString& text, const QString& word) {
+                    return text.contains(QRegularExpression("\\b" + QRegularExpression::escape(word) + "\\b"));
+                };
+                for (const QString& m : mode->choices) {
+                    if (!CHECK(names(main, m))) std::printf("       guide: no blend mode %s\n", qPrintable(m));
+                    if (!CHECK(names(comp, m))) std::printf("       help comp: no blend mode %s\n", qPrintable(m));
+                    if (!CHECK(modes.contains(m))) std::printf("       effects: no blend mode %s\n", qPrintable(m));
+                }
+                for (const PC::NodeType& n : PC::all())
+                    if (!CHECK(nodes.contains(n.id))) std::printf("       effects: no node %s\n", qPrintable(n.id));
+            }
         }
 
         // As files: the skill with front matter and its references

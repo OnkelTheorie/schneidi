@@ -1957,7 +1957,8 @@ const QVector<Command>& commands()
                     "it is for) and parameter names, or one effect with types, ranges and defaults. Also lists LUTs (op 'color' lut), transition types and "
                     "luma images (op 'transition'), effect presets (op 'effect' preset), accent presets (op "
                     "'accent': zoom punch, flash, shake on kills, beats, drops), effect sounds (op 'sfx') and with kind "
-                    "'music' the moods of the music beds (op 'music_bed').",
+                    "'music' the moods of the music beds (op 'music_bed'). 'compositing' names the node kinds and blend "
+                    "modes of the ops 'comp' and 'node'.",
          {{"effect", T::String, "only this effect, with parameter details", false, true},
           {"category", T::String, "only the effects of this category (what they are for): " + [] {
                QStringList ids;

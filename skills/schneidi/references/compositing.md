@@ -55,6 +55,8 @@ authority when this list and the build differ. Inputs in brackets.
   A still 3D title needs no graph: op `title` with `text3d:{…}`.
 - **Combine:** `merge` [bg, fg, mask] (modes normal, add, screen, multiply, overlay, darken, lighten, difference;
   `opacity`). A chain of merges = layers from bottom to top (the Comp page's layer view).
+  Light on black (sparks, light leaks) = `screen` or `add`, dark on white (paper, ink) = `multiply`. Clips already
+  stacked on tracks: `comp_from`, then `{"op":"node","clip":4,"id":3,"params":{"mode":"screen"}}`.
 - **Masks:** `mask` [mask] (shape rect, ellipse, polygon, bezier, linear, radial; `x y w h rotate`, `soft`, `invert`;
   polygon/bezier corners as `points` or `p0x..p3y`; `combine` add|subtract|intersect with the mask input; `follow` =
   a tracker node id), `matte` [src] (a mask from luma or alpha of a picture: text as a window, a track matte).
