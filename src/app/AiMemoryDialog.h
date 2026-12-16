@@ -38,6 +38,7 @@ private:
     QWidget* makeSuggestion();
     void takeSuggestion();
     bool projectShown() const;
+    bool takeIntoProject() const;
 
     // The rules of one tab
     struct Page {
@@ -53,6 +54,8 @@ private:
     bool m_changed = false;
     QString m_suggested; // as it was when the dialog opened
     Suggestion m_suggestion = Suggestion::None;
+    QPlainTextEdit* m_takenInto = nullptr; // and what stood there before it
+    QString m_beforeTaking;
     QWidget* m_suggestBox = nullptr;
     QPushButton* m_take = nullptr;
     QTabWidget* m_tabs;

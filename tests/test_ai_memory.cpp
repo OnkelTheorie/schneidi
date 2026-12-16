@@ -342,17 +342,34 @@ void suggestion()
     }
     CHECK(AiMemory::suggestRules(text));
     {
-        // Into a project with foreign rules: its tick stays off, the rules there do not hold by this
+        // Foreign project rules not accepted: the suggestion goes to the general ones, also when it is edited then
         AiMemoryDialog dlg(QString("von ganz wem anders"));
         auto* accept = dlg.findChild<QCheckBox*>("ai_project_accept");
         button(dlg, "ai_suggestion_take")->click();
+        auto* general = dlg.findChild<QPlainTextEdit*>("ai_rules");
+        CHECK(general->toPlainText().endsWith(text) && general->isVisibleTo(&dlg));
+        general->appendPlainText("- nachbearbeitet");
         CHECK(!accept->isChecked());
-        CHECK_EQ(dlg.projectRules(), "von ganz wem anders\n\n" + text);
+        CHECK_EQ(dlg.projectRules(), QString("von ganz wem anders"));
         // One that came while the dialog was open waits for the next time
         CHECK(AiMemory::suggestRules("neuer Vorschlag"));
         dlg.accept();
         CHECK(!AiMemory::projectRulesTrusted(dlg.projectRules()));
-        CHECK(!dlg.changed());
+        CHECK_EQ(AiMemory::suggestedRules(), QString("neuer Vorschlag"));
+    }
+    {
+        // Accepted first: then into the project's
+        AiMemoryDialog dlg(QString("von ganz wem anders"));
+        dlg.findChild<QCheckBox*>("ai_project_accept")->setChecked(true);
+        button(dlg, "ai_suggestion_take")->click();
+        CHECK_EQ(dlg.projectRules(), QString("von ganz wem anders\n\nneuer Vorschlag"));
+        CHECK(dlg.findChild<QCheckBox*>("ai_project_accept")->isChecked());
+        // Taken back with Ctrl+Z: it is offered again and still waits after OK
+        dlg.findChild<QPlainTextEdit*>("ai_project_rules")->undo();
+        CHECK_EQ(dlg.projectRules(), QString("von ganz wem anders"));
+        CHECK(!dlg.findChild<QWidget*>("ai_suggestion")->isHidden());
+        dlg.accept();
+        CHECK(dlg.suggestion() == Result::None);
         CHECK_EQ(AiMemory::suggestedRules(), QString("neuer Vorschlag"));
     }
     {

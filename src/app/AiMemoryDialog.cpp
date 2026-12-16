@@ -78,6 +78,10 @@ AiMemoryDialog::Page AiMemoryDialog::makePage(const QString& title, const QStrin
 
 bool AiMemoryDialog::projectShown() const { return m_project.edit && m_tabs->currentIndex() == 1; }
 
+// Rules that came with the project and are not accepted: adding to them would accept them unread (changed here = the
+// user's own), so the suggestion goes to the general rules until then
+bool AiMemoryDialog::takeIntoProject() const { return projectShown() && (!m_accept || m_accept->isChecked()); }
+
 QWidget* AiMemoryDialog::makeSuggestion()
 {
     auto* box = new QWidget;
@@ -113,16 +117,16 @@ QWidget* AiMemoryDialog::makeSuggestion()
 
 void AiMemoryDialog::takeSuggestion()
 {
-    const bool project = projectShown();
+    const bool project = takeIntoProject();
     QPlainTextEdit* edit = (project ? m_project : m_general).edit;
-    // Rules that came with the project stay as undecided as they were: adding to them is not reading them
-    const bool accepted = m_accept && m_accept->isChecked();
-    // Not setPlainText: Ctrl+Z takes it out again
+    m_tabs->setCurrentIndex(project ? 1 : 0);
+    m_beforeTaking = edit->toPlainText();
+    // Not setPlainText: Ctrl+Z takes it out again (updateState offers it anew)
     QTextCursor end(edit->document());
     end.movePosition(QTextCursor::End);
     end.insertText((edit->toPlainText().trimmed().isEmpty() ? QString() : QString("\n\n")) + m_suggested);
     edit->setTextCursor(end);
-    if (project && m_accept) m_accept->setChecked(accepted);
+    m_takenInto = edit;
     m_suggestion = Suggestion::Taken;
     m_suggestBox->hide();
     edit->setFocus();
@@ -210,6 +214,7 @@ AiMemoryDialog::AiMemoryDialog(const std::optional<QString>& projectRules, QWidg
     layout->addWidget(buttons);
 
     connect(m_enabled, &QCheckBox::toggled, this, &AiMemoryDialog::updateState);
+    if (m_accept) connect(m_accept, &QCheckBox::toggled, this, &AiMemoryDialog::updateState);
     connect(m_tabs, &QTabWidget::currentChanged, this, &AiMemoryDialog::updateState);
     connect(m_notes, &QListWidget::itemSelectionChanged, this, &AiMemoryDialog::updateState);
     updateState();
@@ -225,7 +230,11 @@ void AiMemoryDialog::updateState()
         p->count->setText(T("%1 von %2 Zeichen").arg(n).arg(AiMemory::kMaxRules));
         p->count->setStyleSheet(n > AiMemory::kMaxRules ? QString("color: %1").arg(Theme::warning.name()) : QString());
     }
-    if (m_take) m_take->setText(projectShown() ? T("Zu den Regeln dieses Projekts hinzufügen") : T("Zu den Regeln für alle Projekte hinzufügen"));
+    if (m_suggestion == Suggestion::Taken && m_takenInto->toPlainText() == m_beforeTaking) {
+        m_suggestion = Suggestion::None;
+        m_suggestBox->show();
+    }
+    if (m_take) m_take->setText(takeIntoProject() ? T("Zu den Regeln dieses Projekts hinzufügen") : T("Zu den Regeln für alle Projekte hinzufügen"));
     // A text that was too long already may stay so (its start counts) while something else is changed
     m_ok->setEnabled(!m_general.tooLong() && !m_project.tooLong());
     const bool any = m_notes->count() > 0;

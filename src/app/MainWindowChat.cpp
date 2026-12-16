@@ -243,10 +243,14 @@ void MainWindow::editAiMemory()
     AiMemoryDialog dlg(m_project->aiRules(), this);
     // The project's rules: one undo step; the chat hears them with its next request (AiChat::setProjectRules)
     if (dlg.exec() == QDialog::Accepted) m_project->setAiRules(dlg.projectRules());
-    if (m_chat && dlg.suggestion() != AiMemoryDialog::Suggestion::None && dlg.result() == QDialog::Accepted) {
-        const bool taken = dlg.suggestion() == AiMemoryDialog::Suggestion::Taken;
-        m_chat->changeUndone(AiChat::kSuggestion, taken ? T("Vorschlag zu den Regeln hinzugefügt") : T("Vorschlag verworfen"));
-        if (!taken && !m_chat->history().isEmpty())
+    // Its line in the chat is done when nothing waits any more (a newer suggestion came meanwhile: that line stays)
+    if (m_chat && AiMemory::suggestedRules().isEmpty()) {
+        using Suggestion = AiMemoryDialog::Suggestion;
+        const Suggestion done = dlg.result() == QDialog::Accepted ? dlg.suggestion() : Suggestion::None;
+        m_chat->changeUndone(AiChat::kSuggestion, done == Suggestion::Taken       ? T("Vorschlag zu den Regeln hinzugefügt")
+                                                  : done == Suggestion::Discarded ? T("Vorschlag verworfen")
+                                                                                  : T("Vorschlag schon erledigt"));
+        if (done == Suggestion::Discarded && !m_chat->history().isEmpty())
             m_chat->addNote("the user discarded the rules you suggested: do not follow them and do not suggest them again unasked");
     }
     // The instructions of a running chat stay as they are (providers cache them): it hears the new state as a note

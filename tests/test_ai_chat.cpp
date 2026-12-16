@@ -1825,6 +1825,24 @@ void testMemory()
         CHECK_EQ(AiMemory::suggestedRules(), QString("STIL-ZWEI"));
         CHECK_EQ(AiMemory::rules(), QString("REGEL-EINS nie zoomen"));
         dump(panel, "ai-suggestion-line.png");
+        QPushButton* open = nullptr;
+        for (QPushButton* b : panel->findChildren<QPushButton*>("ai_change_undo"))
+            if (b->isVisibleTo(panel)) open = b;
+        if (!CHECK(open)) return;
+        // One that came while the dialog was open: its line stays, the model hears nothing of a discarded one
+        QTimer::singleShot(0, &w, [&w] {
+            auto* dlg = w.findChild<AiMemoryDialog*>();
+            if (!CHECK(dlg)) return;
+            dlg->findChild<QPushButton*>("ai_suggestion_discard")->click();
+            CHECK(AiMemory::suggestRules("STIL-DREI"));
+            dlg->accept();
+        });
+        open->click();
+        CHECK(lastOf(chat, AiChat::Entry::Kind::Change)->state == AiChat::Entry::State::Running);
+        fake.script = {anthropicText("Ok.")};
+        panel->sendText("Und jetzt");
+        CHECK(waitFor([&] { return !chat->busy(); }));
+        CHECK(!lastUserText(fake.requests.last().body).contains("discarded the rules you suggested"));
         // Its button opens the dialog; discarded there, the line is done and the model hears it
         QTimer::singleShot(0, &w, [&w] {
             auto* dlg = w.findChild<AiMemoryDialog*>();
@@ -1832,16 +1850,23 @@ void testMemory()
             dlg->findChild<QPushButton*>("ai_suggestion_discard")->click();
             dlg->accept();
         });
-        QPushButton* open = nullptr;
-        for (QPushButton* b : panel->findChildren<QPushButton*>("ai_change_undo"))
-            if (b->isVisibleTo(panel)) open = b;
-        if (CHECK(open)) open->click();
+        open->click();
         CHECK(AiMemory::suggestedRules().isEmpty());
         CHECK(lastOf(chat, AiChat::Entry::Kind::Change)->state == AiChat::Entry::State::Stopped);
         fake.script = {anthropicText("Ok.")};
         panel->sendText("Und nun");
         CHECK(waitFor([&] { return !chat->busy(); }));
         CHECK(lastUserText(fake.requests.last().body).contains("discarded the rules you suggested"));
+        // Decided somewhere else meanwhile: the line does not offer it for ever
+        fake.script = {anthropicTool("toolu_m6", "memory", {{"action", "suggest"}, {"text", "STIL-VIER"}}), anthropicText("Ok.")};
+        panel->sendText("Noch einer");
+        CHECK(waitFor([&] { return !chat->busy(); }));
+        CHECK(AiMemory::dropSuggestion("STIL-VIER"));
+        QTimer::singleShot(0, &w, [&w] {
+            if (auto* dlg = w.findChild<AiMemoryDialog*>(); CHECK(dlg)) dlg->reject();
+        });
+        emit panel->memoryRequested();
+        CHECK(lastOf(chat, AiChat::Entry::Kind::Change)->state == AiChat::Entry::State::Stopped);
 
         // The project's own rules: foreign ones are only announced (once), accepted ones told once and again when changed
         Project* project = w.liveProject();
