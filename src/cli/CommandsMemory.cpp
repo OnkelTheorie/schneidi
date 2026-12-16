@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // `memory`: the user's rules for AIs (read only) and the notes an AI keeps for them (core/AiMemory.h). Also what
 // `guide` hands on of them. In a work folder (Sandbox) both are the server user's, not the client's: neither is shown
-// or changed there unless the server allows its library (--allow-library-writes).
+// or changed there, also not with --allow-library-writes (that is for templates and the brand kit).
 #include "cli/CommandsDetail.h"
 #include "cli/Sandbox.h"
 
@@ -14,7 +14,7 @@ namespace Cli::detail {
 
 namespace {
 
-bool hiddenHere() { return Sandbox::active() && !Sandbox::libraryWritesAllowed(); }
+bool hiddenHere() { return Sandbox::active(); }
 
 QJsonArray notesJson(const AiMemory::Notes& n)
 {
@@ -45,7 +45,12 @@ QJsonObject cmdMemory(const QJsonObject& a, Context&)
     const bool needsText = action == "add" || action == "change", needsId = action == "change" || action == "remove";
     if (needsText && a["text"].toString().trimmed().isEmpty()) fail("BAD_ARGUMENT", action + " needs text (the note)");
     if (needsId && !a.contains("id")) fail("BAD_ARGUMENT", action + " needs id (of a note, see action 'show')");
-    if (action != "show") Sandbox::checkLibraryWrite("memory " + action);
+    if (hiddenHere()) {
+        if (action != "show") fail("READ_ONLY", "memory " + action + ": the notes are the server user's own, not the work folder's");
+        return {{"rules", ""}, {"notes", QJsonArray()}, {"note", "not available in a work folder"}};
+    }
+    // Switched off: an AI does not see the notes, so it does not change them either (the user can, in the app)
+    if (action != "show" && !AiMemory::notes().enabled) fail("NOTES_OFF", "the user switched notes off: nothing is kept or changed");
 
     QJsonObject out;
     QString err, code;
@@ -62,7 +67,6 @@ QJsonObject cmdMemory(const QJsonObject& a, Context&)
         if (!ok) fail(code == "NOT_FOUND" || code == "SAVE_FAILED" ? code : "BAD_ARGUMENT", err);
         out["id"] = id;
     }
-    if (hiddenHere()) return {{"rules", ""}, {"notes", QJsonArray()}, {"note", "not available in a work folder"}};
     const AiMemory::Notes n = AiMemory::notes();
     out["notes"] = notesJson(n);
     out["notes_enabled"] = n.enabled;

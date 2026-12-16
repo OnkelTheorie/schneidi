@@ -1142,6 +1142,8 @@
  "Diese Belegung hat keine Tasten zum Üben.": "This key set has no keys to practice.",
  "Diese Knotenart kennt diese Version nicht; sie reicht ihr Bild durch.": "This version does not know this node type; it passes its picture through.",
  "Diese Kurve zurücksetzen": "Reset this curve",
+ "Diese Notiz der KI wieder löschen": "Delete this note of the AI again",
+ "Diese Notiz ist zu lang: %1 von höchstens %2 Zeichen": "This note is too long: %1 of at most %2 characters",
  "Diese Schrift ist auf diesem Rechner nicht installiert. Sie bleibt im Branding, bis du eine andere wählst.": "This font is not installed on this computer. It stays in the brand kit until you pick another one.",
  "Diese Seite gibt es auf dem Handy noch nicht.": "This page is not available on phones yet.",
  "Diese Spur hat noch keine Kurve; bearbeitet wird sie auf der Studio-Seite": "This track has no curve yet; it is edited on the Studio page",

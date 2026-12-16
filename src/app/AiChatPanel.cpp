@@ -334,6 +334,7 @@ public:
         const bool open = e.state == Entry::State::Running;
         m_text->setText(open ? e.text + " ·" : e.text);
         m_undo->setVisible(open);
+        if (m_token < 0) m_undo->setToolTip(T("Diese Notiz der KI wieder löschen"));
     }
 
 private:

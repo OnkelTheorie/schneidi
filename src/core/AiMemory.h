@@ -18,6 +18,7 @@ namespace AiMemory {
 constexpr qsizetype kMaxRules = 4000; // characters
 constexpr qsizetype kMaxNote = 300;
 constexpr int kMaxNotes = 40;
+constexpr qint64 kMaxFile = 256 * 1024; // bytes read of a rules file
 
 struct Note {
     int id = 0; // never given twice
@@ -38,6 +39,7 @@ QString notesPath();
 // The rules, trimmed; a file written elsewhere may be longer than kMaxRules: what counts is its start (rulesCut)
 QString rules();
 bool rulesCut();
+QString rulesText(); // all of the file, also what is too much (for editing it)
 // Empty removes the file. False with *err: too long or not writable (the old rules stay)
 bool setRules(const QString& text, QString* err = nullptr);
 
@@ -50,7 +52,8 @@ bool removeNote(int id, QString* err = nullptr, QString* code = nullptr);
 bool setNotesEnabled(bool on, QString* err = nullptr);
 
 // Rules and notes as a part of an AI's instructions (English frame, the user's words as they are), with how to keep
-// a note. maxChars > 0 (small models): the rules first, then notes from the newest, what does not fit is named
+// a note. maxChars > 0 (small models): the rules (two thirds when there are
+// notes), then notes from the newest; what does not fit is named
 QString prompt(qsizetype maxChars = 0);
 
 } // namespace AiMemory

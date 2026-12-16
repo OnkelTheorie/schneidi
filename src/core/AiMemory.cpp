@@ -47,15 +47,18 @@ QString firstChars(const QString& s, qsizetype n)
     return s.left(n);
 }
 
-// The whole file as the user wrote it (a few bytes per character at most; a wrong file is not read to its end)
-QString rulesFile()
+} // namespace
+
+QString rulesText()
 {
     QFile f(rulesPath());
     if (!f.open(QIODevice::ReadOnly)) return {};
-    QString s = QString::fromUtf8(f.read(kMaxRules * 4 + 64));
+    QString s = QString::fromUtf8(f.read(kMaxFile));
     if (s.startsWith(QChar(0xfeff))) s.remove(0, 1);
     return s.replace("\r\n", "\n").trimmed();
 }
+
+namespace {
 
 // False = the file is there but is not ours to read (broken by hand): it stays as it is
 bool readNotes(Notes* out, QString* err)
@@ -130,8 +133,8 @@ QString noteText(const QString& text, QString* err, QString* code)
 QString rulesPath() { return inDataFolder("ai-rules.md"); }
 QString notesPath() { return inDataFolder("ai-notes.json"); }
 
-QString rules() { return firstChars(rulesFile(), kMaxRules); }
-bool rulesCut() { return rulesFile().size() > kMaxRules; }
+QString rules() { return firstChars(rulesText(), kMaxRules); }
+bool rulesCut() { return rulesText().size() > kMaxRules; }
 
 bool setRules(const QString& text, QString* err)
 {
@@ -157,7 +160,7 @@ Notes notes()
 
 int addNote(const QString& text, QString* err, QString* code, bool* known)
 {
-    if (known) *known = false;
+    bool twice = false;
     int id = 0;
     const bool ok = change([&](Notes& n) {
         if (!n.enabled) {
@@ -170,7 +173,7 @@ int addNote(const QString& text, QString* err, QString* code, bool* known)
         for (const Note& note : n.list)
             if (note.text.compare(s, Qt::CaseInsensitive) == 0) { // said again: nothing new to write
                 id = note.id;
-                if (known) *known = true;
+                twice = true;
                 return false;
             }
         if (n.list.size() >= kMaxNotes) {
@@ -183,7 +186,8 @@ int addNote(const QString& text, QString* err, QString* code, bool* known)
         n.list << Note{id, s, QDate::currentDate()};
         return true;
     }, err, code);
-    return ok || (known && *known) ? id : 0;
+    if (known) *known = twice;
+    return ok || twice ? id : 0;
 }
 
 bool changeNote(int id, const QString& text, QString* err, QString* code)
@@ -227,13 +231,14 @@ QString prompt(qsizetype maxChars)
     QStringList parts;
     qsizetype room = maxChars > 0 ? maxChars : kMaxRules + kMaxNotes * (kMaxNote + 10);
     bool cut = rulesCut();
+    const Notes n = notes();
     if (const QString all = rules(); !all.isEmpty()) {
-        const QString r = firstChars(all, room);
+        // Long rules leave a third for the notes, so the newest of them still get through
+        const QString r = firstChars(all, maxChars > 0 && n.enabled && !n.list.isEmpty() ? room * 2 / 3 : room);
         cut = cut || r.size() < all.size();
         room -= r.size();
         parts << "The user's own rules. Follow them in every edit; what the user asks for right now goes before them:\n" + r;
     }
-    const Notes n = notes();
     if (n.enabled && !n.list.isEmpty()) {
         QStringList lines;
         for (auto it = n.list.rbegin(); it != n.list.rend(); ++it) { // the newest are kept when not all fit

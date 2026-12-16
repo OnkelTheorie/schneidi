@@ -38,7 +38,7 @@ QLabel* wrapped(const QString& text)
 } // namespace
 
 AiMemoryDialog::AiMemoryDialog(QWidget* parent)
-    : QDialog(parent), m_opened(AiMemory::notes()), m_openedRules(AiMemory::rules())
+    : QDialog(parent), m_opened(AiMemory::notes()), m_openedRules(AiMemory::rulesText())
 {
     setWindowTitle(T("Regeln und Notizen für die KI"));
     auto* layout = new QVBoxLayout(this);
@@ -109,6 +109,7 @@ AiMemoryDialog::AiMemoryDialog(QWidget* parent)
     layout->addWidget(m_message);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     m_ok = buttons->button(QDialogButtonBox::Ok);
+    m_ok->setObjectName("ai_memory_ok");
     buttons->button(QDialogButtonBox::Cancel)->setText(T("Abbrechen"));
     connect(buttons, &QDialogButtonBox::accepted, this, &AiMemoryDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -127,13 +128,14 @@ void AiMemoryDialog::updateState()
     const bool tooLong = n > AiMemory::kMaxRules;
     m_count->setText(T("%1 von %2 Zeichen").arg(n).arg(AiMemory::kMaxRules));
     m_count->setStyleSheet(tooLong ? QString("color: %1").arg(Theme::warning.name()) : QString());
-    m_ok->setEnabled(!tooLong);
+    // A file that was too long already may stay so (its start counts) while only the notes are changed
+    m_ok->setEnabled(!tooLong || m_rules->toPlainText().trimmed() == m_openedRules);
     const bool any = m_notes->count() > 0;
     m_empty->setVisible(!any);
     m_notes->setVisible(any);
     m_delete->setVisible(any);
     m_notes->setEnabled(m_enabled->isChecked());
-    m_delete->setEnabled(!m_notes->selectedItems().isEmpty());
+    m_delete->setEnabled(m_enabled->isChecked() && !m_notes->selectedItems().isEmpty());
 }
 
 bool AiMemoryDialog::loadRules(const QString& path)
@@ -145,7 +147,7 @@ bool AiMemoryDialog::loadRules(const QString& path)
         return false;
     }
     // More than fits is loaded too (the counter says so, OK waits): the user decides what to shorten
-    QString text = QString::fromUtf8(f.read(256 * 1024));
+    QString text = QString::fromUtf8(f.read(AiMemory::kMaxFile));
     if (text.startsWith(QChar(0xfeff))) text.remove(0, 1);
     m_message->hide();
     m_rules->setPlainText(text.trimmed()); // Ctrl+Z is gone after setPlainText, Cancel keeps the old rules
@@ -154,12 +156,26 @@ bool AiMemoryDialog::loadRules(const QString& path)
 
 void AiMemoryDialog::accept()
 {
+    const auto openedText = [this](int id) {
+        for (const AiMemory::Note& n : m_opened.list)
+            if (n.id == id) return n.text;
+        return QString();
+    };
     QString err;
     const auto failed = [&] {
         m_message->setText(T("Nicht gespeichert: %1").arg(err));
         m_message->show();
     };
+    // Everything that can be refused first: a half saved dialog could not be cancelled any more
+    for (int i = 0; i < m_notes->count(); ++i)
+        if (const qsizetype n = m_notes->item(i)->text().simplified().size(); n > AiMemory::kMaxNote && m_notes->item(i)->text().simplified() != openedText(m_notes->item(i)->data(Qt::UserRole).toInt())) {
+            m_notes->setCurrentRow(i);
+            m_message->setText(T("Diese Notiz ist zu lang: %1 von höchstens %2 Zeichen").arg(n).arg(AiMemory::kMaxNote));
+            m_message->show();
+            return;
+        }
     const QString rules = m_rules->toPlainText().trimmed();
+    if (rules != m_openedRules && rules.size() > AiMemory::kMaxRules) return; // (OK is off then)
     if (rules != m_openedRules) {
         if (!AiMemory::setRules(rules, &err)) return failed();
         m_openedRules = rules;

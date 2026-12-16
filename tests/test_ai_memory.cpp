@@ -80,6 +80,7 @@ void core()
     bool known = false;
     CHECK_EQ(AiMemory::addNote("untertitel IMMER gelb", &err, &code, &known), a);
     CHECK(known);
+    CHECK_EQ(AiMemory::addNote("untertitel immer gelb"), a); // also without asking whether it was known
     CHECK_EQ(AiMemory::notes().list.size(), 2);
     CHECK(AiMemory::removeNote(b));
     CHECK(AiMemory::addNote("neu") > b); // an id is never given twice
@@ -115,6 +116,9 @@ void prompt()
     const QString small = AiMemory::prompt(1000);
     CHECK(small.contains("REGEL") && small.contains("NEU") && !small.contains("ALT") && small.contains("Not everything"));
     CHECK(small.size() < 1900); // the frame is small as well
+    // Long rules do not push every note out of the short request
+    CHECK(AiMemory::setRules("REGEL " + QString(3000, 'r')));
+    CHECK(AiMemory::prompt(1000).contains("NEU") && AiMemory::prompt(1000).contains("REGEL"));
     CHECK(AiMemory::setNotesEnabled(false));
     const QString off = AiMemory::prompt();
     CHECK(off.contains("REGEL") && !off.contains("NEU") && !off.contains("`memory`"));
@@ -144,10 +148,10 @@ void commands()
     CHECK_EQ(errorOf("memory", {{"action", "remove"}, {"id", 999}}), QString("NOT_FOUND"));
     CHECK_EQ(errorOf("memory", {{"action", "rules"}, {"text", "x"}}), QString("BAD_ARGUMENT")); // rules: never by an AI
 
-    // A client of a work-folder server: not its user's rules and notes
-    {
+    // A client of a work-folder server: not its user's rules and notes, also where it may change the template library
+    for (const bool libraryWrites : {false, true}) {
         QTemporaryDir root;
-        Cli::Sandbox::configure({root.path(), {}, false});
+        Cli::Sandbox::configure({root.path(), {}, false, libraryWrites});
         const QJsonObject g = run("guide", {});
         CHECK(!g.contains("user_rules") && !g.contains("user_notes"));
         o = run("memory", {});
@@ -160,6 +164,10 @@ void commands()
 
     CHECK(AiMemory::setNotesEnabled(false));
     CHECK_EQ(errorOf("memory", {{"action", "add"}, {"text", "x"}}), QString("NOTES_OFF"));
+    // Notes the AI does not get to see are not its to change either
+    CHECK_EQ(errorOf("memory", {{"action", "change"}, {"id", id}, {"text", "x"}}), QString("NOTES_OFF"));
+    CHECK_EQ(errorOf("memory", {{"action", "remove"}, {"id", id}}), QString("NOTES_OFF"));
+    CHECK_EQ(AiMemory::notes().list.size(), 1);
     CHECK(run("memory", {})["notes"].toArray().isEmpty());
     CHECK(!run("guide", {}).contains("user_notes"));
     CHECK(AiMemory::setNotesEnabled(true));
@@ -225,6 +233,37 @@ void dialog()
     AiMemoryDialog same;
     same.accept();
     CHECK(!same.changed());
+    // A note too long: nothing at all is written, Cancel leaves everything as it was
+    {
+        AiMemoryDialog bad;
+        bad.show();
+        bad.findChild<QPlainTextEdit*>("ai_rules")->setPlainText("andere Regel");
+        auto* l = bad.findChild<QListWidget*>("ai_notes");
+        l->item(1)->setText(QString(AiMemory::kMaxNote + 1, 'x'));
+        delete l->takeItem(0);
+        bad.accept();
+        CHECK(bad.isVisible() && !bad.changed());
+        CHECK(bad.findChild<QLabel*>("ai_memory_message")->isVisible());
+        CHECK(AiMemory::rules().startsWith("# Stil"));
+        CHECK_EQ(AiMemory::notes().list.size(), 2);
+    }
+    // Rules written elsewhere and too long: all of it is shown and nothing is cut off; the notes can still be saved
+    {
+        const QByteArray longText = QByteArray(int(AiMemory::kMaxRules), 'y') + "\nENDE";
+        write(AiMemory::rulesPath(), longText);
+        AiMemoryDialog big;
+        auto* edit = big.findChild<QPlainTextEdit*>("ai_rules");
+        CHECK(edit->toPlainText().endsWith("ENDE"));
+        auto* okButton = big.findChild<QPushButton*>("ai_memory_ok");
+        if (!CHECK(okButton)) return;
+        CHECK(okButton->isEnabled());
+        edit->appendPlainText("mehr");
+        CHECK(!okButton->isEnabled());
+        edit->setPlainText(QString::fromUtf8(longText));
+        big.accept();
+        QFile f(AiMemory::rulesPath());
+        CHECK(f.open(QIODevice::ReadOnly) && f.readAll() == longText);
+    }
     AiMemoryDialog off;
     off.findChild<QCheckBox*>("ai_notes_enabled")->setChecked(false);
     off.accept();
