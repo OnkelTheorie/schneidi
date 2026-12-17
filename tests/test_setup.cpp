@@ -180,6 +180,16 @@ int main(int argc, char** argv)
         CHECK(Cli::Guide::refreshSkill(skill) == SkillState::Refreshed);
         CHECK_EQ(readFile(skill + "/references/ad.md"), fresh);
 
+        // A file manager's hidden leftovers do not count; a file the user added does (and is kept)
+        writeFile(skill + "/.DS_Store", "x");
+        CHECK(Cli::Guide::refreshSkill(skill) == SkillState::Current);
+        writeFile(skill + "/my-notes.md", "mine\n");
+        CHECK(Cli::Guide::refreshSkill(skill) == SkillState::UserEdited);
+        CHECK(QFile::exists(skill + "/my-notes.md"));
+        QFile::remove(skill + "/my-notes.md");
+        // No folder left over from the swap
+        CHECK_EQ(QDir(dir.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot), QStringList{"schneidi"});
+
         // Edited by the user after the install: left alone
         writeFile(skill + "/references/ad.md", "# Ad\nmy own notes\n");
         CHECK(Cli::Guide::refreshSkill(skill) == SkillState::UserEdited);
