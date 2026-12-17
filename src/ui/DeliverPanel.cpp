@@ -1080,7 +1080,7 @@ void DeliverPanel::updateEmptyStart()
 {
     if (!m_skipStart || !m_emptyStartNote) return;
     const Timeline& tl = m_project->timeline();
-    const int lead = TimelineOps::leadGap(tl);
+    const int lead = TimelineOps::leadGap(tl, true);
     const bool applies = m_range->currentIndex() != 1 && lead > 0 && lead < TimelineOps::endFrame(tl);
     m_skipStart->setEnabled(applies);
     const QString seconds = QString::number(lead / m_project->frameRate(), 'f', 1).replace('.', I18n::decimalPoint());

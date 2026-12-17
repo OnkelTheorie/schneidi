@@ -186,6 +186,25 @@ int main(int argc, char** argv)
         tl.subtitles[0].cues[0].start = 10;
         CHECK_EQ(TimelineOps::leadGap(tl), 10); // a subtitle before the first clip is not cut off
         CHECK_EQ(TimelineOps::leadGap(Timeline{}), 0);
+        // Export counts only what is seen or heard: a disabled clip, a hidden or muted track, a disabled subtitle
+        // track at 0 does not keep the black start (the timeline's hatching still counts them)
+        Timeline off = d.timeline;
+        Clip early;
+        early.id = 900;
+        early.start = 0;
+        early.out = 5;
+        early.enabled = false;
+        off.video[0].clips.prepend(early);
+        CHECK_EQ(TimelineOps::leadGap(off), 0);
+        CHECK_EQ(TimelineOps::leadGap(off, true), kStart);
+        off.video[0].clips[0].enabled = true;
+        off.video[0].hidden = true;
+        CHECK_EQ(TimelineOps::leadGap(off, true) > 0, true);
+        Timeline subs = d.timeline;
+        subs.subtitles[0].cues[0].start = 0;
+        subs.subtitles[0].enabled = false;
+        CHECK_EQ(TimelineOps::leadGap(subs), 0);
+        CHECK_EQ(TimelineOps::leadGap(subs, true), kStart);
     }
 
     // --- Range of a job: whole timeline from the first clip; kept = from 0; In/Out untouched

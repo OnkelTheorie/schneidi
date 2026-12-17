@@ -69,7 +69,7 @@ RenderQueue::~RenderQueue()
 int RenderQueue::skippedStart(const RenderJob& job, const Timeline& tl)
 {
     if (job.inOut || job.settings.keepEmptyStart) return 0;
-    const int lead = TimelineOps::leadGap(tl);
+    const int lead = TimelineOps::leadGap(tl, true);
     return lead < TimelineOps::endFrame(tl) ? lead : 0; // (nothing but subtitles: nothing to render anyway)
 }
 

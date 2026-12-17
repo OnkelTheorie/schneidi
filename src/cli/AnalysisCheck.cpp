@@ -664,7 +664,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
         }
         // Like render: without a range the export starts at the first clip (the empty start is left out), unless
         // it is kept - then its black frames are a warning as before
-        const int lead = TimelineOps::leadGap(tl);
+        const int lead = TimelineOps::leadGap(tl, true);
         const bool ranged = a.contains("from") || a.contains("to") || a["keep_empty_start"].toBool();
         const int skipped = ranged || lead >= end ? 0 : lead;
         const int from = a.contains("from") ? parseTime(a["from"], f, "from") : skipped;
