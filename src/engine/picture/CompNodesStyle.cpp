@@ -750,10 +750,15 @@ bool evalAura(NodeCtx& ctx, Buf* out)
         content = QRect(QPoint(x0, y0), QPoint(x1, y1));
     }
 
-    // Room around the subject: the glow's reach, more above (flames rise)
-    const int reachPx = int(std::ceil(std::max(widthPx * 1.2, corePx))) + 2;
+    // Room around the subject: the glow's reach plus the sideways sway of the flames, the core's reach, more above
+    // (flames rise). The glow and the flame noise live on a coarser grid of f x f cells, aligned to the picture so a
+    // moving subject does not make the grid shimmer.
+    const int f = std::clamp(int(widthPx / 12), 1, 6);
+    const int reachPx = int(std::ceil(std::max(widthPx * 1.2 + flicker * widthPx * 0.35, corePx * 2))) + 2 + f;
     const int lift = int(std::ceil(flicker * widthPx * 0.9));
-    const QRect roi = content.adjusted(-reachPx, -reachPx - lift, reachPx, reachPx) & QRect(0, 0, w, h);
+    QRect roi = content.adjusted(-reachPx, -reachPx - lift, reachPx, reachPx) & QRect(0, 0, w, h);
+    roi.setLeft(roi.left() / f * f);
+    roi.setTop(roi.top() / f * f);
     const int pw = roi.width(), ph = roi.height();
     const size_t pn = size_t(pw) * ph;
     thread_local std::vector<uint8_t> alphaTL, wideTL, tightTL, coreTL;
@@ -769,7 +774,6 @@ bool evalAura(NodeCtx& ctx, Buf* out)
     });
     // The glow is soft: it and the flame noise are computed on a coarser grid (f x f pixels per cell) and read back
     // smoothly - a 1080x1920 frame costs a fraction of the full-size blurs. Only the thin core needs every pixel.
-    const int f = std::clamp(int(widthPx / 12), 1, 6);
     const int sw = (pw + f - 1) / f, sh = (ph + f - 1) / f;
     const size_t sn = size_t(sw) * sh;
     thread_local std::vector<float> n1TL, n2TL;
@@ -782,14 +786,14 @@ bool evalAura(NodeCtx& ctx, Buf* out)
     }
     tight = wide;
     if (widthPx >= 1) {
-        Text::blurPlane(wide, sw, sh, std::max(1.0, widthPx * 1.1 / f));
-        Text::blurPlane(tight, sw, sh, std::max(1.0, widthPx * 0.25 / f));
+        Text::blurPlane(wide, sw, sh, std::max(3.0, widthPx * 1.1 / f)); // 3 = its smallest step
+        Text::blurPlane(tight, sw, sh, std::max(3.0, widthPx * 0.25 / f));
     } else {
         std::fill(wide.begin(), wide.end(), 0);
         std::fill(tight.begin(), tight.end(), 0);
     }
     coreBand = alpha;
-    if (corePx >= 1) Text::blurPlane(coreBand, pw, ph, corePx * 2); // reach of the core about its width
+    if (corePx >= 1) Text::blurPlane(coreBand, pw, ph, std::max(3.0, corePx * 2)); // reach of the core about its width
     else std::fill(coreBand.begin(), coreBand.end(), 0);
 
     const double tSec = ctx.fps > 0 ? ctx.t / ctx.fps : 0;
@@ -801,7 +805,9 @@ bool evalAura(NodeCtx& ctx, Buf* out)
             for (int y = y0; y < y1; ++y)
                 for (int x = 0; x < sw; ++x) {
                     // Picture coordinates (not ROI ones): the flames stay put when the ROI changes
-                    const double gx = (roi.left() + x * f) / sizePx, gy = (roi.top() + y * f + risePx * tSec) / sizePx;
+                    // at the cell's centre, where `sample` puts it
+                    const double gx = (roi.left() + (x + 0.5) * f) / sizePx;
+                    const double gy = (roi.top() + (y + 0.5) * f + risePx * tSec) / sizePx;
                     n1[size_t(y) * sw + x] = float(fbm3(gx * 1.6, gy * 0.7, seed)); // tall tongues
                     n2[size_t(y) * sw + x] = float(fbm3(gx * 1.1 + 17.3, gy * 0.9, seed + 7));
                 }
@@ -844,7 +850,9 @@ bool evalAura(NodeCtx& ctx, Buf* out)
                 } else {
                     g = glowAt(x, y);
                 }
-                const double outside = (255 - sa) / 255.0;
+                // Only the aura: kept off the subject. With the picture the subject is laid over it below (doing both
+                // would weaken it twice at a soft edge: a see-through seam)
+                const double outside = auraOnly ? (255 - sa) / 255.0 : 1.0;
                 const double ga = std::clamp(g * colA * outside, 0.0, 1.0);
                 const double ka = std::clamp(k[x] / 255.0 * 6 * outside * coreA, 0.0, 1.0);
                 const double aa = std::max(ga, ka);
@@ -866,7 +874,7 @@ bool evalAura(NodeCtx& ctx, Buf* out)
             }
         }
     });
-    if (!src->area.isEmpty()) out->area = auraOnly ? roi : (content | roi);
+    out->area = auraOnly ? roi : (content | roi); // nothing outside: later nodes may skip it
     return true;
 }
 

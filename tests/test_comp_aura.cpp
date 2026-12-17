@@ -151,6 +151,47 @@ void testOutputsAndMask()
     if (CHECK(runNode("aura", {}, {{"src", empty}}, at(empty), &none))) CHECK_EQ(int(px(none, 5, 5)[3]), 0);
 }
 
+// Review findings: a soft edge gets no seam, nothing is cut off at the edge of the computed area, small preview sizes
+// still glow
+void testEdgesAndScale()
+{
+    const int w = 260, h = 260, cx = 130, cy = 130, R = 50;
+    // A cut-out with a soft (half transparent) rim: right outside the solid part the result is opaque, no see-through seam
+    Buf soft(Buf::Rgba, w, h);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const double d = std::hypot(x + 0.5 - cx, y + 0.5 - cy);
+            uint8_t* p = soft.data() + (size_t(y) * w + x) * 4;
+            if (d <= R) p[0] = 30, p[1] = 80, p[2] = 220, p[3] = 255;
+            else if (d <= R + 3) p[0] = 30, p[1] = 80, p[2] = 220, p[3] = 128;
+        }
+    Buf out;
+    if (CHECK(runNode("aura", {{"flicker", 0.0}, {"core", 4.0}}, {{"src", soft}}, at(soft), &out)))
+        for (int d = R + 1; d <= R + 2; ++d) CHECK(px(out, cx + d, cy)[3] >= 245);
+    // Along a ray the glow fades smoothly to nothing - no step where the computed area ends (flames sideways, a big
+    // core without a halo)
+    const Buf src = disc(Buf::Rgba, w, h, R);
+    for (const QVariantMap& v : {QVariantMap{{"width", 40.0}, {"flicker", 1.0}, {"size", 20.0}},
+                                 QVariantMap{{"width", 0.0}, {"core", 25.0}, {"flicker", 0.0}}}) {
+        Buf f;
+        if (!CHECK(runNode("aura", v, {{"src", src}}, at(src, 3), &f))) continue;
+        for (int dir : {1, -1}) {
+            // the last pixel before the glow ends is faint, not a cut-off wall
+            int k = R + 2;
+            while (k < 128 && px(f, cx + dir * k, cy)[3]) ++k;
+            CHECK(k < 128);
+            CHECK(int(px(f, cx + dir * (k - 1), cy)[3]) < 25);
+        }
+    }
+    // A quarter-size preview: still a glow (the blur must not fall away below its smallest step)
+    const Buf small = disc(Buf::Rgba, 80, 80, 15);
+    RunOptions o = at(small);
+    o.scale = 0.25;
+    Buf preview;
+    if (CHECK(runNode("aura", {{"width", 16.0}, {"core", 0.0}, {"flicker", 0.0}}, {{"src", small}}, o, &preview)))
+        CHECK(px(preview, 40 + 15 + 2, 40)[3] > 40);
+}
+
 void testTiming1080p()
 {
     const Buf src = disc(Buf::Rgba, 1080, 1920, 300);
@@ -171,6 +212,7 @@ int main(int argc, char** argv)
     testCalmDisc();
     testFlames();
     testOutputsAndMask();
+    testEdgesAndScale();
     testTiming1080p();
     return Check::result();
 }
