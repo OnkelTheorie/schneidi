@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // MainWindow: menus and actions.
 #include "app/MainWindow.h"
+#include "app/PrivacyNotice.h"
 
 #include "ui/direct/DirectMaterial.h"
 #include "ui/direct/DirectPage.h"
@@ -1224,6 +1225,8 @@ void MainWindow::buildActions()
     // Report a bug: a prefilled GitHub issue in the browser; nothing is sent, the user submits it there (app/BugReport.h)
     makeAction(help, "report_bug", T("Fehler melden…"), QKeySequence(),
                [] { QDesktopServices::openUrl(BugReport::issueUrl(BugReport::collect())); });
+    // What schneidi sends where (app/PrivacyNotice.h, the same as PRIVACY.md)
+    makeAction(help, "privacy", T("Datenschutz…"), QKeySequence(), [this] { PrivacyNotice::show(this); });
     setupTours(help); // Help › Tours
     // Practice keys (0.20): a quiet card, not modal; it takes the keys only while it has the focus
     makeAction(help, "key_trainer", T("Tasten üben"), QKeySequence(), [this] {

@@ -436,6 +436,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/app/AiClient.h src/app/AiClient.cpp
     src/app/AiContext.h src/app/AiContext.cpp
     src/app/AiKeys.h src/app/AiKeys.cpp
+    src/app/PrivacyNotice.h src/app/PrivacyNotice.cpp
     src/app/McpClient.h src/app/McpClient.cpp
     src/app/AiChat.h src/app/AiChat.cpp
     src/app/AiChatPanel.h src/app/AiChatPanel.cpp

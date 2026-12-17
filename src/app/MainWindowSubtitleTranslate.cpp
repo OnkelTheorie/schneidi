@@ -7,6 +7,7 @@
 
 #include "app/AiChat.h"
 #include "app/AiClient.h"
+#include "app/PrivacyNotice.h"
 #include "core/Editor.h"
 #include "core/I18n.h"
 #include "core/Project.h"
@@ -115,6 +116,8 @@ void MainWindow::translateSubtitleTrack(int trackIndex)
         statusBar()->showMessage(T("Testlauf: die KI-Übersetzung sendet nichts."), 5000);
         return;
     }
+    // Before the first request to a cloud provider: the subtitles' text goes there
+    if (!PrivacyNotice::confirmSend(this, endpoint, PrivacyNotice::Use::Subtitles, !m_autosaveDisabled)) return;
 
     // One translation job at a time: replace any running one cleanly
     cancelSubtitleTranslate();

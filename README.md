@@ -409,6 +409,12 @@ git clone https://github.com/OnkelTheorie/schneidi.git && cd schneidi
 cmake -S . -B build -G Ninja && cmake --build build && ./build/schneidi
 ```
 
+## Privacy
+
+schneidi has no server of its own and no telemetry: your videos and projects stay on your computer. Only what you start
+goes online (an AI provider you set up, the daily update check, extensions you install) - the full list is in
+[PRIVACY.md](PRIVACY.md) and in the app under Help › Privacy….
+
 ## Credits
 
 Developed by [OnkelTheorie](https://github.com/OnkelTheorie) with the help of [Claude](https://claude.ai) (Anthropic) as an AI coding assistant.
