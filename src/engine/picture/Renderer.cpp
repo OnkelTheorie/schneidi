@@ -65,6 +65,7 @@ extern "C" {
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <thread>
 #include <optional>
 #include <map>
 #include <condition_variable>
@@ -910,17 +911,74 @@ struct Renderer::Impl {
         n.deferred = false;
     }
 
-    // What a clip's pictures depend on (its content, effects, keyframes, graph; the file's stamp): the key of its
-    // pictures in echoHistory. Never 0
-    static uint64_t clipHistoryKey(const Clip& c)
+    // Echo history (Comp::Env::history): the key of a clip's content (everything stored on it: effects, keyframes,
+    // graph), made once per content - a JSON of the whole clip costs too much per frame. Remembered by the clip's
+    // address and compared whole (a clip of a multicam angle is a new copy per frame at a reused address)
+    struct ContentKey {
+        Clip clip;
+        uint64_t key = 0;
+    };
+    std::mutex contentKeyMutex;
+    std::map<const Clip*, ContentKey> contentKeys;
+    uint64_t contentKey(const Clip& c)
     {
+        {
+            std::lock_guard lock(contentKeyMutex);
+            const auto it = contentKeys.find(&c);
+            if (it != contentKeys.end() && it->second.clip == c) return it->second.key;
+        }
         const QByteArray json = QJsonDocument(ProjectFile::clipJson(c)).toJson(QJsonDocument::Compact);
         uint64_t k = qHashBits(json.constData(), size_t(json.size()), 0x6563686f);
-        if (!c.mediaPath.isEmpty()) {
-            const FileStamp::Stamp st = FileStamp::recent(c.mediaPath);
-            k ^= uint64_t(st.size) * 0x9e3779b97f4a7c15ull + uint64_t(st.modified);
-        }
+        k = k ? k : 1;
+        std::lock_guard lock(contentKeyMutex);
+        if (contentKeys.size() > 64) contentKeys.clear();
+        contentKeys[&c] = ContentKey{c, k};
+        return k;
+    }
+    // What a clip's pictures depend on besides its content, mixed into its content key: the files it reads (media or
+    // the proxy read for it, its LUT, the graph's files: a LUT, a texture, a media node's file) by their stamps, the
+    // preview's grade bypass and qualifier view. Never 0
+    uint64_t clipHistoryKey(const Clip& c, const EffectInstance& comp, const Ctx& ctx)
+    {
+        uint64_t k = contentKey(c);
+        auto mix = [&k](uint64_t v) { k ^= v + 0x9e3779b97f4a7c15ull + (k << 6) + (k >> 2); };
+        auto file = [&](const QString& path) {
+            if (path.isEmpty()) return;
+            const FileStamp::Stamp st = FileStamp::recent(path);
+            mix(qHash(path));
+            mix(uint64_t(st.size));
+            mix(uint64_t(st.modified));
+        };
+        if (!c.mediaPath.isEmpty()) file(options.proxy ? options.proxy(c.mediaPath) : c.mediaPath);
+        file(ColorGrade::lutPath(c));
+        CompGraph g;
+        if (::Comp::graphOf(comp, &g))
+            for (const CompNode& n : g.nodes)
+                for (const QString& fk : ::Comp::fileKeys(n.type))
+                    file(comp.params.value(CompGraph::paramKey(n.id, fk)).toString());
+        mix(ctx.bypassGrade ? 0x62797061ull : 0x6772616eull);
+        mix(c.id == ctx.maskClip ? 0x6d61736bull : 0x7069637400ull);
         return k ? k : 1;
+    }
+    // Does a clip's graph read an input at other times (an echo)? Its pictures may be in echoHistory
+    static bool readsPast(const Clip& c)
+    {
+        const EffectInstance* comp = EffectRegistry::instance(c, ::Comp::kEffectId);
+        CompGraph g;
+        if (!comp || !comp->enabled || !::Comp::graphOf(*comp, &g)) return false;
+        for (const CompNode& n : g.nodes)
+            if (const Comp::NodeType* k = Comp::find(n.type); k && !k->pastInput.isEmpty()) return true;
+        return false;
+    }
+    // The decoder lane of this thread's earlier pictures (an echo's copies): one per rendering thread, so parallel
+    // export workers each go forwards on their own instead of seeking one reader back and forth
+    std::mutex echoLaneMutex;
+    std::map<std::thread::id, int> echoLanes;
+    QString echoLane(const QString& lane)
+    {
+        std::lock_guard lock(echoLaneMutex);
+        const auto [it, added] = echoLanes.try_emplace(std::this_thread::get_id(), int(echoLanes.size()));
+        return lane + QStringLiteral("~echo") + QString::number(it->second);
     }
 
     // Evaluates the clip's compositing graph into img (same size, CompEval); false = the picture stays as it is.
@@ -941,6 +999,7 @@ struct Renderer::Impl {
         env.fps = ctx.fps;
         env.cancel = t_hints ? t_hints->cancel : nullptr;
         env.clip = &c;
+        env.storedComp = &comp; // the card gets a graph made for t (activeGraph): earlier times read the stored one
         env.takeBytes = [](size_t n) { return layerPool().take(n); };
         env.giveBytes = [](std::vector<uint8_t>&& v) { layerPool().give(std::move(v)); };
         env.clipPicture = [&]() -> const Comp::Buf* {
@@ -1010,7 +1069,7 @@ struct Renderer::Impl {
             } else {
                 if (c.mediaPath.isEmpty()) return false;
                 QSize native;
-                pic = mediaPicture(c, at, lane + QStringLiteral("~echo"), clip.w, clip.h, ctx, &native);
+                pic = mediaPicture(c, at, echoLane(lane), clip.w, clip.h, ctx, &native);
                 if (pic.empty() || pic.w != clip.w || pic.h != clip.h) return false;
                 layersDecoded.fetch_add(1, std::memory_order_relaxed);
             }
@@ -1026,10 +1085,11 @@ struct Renderer::Impl {
         if (!c.isNested()) {
             env.history = &echoHistory;
             std::optional<uint64_t> key;
-            env.historyKey = [&c, key, this]() mutable {
-                if (!key) key = clipHistoryKey(c);
+            env.historyKey = [&c, &comp, &ctx, key, this]() mutable {
+                if (!key) key = clipHistoryKey(c, comp, ctx);
                 return *key;
             };
+            env.historyTag = [&c, this] { return contentKey(c); };
             env.exact = [] { return t_exact; };
         }
         if (t_compCapture && t_compCapture->clip == &c && !t_compCapture->plan) {
@@ -4161,6 +4221,24 @@ void Renderer::trim(std::chrono::steady_clock::time_point now, int64_t shown)
         if (tl->nested)
             for (const Timeline& n : *tl->nested) collect(n, false);
     }
+    // Earlier pictures of echo nodes: all of them under memory pressure; otherwise those of clips (contents) the
+    // timeline no longer has with an echo - an edited clip, a removed echo, another project. Playing on keeps its own
+    if (d->echoHistory.bytes() > 0) {
+        if (pressure || !tl) {
+            d->echoHistory.clear();
+        } else {
+            QSet<uint64_t> live;
+            std::function<void(const Timeline&)> collect = [&](const Timeline& t) {
+                for (const Track& track : t.video)
+                    for (const Clip& c : track.clips)
+                        if (Impl::readsPast(c)) live.insert(d->contentKey(c));
+            };
+            collect(*tl);
+            if (tl->nested)
+                for (const Timeline& n : *tl->nested) collect(n);
+            d->echoHistory.keepOnly([&](uint64_t tag) { return live.contains(tag); });
+        }
+    }
     std::vector<Source> closed; // closed outside the lock (a reader joins its threads)
     std::lock_guard lock(d->sourceMutex);
     const auto fileOf = [](const QString& key) { return key.mid(key.indexOf('|') + 1); };
@@ -4226,6 +4304,7 @@ Renderer::Stats Renderer::stats() const
     s.layersCpu = d->layersCpu;
     s.layersCompGpu = d->layersCompGpu;
     s.gradients = d->gradientsBuilt;
+    s.echoHistoryBytes = d->echoHistory.bytes();
     std::lock_guard lock(d->sourceMutex);
     s.sourcesOpen = int(d->sources.size());
     return s;

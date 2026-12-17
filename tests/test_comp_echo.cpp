@@ -17,17 +17,26 @@
 #include "core/Project.h"
 #include "core/TimelineOps.h"
 #include "engine/picture/CompEval.h"
+#include "engine/FileStamp.h"
+#include "engine/MemoryRelease.h"
+#include "engine/ColorGrade.h"
 #include "engine/picture/CompNodes.h"
+#include "engine/picture/gpu/Gpu.h"
 
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QDateTime>
+#include <QFile>
 #include <QTemporaryDir>
+#include <QThread>
 
 #include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <thread>
+#include <vector>
 
 using namespace Picture::Comp;
 
@@ -398,6 +407,227 @@ void testVideo(const QString& dir)
     CHECK(lum(img, box(21), 90) > 240 && lum(img, box(18), 90) < 10);
 }
 
+
+// ---- GPU path: a ranged node above the echo (out of its range now, inside it at the copies' times) ----
+// clip(1); gradient(2) transparent at the top to red at the bottom; shadow(5) of it, white, 60 px up, range 0..1 s;
+// echo(3) of the shadow, echoes only; merge(4) bg clip, fg echo. The merge goes on the card, the gradient, shadow and
+// echo are evaluated on the CPU for it (a graph the card plans at frame t with the shadow out of its range)
+void testGpuRanged(const QString& dir)
+{
+    std::printf("GPU path: ranged node above the echo\n");
+    // A media clip (the card plans graphs of media clips, not of titles): a dark gray still
+    QImage still(320, 180, QImage::Format_RGB32);
+    still.fill(qRgb(20, 20, 20));
+    const QString png = dir + "/still.png";
+    if (!CHECK(still.save(png))) return;
+    Clip c;
+    c.id = 1;
+    c.mediaPath = png;
+    c.out = 39;
+    EffectRegistry::add(c, ::Comp::kEffectId);
+    EffectInstance& e = *EffectRegistry::instance(c, ::Comp::kEffectId);
+    CompGraph g;
+    g.nodes << CompNode{1, "clip", QPointF()} << CompNode{2, "gradient", QPointF()} << CompNode{3, "echo", QPointF()}
+            << CompNode{4, "merge", QPointF()} << CompNode{5, "shadow", QPointF()};
+    g.links << CompLink{2, 5, "src"} << CompLink{5, 3, "src"} << CompLink{1, 4, "bg"} << CompLink{3, 4, "fg"};
+    g.out = 4;
+    ::Comp::setGraph(e, g);
+    e.params.insert("n2.c0", QColor::fromRgba(qRgba(255, 0, 0, 0)));
+    e.params.insert("n2.c1", QColor(255, 0, 0));
+    for (const auto& [k, v] : std::vector<std::pair<QString, QVariant>>{
+             {"x", 0.0}, {"y", -60.0}, {"soft", 0.0}, {"color", QColor(255, 255, 255)}, {"opacity", 1.0},
+             {"from", 0.0}, {"until", 1.0}})
+        e.params.insert("n5." + k, v);
+    for (const auto& [k, v] : std::vector<std::pair<QString, QVariant>>{
+             {"count", 2}, {"delay", 0.12}, {"opacity", 1.0}, {"falloff", 1.0}, {"output", "echoes"}})
+        e.params.insert("n3." + k, v);
+    Timeline tl = emptyTimeline();
+    TimelineOps::ensureTracks(tl, TrackKind::Video, 1);
+    tl.video[0].clips << c;
+    // Frame 27 = 1.08 s: the shadow is out of its range, at its copies' times (frames 24, 21) inside it
+    auto frameOf = [&](bool gpu, bool* onCard) {
+        Picture::Options o;
+        o.format = kFormat;
+        o.mode = Picture::Mode::Export;
+        o.gpu = gpu;
+        Picture::Renderer r(tl, o);
+        const Picture::Frame f = r.render(27);
+        if (onCard) *onCard = f.gpu();
+        return f.toImage();
+    };
+    const QImage cpu = frameOf(false, nullptr);
+    // Near the top: the white shadow of the gradient 60 px lower (its copies), not the faint gradient alone
+    const int shadowed = qBlue(cpu.pixel(10, 20));
+    CHECK(shadowed > 60);
+    if (!Picture::Gpu::Service::instance()) {
+        std::printf("       (no graphics card: GPU half skipped)\n");
+        return;
+    }
+    bool onCard = false;
+    const QImage gpu = frameOf(true, &onCard);
+    if (!onCard) std::printf("       (frame on the CPU)\n");
+    if (!CHECK(std::abs(qBlue(gpu.pixel(10, 20)) - shadowed) <= 4))
+        std::printf("       GPU %s, CPU %s\n", qPrintable(QColor(gpu.pixel(10, 20)).name()),
+                    qPrintable(QColor(cpu.pixel(10, 20)).name()));
+}
+
+// ---- the history follows what the picture depends on: grade bypass, qualifier view, a LUT file overwritten ----
+bool writeLut(const QString& path, bool toRed, int second)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    QByteArray d("LUT_3D_SIZE 2\n");
+    for (int b = 0; b < 2; ++b)
+        for (int g = 0; g < 2; ++g)
+            for (int r = 0; r < 2; ++r)
+                d += toRed ? QByteArray("1 0 0\n")
+                           : QByteArray::number(r) + " " + QByteArray::number(g) + " " + QByteArray::number(b) + "\n";
+    f.write(d);
+    f.close();
+    const QDateTime when = QDateTime::fromSecsSinceEpoch(1'700'000'000 + second);
+    return f.open(QIODevice::ReadWrite) && f.setFileTime(when, QFileDevice::FileModificationTime);
+}
+
+void testHistoryKey(const QString& dir)
+{
+    std::printf("history: grade bypass, LUT overwritten\n");
+    // A white disc graded green (red and blue gain 0)
+    Clip c = movingShape(1, 0, 40);
+    EffectRegistry::add(c, "grade");
+    Keys::setStaticValue(c, AnimParam::GradeGainR, 0.0);
+    Keys::setStaticValue(c, AnimParam::GradeGainB, 0.0);
+    withEcho(c, {{"count", 2}, {"delay", 0.12}, {"opacity", 1.0}, {"falloff", 1.0}});
+    Timeline tl = emptyTimeline();
+    TimelineOps::ensureTracks(tl, TrackKind::Video, 1);
+    tl.video[0].clips << c;
+    auto bypass = std::make_shared<std::atomic<bool>>(false);
+    Picture::Options o;
+    o.format = kFormat;
+    o.mode = Picture::Mode::Preview;
+    o.gpu = false;
+    o.gradeBypass = bypass;
+    {
+        Picture::Renderer r(tl, o);
+        QImage img;
+        for (int f = 10; f <= 20; ++f) img = r.render(f).toImage();
+        // graded: the copy at frame 17 (x 142) is green, not white
+        const bool graded = qRed(img.pixel(142, 90)) < 40 && qGreen(img.pixel(142, 90)) > 200;
+        if (!CHECK(graded)) std::printf("       graded copy %s\n", qPrintable(QColor(img.pixel(142, 90)).name()));
+        bypass->store(true);
+        img = r.render(21).toImage(); // copies at 18, 15: made graded before, now bypassed
+        CHECK(qRed(img.pixel(148, 90)) > 240 && qBlue(img.pixel(148, 90)) > 240);
+        CHECK(qRed(img.pixel(130, 90)) > 240 && qBlue(img.pixel(130, 90)) > 240);
+    }
+    // A LUT on the clip, overwritten under the same name
+    FileStamp::setSettleMsForTest(50);
+    const QString lut = dir + "/echo.cube";
+    if (!CHECK(writeLut(lut, false, 0))) return;
+    auto settle = [&] {
+        FileStamp::now(lut);
+        QThread::msleep(100);
+        FileStamp::now(lut);
+        ColorGrade::revalidateLuts();
+    };
+    settle();
+    Clip l = movingShape(1, 0, 40);
+    EffectRegistry::add(l, "grade");
+    EffectRegistry::instance(l, "grade")->params["lut"] = lut;
+    withEcho(l, {{"count", 2}, {"delay", 0.12}, {"opacity", 1.0}, {"falloff", 1.0}});
+    Timeline lt = emptyTimeline();
+    TimelineOps::ensureTracks(lt, TrackKind::Video, 1);
+    lt.video[0].clips << l;
+    o.gradeBypass.reset();
+    Picture::Renderer r(lt, o);
+    QImage img;
+    for (int f = 10; f <= 20; ++f) img = r.render(f).toImage();
+    CHECK(qBlue(img.pixel(142, 90)) > 240); // identity: white copies
+    if (!CHECK(writeLut(lut, true, 10))) return;
+    settle();
+    img = r.render(21).toImage(); // copies at 18, 15 through the new LUT: red
+    if (!CHECK(qRed(img.pixel(148, 90)) > 240 && qBlue(img.pixel(148, 90)) < 15))
+        std::printf("       copy after the new LUT %s\n", qPrintable(QColor(img.pixel(148, 90)).name()));
+    FileStamp::forget();
+}
+
+// ---- export renders frames on several threads at once: the same pictures as one after another ----
+void testParallel(const QString& dir)
+{
+    if (!Check::haveFfmpeg()) return;
+    std::printf("renderer: parallel frames = one after another\n");
+    // Long GOP (key frame every 50): a decoder asked out of order has to seek
+    const QString file = Check::makeMedia(
+        dir + "/gop.mp4", {"-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=6", "-c:v", "mpeg4", "-q:v", "3", "-g", "50",
+                           "-bf", "0"});
+    if (!CHECK(!file.isEmpty())) return;
+    Clip a;
+    a.id = 1;
+    a.mediaPath = file;
+    a.out = 149;
+    withEcho(a, {{"count", 4}, {"delay", 0.08}, {"opacity", 0.7}, {"falloff", 0.7}, {"mode", "screen"},
+                 {"shift_x", 6.0}});
+    Timeline tl = emptyTimeline();
+    TimelineOps::ensureTracks(tl, TrackKind::Video, 1);
+    tl.video[0].clips << a;
+    Picture::Options o;
+    o.format = kFormat;
+    o.mode = Picture::Mode::Export;
+    o.gpu = false;
+    const int from = 20, n = 60, threads = 4;
+    std::vector<QImage> one(n), many(n);
+    {
+        Picture::Renderer r(tl, o);
+        for (int i = 0; i < n; ++i) one[size_t(i)] = r.render(from + i).toImage();
+    }
+    o.parallelFrames = threads;
+    {
+        Picture::Renderer r(tl, o);
+        std::atomic<int> next{0};
+        std::vector<std::thread> pool;
+        for (int k = 0; k < threads; ++k)
+            pool.emplace_back([&] {
+                for (int i; (i = next.fetch_add(1)) < n;) many[size_t(i)] = r.render(from + i).toImage();
+            });
+        for (std::thread& t : pool) t.join();
+    }
+    int differ = 0;
+    for (int i = 0; i < n; ++i) differ += one[size_t(i)].isNull() || one[size_t(i)] != many[size_t(i)];
+    if (!CHECK(differ == 0)) std::printf("       %d of %d frames differ\n", differ, n);
+}
+
+// ---- memory: trim keeps the history while the echo plays on, drops it without the echo or under pressure ----
+void testHistoryTrim()
+{
+    std::printf("history: trim\n");
+    Clip c = movingShape(1, 0, 40);
+    withEcho(c, {{"count", 3}, {"delay", 0.12}});
+    Timeline tl = emptyTimeline();
+    TimelineOps::ensureTracks(tl, TrackKind::Video, 1);
+    tl.video[0].clips << c;
+    Picture::Options o;
+    o.format = kFormat;
+    o.mode = Picture::Mode::Preview;
+    o.gpu = false;
+    Picture::Renderer r(tl, o);
+    for (int f = 5; f <= 12; ++f) r.render(f);
+    CHECK(r.stats().echoHistoryBytes > 0);
+    r.trim(12);
+    CHECK(r.stats().echoHistoryBytes > 0); // still playing: kept
+    // The echo taken off the clip: its pictures go
+    Timeline plain = tl;
+    plain.video[0].clips[0].effects.clear();
+    r.update(plain);
+    r.trim(12);
+    CHECK(r.stats().echoHistoryBytes == 0);
+    // Back, played, then the system runs short of memory
+    r.update(tl);
+    for (int f = 5; f <= 12; ++f) r.render(f);
+    CHECK(r.stats().echoHistoryBytes > 0);
+    MemoryRelease::setPressureForTests(1);
+    r.trim(12);
+    MemoryRelease::setPressureForTests(-1);
+    CHECK(r.stats().echoHistoryBytes == 0);
+}
+
 void testTiming()
 {
     const QSize size(1080, 1920);
@@ -467,6 +697,10 @@ int main(int argc, char** argv)
     testDeterministicAndHistory();
     testRenderer();
     testVideo(tmp.path());
+    testGpuRanged(tmp.path());
+    testHistoryKey(tmp.path());
+    testParallel(tmp.path());
+    testHistoryTrim();
     testTiming();
     return Check::result();
 }

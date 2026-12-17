@@ -97,7 +97,8 @@ struct NodeCtx {
     // What an input shows at another clip frame (fractional; an echo's earlier copies): the input's whole subgraph
     // evaluated at that time (keyframes, ranges, the clip's picture and a cut-out's matte of then), or taken from the
     // engine's picture history. nullptr = nothing there: before the clip's start or after its end, not connected, or
-    // not available (the single-node runner without RunOptions::inputAt, a compound clip's track)
+    // not available (the single-node runner without RunOptions::inputAt, a compound clip's track). The picture is owned
+    // (shared with the history at most): a caller may keep it
     std::function<std::shared_ptr<const Buf>(const QString& input, double clipTime)> inputAt;
 
     bool cancelled() const { return cancel && cancel->load(std::memory_order_relaxed); }
