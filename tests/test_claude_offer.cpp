@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The offer to connect Claude (app start question, terminal tip; cli/Setup.h): only when Claude Code or Desktop is
 // there and schneidi is connected to neither; at most kOfferTimes times, kOfferDays apart; never after "don't ask
-// again" (`setup claude --never`); not once the skill is installed or Claude Desktop has the MCP server.
+// again" (`setup claude --never`); not once Claude Code or Claude Desktop has the MCP server.
 #include "check.h"
 
 #include "cli/Setup.h"
@@ -77,10 +77,11 @@ int main(int argc, char** argv)
     CHECK_EQ(Cli::Setup::run({"claude", "--never", "--remove"}, false), 2); // --never stands alone
     resetOffer();
 
-    // Connected through Claude Code (the skill is there): no offer
+    // The skill alone is no connection: the tools come from the MCP server (an older setup without the `claude` command
+    // installed only the skill and was never offered again, report 17.12.)
     writeFile(code + "/skills/schneidi/SKILL.md", "# schneidi\n");
-    CHECK(Cli::Setup::connected());
-    CHECK(!Cli::Setup::offerDue());
+    CHECK(!Cli::Setup::connected());
+    CHECK(Cli::Setup::offerDue());
     QDir(code + "/skills").removeRecursively();
     CHECK(Cli::Setup::offerDue());
 

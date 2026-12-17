@@ -7,7 +7,7 @@ schneidi has seven pages – Media, Edit, Compositing, Color, Studio, Direct and
 [![Download](https://img.shields.io/github/v/release/OnkelTheorie/schneidi?label=Download&color=2ea44f)](https://github.com/OnkelTheorie/schneidi/releases/latest)
 [![Website](https://img.shields.io/badge/Website-schneidi.zen--it.digital-blue)](https://schneidi.zen-it.digital/)
 
-**[Download the latest release](https://github.com/OnkelTheorie/schneidi/releases/latest)** (Linux AppImage, Debian package or Arch Linux package). Windows: no download yet – [build it yourself](#building) (tested less thoroughly than Linux); an installer is planned for 1.0. The bundled packages include x264/x265 (GPL) for the best H.264/H.265 quality without a graphics card encoder ([licenses](THIRD_PARTY.md)).
+**[Download the latest release](https://github.com/OnkelTheorie/schneidi/releases/latest)** (Linux AppImage, Debian package or Arch Linux package). Windows: no download yet – [build it yourself, step by step](BUILDING.md#windows-step-by-step) (tested less thoroughly than Linux); an installer is planned for 1.0. The bundled packages include x264/x265 (GPL) for the best H.264/H.265 quality without a graphics card encoder ([licenses](THIRD_PARTY.md)).
 
 **Try the AI in two minutes:** make the AppImage executable (`chmod +x schneidi-*.AppImage`) and start it, open a video, click **✧ AI** at the top and pick a provider – a local model through [Ollama](https://ollama.com) needs no account (`ollama pull qwen3`, and start Ollama with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`: the tools and the editing guide do not fit its default context), Claude or an OpenAI-compatible service needs a key. Then type what you want: "remove the pauses", "cut it to the beat".
 
@@ -33,6 +33,21 @@ schneidi has seven pages – Media, Edit, Compositing, Color, Studio, Direct and
 - **Everything stays on your computer.** Speech recognition (whisper.cpp), text-based editing, sync by sound and rendering work offline – no account, no cloud, no telemetry, open source (AGPL-3.0-only). The only request schneidi makes by itself is a check for a new release on GitHub, at most once a day (off in File › Settings). The AI chat talks only to the provider you pick; with Ollama it stays on your computer too.
 - **Long recordings of one event.** Sync hours of recordings from several PCs or cameras by their sound and cut them in a multicam view that shows up to 16 angles at once.
 
+## Coming from Premiere Pro, Resolve or Final Cut?
+
+What editors who cut every day ask for first – no paid version, nothing locked:
+
+- **Your hands already know it:** shortcut presets for Premiere Pro and Final Cut, `.kys` import, two keys per function, mouse-wheel presets from Premiere, Vegas, Kdenlive, Shotcut or CapCut, Ctrl+K to find any command.
+- **Real trimming:** ripple, roll, slip and slide, a two-up/four-up trim view while you drag an edit, J/K/L with frame steps, sound while scrubbing – and the timeline **never zooms or scrolls by itself**, only when you do it.
+- **Bring a cut in, hand it over:** FCP7 XML, OpenTimelineIO and EDL in both directions.
+- **Plays without stutter:** own decoder on the graphics card, proxies made by the graphics card's encoder (offered when playback cannot keep up), a render cache, the picture on a second monitor.
+- **Color that reads your footage:** an input color space per clip (Apple Log, S-Log3, V-Log, LogC3, Display P3, HLG, PQ), wheels, curves, a qualifier, tracked windows, a stills gallery, scopes in their own window; export as Rec.709, Rec.2020, HLG or PQ, HDR passed through in 10 bit.
+- **Sound you can deliver:** a sample-exact audio engine, track automation with Touch and Latch write modes, 5.1/7.1 with routing and a surround panner, loudness to a target in one click, and **stems** – every audio track as a stream of its own in the export.
+- **Fast delivery:** Smart Render copies unchanged parts of H.264/H.265 recordings, ProRes and DNxHR, render to a file size, and a check before export that catches a forgotten black frame, missing media and wrong loudness.
+- **Multicam with 16 angles at once**, synced by sound; compound clips, several timelines per project, stabilization.
+
+Every detail: [FEATURES.md](FEATURES.md).
+
 ## Use with AI (MCP)
 
 schneidi is an [MCP](https://modelcontextprotocol.io) server too: Claude Code, Claude Desktop and other MCP clients
@@ -44,7 +59,8 @@ or in the app File › Settings › AI › Connect with Claude…). It adds the 
 with the path of this installation and installs the editing guide as a skill for Claude Code
 ([skills/schneidi](skills/schneidi/SKILL.md): workflow and how-tos for highlight reels, talking heads, shorts, ads,
 templates, subtitles, color, compositing, sound). `--only code` / `--only desktop` picks one, `--remove` takes it out
-again. Run it again when the AppImage has a new name after an update.
+again. The skill keeps up with updates by itself (the MCP server refreshes it when Claude starts it, unless you edited
+it); run `setup claude` again only when the AppImage has a new name after an update.
 
 **By hand** – Claude Code:
 
@@ -109,6 +125,8 @@ The short version, one line per item. **Every detail is in [FEATURES.md](FEATURE
 - Multicam with up to 16 angles at once, synced by sound
 - Text-based editing: delete words in the transcript to cut them
 - Speed ramps and smooth slow motion with own optical flow
+- A two-up/four-up trim view while dragging an edit; the timeline never zooms or scrolls unless you do it
+- Video stabilization; the preview on a second monitor
 - An overview strip of the whole timeline above the detail view (optional)
 - Sound while scrubbing; an optional magnetic main track; a Timeline settings tab with wheel, zoom and scrolling presets for people coming from other editors
 - Touch input on touch screens and tablets; phone and tablet layouts (an Android app as a prototype, no download yet)
@@ -147,6 +165,8 @@ The short version, one line per item. **Every detail is in [FEATURES.md](FEATURE
 **Export**
 - H.264, H.265 (also 10-bit), AV1, VP9, ProRes, DNxHR, GIF, image sequences, audio only; hardware encoders
 - Smart Render copies unchanged parts instead of encoding them again
+- Stems: every audio track as a stream of its own next to the mix, for a remix later
+- Proxies and a render cache, made by the graphics card when there is one
 - Render to a file size (for Discord, WhatsApp or mail)
 - Interlaced footage deinterlaced the same way in preview, proxy and export
 - A check before export: gaps, missing files, loudness, unreadable subtitles, text a phone app covers
@@ -379,38 +399,14 @@ the same tasks, against an AI without an editor.
 
 ## Building
 
-C++20, Qt 6 Widgets, FFmpeg libraries (own picture and audio engine), CMake.
+**Never built a program before? [BUILDING.md](BUILDING.md) goes through it step by step** – [Windows](BUILDING.md#windows-step-by-step) and [Linux](BUILDING.md#linux-step-by-step), from installing the tools to starting schneidi. It also has the details for packagers (AppImage, Debian, Arch, options, tests).
 
-**Linux (Debian/Ubuntu):**
+C++20, Qt 6 Widgets, FFmpeg 7 libraries (own picture and audio engine), CMake. The short version for Debian:
 
 ```bash
-sudo apt install build-essential cmake ninja-build pkg-config qt6-base-dev qt6-base-private-dev libavformat-dev libavcodec-dev libswresample-dev libswscale-dev libavutil-dev libminiaudio-dev
+sudo apt install git build-essential cmake ninja-build pkg-config qt6-base-dev qt6-base-private-dev libavformat-dev libavcodec-dev libswresample-dev libswscale-dev libavutil-dev libminiaudio-dev
+git clone https://github.com/OnkelTheorie/schneidi.git && cd schneidi
 cmake -S . -B build -G Ninja && cmake --build build && ./build/schneidi
-```
-
-Optional: `libavfilter-dev` (effect "FFmpeg filter": a filter chain on a clip) and `qt6-shader-baker` (effect "Shader": own GLSL effects, compiled at run time by its `qsb` program; GPL-3, so the AppImage/Windows packages do not bundle it - an installed one is found). Without them those two effects say they are not available; everything else works.
-
-Other distributions: the same libraries (Qt 6 Widgets/Network and its private GUI headers, FFmpeg 7). Without a miniaudio package (openSUSE, Fedora) the build uses the copy in `third_party/miniaudio` (`-DSCHNEIDI_SYSTEM_MINIAUDIO=ON` insists on the system's). Notes for distribution packagers and an openSUSE spec file: [packaging/linux/opensuse](packaging/linux/opensuse).
-
-AppImage: `packaging/linux/build-appimage.sh` → `dist/schneidi-<version>-x86_64.AppImage` with an own slim FFmpeg including x264/x265 (GPL; build packages `libx264-dev libx265-dev`); `GPL_ENCODERS=0` builds a GPL-free one instead (`…-lgpl.AppImage`: OpenH264/kvazaar, x264/x265 as an optional download in the program); bundled libraries and their licenses: [THIRD_PARTY.md](THIRD_PARTY.md)
-Debian package (system Qt/FFmpeg, no bundling): `cmake --build build && cpack --config build/CPackConfig.cmake -G DEB` → `dist/schneidi_<version>_amd64.deb`
-The .deb is built for Debian 13: it needs exactly its Qt 6.8.2 (the GPU viewer uses Qt's private RHI interface) and FFmpeg 7.1; on every other system use the AppImage.
-Arch Linux package: `packaging/linux/arch/PKGBUILD` (`makepkg -si`, against Arch's own Qt and FFmpeg; [packaging/linux/arch](packaging/linux/arch/README.md)); each release has the built `schneidi-<version>-1-x86_64.pkg.tar.zst` (`sudo pacman -U …`), which needs a rebuild after an Arch Qt update.
-
-**Windows:** via [MSYS2](https://www.msys2.org), UCRT64 environment. Clone the repo into a path without spaces or non-ASCII characters, then:
-
-```bash
-pacman -S --needed mingw-w64-ucrt-x86_64-{toolchain,cmake,ninja,pkgconf,qt6-base,qt6-svg,ntldd,miniaudio}
-pacman -S --needed nasm make diffutils mingw-w64-ucrt-x86_64-{openh264,kvazaar,svt-av1,libvpx,dav1d,opus,lame,libvpl,libx264,x265}
-packaging/windows/build-windows.sh
-```
-
-Result: `dist/schneidi-windows-<version>.zip` (portable folder) and, if [Inno Setup 6](https://jrsoftware.org/isinfo.php) is installed (`winget install JRSoftware.InnoSetup`), `dist/schneidi-setup-<version>.exe`. Like the AppImage: the first run builds the own slim FFmpeg with x264/x265 (`packaging/windows/build-ffmpeg-lgpl.sh`, into `build-ffmpeg/prefix` or `FFMPEG_PREFIX`). `GPL_ENCODERS=0` builds without any GPL library (`build-ffmpeg-lgpl/prefix`, `…-lgpl.zip`; the installer then offers x264/x265 as an optional download).
-
-**Tests:**
-
-```bash
-cmake -S . -B build-tests -G Ninja -DSCHNEIDI_TESTS=ON && cmake --build build-tests && ctest --test-dir build-tests --output-on-failure
 ```
 
 ## Credits

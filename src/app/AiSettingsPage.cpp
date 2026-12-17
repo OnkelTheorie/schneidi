@@ -271,7 +271,6 @@ QString AiSettingsPage::claudeResultText(const QJsonObject& result, bool remove)
         if (r.isEmpty()) continue;
         const QString state = r.value("state").toString();
         const QString word = state == "done"      ? (remove ? T("entfernt") : T("eingerichtet"))
-                             : state == "partly"  ? T("teilweise eingerichtet")
                              : state == "skipped" ? T("nicht gefunden, übersprungen")
                                                   : T("fehlgeschlagen");
         QString line = T("%1: %2").arg(name, word);

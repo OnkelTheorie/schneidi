@@ -9,7 +9,7 @@
 # Runs in MSYS2 (environment UCRT64). Layout as in src/engine/Bundle.h:
 #   schneidi.exe ffmpeg.exe ffprobe.exe *.dll  platforms/ styles/ …
 # Run from the project folder:  packaging/windows/build-windows.sh
-# Packages: see README.md (section Windows)
+# Packages: see BUILDING.md (Windows, step by step)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -20,6 +20,19 @@ VERSION="$(sed -n 's/^project(schneidi VERSION \([0-9.]*\).*/\1/p' "$ROOT/CMakeL
 VERSION="${VERSION:-0.1.0}"
 
 [ "${MSYSTEM:-}" = "UCRT64" ] || { echo "!! Please run in the MSYS2 environment UCRT64" >&2; exit 1; }
+
+# Tools this script needs later on: say so now, not after a long build (the FFmpeg script checks its own)
+MISSING=()
+for tool in cmake:mingw-w64-ucrt-x86_64-cmake ninja:mingw-w64-ucrt-x86_64-ninja g++:mingw-w64-ucrt-x86_64-toolchain \
+    pkg-config:mingw-w64-ucrt-x86_64-pkgconf windeployqt6:mingw-w64-ucrt-x86_64-qt6-base \
+    ntldd:mingw-w64-ucrt-x86_64-ntldd zip:zip; do
+    command -v "${tool%%:*}" >/dev/null || MISSING+=("${tool#*:}")
+done
+if [ ${#MISSING[@]} -gt 0 ]; then
+    echo "!! missing build packages, install them with:" >&2
+    echo "   pacman -S --needed ${MISSING[*]}" >&2
+    exit 1
+fi
 
 # FFmpeg: the slim one of packaging/windows/build-ffmpeg-lgpl.sh (components: packaging/ffmpeg-components.txt) in
 # FFMPEG_PREFIX, built there when it has no ffmpeg.exe. Checked at the end: GPL_ENCODERS=0 with `schneidi-cli
@@ -117,7 +130,7 @@ windeployqt6 --release --no-translations --no-system-d3d-compiler --no-opengl-sw
 mkdir -p "$OUT/translations"
 for lang in de es fr pl ru; do
     qm="$UCRT/share/qt6/translations/qtbase_$lang.qm"
-    if [ -f "$qm" ]; then cp "$qm" "$OUT/translations/"; else echo "!! Qt-Übersetzung fehlt: $qm (pacman -S mingw-w64-ucrt-x86_64-qt6-translations)" >&2; fi
+    if [ -f "$qm" ]; then cp "$qm" "$OUT/translations/"; else echo "!! Qt translation missing: $qm (pacman -S mingw-w64-ucrt-x86_64-qt6-translations)" >&2; fi
 done
 
 # offscreen: für den unsichtbaren Testlauf (--screenshot), wie im AppImage
@@ -184,7 +197,7 @@ mkdir -p "$DIST"
 ZIP="$DIST/schneidi-windows-$VERSION$SUFFIX.zip"
 rm -f "$ZIP"
 (cd "$BUILD" && zip -qr9 "$ZIP" schneidi)
-echo ">> fertig: $ZIP ($(du -h "$ZIP" | cut -f1))"
+echo ">> done: $ZIP ($(du -h "$ZIP" | cut -f1))"
 
 # --- Installer (Inno Setup 6, einmalig: winget install JRSoftware.InnoSetup) ---
 ISCC="${ISCC:-}" # Pfad zur ISCC.exe lässt sich auch vorgeben
@@ -193,7 +206,7 @@ for d in "$LOCAL/Programs/Inno Setup 6" "/c/Program Files/Inno Setup 6" "/c/Prog
     [ -z "$ISCC" ] && [ -f "$d/ISCC.exe" ] && ISCC="$d/ISCC.exe"
 done
 if [ -z "$ISCC" ]; then
-    echo "!! Inno Setup nicht gefunden – kein Installer (winget install JRSoftware.InnoSetup)" >&2
+    echo "!! Inno Setup not found - no installer built (optional: winget install JRSoftware.InnoSetup)" >&2
     exit 0
 fi
 # MSYS2 würde /DName=… sonst für einen Pfad halten und umschreiben
@@ -202,4 +215,4 @@ ISCC_EXTRA=("/Fschneidi-setup-$VERSION$SUFFIX")
 MSYS2_ARG_CONV_EXCL="*" "$ISCC" /Q "/DVersion=$VERSION" "${ISCC_EXTRA[@]}" "/DSourceDir=$(cygpath -w "$OUT")" "/DOutputDir=$(cygpath -w "$DIST")" \
     "$(cygpath -w "$ROOT/packaging/windows/schneidi.iss")"
 SETUP="$DIST/schneidi-setup-$VERSION$SUFFIX.exe"
-echo ">> fertig: $SETUP ($(du -h "$SETUP" | cut -f1))"
+echo ">> done: $SETUP ($(du -h "$SETUP" | cut -f1))"

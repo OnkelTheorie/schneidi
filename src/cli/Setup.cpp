@@ -16,6 +16,7 @@
 #include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QThread>
 
 #include <cstdio>
 #include <mutex>
@@ -32,6 +33,13 @@ QString claudeCodeDir()
 {
     const QString env = qEnvironmentVariable("CLAUDE_CONFIG_DIR");
     return env.isEmpty() ? QDir::home().filePath(".claude") : env;
+}
+
+// Claude Code's own settings with the user's MCP servers
+QString claudeCodeConfig()
+{
+    const QString env = qEnvironmentVariable("CLAUDE_CONFIG_DIR");
+    return env.isEmpty() ? QDir::home().filePath(".claude.json") : QDir(env).filePath(".claude.json");
 }
 
 QString claudeDesktopDir()
@@ -68,6 +76,66 @@ bool runClaude(const QString& exe, const QStringList& args, QString* output)
     return finished && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
 }
 
+// Without the `claude` command (the Claude desktop app brings Claude Code along and puts none on the PATH): the entry
+// `claude mcp add --scope user` makes, written straight into ~/.claude.json. Everything else in there stays; a file
+// that is no JSON object is left alone. A running Claude Code writes that file too: when it changed between reading
+// and writing, or is held open by it (Windows), a moment later once more from the start.
+bool editCodeConfig(bool remove, QString* error)
+{
+    const QString file = claudeCodeConfig(), shown = QDir::toNativeSeparators(file);
+    const auto read = [&file](QByteArray* data) {
+        QFile f(file);
+        if (!f.exists()) return true;
+        if (!f.open(QIODevice::ReadOnly)) return false;
+        *data = f.readAll();
+        return f.error() == QFileDevice::NoError;
+    };
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        if (attempt > 0) QThread::msleep(150);
+        QByteArray before;
+        if (!read(&before)) {
+            *error = "cannot read " + shown;
+            continue;
+        }
+        const bool isNew = before.trimmed().isEmpty();
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(before, &err);
+        if (!isNew && !doc.isObject())
+            return *error = shown + (doc.isNull() ? " is not valid JSON (" + err.errorString() + ")" : QString(" is no JSON object"))
+                            + "; left unchanged", false;
+        QJsonObject config = doc.object();
+        if (config.contains("mcpServers") && !config["mcpServers"].isObject())
+            return *error = "\"mcpServers\" in " + shown + " is no object; left unchanged", false;
+        QJsonObject servers = config["mcpServers"].toObject();
+        if (remove) {
+            if (!servers.contains(kName)) return true;
+            servers.remove(kName);
+        } else {
+            QStringList server = serverCommand();
+            const QString program = server.takeFirst();
+            servers[kName] = QJsonObject{{"type", "stdio"},
+                                         {"command", program},
+                                         {"args", QJsonArray::fromStringList(server)},
+                                         {"env", QJsonObject{}}};
+        }
+        config["mcpServers"] = servers;
+        QSaveFile out(file); // (keeps the permissions of a file that is there)
+        if (!out.open(QIODevice::WriteOnly) || out.write(QJsonDocument(config).toJson(QJsonDocument::Indented)) < 0
+            || !out.flush())
+            return *error = "cannot write " + shown, false;
+        if (!QFileInfo::exists(file)) out.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+        QByteArray now;
+        if (!read(&now) || now != before) {
+            out.cancelWriting();
+            *error = shown + " keeps changing (close Claude and try again)";
+            continue;
+        }
+        if (out.commit()) return true;
+        *error = "cannot write " + shown + " (close Claude and try again)";
+    }
+    return false;
+}
+
 QJsonObject setupCode(bool remove)
 {
     const QString exe = findClaude();
@@ -95,21 +163,27 @@ QJsonObject setupCode(bool remove)
 
     const QStringList server = serverCommand();
     if (exe.isEmpty()) {
-        // Without the claude command the user's MCP list cannot be changed safely (it lives in a big shared file)
-        notes << (remove ? QString("remove the MCP server yourself: claude mcp remove --scope user %1").arg(kName)
-                         : QString("claude command not found; add the MCP server yourself: claude mcp add --scope user "
-                                   "%1 -- %2").arg(kName, server.join(' ')));
-        return {{"state", ok ? "partly" : "failed"}, {"message", notes.join("; ")}, {"skill", out["skill"]}};
-    }
-    QString output;
-    // Replace an older entry (another installation or version), so the server is always this one
-    runClaude(exe, {"mcp", "remove", "--scope", "user", kName}, &output);
-    if (!remove) {
-        if (runClaude(exe, QStringList{"mcp", "add", "--scope", "user", kName, "--"} + server, &output)) {
-            out["mcp"] = server.join(' ');
-        } else {
+        QString error;
+        if (!editCodeConfig(remove, &error)) {
             ok = false;
-            notes << "claude mcp add failed: " + output;
+            notes << error
+                  << (remove ? QString("remove the MCP server yourself: claude mcp remove --scope user %1").arg(kName)
+                             : QString("add the MCP server yourself: claude mcp add --scope user %1 -- %2")
+                                   .arg(kName, server.join(' ')));
+        } else if (!remove) {
+            out["mcp"] = server.join(' ');
+        }
+    } else {
+        QString output;
+        // Replace an older entry (another installation or version), so the server is always this one
+        runClaude(exe, {"mcp", "remove", "--scope", "user", kName}, &output);
+        if (!remove) {
+            if (runClaude(exe, QStringList{"mcp", "add", "--scope", "user", kName, "--"} + server, &output)) {
+                out["mcp"] = server.join(' ');
+            } else {
+                ok = false;
+                notes << "claude mcp add failed: " + output;
+            }
         }
     }
     out["state"] = ok ? "done" : "failed";
@@ -165,6 +239,12 @@ void print(const QJsonObject& o, bool pretty)
 }
 
 } // namespace
+
+void refreshClaudeSkill()
+{
+    const QString dir = claudeCodeDir();
+    if (QFileInfo(dir).isDir()) Guide::refreshSkill(QDir(dir).filePath("skills/" + kName));
+}
 
 QStringList serverCommand()
 {
@@ -244,12 +324,9 @@ QStringList claudeFound()
 
 bool connected()
 {
-    if (QFileInfo::exists(QDir(claudeCodeDir()).filePath("skills/" + kName + "/SKILL.md"))) return true;
-    // Claude Code's MCP servers (also added by hand with `claude mcp add`, any scope): ~/.claude.json, or the file
-    // in CLAUDE_CONFIG_DIR
-    const QString env = qEnvironmentVariable("CLAUDE_CONFIG_DIR");
-    if (QFile f(env.isEmpty() ? QDir::home().filePath(".claude.json") : QDir(env).filePath(".claude.json"));
-        f.open(QIODevice::ReadOnly)) {
+    // Claude Code's MCP servers, also those added by hand with `claude mcp add` (any scope). The skill alone does not
+    // count: it only explains the tools.
+    if (QFile f(claudeCodeConfig()); f.open(QIODevice::ReadOnly)) {
         const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
         if (o.value("mcpServers").toObject().contains(kName)) return true;
         const QJsonObject projects = o.value("projects").toObject();
