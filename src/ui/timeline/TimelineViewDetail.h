@@ -84,8 +84,8 @@ inline void drawAdjustmentBody(QPainter& p, const QRect& body, const QColor& bas
     p.save();
     p.setClipRect(body);
     p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(base.lighter(135), 1));
-    for (int x = body.left() - body.height(); x < body.right(); x += 9)
+    p.setPen(QPen(base.lighter(122), 1));
+    for (int x = body.left() - body.height(); x < body.right(); x += 11)
         p.drawLine(QPointF(x, body.bottom() + 1), QPointF(x + body.height() + 1, body.top()));
     if (body.height() >= 12 && body.width() >= 24) {
         const double d = std::min(16.0, body.height() - 6.0);
