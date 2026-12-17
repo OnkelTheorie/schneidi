@@ -707,6 +707,7 @@ void MainWindow::buildUi()
     connect(m_effects, &EffectsLibrary::titleRequested, this,
             [this, tv](int kind) { m_editor->addTitle(tv->playhead(), -1, 0, TitleKind(kind)); });
     connect(m_effects, &EffectsLibrary::creditsRequested, this, [this, tv] { m_editor->addCredits(tv->playhead(), -1); });
+    connect(m_effects, &EffectsLibrary::adjustmentRequested, this, [this, tv] { m_editor->addAdjustment(tv->playhead(), -1); });
     connect(m_effects, &EffectsLibrary::shapeRequested, this, [this, tv](const QString& kind) { addShape(tv->playhead(), -1, kind); });
     connect(m_effects, &EffectsLibrary::drawRequested, this, [this] { setDrawTool(true); });
     m_effects->setHistory([this] { return m_project->undoStack(); }); // recently used = what changed the project
@@ -819,6 +820,10 @@ void MainWindow::onDrop(const QStringList& paths, int frame, int track, PlacePar
         }
         if (p == MediaPool::CreditsItem) {
             m_editor->addCredits(frame, track);
+            return;
+        }
+        if (p == MediaPool::AdjustmentItem) {
+            m_editor->addAdjustment(frame, track);
             return;
         }
         m_editor->addTitle(frame, track, 0,

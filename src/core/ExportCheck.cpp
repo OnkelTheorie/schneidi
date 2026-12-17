@@ -227,7 +227,7 @@ QVector<QPair<int, int>> pictureCoverage(const Timeline& tl, int lo, int hi)
     for (const Track& t : tl.video) {
         if (t.hidden) continue;
         for (const Clip& c : t.clips)
-            if (c.enabled && c.end() > lo && c.start < hi) ranges.append({std::max(lo, c.start), std::min(hi, c.end())});
+            if (c.enabled && !c.isAdjustment() && c.end() > lo && c.start < hi) ranges.append({std::max(lo, c.start), std::min(hi, c.end())});
     }
     std::sort(ranges.begin(), ranges.end());
     QVector<QPair<int, int>> merged;

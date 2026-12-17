@@ -1939,6 +1939,87 @@ struct Renderer::Impl {
         if (paint) ShapePaint::paint(canvas.data(), canvas.w, canvas.h, {}, o, shapeTitleAt(c, t), reveal, sy, k, shapeFill(c, t));
     }
 
+    // An adjustment clip (ClipKind::Adjustment) at clip frame t: the frame so far (every track below it) through the
+    // clip's effects, then its crop and transform (what the moved picture leaves free is the background: black on the
+    // outer timeline of an opaque output, else transparent), mixed back over the frame with strength k (opacity times
+    // fade). Nothing to do (no effect, no transform): the frame is not touched (no copy)
+    void adjustBelow(Image& canvas, const Clip& c, int t, const Ctx& ctx, const QString& lane, double k, bool black)
+    {
+        if (k <= 0 || canvas.empty()) return;
+        const bool transform = Keys::hasTransform(c), crop = Keys::hasCrop(c);
+        bool any = transform || crop || (c.id == ctx.maskClip && GradeQualifier::exists(c));
+        for (const EffectInstance& e : c.effects) any = any || e.enabled;
+        if (!any) return;
+        const int W = canvas.w, H = canvas.h;
+        Image src(W, H);
+        std::memcpy(src.data(), canvas.data(), src.px.size());
+        const QSizeF fit(ctx.PW, ctx.PH);
+        applyEffects(src, c, t, ctx, H, fit, lane);
+        if (src.w != W || src.h != H || src.px.size() != canvas.px.size()) return;
+        if (transform || crop) {
+            auto val = [&](AnimParam p) { return Keys::valueAt(c, p, t); };
+            if (crop) {
+                const uint8_t none[4] = {0, 0, 0, 0};
+                Compose::crop(src.data(), W, H, val(AnimParam::CropLeft) / fit.width() * W,
+                              val(AnimParam::CropTop) / fit.height() * H, (1 - val(AnimParam::CropRight) / fit.width()) * W,
+                              (1 - val(AnimParam::CropBottom) / fit.height()) * H, none);
+            }
+            const double sx = W / ctx.PW, sy = H / ctx.PH;
+            const double zx = transform ? val(AnimParam::ZoomX) : 1.0, zy = transform ? val(AnimParam::ZoomY) : 1.0;
+            const double x = transform ? val(AnimParam::PosX) : 0.0, y = transform ? val(AnimParam::PosY) : 0.0;
+            const double w = fit.width() * zx, h = fit.height() * zy;
+            const double rx = (ctx.PW - w) / 2 + x, ry = (ctx.PH - h) / 2 - y;
+            const double angle = transform ? -val(AnimParam::Rotation) : 0.0;
+            Image placed(W, H);
+            if (black) fill(placed, Qt::black);
+            const Compose::Affine m = Compose::placement(rx * sx, ry * sy, w * sx, h * sy, angle, W, H, true, true);
+            const Tilt tilt = transform ? tiltOf(c, t, (ctx.PW / 2 + x) * sx, (ctx.PH / 2 - y) * sy) : Tilt{};
+            drawTilted(placed.data(), W, H, src.data(), W, H, m, tilt, 1.0);
+            src = std::move(placed);
+        }
+        if (k >= 1.0) canvas.px.swap(src.px);
+        else mix(canvas, src, k);
+    }
+
+    // Strength of an adjustment clip at timeline frame f: its opacity times its fade handles
+    static double adjustStrength(const Clip& c, int f)
+    {
+        const int t = f - c.start;
+        const double opacity = Keys::hasOpacity(c) ? std::clamp(Keys::valueAt(c, AnimParam::Opacity, t) / 100.0, 0.0, 1.0) : 1.0;
+        return opacity * TimelineOps::fadeRamp(c, t);
+    }
+
+    // An adjustment clip the card makes by itself at clip frame t (gpuAdjust): a colour grade (no windows, no
+    // qualifier limited to a window) and a transform without tilt, on an opaque output. Anything else (other effects,
+    // crop, tilt, the qualifier mask shown) the CPU makes
+    bool gpuAdjustable(const Clip& c, int t, const Ctx& ctx) const
+    {
+        if (options.transparent || c.id == ctx.maskClip || Keys::hasCrop(c) || tiltedEver(c)) return false;
+        for (const EffectInstance& e : c.effects)
+            if (e.enabled && e.effectId != QLatin1String(ColorGrade::EffectId)) return false;
+        if (ctx.bypassGrade) return true;
+        if (ColorGrade::active(c) && !ColorGrade::windowsAt(c, t).isEmpty()) return false;
+        return GradeQualifier::windowOf(c) <= 0;
+    }
+
+    // An enabled adjustment clip works at frame f on the outer timeline in a way the card does not make (gpuAdjustable;
+    // as a side of a transition always): the GPU path leaves such a frame to the CPU
+    bool adjustsOnCpu(const Timeline& tl, int f, const Ctx& ctx)
+    {
+        for (const Track& track : tl.video) {
+            if (track.hidden) continue;
+            // Most tracks have none: no clip or transition lookup for them
+            if (std::none_of(track.clips.begin(), track.clips.end(), [](const Clip& c) { return c.isAdjustment(); })) continue;
+            if (const Clip* c = clipAt(track, f); c && c->enabled && c->isAdjustment() && !gpuAdjustable(*c, f - c->start, ctx))
+                return true;
+            for (const auto& s : spansAt(track, f, tl))
+                if (f >= s.start && f < s.end)
+                    for (const Clip& c : track.clips)
+                        if ((c.id == s.leftId || c.id == s.rightId) && c.enabled && c.isAdjustment()) return true;
+        }
+        return false;
+    }
+
     // A shape at frame f that reads the picture below it: the card does not make that (the frame goes the CPU way)
     bool shapeReadsBelow(const Timeline& tl, int f)
     {
@@ -2500,6 +2581,32 @@ struct Renderer::Impl {
                             const double op = Keys::hasOpacity(sc) ? std::clamp(Keys::valueAt(sc, AnimParam::Opacity, st) / 100.0, 0.0, 1.0) : 1.0;
                             shapeBelow(canvas, sc, st, ctx, op, false);
                         }
+                // An adjustment clip as a side: it works on the frame below with the strength of its side (fading
+                // out on the left, in on the right); the other side is drawn over it as a one-sided fade (trackLayer
+                // has no picture of the adjustment clip). Two adjustment clips: each on the frame below as it was,
+                // the two results cross dissolved (never one on the other's result). Wipes, luma wipes and dips are
+                // this plain ramp on an adjustment clip.
+                const int len = s.length(), i = f - s.start;
+                const bool black = depth == 0 && !options.transparent;
+                const Clip* sides[2] = {nullptr, nullptr};
+                for (const Clip& sc : track.clips)
+                    if (sc.enabled && sc.isAdjustment() && sc.id && (sc.id == s.leftId || sc.id == s.rightId))
+                        sides[sc.id == s.leftId ? 0 : 1] = &sc;
+                if (sides[0] && sides[1]) {
+                    Image right(canvas.w, canvas.h);
+                    std::memcpy(right.data(), canvas.data(), right.px.size());
+                    adjustBelow(canvas, *sides[0], f - sides[0]->start, ctx,
+                                trackClipLane(tl, trackIndex, *sides[0], prefix), adjustStrength(*sides[0], f), black);
+                    adjustBelow(right, *sides[1], f - sides[1]->start, ctx,
+                                trackClipLane(tl, trackIndex, *sides[1], prefix), adjustStrength(*sides[1], f), black);
+                    mix(canvas, right, double(i) / len);
+                    return; // (trackLayer: neither side has a picture of its own)
+                }
+                for (int side = 0; side < 2; ++side)
+                    if (const Clip* sc = sides[side])
+                        adjustBelow(canvas, *sc, f - sc->start, ctx, trackClipLane(tl, trackIndex, *sc, prefix),
+                                    adjustStrength(*sc, f) * (side == 0 ? double(len - 1 - i) / len : double(i) / len),
+                                    black);
                 Image layer = trackLayer(track, trackIndex, f, ctx, tl, prefix, depth);
                 if (!layer.empty()) Compose::over(canvas.data(), layer.data(), canvas.w, canvas.h, 1.0);
                 return;
@@ -2512,6 +2619,10 @@ struct Renderer::Impl {
         if (c->isTitle() && c->title.isShape() && c->title.shape.readsBelow()) { // works on the frame below it
             const double opacity = Keys::hasOpacity(*c) ? std::clamp(Keys::valueAt(*c, AnimParam::Opacity, t) / 100.0, 0.0, 1.0) : 1.0;
             shapeBelow(canvas, *c, t, ctx, opacity * fade);
+            return;
+        }
+        if (c->isAdjustment()) { // works on the frame below it
+            adjustBelow(canvas, *c, t, ctx, lane, adjustStrength(*c, f), depth == 0 && !options.transparent);
             return;
         }
         // Render cache (preview, outer timeline): the clip's finished output (frame 0 = clip start) instead of the
@@ -2950,9 +3061,13 @@ struct Renderer::Impl {
     struct GpuOp {
         enum Kind {
             Draw,  // a picture over the target
-            Group, // `a` onto a new target cleared to `fill`, that over the target with `opacity`
+            Group, // `a` onto a new target cleared to `fill`, that over the target with `opacity` (placed by `m`,
+                   // graded when `graded`: an adjustment clip, gpuAdjust)
             Mix,   // `a` and `b` each onto a transparent target, cross dissolved (t), the result over the target
             Luma,  // as Mix, wiped by `gradient` (progress t, softness)
+            Adjust, // an adjustment clip below full strength (gpuAdjust): `a` onto a new target cleared to `fill`,
+                    // drawn plain over the target, then once more placed by `m` and graded onto a `fill` target and
+                    // that over the target with `opacity` (what is below is drawn once)
         };
         Kind kind = Draw;
         // Draw: one of these
@@ -3362,6 +3477,51 @@ struct Renderer::Impl {
         return false;
     }
 
+    // An adjustment clip on the card (gpuAdjustable, as adjustBelow): the draws so far become a group cleared to the
+    // background (black: the output is opaque), drawn graded and placed by the clip's transform; with a strength below
+    // 1 (GpuOp::Adjust) that over the plain picture at that strength (as mix: what the transform leaves free is black
+    // at that strength)
+    void gpuAdjust(std::vector<GpuOp>& ops, const Clip& c, int f, const Ctx& ctx)
+    {
+        const int t = f - c.start;
+        const double k = adjustStrength(c, f);
+        if (k <= 0) return;
+        GpuOp adjusted;
+        adjusted.kind = GpuOp::Group;
+        adjusted.fill = Qt::black;
+        if (ColorGrade::active(c) && !ctx.bypassGrade) {
+            const ColorGrade::Params p = ColorGrade::at(c, t);
+            const QString lp = ColorGrade::lutPath(c);
+            auto l = lp.isEmpty() ? nullptr : lut(lp);
+            if (!p.isNeutral() || l) {
+                adjusted.graded = true;
+                adjusted.grade = p;
+                adjusted.gradeLut = std::move(l);
+            }
+        }
+        const bool transform = Keys::hasTransform(c);
+        if (!adjusted.graded && !transform) return; // nothing to do (as adjustBelow)
+        if (transform) {
+            auto val = [&](AnimParam p) { return Keys::valueAt(c, p, t); };
+            const double sx = ctx.W / ctx.PW, sy = ctx.H / ctx.PH;
+            const double w = ctx.PW * val(AnimParam::ZoomX), h = ctx.PH * val(AnimParam::ZoomY);
+            const double rx = (ctx.PW - w) / 2 + val(AnimParam::PosX), ry = (ctx.PH - h) / 2 - val(AnimParam::PosY);
+            adjusted.m = Compose::placement(rx * sx, ry * sy, w * sx, h * sy, -val(AnimParam::Rotation), ctx.W, ctx.H,
+                                            true, true);
+        }
+        if (k >= 1.0) { // the canvas holds just the background now: drawn over it, the result replaces the frame
+            adjusted.a = std::move(ops);
+            ops.clear();
+            ops.push_back(std::move(adjusted));
+            return;
+        }
+        adjusted.kind = GpuOp::Adjust; // the picture below made once, drawn plain and adjusted at strength k
+        adjusted.opacity = k;
+        adjusted.a = std::move(ops);
+        ops.clear();
+        ops.push_back(std::move(adjusted));
+    }
+
     // The draws of a timeline's picture at frame f (as renderTimeline)
     void gpuTimeline(std::vector<GpuOp>& ops, const Timeline& tl, int f, const Ctx& ctx, bool subtitles)
     {
@@ -3374,7 +3534,14 @@ struct Renderer::Impl {
                     if (!tl.video[j].hidden && clipAt(tl.video[j], f)) layersSkipped.fetch_add(1, std::memory_order_relaxed);
                 break;
             }
-        for (int i = lowest; i < tl.video.size(); ++i) gpuTrack(ops, tl.video[i], i, f, ctx, tl, QString(), 0);
+        for (int i = lowest; i < tl.video.size(); ++i) {
+            const Track& track = tl.video[i];
+            if (const Clip* c = track.hidden ? nullptr : clipAt(track, f); c && c->enabled && c->isAdjustment()) {
+                gpuAdjust(ops, *c, f, ctx); // (a side of a transition sent the frame to the CPU: adjustsOnCpu)
+                continue;
+            }
+            gpuTrack(ops, track, i, f, ctx, tl, QString(), 0);
+        }
         if (subtitles && subtitleVisible(tl, f)) {
             Image layer(ctx.W, ctx.H);
             subtitleLayer(layer, tl, f, ctx);
@@ -3504,8 +3671,22 @@ struct Renderer::Impl {
                 Gpu::TexturePtr t = g.target(size, clear);
                 if (!t) break;
                 runOps(g, *t, op.a, size, keep);
-                g.draw(dst, {t.get(), {}, op.opacity, nullptr, {}});
+                Gpu::LutPtr lut = op.graded ? luts.get(g, op) : nullptr; // an adjustment clip's grade (gpuAdjust)
+                g.draw(dst, {t.get(), op.m, op.opacity, lut.get(), {}});
                 keep.textures.push_back(std::move(t));
+                break;
+            }
+            case GpuOp::Adjust: {
+                const float clear[4] = {float(op.fill.redF()), float(op.fill.greenF()), float(op.fill.blueF()), float(op.fill.alphaF())};
+                Gpu::TexturePtr below = g.target(size, clear), adjusted = g.target(size, clear);
+                if (!below || !adjusted) break;
+                runOps(g, *below, op.a, size, keep);
+                g.draw(dst, {below.get(), {}, 1.0, nullptr, {}});
+                Gpu::LutPtr lut = op.graded ? luts.get(g, op) : nullptr;
+                g.draw(*adjusted, {below.get(), op.m, 1.0, lut.get(), {}});
+                g.draw(dst, {adjusted.get(), {}, op.opacity, nullptr, {}});
+                keep.textures.push_back(std::move(below));
+                keep.textures.push_back(std::move(adjusted));
                 break;
             }
             case GpuOp::Mix:
@@ -3536,6 +3717,7 @@ struct Renderer::Impl {
     bool renderGpu(Gpu::Service& gpu, Frame& f, int64_t frame, const Ctx& ctx, const RenderHints& hints)
     {
         if (shapeReadsBelow(*ctx.root, int(frame))) return false; // blur/pixelate/spotlight shapes: CPU
+        if (adjustsOnCpu(*ctx.root, int(frame), ctx)) return false; // adjustment clips the card does not make: CPU
         std::vector<GpuOp> ops;
         gpuTimeline(ops, *ctx.root, int(frame), ctx, options.subtitles);
         if (hints.cancel && hints.cancel->load()) return true; // caller sees the cancel

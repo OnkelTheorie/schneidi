@@ -47,6 +47,7 @@ node kinds and blend modes.
 | Word-by-word captions, the spoken word lit up | op `captions` |
 | Speed ramp, freeze frame, reverse | op `speed_ramp`, op `speed` |
 | Zoom punch on hits or beats | op `accent` |
+| One grade, blur, flash or punch over all tracks below (adjustment layer) | op `adjustment`, then `color` / `effect` / `accent` on its id |
 | A picture formula of your own | op `effect` with `shader` (needs a graphics card) |
 | Animated drawn graphics (explainer cards, charts, user interfaces) | simple ones: `shape` + `title` + `keyframe`; larger ones: compute a video outside (HTML, Python) and place it as a clip |
 

@@ -4439,5 +4439,9 @@
  "… und %1 weitere": "… and %1 more",
  "◀ Verfolgen": "◀ Track",
  "♪ Audio": "♪ Audio",
- "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ pauses it until the next change. Switch off: Playback › Render Cache › None"
+ "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ pauses it until the next change. Switch off: Playback › Render Cache › None",
+ "Clip ohne eigenes Bild: seine Effekte, Farbe, Zoom und Deckkraft wirken auf alle Videospuren darunter (ein Look für den ganzen Schnitt, ein Blitz oder Zoom auf den Beat über alles)": "A clip without a picture of its own: its effects, color, zoom and opacity work on every video track below it (one look for the whole edit, a flash or zoom on the beat over everything)",
+ "Einstellungsebene": "Adjustment Layer",
+ "Einstellungsebene einfügen": "Insert Adjustment Layer",
+ "Einstellungsebenen": "Adjustment Layers"
 }

@@ -980,6 +980,8 @@ QJsonObject clipToJson(const Clip& c, int mediaIndex, const QDir& projectDir)
         }
         o["title"] = title;
     }
+    else if (c.isAdjustment()) o["adjustment"] = true; // adjustment clip: no media (an older version reads a clip
+                                                         // without a source: it draws nothing, the tracks below show plain)
     else if (c.isCompound()) o["sequence"] = c.sequenceId; // compound clip: reference to the sequence
     else if (c.isMulticam()) { // multicam segment: sequence + angle shown
         o["multicam"] = c.sequenceId;
@@ -1056,6 +1058,8 @@ Clip clipFromJson(const QJsonObject& o, const QVector<MediaInfo>& media, const R
         c.kind = ClipKind::Title;
         c.title = titleFromJson(o.value("title").toObject());
         resolveTexture(c.title, o.value("title").toObject(), paths);
+    } else if (o.value("adjustment").toBool()) {
+        c.kind = ClipKind::Adjustment;
     } else if (o.contains("sequence")) {
         c.kind = ClipKind::Compound;
         c.sequenceId = intOf(o.value("sequence"));
@@ -1173,7 +1177,7 @@ ClipSlot slotFromJson(const QJsonObject& o) { return readSlot(o); }
 QJsonObject clipJson(const Clip& c)
 {
     QJsonObject o = clipToJson(c, -1, QDir::root()); // fixed reference -> relPaths stable (cache key)
-    if (!c.isTitle() && !c.isNested()) o["media"] = c.mediaPath;
+    if (!c.isGenerated() && !c.isNested()) o["media"] = c.mediaPath;
     return o;
 }
 
@@ -1234,7 +1238,7 @@ QByteArray toJson(const ProjectData& data, const QString& projectPath)
         for (const Track& t : list) {
             QJsonArray clips;
             for (const Clip& c : t.clips) {
-                if (c.isTitle() || c.isNested()) {
+                if (c.isGenerated() || c.isNested()) {
                     clips << clipToJson(c, -1, projectDir);
                     continue;
                 }

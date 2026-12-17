@@ -122,6 +122,10 @@ public:
     // setup: changes the new clip before it is placed (a drawing's first stroke: one undo step with the clip)
     void addTitle(int frame, int track = -1, int length = 0, TitleKind kind = TitleKind::Text,
                   const std::function<void(Clip&)>& setup = {});
+    // Adjustment clip ("Einstellungsebene", ClipKind::Adjustment) of `length` frames (<= 0: 5 s), placed like addTitle
+    // (without a track: on the lowest video track above every clip in that range, so it works on all of them). Its
+    // effects, transform and opacity then change the picture of the tracks below it. New clip is selected.
+    void addAdjustment(int frame, int track = -1, int length = 0);
     // Rolling credits (0.27, core/ScrollTitle.h "Abspann"): a text title that rolls, ScrollTitle::kCreditsSeconds
     // long, placed like addTitle
     void addCredits(int frame, int track = -1);
@@ -890,6 +894,8 @@ signals:
 
 private:
     TimelineOps::SourceLength sourceLength() const;
+    // A generated clip (title, adjustment) placed as addTitle describes; one undo step `text`, the clip is selected
+    void placeGenerated(Clip c, int frame, int track, int length, const QString& text);
     void tell(const QString& text, bool refused);
     // Magnetic main track, a placement of `length` frames onto V1 at `frame`: *room = make room there first
     // (MainTrack::openGap at `frame`, moved to MainTrack::insertPoint, never before `atLeast`). False = no room (refused, told); with the

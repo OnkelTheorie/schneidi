@@ -636,7 +636,8 @@ void TimelineView::drawClip(QPainter& p, const QRect& r, const Clip& c, TrackKin
     if (bodyRect.height() > 4) { // also while dragging: waveform/images move along (like DaVinci)
         p.setRenderHint(QPainter::Antialiasing, false);
         if (c.isCompound()) drawCompoundBody(p, bodyRect, base);
-        else if (kind == TrackKind::Video && !c.isTitle()) drawFilmstrip(p, bodyRect, c); // Title: color only
+        else if (c.isAdjustment()) drawAdjustmentBody(p, bodyRect, base);
+        else if (kind == TrackKind::Video && !c.isGenerated()) drawFilmstrip(p, bodyRect, c); // Title: color only
         else if (kind == TrackKind::Audio) drawWaveform(p, bodyRect, c, spans, color);
         // Disabled (D): pictures and waveform dimmed with a hatch, so it reads "off" at a glance (the gray bar alone
         // was missed next to a selection's outline)

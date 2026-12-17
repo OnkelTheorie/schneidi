@@ -662,6 +662,8 @@ QJsonObject clipJson(const Project& p, const Clip& c, TrackRef ref)
         o["kind"] = "title";
         o["text"] = c.title.text;
         o["style"] = titleStyleJson(c.title, TitleStyle{});
+    } else if (c.isAdjustment()) {
+        o["kind"] = "adjustment"; // op 'adjustment': its effects work on the tracks below it
     } else if (c.isCompound()) {
         o["kind"] = "compound";
     } else if (c.isMulticam()) {

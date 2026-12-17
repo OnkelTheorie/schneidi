@@ -1104,7 +1104,7 @@ int clampTrim(const Timeline& tl, const QVector<int>& clipIds, Edge edge, int de
         const int idx = int(c - clips.constData());
         if (edge == Edge::Start) {
             const int prevEnd = idx > 0 && !overwrite ? clips[idx - 1].end() : 0;
-            if (!c->isTitle()) delta = std::max(delta, -c->in); // not before the start of the material
+            if (!c->isGenerated()) delta = std::max(delta, -c->in); // not before the start of the material
             delta = std::max(delta, prevEnd - c->start);  // not into the left neighbor (nor before frame 0)
             delta = std::min(delta, c->length() - 1);     // at least 1 frame
         } else {
@@ -1181,13 +1181,13 @@ Neighbors neighbors(const Timeline& tl, int clipId)
 // Limits for "move start by d" (start and in move along) or "move end by d" (out moves)
 void limitStart(const Clip& c, int& lo, int& hi)
 {
-    if (!c.isTitle()) lo = std::max(lo, -c.in);
+    if (!c.isGenerated()) lo = std::max(lo, -c.in);
     hi = std::min(hi, c.length() - 1);
 }
 void limitEnd(const Clip& c, int& lo, int& hi, const SourceLength& sourceLength)
 {
     const int len = sourceLength ? sourceLength(c) : 0;
-    if (len > 0 && !c.isTitle()) hi = std::min(hi, len - 1 - c.out);
+    if (len > 0 && !c.isGenerated()) hi = std::min(hi, len - 1 - c.out);
     lo = std::max(lo, 1 - c.length());
 }
 
@@ -1307,7 +1307,7 @@ int clampTrimEdit(const Timeline& tl, const TrimEdit& e, int delta, const Source
         break;
     case TrimKind::Slip:
         for (int id : e.ids)
-            if (const Clip* c = findClip(tl, id); c && !c->isTitle()) {
+            if (const Clip* c = findClip(tl, id); c && !c->isGenerated()) {
                 lo = std::max(lo, -c->in);
                 const int len = sourceLength ? sourceLength(*c) : 0;
                 if (len > 0) hi = std::min(hi, len - 1 - c->out);
@@ -1414,7 +1414,7 @@ void applyTrimEdit(Timeline& tl, const TrimEdit& e, int delta, const SourceLengt
         // Only which source frames play changes: keyframes stay where they are in the clip (stored as source frames,
         // they used to move with the content, some out of the clip)
         for (int id : e.ids)
-            if (Clip* c = findClip(tl, id); c && !c->isTitle()) {
+            if (Clip* c = findClip(tl, id); c && !c->isGenerated()) {
                 c->in += delta;
                 c->out += delta;
                 Keys::shiftWithIn(*c, delta);

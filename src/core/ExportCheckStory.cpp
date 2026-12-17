@@ -28,7 +28,7 @@ Issue issue(Severity s, const char* check, const QString& message, int from = -1
 double secondsOf(int frames, const ProjectFormat& f) { return frames / f.rate.fps(); }
 int framesOf(double seconds, const ProjectFormat& f) { return int(std::lround(seconds * f.rate.fps())); }
 
-bool isPicture(const Clip& c) { return c.enabled && !c.isTitle(); }
+bool isPicture(const Clip& c) { return c.enabled && !c.isGenerated(); }
 
 // Short-form: vertical, or made for a platform (Shorts, Reels, TikTok)
 bool shortForm(const ProjectFormat& f, const Options& o) { return isVertical(f) || !o.platform.isEmpty(); }
@@ -438,7 +438,7 @@ QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectForma
             for (int u = int(&t - tl.video.data()) + 1; u < tl.video.size() && !covered; ++u)
                 if (!tl.video[u].hidden)
                     for (const Clip& c : tl.video[u].clips)
-                        covered |= c.enabled && !c.isTitle() && c.start <= j.at && c.end() > j.at;
+                        covered |= c.enabled && !c.isGenerated() && c.start <= j.at && c.end() > j.at;
             if (covered) continue;
             if (++count <= 20)
                 out << issue(Severity::Info, "jump_cut",

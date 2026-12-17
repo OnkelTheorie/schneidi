@@ -309,6 +309,8 @@ void MainWindow::buildActions()
         m_editor->addTransitions(tv->playhead(), style, {}, trim);
     });
     makeAction(timeline, "add_title", T("Titel einfügen"), QKeySequence(), [this, tv] { m_editor->addTitle(tv->playhead()); });
+    makeAction(timeline, "add_adjustment", T("Einstellungsebene einfügen"), QKeySequence(),
+               [this, tv] { m_editor->addAdjustment(tv->playhead()); });
     // In the source viewer M sets a source marker (multicam sync by marker), like DaVinci
     makeAction(timeline, "add_marker", T("Marker setzen/entfernen"), QKeySequence("M"), [this, tv] {
         if (sourceActive()) m_editor->toggleSourceMarker(m_engine->sourcePath(), m_engine->position());

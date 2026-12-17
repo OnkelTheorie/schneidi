@@ -213,7 +213,7 @@ QVector<int> Editor::addAccents(const QVector<int>& idsIn, const QVector<int>& f
         for (const Track& t : std::as_const(tl.video)) {
             if (t.hidden) continue;
             for (const Clip& c : t.clips)
-                if (c.enabled && !c.isTitle() && under(c)) ids << c.id;
+                if (c.enabled && !c.isGenerated() && under(c)) ids << c.id;
         }
     ids = editable(ids);
     QSet<int> landed;
