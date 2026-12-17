@@ -153,6 +153,46 @@ int main(int argc, char** argv)
         CHECK(QFile::exists(dir.filePath("schneidi/references/ad.md")));
     }
 
+    // --- An installed skill follows the program (the MCP server refreshes it on start): an older copy is replaced,
+    // one the user edited and a foreign skill of the same name stay as they are, a missing one is not created
+    {
+        using Cli::Guide::SkillState;
+        QTemporaryDir dir;
+        const QString skill = dir.filePath("schneidi");
+        CHECK(Cli::Guide::refreshSkill(skill) == SkillState::Missing);
+        CHECK(!QFileInfo::exists(skill));
+
+        QString error;
+        CHECK(Cli::Guide::installSkill(skill, &error));
+        CHECK(Cli::Guide::refreshSkill(skill) == SkillState::Current);
+        const QByteArray fresh = readFile(skill + "/references/ad.md");
+
+        // An older version, untouched since it was installed: its record matches what is there
+        writeFile(skill + "/references/ad.md", "# Ad\nold text\n");
+        writeFile(skill + "/.schneidi-installed", Cli::Guide::skillHash(skill));
+        CHECK(Cli::Guide::refreshSkill(skill) == SkillState::Refreshed);
+        CHECK_EQ(readFile(skill + "/references/ad.md"), fresh);
+        CHECK(Cli::Guide::refreshSkill(skill) == SkillState::Current);
+
+        // Installed before the record existed (0.29 and older): replaced too
+        writeFile(skill + "/references/ad.md", "# Ad\nold text\n");
+        QFile::remove(skill + "/.schneidi-installed");
+        CHECK(Cli::Guide::refreshSkill(skill) == SkillState::Refreshed);
+        CHECK_EQ(readFile(skill + "/references/ad.md"), fresh);
+
+        // Edited by the user after the install: left alone
+        writeFile(skill + "/references/ad.md", "# Ad\nmy own notes\n");
+        CHECK(Cli::Guide::refreshSkill(skill) == SkillState::UserEdited);
+        CHECK_EQ(readFile(skill + "/references/ad.md"), QByteArray("# Ad\nmy own notes\n"));
+
+        // Someone else's skill called schneidi: not ours, left alone
+        QTemporaryDir other;
+        const QString foreign = other.filePath("schneidi");
+        writeFile(foreign + "/SKILL.md", "---\nname: something-else\n---\nmine\n");
+        CHECK(Cli::Guide::refreshSkill(foreign) == SkillState::Foreign);
+        CHECK_EQ(readFile(foreign + "/SKILL.md"), QByteArray("---\nname: something-else\n---\nmine\n"));
+    }
+
     // --- Option names are normalised (--dry-run = --dry_run), their values are not: `new --media=<path>` turned the
     // hyphens of the path into underscores (report 9.11.), the project file too
     {
@@ -303,6 +343,26 @@ int main(int argc, char** argv)
         CHECK_EQ(config["mcpServers"]["other"]["command"].toString(), QString("x"));
         CHECK_EQ(config["mcpServers"]["schneidi"]["command"].toString(), Check::cliPath());
         CHECK_EQ(config["mcpServers"]["schneidi"]["args"].toArray(), QJsonArray({"mcp"}));
+
+        // After an update: the MCP server Claude starts brings the old skill up to date, stdout stays the MCP channel
+        const QString ad = home + "/.claude/skills/schneidi/references/ad.md";
+        const QByteArray fresh = readFile(ad);
+        writeFile(ad, "# Ad\nold text\n");
+        writeFile(home + "/.claude/skills/schneidi/.schneidi-installed",
+                  Cli::Guide::skillHash(home + "/.claude/skills/schneidi"));
+        QProcess mcp;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("HOME", home);
+        env.insert("XDG_CONFIG_HOME", home + "/.config");
+        env.insert("XDG_DATA_HOME", home + "/.local/share");
+        env.remove("CLAUDE_CONFIG_DIR");
+        mcp.setProcessEnvironment(env);
+        mcp.start(Check::cliPath(), {"mcp"});
+        CHECK(mcp.waitForStarted(10000));
+        mcp.closeWriteChannel(); // no client: the server ends
+        CHECK(mcp.waitForFinished(30000));
+        CHECK_EQ(readFile(ad), fresh);
+        CHECK(mcp.readAllStandardOutput().trimmed().isEmpty());
     }
 
     // --remove: entry, skill and Desktop entry gone, the rest of the Desktop config stays

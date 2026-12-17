@@ -59,7 +59,8 @@ or in the app File › Settings › AI › Connect with Claude…). It adds the 
 with the path of this installation and installs the editing guide as a skill for Claude Code
 ([skills/schneidi](skills/schneidi/SKILL.md): workflow and how-tos for highlight reels, talking heads, shorts, ads,
 templates, subtitles, color, compositing, sound). `--only code` / `--only desktop` picks one, `--remove` takes it out
-again. Run it again when the AppImage has a new name after an update.
+again. The skill keeps up with updates by itself (the MCP server refreshes it when Claude starts it, unless you edited
+it); run `setup claude` again only when the AppImage has a new name after an update.
 
 **By hand** – Claude Code:
 

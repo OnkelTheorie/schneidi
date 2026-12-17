@@ -54,7 +54,8 @@ cd schneidi
 packaging/windows/build-windows.sh
 ```
 
-The first time this takes @WINTIME@, because it also builds the video library FFmpeg. A lot of text runs through and
+The first time this takes about an hour (47–53 minutes measured with 4 processor cores, less with more), because
+it also builds the video library FFmpeg. A lot of text runs through and
 the window may seem to stand still for minutes; that is normal. It worked when you see a line like
 `>> done: …/schneidi-windows-<version>.zip`. Lines starting with `!!` about the *MSVC runtime* or *Inno Setup* just
 before or after it are hints about optional parts, not errors.

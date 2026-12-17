@@ -335,6 +335,7 @@ int main(int argc, char* argv[])
             return 2;
         }
         Cli::Live::setClientName("schneidi-cli mcp");
+        Cli::Setup::refreshClaudeSkill(); // an update reaches Claude Code's skill without a new `setup claude`
         return Cli::Mcp::run(opt);
     }
 

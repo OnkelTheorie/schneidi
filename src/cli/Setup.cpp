@@ -240,6 +240,12 @@ void print(const QJsonObject& o, bool pretty)
 
 } // namespace
 
+void refreshClaudeSkill()
+{
+    const QString dir = claudeCodeDir();
+    if (QFileInfo(dir).isDir()) Guide::refreshSkill(QDir(dir).filePath("skills/" + kName));
+}
+
 QStringList serverCommand()
 {
     // An AppImage runs from a temporary mount: only the image itself stays valid

@@ -24,6 +24,11 @@ QJsonObject claude(const Options& options);
 // Program and arguments that start this installation's MCP server (AppImage: the image with "cli mcp")
 QStringList serverCommand();
 
+// Brings the skill that `setup claude` put into Claude Code up to this program's version (Guide::refreshSkill):
+// the MCP server calls it on start, so an update reaches Claude without a new `setup claude`. Writes nothing to
+// stdout (the MCP channel) and leaves a skill the user edited alone.
+void refreshClaudeSkill();
+
 // Command line `schneidi-cli setup <target> [--only code|desktop] [--remove] [--never]`; prints JSON, returns the
 // exit code. --never only stops the offer below.
 int run(QStringList args, bool pretty);
