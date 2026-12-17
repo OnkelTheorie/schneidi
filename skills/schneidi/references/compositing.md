@@ -92,7 +92,8 @@ authority when this list and the build differ. Inputs in brackets.
   for a merge). The copies are the input's whole graph at the earlier time (the cut-out of then: run `cutout_node`
   over the whole clip). No copy before the clip's start, so none from the clip before a cut; with a speed change
   the delay is timeline time. Chain: clip → cutout → echo (count 3-4, delay 0.06-0.1, tint) → aura or sparkle →
-  merge over the background; the echo node's time range (`{"op":"node","clip":4,"id":3,"range":["7s","9s"]}`) =
+  merge over the background (echo → aura: the aura lights the copies too and they look pale; aura → echo: the copies keep
+  their colors and the aura trails along); the echo node's time range (`{"op":"node","clip":4,"id":3,"range":["7s","9s"]}`) =
   clones only on the moves. Playing forward is cheap (earlier pictures are kept), the first frame after a jump makes
   them once.
 - **Depth and perspective:** `corner_pin` [src] (lays a picture or video onto four corners `c0x c0y` … `c3x c3y`, from
