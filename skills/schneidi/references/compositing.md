@@ -37,7 +37,7 @@ carries own code (filter chain, shader) falls under the trust rule below.
 ## Coordinates and units
 - Positions and sizes are **0..1 of the clip's own picture** (x right, y down; a size is relative to the picture
   width). A 9:16 clip in a 16:9 timeline: 0..1 of the 9:16 picture, without the bars around it.
-- Pixel amounts (blur radius, soft edges, grow, shadow offset, outline/light_wrap width, text size, 3D depth) are
+- Pixel amounts (blur radius, soft edges, grow, shadow offset, outline/light_wrap/aura width, text size, 3D depth) are
   **project pixels**.
 - Colors `"#rrggbb"` or `"#aarrggbb"`; choices by id (`"mode":"screen"`); a missing value = the default.
 - Take a screen color from a `frames` image of the clip, not a guess.
@@ -72,6 +72,12 @@ authority when this list and the build differ. Inputs in brackets.
   mask: sticker look / frame around a mask; `width`, `color`, `position` outside|inside|center, `soft`, `opacity`),
   `light_wrap` [fg, bg] (background light spilling onto the keyed foreground's edge, alpha kept; `width`, `strength`,
   `mode` screen|normal), `glitch` [src] (mild by default: `strength`, `rgb`, `blocks`, `lines`, `noise`, `seed`).
+- **Aura around a person** (the power-up look of dance and anime edits): `aura` [src] behind a `cutout` - a glow that
+  hugs the outline, a bright core at the edge and, with `flicker` 0..1, flames that rise (`rise` px/s) and lick up
+  (`size` = flame size); `color`, `core_color`, `width`, `core`, `strength` 0..2, `seed`; `output` picture (the person
+  over the aura) or aura (the glow alone, e.g. for a merge in `screen`). Change the color with the background on each
+  beat section (fire orange, blue, red, purple). The graph works inside the clip's own picture: a person zoomed so far
+  that the clip's edge is in view gets the aura cut off there - keep the source frame edge out of view.
 - **Depth and perspective:** `corner_pin` [src] (lays a picture or video onto four corners `c0x c0y` … `c3x c3y`, from
   the top left clockwise: a screen, a sign, a wall; `follow` = a tracker with mode quad carries the corners; recipe
   `screen_replace`), `camera` (no input, no picture: moves every layer whose depth `z` is above 0, near ones more than

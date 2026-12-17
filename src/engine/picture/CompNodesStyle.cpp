@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Compositing node kinds of package E (0.19): text, shadow, glitch, outline, light_wrap
+// Compositing node kinds of package E (0.19): text, shadow, glitch, outline, light_wrap; aura (0.30)
 //
 // text       - a title drawn like a title clip (core TitleStyle + TitleLook: font, colour, outline, box, fill gradient
 //              or texture, 2.5D edge, shadow, glow), placed by the centre of its block (x, y 0..1 of the picture)
@@ -9,6 +9,7 @@
 // outline    - an edge drawn from the alpha of `src` (RGBA or mask) via exact Euclidean distance (outside under src,
 //              inside over src, center half each; anti-aliased border, optional soft blur)
 // light_wrap - light of `bg` wraps softly around the inner edge of the keyed `fg` (screen or normal mix, alpha kept)
+// aura       - a glow hugging the outline of `src`: wide halo, bright core at the edge, rising flames (flicker)
 #include "engine/picture/CompNodes.h"
 
 #include "core/I18n.h"
@@ -675,6 +676,200 @@ bool evalLightWrap(NodeCtx& ctx, Buf* out)
     return true;
 }
 
+// ---------- aura ----------
+
+// Smooth value noise in 0..1 (hash of the lattice corners, smoothstep between them) and three octaves of it
+inline double latticeHash(int x, int y, uint64_t seed)
+{
+    return double(mix(seed ^ (uint64_t(uint32_t(x)) * 0x9e3779b1ull) ^ (uint64_t(uint32_t(y)) << 32)) >> 11)
+           * (1.0 / 9007199254740992.0);
+}
+double valueNoise(double x, double y, uint64_t seed)
+{
+    const double fx = std::floor(x), fy = std::floor(y);
+    const int ix = int(fx), iy = int(fy);
+    double u = x - fx, v = y - fy;
+    u = u * u * (3 - 2 * u);
+    v = v * v * (3 - 2 * v);
+    const double a = latticeHash(ix, iy, seed), b = latticeHash(ix + 1, iy, seed);
+    const double c = latticeHash(ix, iy + 1, seed), d = latticeHash(ix + 1, iy + 1, seed);
+    return (a + (b - a) * u) + ((c + (d - c) * u) - (a + (b - a) * u)) * v;
+}
+double fbm3(double x, double y, uint64_t seed)
+{
+    return (valueNoise(x, y, seed) * 4 + valueNoise(x * 2.03, y * 2.03, seed + 1) * 2
+            + valueNoise(x * 4.1, y * 4.1, seed + 2))
+           / 7.0;
+}
+
+// A glow that hugs the outline of `src` (the power-up look of dance edits): a wide soft glow in `color`, a thin bright
+// core in `core_color` right at the edge, and with `flicker` flames that rise (`rise` px/s) and lick upwards. Drawn
+// outside the subject only; output picture = src over the aura, aura = the glow alone (for a merge in add/screen).
+bool evalAura(NodeCtx& ctx, Buf* out)
+{
+    const Buf* src = ctx.input("src");
+    if (!src || (src->kind != Buf::Rgba && src->kind != Buf::Mask)) return false;
+    const int w = src->w, h = src->h;
+    const bool isRgba = src->kind == Buf::Rgba;
+    const bool auraOnly = !isRgba || ctx.num("output") >= 0.5; // 0 = picture, 1 = aura
+    const double strength = std::clamp(ctx.num("strength"), 0.0, 2.0);
+    const double widthPx = std::max(0.0, ctx.num("width")) * ctx.scale;
+    const double corePx = std::max(0.0, ctx.num("core")) * ctx.scale;
+    const double flicker = std::clamp(ctx.num("flicker"), 0.0, 1.0);
+    const double risePx = ctx.num("rise") * ctx.scale;
+    const double sizePx = std::max(2.0, ctx.num("size") * ctx.scale);
+    const QColor col = ctx.color("color"), coreCol = ctx.color("core_color");
+
+    *out = ctx.take(Buf::Rgba);
+    if (isRgba && !auraOnly) {
+        out->px = src->px;
+        out->area = src->area;
+    } else {
+        out->area = QRect();
+    }
+    if (strength <= 0 || (widthPx <= 0 && corePx <= 0)) return true;
+    // Where the subject really is (a cut-out often fills only part of a picture that claims to be whole): the aura is
+    // computed around it only
+    QRect content;
+    {
+        const QRect claimed = src->contentArea() & QRect(0, 0, w, h);
+        const int chs = src->channels();
+        int x0 = w, x1 = -1, y0 = h, y1 = -1;
+        for (int y = claimed.top(); y <= claimed.bottom(); ++y) {
+            const uint8_t* p = src->data() + size_t(y) * src->stride() + chs - 1;
+            int first = -1, last = -1;
+            for (int x = claimed.left(); x <= claimed.right(); ++x)
+                if (p[size_t(x) * chs]) {
+                    if (first < 0) first = x;
+                    last = x;
+                }
+            if (first < 0) continue;
+            x0 = std::min(x0, first), x1 = std::max(x1, last), y0 = std::min(y0, y), y1 = y;
+        }
+        if (x1 < 0) return true; // nothing to glow around
+        content = QRect(QPoint(x0, y0), QPoint(x1, y1));
+    }
+
+    // Room around the subject: the glow's reach, more above (flames rise)
+    const int reachPx = int(std::ceil(std::max(widthPx * 1.2, corePx))) + 2;
+    const int lift = int(std::ceil(flicker * widthPx * 0.9));
+    const QRect roi = content.adjusted(-reachPx, -reachPx - lift, reachPx, reachPx) & QRect(0, 0, w, h);
+    const int pw = roi.width(), ph = roi.height();
+    const size_t pn = size_t(pw) * ph;
+    thread_local std::vector<uint8_t> alphaTL, wideTL, tightTL, coreTL;
+    std::vector<uint8_t>&alpha = alphaTL, &wide = wideTL, &tight = tightTL, &coreBand = coreTL;
+    alpha.resize(pn);
+    const int ch = src->channels();
+    Compose::forRows(ph, 32, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const uint8_t* p = src->data() + size_t(roi.top() + y) * src->stride() + size_t(roi.left()) * ch;
+            uint8_t* a = alpha.data() + size_t(y) * pw;
+            for (int x = 0; x < pw; ++x) a[x] = p[x * ch + ch - 1];
+        }
+    });
+    // The glow is soft: it and the flame noise are computed on a coarser grid (f x f pixels per cell) and read back
+    // smoothly - a 1080x1920 frame costs a fraction of the full-size blurs. Only the thin core needs every pixel.
+    const int f = std::clamp(int(widthPx / 12), 1, 6);
+    const int sw = (pw + f - 1) / f, sh = (ph + f - 1) / f;
+    const size_t sn = size_t(sw) * sh;
+    thread_local std::vector<float> n1TL, n2TL;
+    std::vector<float>&n1 = n1TL, &n2 = n2TL;
+    wide.assign(sn, 0);
+    for (int y = 0; y < ph; ++y) {
+        const uint8_t* a = alpha.data() + size_t(y) * pw;
+        uint8_t* row = wide.data() + size_t(y / f) * sw;
+        for (int x = 0; x < pw; ++x) row[x / f] = std::max(row[x / f], a[x]); // a cell counts when any of it is solid
+    }
+    tight = wide;
+    if (widthPx >= 1) {
+        Text::blurPlane(wide, sw, sh, std::max(1.0, widthPx * 1.1 / f));
+        Text::blurPlane(tight, sw, sh, std::max(1.0, widthPx * 0.25 / f));
+    } else {
+        std::fill(wide.begin(), wide.end(), 0);
+        std::fill(tight.begin(), tight.end(), 0);
+    }
+    coreBand = alpha;
+    if (corePx >= 1) Text::blurPlane(coreBand, pw, ph, corePx * 2); // reach of the core about its width
+    else std::fill(coreBand.begin(), coreBand.end(), 0);
+
+    const double tSec = ctx.fps > 0 ? ctx.t / ctx.fps : 0;
+    const uint64_t seed = mix(uint64_t(std::llround(ctx.num("seed"))) + 0x51ed270b27aull);
+    if (flicker > 0) {
+        n1.resize(sn);
+        n2.resize(sn);
+        Compose::forRows(sh, 8, [&](int y0, int y1) {
+            for (int y = y0; y < y1; ++y)
+                for (int x = 0; x < sw; ++x) {
+                    // Picture coordinates (not ROI ones): the flames stay put when the ROI changes
+                    const double gx = (roi.left() + x * f) / sizePx, gy = (roi.top() + y * f + risePx * tSec) / sizePx;
+                    n1[size_t(y) * sw + x] = float(fbm3(gx * 1.6, gy * 0.7, seed)); // tall tongues
+                    n2[size_t(y) * sw + x] = float(fbm3(gx * 1.1 + 17.3, gy * 0.9, seed + 7));
+                }
+        });
+    }
+    const double dispX = flicker * widthPx * 0.35, dispY = flicker * widthPx * 0.9;
+    const int cr = col.red(), cg = col.green(), cb = col.blue();
+    const int kr = coreCol.red(), kg = coreCol.green(), kb = coreCol.blue();
+    const double colA = col.alphaF() * strength, coreA = coreCol.alphaF() * strength;
+
+    // Bilinear read of a coarse plane at full-resolution ROI coordinates (x, y may lie outside: clamped)
+    auto sample = [&](const auto& plane, double x, double y) -> double {
+        const double gx = std::clamp((x + 0.5) / f - 0.5, 0.0, double(sw - 1));
+        const double gy = std::clamp((y + 0.5) / f - 0.5, 0.0, double(sh - 1));
+        const int x0 = int(gx), y0 = int(gy), x1 = std::min(x0 + 1, sw - 1), y1 = std::min(y0 + 1, sh - 1);
+        const double u = gx - x0, v = gy - y0;
+        const double top = plane[size_t(y0) * sw + x0] * (1 - u) + plane[size_t(y0) * sw + x1] * u;
+        const double bottom = plane[size_t(y1) * sw + x0] * (1 - u) + plane[size_t(y1) * sw + x1] * u;
+        return top * (1 - v) + bottom * v;
+    };
+    // Glow from the two blurs; the square root keeps it strong further out (a halo, not a thin rim)
+    auto glowAt = [&](double x, double y) -> double {
+        const double g = (sample(wide, x, y) * 1.2 + sample(tight, x, y) * 0.8) / 255.0;
+        return std::min(1.0, std::sqrt(std::max(0.0, g)) * 1.1);
+    };
+    Compose::forRows(ph, 16, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const uint8_t* a = alpha.data() + size_t(y) * pw;
+            const uint8_t* k = coreBand.data() + size_t(y) * pw;
+            uint8_t* o = out->data() + size_t(roi.top() + y) * out->stride() + size_t(roi.left()) * 4;
+            for (int x = 0; x < pw; ++x, o += 4) {
+                const int sa = a[x];
+                if (sa == 255) continue; // inside the subject: nothing of the aura shows
+                double g;
+                if (flicker > 0) {
+                    const double t1 = sample(n1, x, y), t2 = sample(n2, x, y);
+                    // Read the glow from lower down: it is carried upwards; then cut it into tongues
+                    g = glowAt(x + (t2 - 0.5) * 2 * dispX, y + t1 * dispY);
+                    g *= (1 - 0.6 * flicker) + 1.3 * flicker * t1 * t1;
+                } else {
+                    g = glowAt(x, y);
+                }
+                const double outside = (255 - sa) / 255.0;
+                const double ga = std::clamp(g * colA * outside, 0.0, 1.0);
+                const double ka = std::clamp(k[x] / 255.0 * 6 * outside * coreA, 0.0, 1.0);
+                const double aa = std::max(ga, ka);
+                if (aa <= 0.002) continue;
+                const double kw = ka / aa; // how much of the core color
+                const int ar = int(std::lround(cr + (kr - cr) * kw)), ag = int(std::lround(cg + (kg - cg) * kw)),
+                          ab = int(std::lround(cb + (kb - cb) * kw));
+                const int ba = int(std::lround(aa * 255));
+                const int fa = auraOnly ? 0 : o[3];
+                if (fa == 255) continue;
+                // subject (o) over the aura, straight alpha
+                const int bw = ba * (255 - fa);
+                const int ao = fa * 255 + bw;
+                if (!ao) continue;
+                o[0] = uint8_t((o[0] * fa * 255 + ar * bw + ao / 2) / ao);
+                o[1] = uint8_t((o[1] * fa * 255 + ag * bw + ao / 2) / ao);
+                o[2] = uint8_t((o[2] * fa * 255 + ab * bw + ao / 2) / ao);
+                o[3] = uint8_t((ao + 127) / 255);
+            }
+        }
+    });
+    if (!src->area.isEmpty()) out->area = auraOnly ? roi : (content | roi);
+    return true;
+}
+
 } // namespace
 
 void registerStyleNodes(QVector<NodeType>& out)
@@ -737,6 +932,24 @@ void registerStyleNodes(QVector<NodeType>& out)
                         choice("mode", N_("Modus"), {"screen", "normal"}, {T("Aufhellen"), T("Normal")})};
     lightWrap.eval = evalLightWrap;
     out << lightWrap;
+
+    NodeType aura;
+    aura.id = "aura";
+    aura.name = T("Aura");
+    aura.description = T("Leuchten, das sich eng um die Umrisse des Eingangs legt: breiter Schein, heller Kern an der "
+                         "Kante, mit Flackern steigende Flammen (Power-up-Look bei freigestellten Personen)");
+    aura.inputs = {"src"};
+    aura.params = {color("color", N_("Farbe"), QColor(255, 120, 20)),
+                   color("core_color", N_("Kernfarbe"), QColor(255, 250, 235)),
+                   num("width", N_("Breite"), 40, 0, 400, 0.5, 1), num("core", N_("Kern"), 3, 0, 50, 0.5, 1),
+                   num("strength", N_("Stärke"), 1, 0, 2, 0.01, 2), num("flicker", N_("Flackern"), 0.5, 0, 1, 0.01, 2),
+                   num("rise", N_("Steigen"), 150, -1000, 1000, 1, 0), num("size", N_("Flammengröße"), 40, 2, 400, 0.5, 1),
+                   num("seed", N_("Startwert"), 1, 0, 1e6, 1, 0),
+                   choice("output", N_("Ausgabe"), {"picture", "aura"}, {T("Bild mit Aura"), T("Nur Aura")})};
+    // moves by itself only while it flickers
+    aura.isVarying = [](const NodeType& k, const QVariantMap& v) { return numValue(k, v, "flicker") > 0; };
+    aura.eval = evalAura;
+    out << aura;
 }
 
 } // namespace Picture::Comp
