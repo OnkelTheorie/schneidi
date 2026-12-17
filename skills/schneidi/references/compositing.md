@@ -38,7 +38,7 @@ carries own code (filter chain, shader) falls under the trust rule below.
 - Positions and sizes are **0..1 of the clip's own picture** (x right, y down; a size is relative to the picture
   width). A 9:16 clip in a 16:9 timeline: 0..1 of the 9:16 picture, without the bars around it.
 - Pixel amounts (blur radius, soft edges, grow, shadow offset, outline/light_wrap/aura width, sparkle
-  size/rise/spread, text size, 3D depth) are **project pixels**.
+  size/rise/spread, echo shift, text size, 3D depth) are **project pixels**.
 - Colors `"#rrggbb"` or `"#aarrggbb"`; choices by id (`"mode":"screen"`); a missing value = the default.
 - Take a screen color from a `frames` image of the clip, not a guess.
 
@@ -84,6 +84,18 @@ authority when this list and the build differ. Inputs in brackets.
   0..1, `color`, `seed`; `output` picture (sparkles over the person) or sparkles (alone, for a merge). Follows from
   time and seed alone: scrubbing gives the same frame. Behind an `aura` the sparkles start at the glow's outer edge;
   for sparkles at the person with an aura, feed `sparkle` the cutout with output sparkles and merge them on top.
+- **Echo clones / ghost trail** (a dancer trailing copies of themselves): `echo` [src] behind a `cutout` - the
+  input as it was 1..8 moments earlier, laid under the current picture: `count` 0..8 (0 = off), `delay` s between
+  copies (whole frames, at least one), `opacity` of the newest copy, `falloff` = each older copy times this,
+  `mode` normal|add|screen, `tint` + `tint_amount` (the oldest copy fully tinted, fading towards the newest),
+  `shift_x shift_y` px per copy (a fan of clones even without motion); `output` picture or echoes (the copies alone,
+  for a merge). The copies are the input's whole graph at the earlier time (the cut-out of then: run `cutout_node`
+  over the whole clip). No copy before the clip's start, so none from the clip before a cut; with a speed change
+  the delay is timeline time. Chain: clip → cutout → echo (count 3-4, delay 0.06-0.1, tint) → aura or sparkle →
+  merge over the background (echo → aura: the aura lights the copies too and they look pale; aura → echo: the copies keep
+  their colors and the aura trails along); the echo node's time range (`{"op":"node","clip":4,"id":3,"range":["7s","9s"]}`) =
+  clones only on the moves. Playing forward is cheap (earlier pictures are kept), the first frame after a jump makes
+  them once.
 - **Depth and perspective:** `corner_pin` [src] (lays a picture or video onto four corners `c0x c0y` … `c3x c3y`, from
   the top left clockwise: a screen, a sign, a wall; `follow` = a tracker with mode quad carries the corners; recipe
   `screen_replace`), `camera` (no input, no picture: moves every layer whose depth `z` is above 0, near ones more than

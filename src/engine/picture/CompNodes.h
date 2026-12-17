@@ -32,6 +32,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace Picture::Comp {
@@ -93,6 +94,12 @@ struct NodeCtx {
     // (node "media"; at output size, fitted like a clip). Empty Buf = none.
     std::function<const Buf*()> clipPicture;
     std::function<Buf(const QString& path, double clipTime)> mediaPicture;
+    // What an input shows at another clip frame (fractional; an echo's earlier copies): the input's whole subgraph
+    // evaluated at that time (keyframes, ranges, the clip's picture and a cut-out's matte of then), or taken from the
+    // engine's picture history. nullptr = nothing there: before the clip's start or after its end, not connected, or
+    // not available (the single-node runner without RunOptions::inputAt, a compound clip's track). The picture is owned
+    // (shared with the history at most): a caller may keep it
+    std::function<std::shared_ptr<const Buf>(const QString& input, double clipTime)> inputAt;
 
     bool cancelled() const { return cancel && cancel->load(std::memory_order_relaxed); }
 };
@@ -116,6 +123,9 @@ struct NodeType {
     // Set: the node's picture is this input's, unchanged (tracker). The engine hands that picture on without a copy;
     // eval is only used by the single-node runner
     QString passThrough;
+    // Set: the input this kind reads at other times (NodeCtx::inputAt, the echo's "src"). The engine keeps that
+    // input's picture at t in its history (Env::history) so the next frames find it instead of evaluating it again
+    QString pastInput;
     // Makes the node's picture into *out (taken from ctx.take or a moved input). false = nothing (as if not connected)
     std::function<bool(NodeCtx& ctx, Buf* out)> eval;
 
@@ -141,6 +151,7 @@ struct RunOptions {
     const Buf* clipPicture = nullptr;
     QHash<int, QVariantMap> otherNodes; // values of other nodes for numOf (id -> {key: value}; "type" = typeOf)
     int graphCamera = 0;                // NodeCtx::graphCamera
+    std::function<std::shared_ptr<const Buf>(const QString& input, double clipTime)> inputAt; // NodeCtx::inputAt
 };
 // false = unknown kind or the node made nothing
 bool runNode(const QString& type, const QVariantMap& params, const QHash<QString, Buf>& inputs, const RunOptions& opt,
@@ -196,5 +207,6 @@ void registerStyleNodes(QVector<NodeType>& out); // E: text, shadow, glitch, out
 void registerCutoutNodes(QVector<NodeType>& out); // cutout (AI person matte, CompNodesCutout.cpp)
 void registerText3dNodes(QVector<NodeType>& out); // 3D text (round 3): text3d
 void registerCameraNodes(QVector<NodeType>& out); // camera (0.22, CompCamera.cpp): the shared 2.5D camera
+void registerEchoNodes(QVector<NodeType>& out);   // echo (CompNodesEcho.cpp): delayed, fading copies of the input
 
 } // namespace Picture::Comp

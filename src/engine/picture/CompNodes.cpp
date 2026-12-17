@@ -34,6 +34,7 @@ const QVector<NodeType>& all()
         registerCutoutNodes(out);
         registerText3dNodes(out);
         registerCameraNodes(out);
+        registerEchoNodes(out);
         // The time range (0.22): every kind with a picture output has one (text and 3D text with their fade)
         for (NodeType& k : out)
             if (k.output == Buf::Rgba && ::Comp::hasRange(k.id) && !k.param(QStringLiteral("from"))) k.params << rangeParams();
@@ -150,6 +151,7 @@ bool runNode(const QString& type, const QVariantMap& params, const QHash<QString
     ctx.give = [](Buf&&) {}; // plain allocations: just dropped
     if (opt.clipPicture) ctx.clipPicture = [&opt]() { return opt.clipPicture; };
     ctx.mediaPicture = opt.mediaPicture;
+    ctx.inputAt = opt.inputAt;
     Buf result;
     if (!k->eval(ctx, &result) || result.isNull()) return false;
     if (finishesWithCamera(*k)) applyCamera(ctx, result);

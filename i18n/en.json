@@ -4443,5 +4443,13 @@
  "Clip ohne eigenes Bild: seine Effekte, Farbe, Zoom und Deckkraft wirken auf alle Videospuren darunter (ein Look für den ganzen Schnitt, ein Blitz oder Zoom auf den Beat über alles)": "A clip without a picture of its own: its effects, color, zoom and opacity work on every video track below it (one look for the whole edit, a flash or zoom on the beat over everything)",
  "Einstellungsebene": "Adjustment Layer",
  "Einstellungsebene einfügen": "Insert Adjustment Layer",
- "Einstellungsebenen": "Adjustment Layers"
+ "Einstellungsebenen": "Adjustment Layers",
+ "Abnahme": "Falloff",
+ "Anzahl": "Count",
+ "Bild mit Echos": "Picture with echoes",
+ "Echo": "Echo",
+ "Nur Echos": "Echoes only",
+ "Tönungsstärke": "Tint amount",
+ "Verzögerung": "Delay",
+ "Verzögerte, verblassende Kopien des Eingangs ziehen hinterher (Zeit-Echo, Geisterspur, Echo-Klone einer freigestellten Person). Verzögerung je Kopie in Sekunden (ganze Bilder), jede Kopie um Abnahme schwächer, Tönung am stärksten bei der ältesten; das aktuelle Bild liegt oben. Vor dem Clip-Anfang gibt es keine Kopie. Anzahl 0 = aus": "Delayed, fading copies of the input trail behind it (time echo, ghost trail, echo clones of a cut-out person). Delay per copy in seconds (whole frames), each copy weaker by the falloff, the tint strongest on the oldest; the current picture lies on top. Before the clip's start there is no copy. Count 0 = off"
 }
