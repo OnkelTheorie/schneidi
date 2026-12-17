@@ -222,6 +222,128 @@ void testGraphemes()
     CHECK(empty);
 }
 
+// A Text::Params block drawn alone onto a transparent picture
+QImage drawText(const QString& text, int reveal, bool caret)
+{
+    QImage img(400, 360, QImage::Format_RGBA8888);
+    img.fill(Qt::transparent);
+    Text::Params p;
+    p.text = text;
+    p.area = QRectF(10, 10, 380, 340);
+    p.font.setPixelSize(50);
+    p.halign = 0;
+    p.valign = 0;
+    p.reveal = reveal;
+    p.caret = caret;
+    Text::draw(img.bits(), img.width(), img.height(), p);
+    return img;
+}
+
+QRect inkOf(const QImage& img)
+{
+    QRect r;
+    for (int y = 0; y < img.height(); ++y)
+        for (int x = 0; x < img.width(); ++x)
+            if (qAlpha(img.pixel(x, y)) > 40) r |= QRect(x, y, 1, 1);
+    return r;
+}
+
+void testLines()
+{
+    std::printf("several lines\n");
+    // "AB", an empty line, "CD", a trailing line break: 4 characters typed in reading order, each in its place
+    const QString text = "AB\n\nCD\n";
+    CHECK_EQ(Generators::typeCount(text), 4);
+    CHECK(drawText(text, 2, false) == drawText("AB", -1, false));
+    CHECK(drawText(text, 3, false) == drawText("AB\n\nC", -1, false));
+    CHECK(drawText(text, 4, false) == drawText(text, -1, false));
+    CHECK(drawText(text, 9, false) == drawText(text, -1, false)); // more than it has: all
+    // The cursor: at the first line's start, after B (stays on that line until C comes), after C on the third line,
+    // after D also when all is typed (the trailing line break is not typed)
+    const QRect ab = inkOf(drawText("AB", -1, false)), c = inkOf(drawText("\n\nC", -1, false));
+    const auto bar = [&](int reveal) {
+        const QImage with = drawText(text, reveal, true), without = drawText(text, reveal, false);
+        QRect r;
+        for (int y = 0; y < with.height(); ++y)
+            for (int x = 0; x < with.width(); ++x)
+                if (qAlpha(with.pixel(x, y)) > 40 && qAlpha(without.pixel(x, y)) <= 40) r |= QRect(x, y, 1, 1);
+        return r;
+    };
+    const QRect b0 = bar(0), b2 = bar(2), b3 = bar(3), b4 = bar(4), bAll = bar(-1);
+    std::printf("       cursor: 0 at %d,%d; 2 at %d,%d; 3 at %d,%d; all at %d,%d\n", b0.left(), b0.top(), b2.left(),
+                b2.top(), b3.left(), b3.top(), bAll.left(), bAll.top());
+    CHECK(!b0.isEmpty() && b0.left() < ab.left() + 10 && b0.bottom() < ab.bottom() + 20);
+    CHECK(b2.left() > ab.right() - 2 && b2.left() < ab.right() + 12);
+    CHECK_NEAR(b2.center().y(), ab.center().y(), 8);
+    CHECK(b3.center().y() > ab.bottom() + 40); // the third line
+    CHECK(b3.left() > c.right() - 2 && b3.left() < c.right() + 12);
+    CHECK(b4 == bAll);
+    CHECK(bAll.center().y() > ab.bottom() + 40 && bAll.left() > b3.right()); // after D, not on the empty last line
+    CHECK(bAll.bottom() < inkOf(drawText(text, -1, false)).bottom() + 20);
+}
+
+void testExitRendered()
+{
+    std::printf("exit, enter + exit on a short clip\n");
+    // Deleting with the cursor: 5 frames before the end 4 of 8 left and the cursor on - the same picture as typing
+    // in at frame 5 (4 typed, cursor on)
+    TitleStyle out = base();
+    out.exit = TitleAnim::Type;
+    out.exitLen = 0.4;
+    const Clip leaving = titleClip(out);
+    CHECK(render(leaving, 44, "exit") == render(titleClip(typing(true)), 5, "cursor"));
+    CHECK(render(leaving, 25, "exit") == render(titleClip(base()), 25, "still")); // before the cursor shows (0.5 s ahead)
+    const QRect last = boxOf(render(leaving, 49, "exit"));
+    CHECK(last.isEmpty() || last.width() <= 8); // nothing left (at most the cursor)
+    // Entry and exit both typing on a clip of 10 frames: the fewer of the two
+    TitleStyle both = typing();
+    both.exit = TitleAnim::Type;
+    both.exitLen = 0.4;
+    CHECK_EQ(Generators::titleMotion(both, 4, 10, 25).typed, 3); // in: 3, out: 4
+    CHECK_EQ(Generators::titleMotion(both, 7, 10, 25).typed, 1); // in: 5, out: 1
+    Clip shortBoth = titleClip(both), shortIn = titleClip(typing()), shortOut = titleClip(both);
+    shortBoth.out = shortIn.out = shortOut.out = 9;
+    shortOut.title.enter = TitleAnim::None;
+    CHECK(render(shortBoth, 4, "both") == render(shortIn, 4, "shortin"));
+    CHECK(render(shortBoth, 7, "both") == render(shortOut, 7, "shortout"));
+}
+
+void testFixedBoxGradient()
+{
+    std::printf("box and gradient stay in place\n");
+    TitleStyle boxed = typing(true);
+    boxed.boxOn = true;
+    boxed.boxColor = QColor(100, 100, 100);
+    TitleStyle boxedStill = base();
+    boxedStill.boxOn = true;
+    boxedStill.boxColor = boxed.boxColor;
+    const QRect full = boxOf(render(titleClip(boxedStill), 30, "boxstill"));
+    for (int f : {0, 5, 7}) {
+        const QRect r = boxOf(render(titleClip(boxed), f, "box"));
+        std::printf("       box at frame %d: %d,%d %dx%d (still %d,%d %dx%d)\n", f, r.x(), r.y(), r.width(), r.height(),
+                    full.x(), full.y(), full.width(), full.height());
+        CHECK(r == full);
+    }
+    // A gradient across the text (yellow left, cyan right): the typed letters have the colours they have in the whole
+    TitleStyle grad = typing();
+    grad.look.fill = TitleFill::Gradient;
+    grad.look.stops = {{0, QColor(255, 255, 0)}, {1, QColor(0, 255, 255)}}; // green for boxOf
+    grad.look.gradAngle = 0;
+    TitleStyle gradStill = base();
+    gradStill.look = grad.look;
+    const QImage still = render(titleClip(gradStill), 30, "gradstill");
+    const QRect ink = boxOf(still, 20);
+    for (int f : {0, 5}) {
+        const QImage img = render(titleClip(grad), f, "grad");
+        const int typedRight = f == 0 ? ink.left() : boxOf(img, 20).right();
+        bool same = true;
+        for (int y = 0; y < img.height(); ++y)
+            for (int x = 0; x < typedRight - 2; ++x) same = same && img.pixel(x, y) == still.pixel(x, y);
+        CHECK(same);
+        if (f == 5) CHECK(typedRight > ink.left() + ink.width() / 3 && typedRight < ink.right() - ink.width() / 3);
+    }
+}
+
 void testProjectFile(const QString& dir)
 {
     std::printf("project file\n");
@@ -342,6 +464,9 @@ int main(int argc, char** argv)
     testRender();
     testCursor();
     testGraphemes();
+    testLines();
+    testExitRendered();
+    testFixedBoxGradient();
     testProjectFile(tmp.path());
     testCli(tmp.path());
     return Check::result();

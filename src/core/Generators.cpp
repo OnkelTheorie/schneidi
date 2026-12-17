@@ -3,8 +3,9 @@
 
 #include "core/I18n.h"
 
+#include "core/Graphemes.h"
+
 #include <QStringList>
-#include <QTextBoundaryFinder>
 
 #include <algorithm>
 #include <cmath>
@@ -127,10 +128,7 @@ void animate(TitleMotion& m, TitleAnim a, double p, bool leaving)
 int typeCount(const QString& text)
 {
     int n = 0;
-    for (const QString& line : text.split('\n')) {
-        QTextBoundaryFinder f(QTextBoundaryFinder::Grapheme, line);
-        while (f.toNextBoundary() > 0) ++n;
-    }
+    for (const QString& line : text.split('\n')) n += Graphemes::count(line);
     return n;
 }
 

@@ -610,6 +610,7 @@ schneidi_test(test_title_anim) # title entry/exit animation (0.19): pop/fade/sli
 target_link_libraries(test_title_anim PRIVATE schneidi_cli_lib)
 schneidi_test(test_title_typewriter) # typewriter title animation: graphemes one by one, fixed layout, blinking cursor, exit deleting, file, op title
 target_link_libraries(test_title_typewriter PRIVATE schneidi_cli_lib)
+schneidi_test(test_inspector_typewriter) # typewriter title in the Inspector: cursor checkbox only for typing titles, the duration slider clears a CLI type_speed
 schneidi_test(test_scroll_title) # scrolling titles (0.27): roll/crawl positions, sub-pixel motion, columns, hold, 200 lines, file, op title scroll, credits
 target_link_libraries(test_scroll_title PRIVATE schneidi_cli_lib)
 schneidi_test(test_smart_bins) # Media Pool smart bins (0.27): rules, JSON, undo, file, op smart_bin + info, pool widget live update

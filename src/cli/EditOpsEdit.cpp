@@ -282,8 +282,9 @@ void applyAnim(Session& s, TitleStyle& t, const QJsonObject& op)
         t.typeCursor = op.value("cursor").toBool();
     }
     for (TitleAnim a : {t.enter, t.exit})
-        if (t.isProgress() && (a == TitleAnim::Pop || a == TitleAnim::SlideUp) && (op.contains("enter") || op.contains("exit"))) {
-            s.notes << "a progress bar only fades: pop and slide_up fade it in/out";
+        if (t.isProgress() && (a == TitleAnim::Pop || a == TitleAnim::SlideUp || a == TitleAnim::Type)
+            && (op.contains("enter") || op.contains("exit"))) {
+            s.notes << "a progress bar only fades: pop, slide_up and type fade it in/out";
             break;
         }
 }

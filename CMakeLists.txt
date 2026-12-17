@@ -246,6 +246,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/Chapters.h           src/core/Chapters.cpp
     src/core/Voiceover.h          src/core/Voiceover.cpp
     src/core/Generators.h         src/core/Generators.cpp
+    src/core/Graphemes.h
     src/core/ScrollTitle.h        src/core/ScrollTitle.cpp
     src/core/Shapes.h             src/core/Shapes.cpp
     src/core/Drawing.h            src/core/Drawing.cpp

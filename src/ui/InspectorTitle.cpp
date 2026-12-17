@@ -637,7 +637,12 @@ void Inspector::buildLookSections(QVBoxLayout* page)
         anim.grid->addWidget(rowLabel(label), anim.rows, 0);
         anim.grid->addWidget(box, anim.rows++, 1);
         const int lenRow = anim.rows;
-        addSlider(anim, key, T("Dauer (s)"), 0.01, 3, 0.2, 0.01, 2, [len](Clip& c) -> double& { return c.title.*len; });
+        // A typewriter's speed set through the CLI (type_speed) wins over the length: the duration set here clears it,
+        // so the slider is never without effect (the field is written only on a change; reading uses a copy)
+        addSlider(anim, key, T("Dauer (s)"), 0.01, 3, 0.2, 0.01, 2, [len, field](Clip& c) -> double& {
+            if (c.title.*field == TitleAnim::Type) c.title.typeSpeed = 0;
+            return c.title.*len;
+        });
         const QVector<QWidget*> lenWidgets = rowWidgets(anim.grid, lenRow, anim.rows);
         m_refreshers << [current, box, field, lenWidgets] {
             if (const Clip* c = current()) {
@@ -660,7 +665,9 @@ void Inspector::buildLookSections(QVBoxLayout* page)
     m_refreshers << [current, cursor] {
         const Clip* c = current();
         if (!c) return;
-        cursor->setVisible(c->title.enter == TitleAnim::Type || c->title.exit == TitleAnim::Type);
+        const TitleStyle& t = c->title; // only titles that really type (a counter, a scroll, a shape fade instead)
+        cursor->setVisible(t.kind == TitleKind::Text && !t.scrolls()
+                           && (t.enter == TitleAnim::Type || t.exit == TitleAnim::Type));
         const QSignalBlocker b(cursor);
         cursor->setChecked(c->title.typeCursor);
     };
