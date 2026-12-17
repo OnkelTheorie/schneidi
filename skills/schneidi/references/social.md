@@ -155,6 +155,13 @@ template - `templates` `fill` with the clips and the hook text ([templates.md](t
     `{"op":"adjustment","at":"7.0s","duration":"0.6s"}`, then `{"op":"accent","clips":[<id>],"at":["7.2s"],
     "preset":"drop"}` (`"flash"` for a white flash; the notes give the id as `{adjustment: id}`). Everything below it
     punches as one picture; titles on a track above stay still. One long adjustment clip can carry many accents.
+  - **Pose edit / dance power-up** (a person poses or dances on the beat; the edit only adds effects and speed - the
+    person made the moves): `beats` of the music for the hit times; `speed_ramp` slow (0.3-0.5) into a pose and fast
+    (1.5-2) between them, the change on a beat (`smooth` a few frames); one `adjustment` clip over the whole part and
+    `accent` with its id on the beats (`pulse` on beats, `drop` on the drop, `flash` only when asked); on the person
+    (comp graph, [compositing.md](compositing.md)): `cutout` → `echo` (clones on the moves: the node's `range`) →
+    `aura` (color per beat section) → `sparkle`, merged over the clip; a big title with `glow` or `text3d` and
+    `"enter":"pop"` for the name or the drop. Few at a time: a power-up on every beat wears off.
   - **Pushes and whip pans** between shots instead of dissolves: `transition` with `type` `push_left`/`push_up` …
     (the new shot pushes the old one out) or `whip_left` … (a fast push with motion blur; `blur` 0-100), 0.2-0.4 s
     on the beat. `ease` (`in_out` is the default for whips) shapes the speed; wipes (`wipe_*`, `softness`) work too.

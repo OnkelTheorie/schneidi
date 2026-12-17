@@ -15,9 +15,11 @@
 #include <QSet>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <optional>
 
 namespace Picture::Comp {
 
@@ -34,10 +36,10 @@ void Cache::put(uint64_t key, std::shared_ptr<const Buf> b)
 {
     if (!b) return;
     const size_t n = b->px.size();
-    if (n > kMaxBytes / 2) return;
+    if (n > m_max / 2) return;
     std::lock_guard lock(m_mutex);
     if (m_items.count(key)) return;
-    while (m_bytes + n > kMaxBytes && !m_order.empty()) {
+    while (m_bytes + n > m_max && !m_order.empty()) {
         const auto it = m_items.find(m_order.front());
         if (it != m_items.end()) {
             m_bytes -= it->second->px.size();
@@ -365,6 +367,90 @@ bool evaluateGraph(const CompGraph& g, int transparent, const EffectInstance& co
             f.track = track;
         }
 
+    // ---- Time (NodeCtx::inputAt): what an input shows at another clip frame ----
+    // The graph as stored (a link into a node as the user made it; g may have nodes out of their range taken out at t)
+    std::optional<CompGraph> stored;
+    auto storedGraph = [&]() -> const CompGraph* {
+        if (!stored) {
+            stored.emplace();
+            if (!::Comp::graphOf(comp, &*stored)) stored->nodes.clear();
+        }
+        return stored->nodes.isEmpty() ? nullptr : &*stored;
+    };
+    std::optional<uint64_t> historyBase;
+    // History key of node `from`'s picture at clip frame `when` (0 = no history)
+    auto historyKey = [&](int from, double when) -> uint64_t {
+        if (!env.history || !env.historyKey) return 0;
+        if (!historyBase) historyBase = env.historyKey();
+        if (!*historyBase) return 0;
+        uint64_t k = mix(*historyBase, uint64_t(uint32_t(from)));
+        k = mix(k, (uint64_t(uint32_t(env.size.width())) << 32) | uint32_t(env.size.height()));
+        k = mix(k, std::bit_cast<uint64_t>(env.scale));
+        return mix(k, uint64_t(std::llround(when * 1000.0)));
+    };
+    auto mayKeep = [&] { return !env.exact || env.exact(); };
+    auto pastOf = [&](int id, const QString& name, double when) -> std::shared_ptr<const Buf> {
+        if (!std::isfinite(when) || when < -1e-6) return nullptr;                       // before the clip's start
+        if (env.clip && when > env.clip->length() - 1 + 1e-6) return nullptr;           // after its end
+        if (std::abs(when - env.t) < 1e-9) { // now: the input as it is (not owned)
+            const CompLink* l = g.linkInto(id, name);
+            const auto it = l ? state.constFind(l->from) : state.cend();
+            if (it == state.cend() || !it->pic) return nullptr;
+            return std::shared_ptr<const Buf>(std::shared_ptr<const Buf>(), it->pic);
+        }
+        if (env.depth >= Env::kMaxTimeDepth) return nullptr;
+        const CompGraph* og = storedGraph();
+        const CompLink* l = og ? og->linkInto(id, name) : nullptr;
+        if (!l) return nullptr;
+        const int from = l->from;
+        const uint64_t hk = historyKey(from, when);
+        if (hk)
+            if (auto hit = env.history->find(hk)) return hit;
+        CompGraph part = *og;
+        part.out = from;
+        int none = 0;
+        rangeGraph(part, comp, when, env.fps, env.clip, &none);
+        Env sub = env;
+        sub.t = when;
+        sub.frameNo = env.frameNo + int64_t(std::floor(when + 1e-6)) - int64_t(std::floor(env.t + 1e-6));
+        sub.depth = env.depth + 1;
+        sub.paintTrack = {}; // a compound clip's tracks only now (its clipPictureAt gives nothing)
+        Buf then;
+        bool asked = false, have = false;
+        sub.clipPicture = [&]() -> const Buf* {
+            if (!asked) {
+                asked = true;
+                have = env.clipPictureAt && env.clipPictureAt(when, &then) && then.kind == Buf::Rgba
+                       && then.w == env.size.width() && then.h == env.size.height()
+                       && then.px.size() == size_t(then.w) * then.h * 4;
+            }
+            return have ? &then : nullptr;
+        };
+        Buf result;
+        const bool ok = evaluateGraph(part, none, comp, sub, cache, &result, nullptr);
+        if (!then.px.empty() && env.giveBytes) env.giveBytes(std::move(then.px));
+        if (!ok) {
+            if (!result.px.empty() && env.giveBytes) env.giveBytes(std::move(result.px));
+            return nullptr;
+        }
+        auto made = std::make_shared<const Buf>(std::move(result));
+        if (hk && mayKeep()) env.history->put(hk, made);
+        return made;
+    };
+    // A node reading an input at other times: that input's picture now kept for the next frames
+    auto keepNow = [&](int id, const QString& name) {
+        if (!env.history || !mayKeep()) return;
+        const CompGraph* og = storedGraph();
+        const CompLink* stl = og ? og->linkInto(id, name) : nullptr;
+        const CompLink* l = g.linkInto(id, name);
+        if (!stl || !l) return;
+        const auto it = state.constFind(l->from);
+        if (it == state.cend() || !it->pic || it->pic->kind != Buf::Rgba) return;
+        const uint64_t hk = historyKey(stl->from, env.t);
+        if (!hk || env.history->find(hk)) return;
+        env.history->put(hk, std::make_shared<const Buf>(*it->pic));
+    };
+
     int alive = 0, peak = 0;
     auto take = [&](Buf::Kind kind) {
         Buf b;
@@ -516,8 +602,11 @@ bool evaluateGraph(const CompGraph& g, int transparent, const EffectInstance& co
             };
             ctx.clipPicture = env.clipPicture;
             ctx.mediaPicture = env.mediaPicture;
+            if (!k->pastInput.isEmpty())
+                ctx.inputAt = [&, id](const QString& name, double when) { return pastOf(id, name, when); };
             Buf result;
             const bool made = k->eval(ctx, &result);
+            if (made && !k->pastInput.isEmpty()) keepNow(id, k->pastInput);
             // A layer in a camera's space moved by it (0.22; the transform does it in its own draw)
             if (made && !result.isNull() && finishesWithCamera(*k)) applyCamera(ctx, result);
             if (made && !result.isNull() && result.w == env.size.width()

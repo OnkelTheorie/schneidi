@@ -28,7 +28,7 @@ double kindCostMs(const QString& type)
         {"crop", 2},   {"blur", 70},  {"grade", 6},  {"fx", 10},        {"mask", 3},    {"matte", 1},
         {"key", 8},       {"matte_tune", 8}, {"tracker", 1}, {"text", 5},   {"shadow", 18},
         {"glitch", 8},    {"outline", 12},   {"light_wrap", 18}, {"aura", 35}, {"sparkle", 10},
-        {"camera", 0}};
+        {"camera", 0},  {"echo", 6}};
     return costs.value(type, 5);
 }
 
@@ -54,6 +54,10 @@ double compCostMs(const EffectInstance& comp, QSize size)
             double c = kindCostMs(n->type);
             if (n->type == QLatin1String("blur")) // a small radius is cheaper (the default 8 is the 70 ms measured)
                 c *= std::clamp(comp.params.value(CompGraph::paramKey(id, "radius"), 8.0).toDouble() / 8.0, 0.25, 4.0);
+            // echo: laying each copy (~8 ms on one core); the input's earlier pictures come from the history of the frames
+            // before (playback, export), a jump makes them once
+            if (n->type == QLatin1String("echo"))
+                c += 8.0 * std::clamp(comp.params.value(CompGraph::paramKey(id, "count"), 3.0).toDouble(), 0.0, 8.0);
             ms += c;
         }
     return ms * double(size.width()) * size.height() / (1920.0 * 1080.0);

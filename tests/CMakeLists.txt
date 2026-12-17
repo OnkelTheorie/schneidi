@@ -561,6 +561,8 @@ schneidi_test(test_comp_masks) # mask nodes (0.19): shapes, soft edge, invert, c
 schneidi_test(test_comp_key) # keyer nodes (0.19): chroma = effect chromakey, luma thresholds, matte_tune grow/shrink/clip/soft/despill
 schneidi_test(test_comp_aura) # aura node: glow, core, rising flames, outputs, mask, 1080p timing
 schneidi_test(test_comp_sparkle) # sparkle node: dots and stars near the outline, outputs, preview scale, 1080p timing
+schneidi_test(test_comp_echo) # echo node: delayed fading copies (positions, opacity, clip start, cut, speed, tint, preview scale, history = fresh, renderer), 1080x1920 timing
+set_tests_properties(test_comp_echo PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SCHNEIDI_AUDIO_DEVICE=null")
 schneidi_test(test_comp_outline) # outline (outside/inside/center, mask, odd size, 1080p timing) and light_wrap nodes
 schneidi_test(test_comp_tilt) # tilting in depth (0.20): homography, tilted placement, projective draw = affine draw, transform node tilt
 # Tracker node (0.19, package D): one point, two points (size, rotation), occlusion, faces by a stand-in, keyframes + undo

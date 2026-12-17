@@ -11,6 +11,7 @@
 #include "core/Keyframes.h"
 #include "core/MediaAspect.h"
 #include "core/Multicam.h"
+#include "core/ProjectFile.h"
 #include "core/Retime.h"
 #include "core/ScrollTitle.h"
 #include "core/TimelineOps.h"
@@ -53,6 +54,7 @@ extern "C" {
 #include <QFileInfo>
 #include <QFontMetricsF>
 #include <QHash>
+#include <QJsonDocument>
 #include <QImageReader>
 #include <QPainter>
 #include <QSet>
@@ -63,6 +65,7 @@ extern "C" {
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <optional>
 #include <map>
 #include <condition_variable>
 #include <mutex>
@@ -486,6 +489,8 @@ struct Renderer::Impl {
     std::map<QString, std::shared_ptr<const std::vector<uint8_t>>> gradients;
     // Static parts of compositing graphs (text, flat colors, stills without keyframes), shared by all frames
     Comp::Cache compCache;
+    // Pictures of graph nodes at earlier clip frames (echo copies: what the last frames made, Comp::Env::history)
+    Comp::Cache echoHistory{size_t(256) << 20};
     std::mutex compLogMutex;
     QSet<int> compLogged; // clips whose graph the card did not take, logged once
 
@@ -592,6 +597,7 @@ struct Renderer::Impl {
                     lengths.erase(file);
                 }
                 compCache.clear(); // static media pictures of graphs
+                echoHistory.clear();
             }
         }
         Source s;
@@ -819,6 +825,21 @@ struct Renderer::Impl {
     void applyEffects(Image& img, const Clip& c, double t, const Ctx& ctx, double frameHeight, QSizeF fit,
                       const QString& lane = {}, Nested* nested = nullptr)
     {
+        applyBeforeComp(img, c, t, ctx, frameHeight, fit);
+        // Compositing graph last (0.19): its input "clip" is the picture with every effect above
+        const EffectInstance* comp = EffectRegistry::instance(c, ::Comp::kEffectId);
+        const bool composed = comp && comp->enabled
+                              && applyComp(img, c, *comp, t, ctx, frameHeight / ctx.PH, fit, lane, nested);
+        if (!composed && nested && nested->deferred) renderNested(img, *nested);
+        // Clip in a shape (0.22) last: the cut edge, stroke and shadow stay as set whatever the effects did
+        if (Shapes::ClipShape cs; !img.empty() && Shapes::clipShapeAt(c, t, &cs))
+            ShapePaint::clipShape(img.data(), img.w, img.h, cs, frameHeight / std::max(1.0, ctx.PH));
+    }
+
+    // The effects before the compositing graph (applyEffects without the graph and the clip shape): the picture the
+    // graph's "clip" node reads
+    void applyBeforeComp(Image& img, const Clip& c, double t, const Ctx& ctx, double frameHeight, QSizeF fit)
+    {
         // Stabilization first (it has to see the camera picture): the analyzed correction at the clip's material
         // frame. Border "keep" has no previous output picture here: edge pixels (as a seek in the MLT filter).
         // Analyzed on the whole frame (bars included): the fitted picture is warped in the frame's units.
@@ -866,13 +887,6 @@ struct Renderer::Impl {
                 });
             }
         }
-        // Compositing graph last (0.19): its input "clip" is the picture with every effect above
-        const EffectInstance* comp = EffectRegistry::instance(c, ::Comp::kEffectId);
-        const bool composed = comp && comp->enabled && applyComp(img, c, *comp, t, ctx, frameHeight / ctx.PH, lane, nested);
-        if (!composed && nested && nested->deferred) renderNested(img, *nested);
-        // Clip in a shape (0.22) last: the cut edge, stroke and shadow stay as set whatever the effects did
-        if (Shapes::ClipShape cs; !img.empty() && Shapes::clipShapeAt(c, t, &cs))
-            ShapePaint::clipShape(img.data(), img.w, img.h, cs, frameHeight / std::max(1.0, ctx.PH));
     }
 
     // The clip's only picture effect is an enabled compositing graph (no grade, stabilization, other effects)
@@ -896,10 +910,23 @@ struct Renderer::Impl {
         n.deferred = false;
     }
 
+    // What a clip's pictures depend on (its content, effects, keyframes, graph; the file's stamp): the key of its
+    // pictures in echoHistory. Never 0
+    static uint64_t clipHistoryKey(const Clip& c)
+    {
+        const QByteArray json = QJsonDocument(ProjectFile::clipJson(c)).toJson(QJsonDocument::Compact);
+        uint64_t k = qHashBits(json.constData(), size_t(json.size()), 0x6563686f);
+        if (!c.mediaPath.isEmpty()) {
+            const FileStamp::Stamp st = FileStamp::recent(c.mediaPath);
+            k ^= uint64_t(st.size) * 0x9e3779b97f4a7c15ull + uint64_t(st.modified);
+        }
+        return k ? k : 1;
+    }
+
     // Evaluates the clip's compositing graph into img (same size, CompEval); false = the picture stays as it is.
     // scale: project pixels -> pixels of img
     bool applyComp(Image& img, const Clip& c, const EffectInstance& comp, double t, const Ctx& ctx, double scale,
-                   const QString& lane, Nested* nested)
+                   QSizeF fit, const QString& lane, Nested* nested)
     {
         if (img.empty()) return false;
         Comp::Buf clip; // img's pixels, lent to the graph while it runs
@@ -968,6 +995,43 @@ struct Renderer::Impl {
             Compose::draw(b.data(), b.w, b.h, pic.data(), fw, fh, a, 1.0);
             return b;
         };
+        // The clip's picture at other clip frames (an echo's copies): decoded on a lane of its own (the main lane goes
+        // on forwards), through the effects before the graph; pictures already made are found in echoHistory
+        const double frameHeightPx = scale * ctx.PH;
+        env.clipPictureAt = [&, frameHeightPx](double when, Comp::Buf* out) -> bool {
+            const int at = int(std::floor(when + 1e-6));
+            if (at < 0 || at >= c.length() || c.isNested() || !c.enabled) return false;
+            Image pic;
+            if (c.isTitle()) {
+                if (clip.w != ctx.W || clip.h != ctx.H) return false; // drawn on the whole frame only
+                pic = Image(ctx.W, ctx.H);
+                const double size = Keys::animated(c, AnimParam::TitleSize) ? Keys::valueAt(c, AnimParam::TitleSize, at) : 0;
+                drawTitle(pic, c, at, ctx, size);
+            } else {
+                if (c.mediaPath.isEmpty()) return false;
+                QSize native;
+                pic = mediaPicture(c, at, lane + QStringLiteral("~echo"), clip.w, clip.h, ctx, &native);
+                if (pic.empty() || pic.w != clip.w || pic.h != clip.h) return false;
+                layersDecoded.fetch_add(1, std::memory_order_relaxed);
+            }
+            applyBeforeComp(pic, c, at, ctx, frameHeightPx, fit);
+            if (pic.w != clip.w || pic.h != clip.h || pic.px.size() != size_t(clip.w) * clip.h * 4) return false;
+            out->kind = Comp::Buf::Rgba;
+            out->w = pic.w;
+            out->h = pic.h;
+            out->area = {};
+            out->px.swap(pic.px);
+            return true;
+        };
+        if (!c.isNested()) {
+            env.history = &echoHistory;
+            std::optional<uint64_t> key;
+            env.historyKey = [&c, key, this]() mutable {
+                if (!key) key = clipHistoryKey(c);
+                return *key;
+            };
+            env.exact = [] { return t_exact; };
+        }
         if (t_compCapture && t_compCapture->clip == &c && !t_compCapture->plan) {
             // The card evaluates the graph (its CPU nodes are evaluated and kept in the plan here); img stays
             QString why;
