@@ -896,9 +896,10 @@ inline double smooth01(double e0, double e1, double x)
 }
 
 // Glowing dots and 4-pointed star twinkles around `src` (the sparkle look of dance edits). Every particle's state is
-// computed from the time alone: particle k is born at about k / count seconds (hash jitter), lives about `life`
-// seconds, starts at a point chosen by hash near the outline (around outline), on the shape (area) or anywhere (frame),
-// drifts up by `rise` px/s and outwards, fades in and out; stars pulse in size. Same time + seed = same picture.
+// computed from the time alone: birth slots at a fixed rate, of which count / cap hold a particle (by hash); it lives
+// about `life` seconds, starts near the outline (around outline), on the shape (area) or anywhere (frame), drifts up by
+// `rise` px/s and outwards, fades in and out; stars pulse in size. Same time + seed = same picture. Count is read at
+// the current time (the node sees no other): a keyframed count adds or removes particles, fading, never moves them.
 bool evalSparkle(NodeCtx& ctx, Buf* out)
 {
     const Buf* src = ctx.input("src");
@@ -924,98 +925,95 @@ bool evalSparkle(NodeCtx& ctx, Buf* out)
     }
     if (count <= 0 || sizePx <= 0 || col.alpha() == 0) return true;
 
-    // Where particles may start: cells of g x g pixels near the outline (or on the shape), from the alpha of src
-    const int g = std::clamp(int(spreadPx / 4), 2, 16);
+    // Where particles start: every particle has its own point in the picture (from its hash, in picture coordinates)
+    // and starts at the outline cell nearest to it, moved towards its point by up to `spread`. A shape that moves a
+    // little moves its particles a little; parts that stay keep theirs. The outline lives on a grid of g x g cells.
+    const int g = std::clamp(int(std::lround(std::min(w, h) / 160.0)), 2, 12);
     const int gw = (w + g - 1) / g, gh = (h + g - 1) / g;
-    thread_local std::vector<uint8_t> solidTL, emptyTL, bandTL, tmpTL;
-    std::vector<uint8_t>&solid = solidTL, &empty = emptyTL, &band = bandTL, &tmp = tmpTL;
-    QRect bandBox(0, 0, w, h); // candidates are drawn from here
-    QPointF centre(w / 2.0, h / 2.0);
+    const int chs = src->channels();
+    auto alphaAt = [&](int x, int y) { return src->data()[size_t(y) * src->stride() + size_t(x) * chs + chs - 1]; };
+    const QRect claimed = src->contentArea() & QRect(0, 0, w, h);
+    thread_local std::vector<uint8_t> solidTL, emptyTL;
+    thread_local std::vector<int32_t> nearestTL;
+    std::vector<uint8_t>&solid = solidTL, &empty = emptyTL;
+    std::vector<int32_t>& nearest = nearestTL; // per cell: the nearest outline cell (-1 = none)
+    bool anySeed = false;
     if (around != 2) {
+        if (claimed.isEmpty()) return true;
         solid.assign(size_t(gw) * gh, 0);
         empty.assign(size_t(gw) * gh, 1); // outside the content area everything is empty
-        const QRect claimed = src->contentArea() & QRect(0, 0, w, h);
-        const int chs = src->channels();
+        const int cx0 = claimed.left() / g, cx1 = claimed.right() / g;
         const int cy0 = claimed.top() / g, cy1 = claimed.bottom() / g;
         Compose::forRows(cy1 - cy0 + 1, 4, [&](int r0, int r1) {
             for (int cy = cy0 + r0; cy < cy0 + r1; ++cy) {
                 uint8_t* sRow = solid.data() + size_t(cy) * gw;
                 uint8_t* eRow = empty.data() + size_t(cy) * gw;
-                // cells partly outside the claimed area keep empty = 1 from the start
-                for (int cx = claimed.left() / g; cx <= claimed.right() / g; ++cx)
-                    eRow[cx] = (cx * g < claimed.left() || (cx + 1) * g - 1 > claimed.right()) ? 1 : 0;
-                if (cy * g < claimed.top() || (cy + 1) * g - 1 > claimed.bottom())
-                    for (int cx = claimed.left() / g; cx <= claimed.right() / g; ++cx) eRow[cx] = 1;
-                const int y0 = std::max(cy * g, claimed.top()), y1 = std::min((cy + 1) * g - 1, claimed.bottom());
-                for (int y = y0; y <= y1; ++y) {
+                // a cell reaching out of the content area (but not out of the picture: the border is no edge) has
+                // empty pixels; the others are empty only when a pixel says so
+                const int yTop = cy * g, yBottom = std::min((cy + 1) * g, h) - 1;
+                const bool rowOut = yTop < claimed.top() || yBottom > claimed.bottom();
+                for (int cx = cx0; cx <= cx1; ++cx) {
+                    const int xLeft = cx * g, xRight = std::min((cx + 1) * g, w) - 1;
+                    eRow[cx] = rowOut || xLeft < claimed.left() || xRight > claimed.right();
+                }
+                for (int y = std::max(yTop, claimed.top()); y <= std::min(yBottom, claimed.bottom()); ++y) {
                     const uint8_t* p = src->data() + size_t(y) * src->stride() + chs - 1;
-                    for (int x = claimed.left(); x <= claimed.right(); ++x) {
-                        const bool s = p[size_t(x) * chs] >= 128;
-                        (s ? sRow : eRow)[x / g] = 1;
-                    }
+                    for (int x = claimed.left(); x <= claimed.right(); ++x)
+                        (p[size_t(x) * chs] >= 128 ? sRow : eRow)[x / g] = 1;
                 }
             }
         });
-        // Seeds of the band: edge cells (solid next to empty; the picture's border is not an edge) or solid cells
-        band.assign(size_t(gw) * gh, 0);
-        double sx = 0, sy = 0;
-        long ns = 0;
+        // Outline cells: solid with an empty pixel or an empty neighbour (outside the picture is no neighbour)
+        nearest.assign(size_t(gw) * gh, -1);
+        bool anySolid = false;
         for (int cy = 0; cy < gh; ++cy)
             for (int cx = 0; cx < gw; ++cx) {
                 const size_t i = size_t(cy) * gw + cx;
                 if (!solid[i]) continue;
-                sx += cx, sy += cy, ++ns;
-                if (around == 1) {
-                    band[i] = 1;
-                    continue;
+                anySolid = true;
+                const bool edge = empty[i] || (cx > 0 && empty[i - 1]) || (cx + 1 < gw && empty[i + 1])
+                                  || (cy > 0 && empty[i - gw]) || (cy + 1 < gh && empty[i + gw]);
+                if (edge) nearest[i] = int32_t(i), anySeed = true;
+            }
+        if (!anySolid || (around == 0 && !anySeed)) return true; // nothing to sparkle around
+        // Nearest outline cell for every cell: two raster passes (each cell takes the best of its neighbours')
+        if (anySeed) {
+            auto d2 = [&](int cx, int cy, int32_t s) {
+                const int dx = cx - int(s % gw), dy = cy - int(s / gw);
+                return dx * dx + dy * dy;
+            };
+            auto relax = [&](int cx, int cy, int nx, int ny) {
+                if (nx < 0 || ny < 0 || nx >= gw || ny >= gh) return;
+                const int32_t s = nearest[size_t(ny) * gw + nx];
+                if (s < 0) return;
+                int32_t& own = nearest[size_t(cy) * gw + cx];
+                if (own < 0 || d2(cx, cy, s) < d2(cx, cy, own)) own = s;
+            };
+            for (int cy = 0; cy < gh; ++cy)
+                for (int cx = 0; cx < gw; ++cx) {
+                    relax(cx, cy, cx - 1, cy), relax(cx, cy, cx - 1, cy - 1);
+                    relax(cx, cy, cx, cy - 1), relax(cx, cy, cx + 1, cy - 1);
                 }
-                bool edge = empty[i];
-                if (!edge && cx > 0) edge = empty[i - 1];
-                if (!edge && cx + 1 < gw) edge = empty[i + 1];
-                if (!edge && cy > 0) edge = empty[i - gw];
-                if (!edge && cy + 1 < gh) edge = empty[i + gw];
-                band[i] = edge;
-            }
-        if (!ns) return true; // no shape: nothing to sparkle around
-        centre = QPointF((sx / ns + 0.5) * g, (sy / ns + 0.5) * g);
-        // Grow the band by `spread` (square reach, rows then columns)
-        const int d = int(std::ceil(spreadPx / g));
-        if (d > 0) {
-            tmp.assign(band.size(), 0);
-            for (int cy = 0; cy < gh; ++cy) {
-                const uint8_t* b = band.data() + size_t(cy) * gw;
-                uint8_t* t = tmp.data() + size_t(cy) * gw;
-                for (int cx = 0; cx < gw; ++cx)
-                    if (b[cx])
-                        for (int k = std::max(0, cx - d), e = std::min(gw - 1, cx + d); k <= e; ++k) t[k] = 1;
-            }
-            std::fill(band.begin(), band.end(), 0);
-            for (int cy = 0; cy < gh; ++cy) {
-                const uint8_t* t = tmp.data() + size_t(cy) * gw;
-                for (int cx = 0; cx < gw; ++cx)
-                    if (t[cx])
-                        for (int k = std::max(0, cy - d), e = std::min(gh - 1, cy + d); k <= e; ++k)
-                            band[size_t(k) * gw + cx] = 1;
-            }
+            for (int cy = gh - 1; cy >= 0; --cy)
+                for (int cx = gw - 1; cx >= 0; --cx) {
+                    relax(cx, cy, cx + 1, cy), relax(cx, cy, cx + 1, cy + 1);
+                    relax(cx, cy, cx, cy + 1), relax(cx, cy, cx - 1, cy + 1);
+                }
         }
-        int bx0 = gw, bx1 = -1, by0 = gh, by1 = -1;
-        for (int cy = 0; cy < gh; ++cy)
-            for (int cx = 0; cx < gw; ++cx)
-                if (band[size_t(cy) * gw + cx])
-                    bx0 = std::min(bx0, cx), bx1 = std::max(bx1, cx), by0 = std::min(by0, cy), by1 = cy;
-        if (bx1 < 0) return true;
-        bandBox = QRect(bx0 * g, by0 * g, (bx1 - bx0 + 1) * g, (by1 - by0 + 1) * g) & QRect(0, 0, w, h);
     }
-    auto inBand = [&](double x, double y) {
-        if (around == 2) return true;
-        const int cx = int(x) / g, cy = int(y) / g;
-        return cx >= 0 && cy >= 0 && cx < gw && cy < gh && band[size_t(cy) * gw + cx];
+    auto solidAt = [&](double x, double y) {
+        const int ix = std::clamp(int(x), 0, w - 1), iy = std::clamp(int(y), 0, h - 1);
+        return claimed.contains(ix, iy) && alphaAt(ix, iy) >= 128;
     };
 
     const double tSec = ctx.fps > 0 ? ctx.t / ctx.fps : 0;
     const uint64_t seed = mix(uint64_t(std::llround(ctx.num("seed"))) + 0x5a4c1e7ull);
-    const double slot = 1.0 / count;
-    // particle k is born in [k, k + 1) * slot and lives at most `life`
+    // Birth slots at a fixed rate (count's upper limit); a slot holds a particle when its hash is below count / cap.
+    // A higher count only adds particles (and a lower one removes some): keyframed counts keep the others in place.
+    // Particles near the threshold are fainter, so ones that come and go with a changing count fade instead of popping.
+    constexpr double kCap = 2000;
+    const double share = count / kCap;
+    const double slot = 1.0 / kCap;
     const int64_t kFirst = int64_t(std::floor((tSec - life) / slot)) - 1, kLast = int64_t(std::floor(tSec / slot));
     const float cr = col.red(), cg = col.green(), cb = col.blue();
     const double colA = col.alphaF();
@@ -1029,39 +1027,44 @@ bool evalSparkle(NodeCtx& ctx, Buf* out)
     parts.clear();
     QRect drawn;
     for (int64_t k = kFirst; k <= kLast; ++k) {
+        if (((k - kFirst) & 1023) == 0 && ctx.cancelled()) return false;
+        const double keep = hash01(seed, k, 13);
+        if (keep >= share) continue;
         const double birth = (double(k) + hash01(seed, k, 0)) * slot;
         const double span = life * (0.7 + 0.3 * hash01(seed, k, 1));
         const double age = tSec - birth;
         if (age < 0 || age >= span) continue;
-        // Start point: tries in the band's box until one lies in the band (a fixed list per particle: it stays put
-        // while the shape stays)
-        double x0 = -1, y0 = -1;
-        for (int j = 0; j < 24; ++j) {
-            const double x = bandBox.left() + hash01(seed, k, 10 + 2 * j) * bandBox.width();
-            const double y = bandBox.top() + hash01(seed, k, 11 + 2 * j) * bandBox.height();
-            if (inBand(x, y)) {
-                x0 = x, y0 = y;
-                break;
+        const double fadeByCount = std::clamp((share - keep) / (0.15 * share), 0.0, 1.0);
+        // Start point and the direction it drifts in (away from the shape)
+        const double hx = hash01(seed, k, 10) * w, hy = hash01(seed, k, 11) * h;
+        double x0 = hx, y0 = hy, ox, oy;
+        const double ang = hash01(seed, k, 2) * 6.283185307179586;
+        ox = std::cos(ang), oy = std::sin(ang);
+        if (around != 2 && !(around == 1 && solidAt(hx, hy))) {
+            const int32_t s = nearest[size_t(std::min(int(hy) / g, gh - 1)) * gw + std::min(int(hx) / g, gw - 1)];
+            if (s < 0) continue;
+            // somewhere in that outline cell, then towards the particle's own point by up to `spread`
+            const double ex = (s % gw + 0.15 + 0.7 * hash01(seed, k, 14)) * g;
+            const double ey = (s / gw + 0.15 + 0.7 * hash01(seed, k, 15)) * g;
+            const double dx = hx - ex, dy = hy - ey, dl = std::hypot(dx, dy);
+            const double r = spreadPx * hash01(seed, k, 16);
+            if (dl > 1e-6) {
+                const double f = std::min(1.0, r / dl);
+                x0 = ex + dx * f, y0 = ey + dy * f;
+                const double sign = solidAt(hx, hy) ? -1 : 1; // a point inside the shape: drift out the other way
+                ox = sign * dx / dl, oy = sign * dy / dl;
+            } else {
+                x0 = ex, y0 = ey;
             }
         }
-        if (x0 < 0) continue;
         const double a = age / span; // 0..1 of its life
-        // Motion: up by rise (0.6..1.4 of it), outwards from the shape's centre (up to 0.6 spread over its life), a
-        // little sideways sway
-        double ox = x0 - centre.x(), oy = y0 - centre.y();
-        const double ol = std::hypot(ox, oy);
-        if (around == 2 || ol < 1e-6) {
-            const double ang = hash01(seed, k, 2) * 6.283185307179586;
-            ox = std::cos(ang), oy = std::sin(ang);
-        } else {
-            ox /= ol, oy /= ol;
-        }
+        // Motion: up by rise (0.6..1.4 of it), outwards (up to 0.6 spread over its life), a little sideways sway
         const double outward = spreadPx * 0.6 * (0.3 + 0.7 * hash01(seed, k, 3)) * a;
         const double sway = std::sin(age * (2 + 2 * hash01(seed, k, 4)) + hash01(seed, k, 5) * 6.2832) * sizePx * 0.6;
         const double px = x0 + ox * outward + sway;
         const double py = y0 + oy * outward - risePx * (0.6 + 0.8 * hash01(seed, k, 6)) * age;
         // Fade in fast, out slowly; twinkle: stars pulse in size, dots in brightness
-        const double env = smooth01(0, 0.15, a) * (1 - smooth01(0.5, 1, a)) * colA;
+        const double env = smooth01(0, 0.15, a) * (1 - smooth01(0.5, 1, a)) * colA * fadeByCount;
         const double pulse = 0.5 + 0.5 * std::sin(6.283185307179586 * ((1.5 + 2 * hash01(seed, k, 7)) * age
                                                                          + hash01(seed, k, 8)));
         const bool star = hash01(seed, k, 9) < starShare;
@@ -1091,7 +1094,9 @@ bool evalSparkle(NodeCtx& ctx, Buf* out)
     }
     // Drawn in bands of rows on threads; within a band in particle order (the same picture on any machine)
     Compose::forRows(h, 16, [&](int r0, int r1) {
-        for (const Particle& q : parts) {
+        for (size_t n = 0; n < parts.size(); ++n) {
+            if ((n & 63) == 63 && ctx.cancelled()) return;
+            const Particle& q = parts[n];
             const int ya = std::max(q.box.top(), r0), yb = std::min(q.box.bottom(), r1 - 1);
             for (int y = ya; y <= yb; ++y) {
                 uint8_t* o = out->data() + size_t(y) * out->stride() + size_t(q.box.left()) * 4;
@@ -1135,6 +1140,7 @@ bool evalSparkle(NodeCtx& ctx, Buf* out)
             }
         }
     });
+    if (ctx.cancelled()) return false;
     // nothing outside: later nodes may skip it
     out->area = sparklesOnly ? drawn : (src->contentArea() | drawn);
     return true;

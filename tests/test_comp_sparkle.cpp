@@ -8,6 +8,9 @@
 // - a quarter-size preview still shows particles
 // - a star is brighter at its centre than towards its tips, and its arms reach further than its diagonals
 // - count 0 = input unchanged; a mask input works; an empty picture gives nothing (outline) or sparkles (frame)
+// - review fixes: the picture's border is no outline (sizes not divisible by the grid), a tight src.area gives the
+//   same sparkles, a small spread keeps the particle count, a shape moved by 4 px moves the sparkles only a little,
+//   a higher count keeps every particle of the lower one in place
 // - 1080p timing (printed)
 #include "render_check.h"
 
@@ -251,6 +254,153 @@ void testStarShape()
     CHECK(found >= 1);
 }
 
+long alphaSum(const Buf& b)
+{
+    long s = 0;
+    for (int y = 0; y < b.h; ++y)
+        for (int x = 0; x < b.w; ++x) s += px(b, x, y)[3];
+    return s;
+}
+
+void testBorderIsNoEdge()
+{
+    // Sizes that are not a multiple of any grid cell: the last column / row of cells reaches past the picture
+    const int w = 203, h = 197;
+    Buf full(Buf::Rgba, w, h);
+    for (size_t i = 0; i < size_t(w) * h; ++i) full.data()[i * 4] = 200, full.data()[i * 4 + 3] = 255;
+    // A wide block standing on the bottom edge (a dancer cut off by the frame)
+    Buf standing(Buf::Rgba, w, h);
+    for (int y = 80; y < h; ++y)
+        for (int x = 20; x < 183; ++x) standing.data()[(size_t(y) * w + x) * 4 + 3] = 255;
+    for (int t = 0; t < 60; t += 5) {
+        for (double spread : {25.0, 28.0, 10.0}) {
+            Buf f, g;
+            const QVariantMap v{{"spread", spread}, {"rise", 0.0}, {"output", "sparkles"}};
+            if (!CHECK(runNode("sparkle", v, {{"src", full}}, at(full, t), &f))) return;
+            if (!CHECK_EQ(litPixels(f), 0)) std::printf("       full frame, spread %g, t %d\n", spread, t);
+            if (!CHECK(runNode("sparkle", v, {{"src", standing}}, at(standing, t), &g))) return;
+            int bottom = 0;
+            for (int y = h - 12; y < h; ++y)
+                for (int x = 90; x <= 112; ++x) bottom += px(g, x, y)[3] > 0;
+            if (!CHECK_EQ(bottom, 0)) std::printf("       standing block, spread %g, t %d\n", spread, t);
+        }
+    }
+}
+
+void testTightArea()
+{
+    // A picture that says where its content is gives the same sparkles as one that does not
+    Buf loose = disc(Buf::Rgba, 301, 299, 60);
+    Buf tight = loose;
+    tight.area = QRect(150 - 62, 149 - 62, 125, 125);
+    for (int t : {4, 19, 33}) {
+        Buf a, b;
+        if (!CHECK(runNode("sparkle", {{"output", "sparkles"}}, {{"src", loose}}, at(loose, t), &a))) return;
+        if (!CHECK(runNode("sparkle", {{"output", "sparkles"}}, {{"src", tight}}, at(tight, t), &b))) return;
+        CHECK(same(a, b));
+        CHECK(litPixels(a) > 0);
+    }
+}
+
+void testSmallSpread()
+{
+    // About as many particles with spread 0 or 5 as with 25 (none dropped because the band is thin)
+    const Buf src = disc(Buf::Rgba, 400, 400, 150);
+    long sums[3] = {0, 0, 0};
+    const double spreads[3] = {0, 5, 25};
+    for (int i = 0; i < 3; ++i)
+        for (int t = 0; t < 100; t += 4) {
+            Buf f;
+            if (!CHECK(runNode("sparkle", {{"spread", spreads[i]}, {"rise", 0.0}, {"output", "sparkles"}},
+                               {{"src", src}}, at(src, t), &f)))
+                return;
+            sums[i] += alphaSum(f);
+        }
+    std::printf("  alpha sums spread 0 / 5 / 25: %ld / %ld / %ld\n", sums[0], sums[1], sums[2]);
+    CHECK(sums[0] > sums[2] * 6 / 10 && sums[0] < sums[2] * 16 / 10);
+    CHECK(sums[1] > sums[2] * 6 / 10 && sums[1] < sums[2] * 16 / 10);
+}
+
+// Share of the bright particle cores of `b` that have a bright pixel of `a` within `radius`
+double matched(const Buf& a, const Buf& b, int radius)
+{
+    long cores = 0, found = 0;
+    for (int y = 0; y < b.h; ++y)
+        for (int x = 0; x < b.w; ++x) {
+            if (px(b, x, y)[3] < 160) continue;
+            ++cores;
+            bool hit = false;
+            for (int dy = -radius; dy <= radius && !hit; ++dy)
+                for (int dx = -radius; dx <= radius && !hit; ++dx) {
+                    const int xx = x + dx, yy = y + dy;
+                    hit = xx >= 0 && yy >= 0 && xx < a.w && yy < a.h && px(a, xx, yy)[3] >= 120;
+                }
+            found += hit;
+        }
+    return cores ? double(found) / cores : 1.0;
+}
+
+void testMovingShape()
+{
+    // A shape that moves by 4 px: every sparkle stays within a few pixels (no particle jumps across the figure)
+    const int w = 360, h = 360;
+    Buf a(Buf::Rgba, w, h), b(Buf::Rgba, w, h);
+    // a body with an arm; in b the whole body moves right by 4 px and the arm lifts (the shape's box changes)
+    auto body = [&](Buf& buf, int shift, int armTop) {
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const bool torso = std::hypot(x + 0.5 - 180 - shift, y + 0.5 - 200) < 80;
+                const bool arm = x >= 240 + shift && x < 300 + shift && y >= armTop && y < 200;
+                if (torso || arm) buf.data()[(size_t(y) * w + x) * 4 + 3] = 255;
+            }
+    };
+    body(a, 0, 150);
+    body(b, 4, 150);
+    Buf c(Buf::Rgba, w, h);
+    body(c, 0, 60); // only the arm lifts
+    double worst = 1, worstArm = 1;
+    for (int t : {7, 22, 38}) {
+        Buf fa, fb, fc;
+        const QVariantMap v{{"output", "sparkles"}, {"rise", 0.0}};
+        if (!CHECK(runNode("sparkle", v, {{"src", a}}, at(a, t), &fa))) return;
+        if (!CHECK(runNode("sparkle", v, {{"src", b}}, at(b, t), &fb))) return;
+        if (!CHECK(runNode("sparkle", v, {{"src", c}}, at(c, t), &fc))) return;
+        worst = std::min(worst, matched(fa, fb, 12));
+        // Sparkles on the left side of the body (far from the arm) stay exactly where they were
+        Buf leftA = fa, leftC = fc;
+        for (Buf* l : {&leftA, &leftC})
+            for (int y = 0; y < h; ++y)
+                for (int x = 150; x < w; ++x) l->data()[(size_t(y) * w + x) * 4 + 3] = 0;
+        worstArm = std::min(worstArm, matched(leftA, leftC, 3));
+    }
+    std::printf("  moved 4 px: %.2f of the sparkles within 12 px; arm lifted: %.2f of the left ones in place\n", worst,
+                worstArm);
+    CHECK(worst > 0.9);
+    CHECK(worstArm > 0.9);
+}
+
+void testCountRamp()
+{
+    // More per second only adds particles: every one of count 40 stays where it was
+    const Buf src = disc(Buf::Rgba, 300, 300, 70);
+    for (int t : {6, 25, 47}) {
+        Buf lo, hi;
+        if (!CHECK(runNode("sparkle", {{"count", 40.0}, {"output", "sparkles"}}, {{"src", src}}, at(src, t), &lo)))
+            return;
+        if (!CHECK(runNode("sparkle", {{"count", 80.0}, {"output", "sparkles"}}, {{"src", src}}, at(src, t), &hi)))
+            return;
+        int lost = 0, more = 0;
+        for (int y = 0; y < 300; ++y)
+            for (int x = 0; x < 300; ++x) {
+                const int l = px(lo, x, y)[3], m = px(hi, x, y)[3];
+                lost += m + 2 < l;
+                more += m > l + 2;
+            }
+        CHECK_EQ(lost, 0);
+        CHECK(more > 0);
+    }
+}
+
 void testTiming1080p()
 {
     const Buf src = disc(Buf::Rgba, 1080, 1920, 300);
@@ -277,6 +427,11 @@ int main(int argc, char** argv)
     testOutputs();
     testPreviewScale();
     testStarShape();
+    testBorderIsNoEdge();
+    testTightArea();
+    testSmallSpread();
+    testMovingShape();
+    testCountRamp();
     testTiming1080p();
     return Check::result();
 }
