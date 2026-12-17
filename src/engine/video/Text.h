@@ -54,6 +54,11 @@ struct Params {
     // the letters with the gradient/texture instead of fg (the letters' call)
     const Look* look = nullptr;
     bool lookBehind = true, lookFill = true;
+    // Typewriter: only the first `reveal` graphemes (line breaks not counted) are drawn, each where it stands in the
+    // whole text's layout (-1 = all); caret = a thin bar right after the last one drawn (letters, outline and look
+    // apply to it like to a letter)
+    int reveal = -1;
+    bool caret = false;
 };
 // Soft blur of one 8-bit plane of w x h in place (three box passes, reaching about `reach` pixels): shadow, glow
 void blurPlane(std::vector<uint8_t>& plane, int w, int h, double reach);

@@ -511,6 +511,11 @@ QJsonObject titleToJson(const TitleStyle& t)
     }
     if (t.enter != TitleAnim::None && t.enterLen != d.enterLen) o["enterLen"] = t.enterLen;
     if (t.exit != TitleAnim::None && t.exitLen != d.exitLen) o["exitLen"] = t.exitLen;
+    // Typewriter speed and cursor (only with a typewriter animation and when not the default)
+    if (t.enter == TitleAnim::Type || t.exit == TitleAnim::Type) {
+        if (t.typeSpeed != d.typeSpeed) o["typeSpeed"] = t.typeSpeed;
+        if (t.typeCursor != d.typeCursor) o["typeCursor"] = t.typeCursor;
+    }
     // Scrolling text (0.27, only when set; older versions show the text still)
     for (const auto& sc : kTitleScrolls)
         if (t.scroll != TitleScroll::None && sc.scroll == t.scroll) o["scroll"] = sc.id;
@@ -589,6 +594,8 @@ TitleStyle titleFromJson(const QJsonObject& o)
     }
     t.enterLen = std::clamp(o.value("enterLen").toDouble(t.enterLen), 0.01, 3.0); // the range of op and Inspector
     t.exitLen = std::clamp(o.value("exitLen").toDouble(t.exitLen), 0.01, 3.0);
+    t.typeSpeed = std::clamp(o.value("typeSpeed").toDouble(t.typeSpeed), 0.0, 1000.0); // 0 = over the length
+    t.typeCursor = o.value("typeCursor").toBool(t.typeCursor);
     for (const auto& sc : kTitleScrolls) // unknown (newer) kinds of motion: still
         if (o.value("scroll").toString() == QLatin1String(sc.id)) t.scroll = sc.scroll;
     t.scrollHold = t.scroll != TitleScroll::None && o.value("scrollHold").toBool();

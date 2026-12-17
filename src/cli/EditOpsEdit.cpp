@@ -236,8 +236,13 @@ void applyLook(TitleLook& look, const QJsonObject& op)
 constexpr double kMaxAnimSeconds = 3;
 const QString kAnimFields =
     "enter / exit: how the title comes in / goes out: 'pop' (a short scale-up 60 % -> 108 % -> 100 %), 'fade', "
-    "'slide_up' (rises into place fading in; leaving: rises on fading out) or 'none' (default), or {type, duration} "
-    "(default 0.2s, up to 3s, e.g. '0.3s'; a progress bar only fades). Use it instead of size keyframes for pop-in titles";
+    "'slide_up' (rises into place fading in; leaving: rises on fading out), 'type' (typewriter: the characters appear "
+    "one by one where they stand in the finished text, a blinking cursor after them until 0.5 s after the typing; "
+    "leaving: deleted backwards; a counter, a scrolling text or a shape fades instead) or 'none' (default), or "
+    "{type, duration} (default 0.2s, up to 3s, e.g. '0.3s'; a progress bar only fades). Use it instead of size "
+    "keyframes for pop-in titles. type_speed: characters per second for 'type' (wins over the duration, e.g. 12-15 "
+    "reads like typing; 0 = spread over the duration; a typewriter wants a longer duration than 0.2s, about 1-2s). "
+    "cursor: false = 'type' without the cursor (default true)";
 
 void applyAnim(Session& s, TitleStyle& t, const QJsonObject& op)
 {
@@ -251,10 +256,10 @@ void applyAnim(Session& s, TitleStyle& t, const QJsonObject& op)
             const auto it = std::find_if(std::begin(kTitleAnims), std::end(kTitleAnims),
                                          [&](const TitleAnimInfo& a) { return id == QLatin1String(a.id); });
             if (it == std::end(kTitleAnims))
-                fail("BAD_ARGUMENT", QString("%1 must be pop, fade, slide_up or none, got '%2'").arg(key, id));
+                fail("BAD_ARGUMENT", QString("%1 must be pop, fade, slide_up, type or none, got '%2'").arg(key, id));
             *anim = it->anim;
         } else if (*anim == TitleAnim::None) {
-            fail("BAD_ARGUMENT", QString("%1 needs a type (pop, fade, slide_up or none)").arg(key));
+            fail("BAD_ARGUMENT", QString("%1 needs a type (pop, fade, slide_up, type or none)").arg(key));
         }
         if (o.contains("duration")) {
             const int frames = parseTime(o.value("duration"), s.format(), QString("%1.duration").arg(key));
@@ -266,9 +271,20 @@ void applyAnim(Session& s, TitleStyle& t, const QJsonObject& op)
     };
     one("enter", &t.enter, &t.enterLen);
     one("exit", &t.exit, &t.exitLen);
+    if (op.contains("type_speed")) {
+        const QJsonValue v = op.value("type_speed");
+        if (!v.isDouble() || v.toDouble() < 0 || v.toDouble() > 1000)
+            fail("BAD_ARGUMENT", "type_speed must be characters per second from 0 (over the duration) to 1000");
+        t.typeSpeed = v.toDouble();
+    }
+    if (op.contains("cursor")) {
+        if (!op.value("cursor").isBool()) fail("BAD_ARGUMENT", "cursor must be true or false");
+        t.typeCursor = op.value("cursor").toBool();
+    }
     for (TitleAnim a : {t.enter, t.exit})
-        if (t.isProgress() && (a == TitleAnim::Pop || a == TitleAnim::SlideUp) && (op.contains("enter") || op.contains("exit"))) {
-            s.notes << "a progress bar only fades: pop and slide_up fade it in/out";
+        if (t.isProgress() && (a == TitleAnim::Pop || a == TitleAnim::SlideUp || a == TitleAnim::Type)
+            && (op.contains("enter") || op.contains("exit"))) {
+            s.notes << "a progress bar only fades: pop, slide_up and type fade it in/out";
             break;
         }
 }
@@ -1451,7 +1467,7 @@ QJsonObject transitionStyleJson(const TransitionStyle& st)
 
 void addEditOps(QVector<OpDef>& ops)
 {
-    ops << OpDef{"title", "{op:'title', text?, kind?, at?, duration?, track?, clip?, <style>, fill?, gradient?, texture?, edge3d?, shadow?, glow?, text3d?, enter?, exit?, scroll?}",
+    ops << OpDef{"title", "{op:'title', text?, kind?, at?, duration?, track?, clip?, <style>, fill?, gradient?, texture?, edge3d?, shadow?, glow?, text3d?, enter?, exit?, type_speed?, cursor?, scroll?}",
                  "new title (duration default 5s; on `track` it overwrites only [at, at+duration) like `place`, also an "
                  "earlier title there; without track it goes on the video track "
                  "above the clips in that range, so overlapping titles all show) or with clip: change one (a new duration "
@@ -1463,7 +1479,7 @@ void addEditOps(QVector<OpDef>& ops)
                      + ". Example counter: {op:'title', kind:'counter', from:0, to:1000, suffix:' kills', at:'2s', "
                        "duration:'3s', size:160}. Example credits: {op:'title', text:'Credits\\n\\nDirector\\tAnna\\nCamera\\tBen', "
                        "scroll:'roll', at:'1:20', duration:'20s', size:50}.",
-                 opTitle, kStyleKeys + kGeneratorKeys + TitleLookJson::keys(),
+                 opTitle, kStyleKeys + kGeneratorKeys + TitleLookJson::keys() + QStringList{"type_speed", "cursor"},
                  {{"gradient", kGradientKeys},
                   {"gradient.stops[]", kGradientStopKeys},
                   {"texture", kTextureKeys},

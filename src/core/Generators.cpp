@@ -3,6 +3,10 @@
 
 #include "core/I18n.h"
 
+#include "core/Graphemes.h"
+
+#include <QStringList>
+
 #include <algorithm>
 #include <cmath>
 
@@ -104,7 +108,8 @@ void animate(TitleMotion& m, TitleAnim a, double p, bool leaving)
 {
     p = std::clamp(p, 0.0, 1.0);
     switch (a) {
-    case TitleAnim::None: return;
+    case TitleAnim::None:
+    case TitleAnim::Type: return; // titleMotion: typed / caret
     case TitleAnim::Fade: m.opacity *= p; return;
     case TitleAnim::Pop: // 60 % -> 108 % (at 60 % of the time) -> 100 %
         if (p < 0.6) m.scale *= 0.6 + 0.48 * ease(MotionEase::Out, p / 0.6);
@@ -120,6 +125,20 @@ void animate(TitleMotion& m, TitleAnim a, double p, bool leaving)
 }
 } // namespace
 
+int typeCount(const QString& text)
+{
+    int n = 0;
+    for (const QString& line : text.split('\n')) n += Graphemes::count(line);
+    return n;
+}
+
+double typeFrames(const TitleStyle& s, bool leaving, double fps)
+{
+    if (fps <= 0) fps = 25;
+    if (s.typeSpeed > 0) return std::max(1.0, std::round(typeCount(s.text) / s.typeSpeed * fps));
+    return std::max(1.0, std::round((leaving ? s.exitLen : s.enterLen) * fps));
+}
+
 TitleMotion titleMotion(const TitleStyle& s, double t, int length, double fps)
 {
     TitleMotion m;
@@ -132,13 +151,34 @@ TitleMotion titleMotion(const TitleStyle& s, double t, int length, double fps)
     // Fade and slide count the frame being shown: its first/last frame already/still shows a little (a 1-2 frame
     // title stays visible, frame 0 of an export is not blank); pop starts at its 60 %
     const auto phase = [](TitleAnim a, double frames, double n) { return (a == TitleAnim::Pop ? frames : frames + 1) / n; };
-    if (s.enter != TitleAnim::None) {
-        const TitleAnim a = kind(s.enter);
+    // Typewriter: plain and 3D text only (a counter, a scrolling text, a shape, a drawing fade instead). The first
+    // frame shows nothing typed (only the cursor), the frame after the typing all of it; the cursor blinks at 2 Hz
+    // (on for the first half of each half second) until half a second after the typing (leaving: from half a second
+    // before the deleting)
+    const bool types = s.kind == TitleKind::Text && !s.scrolls();
+    const auto typeKind = [&](TitleAnim a) { return a == TitleAnim::Type && !types ? TitleAnim::Fade : a; };
+    const auto type = [&](double frames, bool leaving) { // frames = since the typing started / until the deleting ends
+        const double n = typeFrames(s, leaving, fps);
+        const double hold = 0.5 * fps;
+        if (frames < n) {
+            const int count = typeCount(s.text);
+            const int shown = std::clamp(int(std::floor(count * frames / n + 1e-9)), 0, count);
+            m.typed = m.typed < 0 ? shown : std::min(m.typed, shown);
+        }
+        if (s.typeCursor && frames < n + hold) {
+            const double sec = (leaving ? n + hold - 1 - frames : frames) / fps; // the blink starts with the cursor
+            if (std::fmod(sec + 1e-9, 0.5) < 0.25) m.caret = true;
+        }
+    };
+    if (s.enter != TitleAnim::None && kind(typeKind(s.enter)) == TitleAnim::Type) type(t, false);
+    if (s.exit != TitleAnim::None && kind(typeKind(s.exit)) == TitleAnim::Type) type(length - 1 - t, true);
+    if (s.enter != TitleAnim::None && typeKind(s.enter) != TitleAnim::Type) {
+        const TitleAnim a = kind(typeKind(s.enter));
         const double n = std::max(1.0, std::round(s.enterLen * fps));
         if (t < n) animate(m, a, phase(a, t, n), false);
     }
-    if (s.exit != TitleAnim::None) {
-        const TitleAnim a = kind(s.exit);
+    if (s.exit != TitleAnim::None && typeKind(s.exit) != TitleAnim::Type) {
+        const TitleAnim a = kind(typeKind(s.exit));
         const double n = std::max(1.0, std::round(s.exitLen * fps));
         const double left = length - 1 - t; // frames after this one
         if (left < n) animate(m, a, phase(a, left, n), true);

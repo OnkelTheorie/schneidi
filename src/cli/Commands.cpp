@@ -611,6 +611,10 @@ QJsonObject titleStyleJson(const TitleStyle& t, const TitleStyle& def)
     };
     anim("enter", t.enter, t.enterLen);
     anim("exit", t.exit, t.exitLen);
+    if (t.enter == TitleAnim::Type || t.exit == TitleAnim::Type) {
+        if (t.typeSpeed > 0) o["type_speed"] = t.typeSpeed;
+        if (!t.typeCursor) o["cursor"] = false;
+    }
     // Scrolling text in the op's form (only when set)
     for (const auto& i : kTitleScrolls)
         if (t.scroll != TitleScroll::None && i.scroll == t.scroll)
