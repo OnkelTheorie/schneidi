@@ -15,8 +15,9 @@ The same text is in the app under **Help › Privacy…**.
   (`openrouter.ai`), or an address of your own.
 - You use your own key and your own contract with the provider; it processes the data under its own terms. schneidi
   itself receives none of it.
-- Before the first request to a cloud provider, schneidi asks. With a local server (for example Ollama on this
-  computer) nothing leaves the computer.
+- Before data goes to a cloud provider for the first time, schneidi asks (separately for the chat and for subtitles).
+  "Test connection" and "Load models" in the settings only send your key and a test word. With a local server (for
+  example Ollama on this computer) nothing leaves the computer.
 - Your key is kept in the system keychain (otherwise in the settings) and only goes to the provider you chose.
 - The chat itself stays in memory and is not saved.
 
@@ -27,16 +28,18 @@ Switch it off under Settings › General › Updates.
 
 ## Extensions and models (only if you install them)
 
-Speech recognition, voices, encoders, face and sound detection are downloaded when you ask for them: from GitHub
-(`github.com`, `raw.githubusercontent.com`, `media.githubusercontent.com`), Hugging Face (`huggingface.co`), NuGet
-(`api.nuget.org`, Windows only) and Google (`storage.googleapis.com`). As with any download, these sites see your IP
-address.
+Speech recognition, voices, encoders, face detection and cut-outs are downloaded when you ask for them: from GitHub
+(`github.com`, `raw.githubusercontent.com`, `media.githubusercontent.com`) and Hugging Face (`huggingface.co`); ONNX
+Runtime falls back to NuGet (`api.nuget.org`) when GitHub does not answer. As with any download, these sites see your
+IP address.
 
 ## When AIs or other devices control schneidi
 
 - Programs like Claude Code control schneidi through the command line or MCP. What goes to their provider is decided by
   that program, not by schneidi.
-- `schneidi-cli serve` opens a server that you start yourself; only someone with its key (token) gets in.
+- `schneidi-cli serve` opens a server that you start yourself. Reachable only on this computer, programs here can use it
+  without a key; from other devices only someone with its key (token) gets in. With its `upload` command it downloads
+  files from addresses a connected program gives it.
 
 ## Stays on your computer (unless you give it to a cloud AI yourself, see above)
 
@@ -44,7 +47,7 @@ address.
 - Projects, timelines, backups and the automatic backup
 - Editing, preview, export, color, sound and effects – all computed on your computer
 - Proxies, render cache, waveforms and thumbnails
-- Speech recognition (Whisper) and transcripts, voices (Piper), face and sound detection, cut-outs – the models run
+- Speech recognition (Whisper) and transcripts, voices (Piper), face and sound detection, cut-outs – all of it runs
   locally
 - The material index, descriptions and tags of your recordings, beat and scene analysis
 - Brand kit, templates, shortcuts and all settings

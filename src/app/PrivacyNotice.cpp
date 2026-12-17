@@ -57,8 +57,10 @@ QString html()
                   esc(T("Anbieter zur Auswahl: %1, oder eine eigene Adresse.")).arg(cloudProviders()),
                   esc(T("Du nutzt dafür deinen eigenen Schlüssel und deinen eigenen Vertrag mit dem Anbieter; er "
                         "verarbeitet die Daten nach seinen Regeln. schneidi selbst bekommt nichts davon.")),
-                  esc(T("Vor der ersten Anfrage an einen Cloud-Anbieter fragt schneidi nach. Mit einem lokalen "
-                        "Server (z. B. Ollama auf diesem Rechner) verlässt nichts den Rechner.")),
+                  esc(T("Bevor zum ersten Mal Daten an einen Cloud-Anbieter gehen, fragt schneidi nach (für den Chat "
+                        "und für Untertitel getrennt). „Verbindung testen“ und „Modelle laden“ in den Einstellungen "
+                        "schicken nur deinen Schlüssel und ein Testwort. Mit einem lokalen Server (z. B. Ollama auf "
+                        "diesem Rechner) verlässt nichts den Rechner.")),
                   esc(T("Dein Schlüssel liegt im Schlüsselbund des Systems (sonst in den Einstellungen) und geht nur "
                         "an den gewählten Anbieter.")),
                   esc(T("Der Chat selbst bleibt nur im Speicher und wird nicht gespeichert."))});
@@ -68,17 +70,19 @@ QString html()
                         "Mitgeschickt wird nur die Versionsnummer. Abschalten: Einstellungen › Allgemein › Updates."))});
 
     h += section(T("Erweiterungen und Modelle (nur wenn du sie installierst)"),
-                 {esc(T("Spracherkennung, Stimmen, Encoder, Gesichter- und Geräuscherkennung werden auf deinen Wunsch "
-                        "heruntergeladen: von GitHub (github.com, raw.githubusercontent.com, "
-                        "media.githubusercontent.com), Hugging Face (huggingface.co), NuGet (api.nuget.org, nur Windows) "
-                        "und Google (storage.googleapis.com). Dabei sehen diese Seiten wie bei jedem Download deine "
-                        "IP-Adresse."))});
+                 {esc(T("Spracherkennung, Stimmen, Encoder, Gesichtererkennung und das Freistellen werden auf deinen "
+                        "Wunsch heruntergeladen: von GitHub (github.com, raw.githubusercontent.com, "
+                        "media.githubusercontent.com) und Hugging Face (huggingface.co); ONNX Runtime ersatzweise von "
+                        "NuGet (api.nuget.org), wenn GitHub nicht antwortet. Dabei sehen diese Seiten wie bei jedem "
+                        "Download deine IP-Adresse."))});
 
     h += section(T("Wenn KIs oder andere Geräte schneidi steuern"),
                  {esc(T("Programme wie Claude Code steuern schneidi über die Befehlszeile oder MCP. Was dabei an deren "
                         "Anbieter geht, entscheidet das jeweilige Programm, nicht schneidi.")),
-                  esc(T("„schneidi-cli serve“ öffnet einen Server, den du selbst startest; nur wer den Schlüssel "
-                        "(Token) hat, kommt hinein."))});
+                  esc(T("„schneidi-cli serve“ öffnet einen Server, den du selbst startest. Nur auf diesem Rechner "
+                        "erreichbar, können ihn Programme hier ohne Schlüssel nutzen; von anderen Geräten aus kommt nur "
+                        "hinein, wer den Schlüssel (Token) hat. Mit seinem Befehl „upload“ lädt er Dateien von "
+                        "Adressen, die ihm ein verbundenes Programm nennt."))});
 
     h += section(T("Bleibt auf deinem Rechner (außer du gibst es selbst einer Cloud-KI, siehe oben)"),
                  {esc(T("Deine Videos, Bilder und Tonaufnahmen – schneidi lädt nichts davon irgendwo hoch")),
@@ -86,7 +90,7 @@ QString html()
                   esc(T("Schnitt, Vorschau, Export, Farbe, Ton und Effekte – gerechnet wird auf deinem Rechner")),
                   esc(T("Proxys, Render-Cache, Wellenformen und Vorschaubilder")),
                   esc(T("Spracherkennung (Whisper) und Transkripte, Stimmen (Piper), Gesichter- und "
-                        "Geräuscherkennung, Freistellen – die Modelle laufen lokal")),
+                        "Geräuscherkennung, Freistellen – alles läuft lokal")),
                   esc(T("Materialindex, Beschreibungen und Schlagwörter deiner Aufnahmen, Takt- und Szenenanalyse")),
                   esc(T("Brand Kit, Vorlagen, Tastenkürzel und alle Einstellungen")),
                   esc(T("Regeln und Notizen für KIs und dein gelernter Stil (gespeichert lokal; im KI-Chat gehen sie als Anweisung mit)")),
@@ -118,14 +122,34 @@ void show(QWidget* parent)
     dialog.exec();
 }
 
+namespace {
+QString acceptedEntry(const Ai::Endpoint& e, Use use)
+{
+    const QString chat = e.provider + "|" + QUrl(e.address).host();
+    return use == Use::Chat ? chat : "subtitles|" + chat;
+}
+} // namespace
+
+bool needsQuestion(const Ai::Endpoint& e, Use use)
+{
+    if (Ai::isLocal(e.address)) return false;
+    const QStringList known = QSettings().value(kAcceptedKey).toStringList();
+    if (known.contains(acceptedEntry(e, Use::Chat))) return false; // the chat's yes covers the subtitles too
+    return !known.contains(acceptedEntry(e, use));
+}
+
+void rememberYes(const Ai::Endpoint& e, Use use)
+{
+    QStringList known = QSettings().value(kAcceptedKey).toStringList();
+    const QString entry = acceptedEntry(e, use);
+    if (!known.contains(entry)) known << entry;
+    QSettings().setValue(kAcceptedKey, known);
+}
+
 bool confirmSend(QWidget* parent, const Ai::Endpoint& e, Use use, bool remember)
 {
-    if (Ai::isLocal(e.address)) return true;
+    if (!needsQuestion(e, use)) return true;
     const QString host = QUrl(e.address).host();
-    const QString accepted = e.provider + "|" + host;
-    QStringList known = QSettings().value(kAcceptedKey).toStringList();
-    if (known.contains(accepted)) return true;
-
     const QString what =
         use == Use::Chat
             ? T("Mit ihnen geht, was die KI für ihre Arbeit braucht: Inhalt des Projekts (Clips, Dateinamen, Titel, "
@@ -143,8 +167,7 @@ bool confirmSend(QWidget* parent, const Ai::Endpoint& e, Use use, bool remember)
     more->disconnect(); // opens the notice, keeps the question open
     QObject::connect(more, &QPushButton::clicked, &box, [&box] { show(&box); });
     if (box.exec() != QMessageBox::Ok) return false;
-    known << accepted;
-    if (remember) QSettings().setValue(kAcceptedKey, known);
+    if (remember) rememberYes(e, use);
     return true;
 }
 

@@ -26,14 +26,18 @@ QString readSource(const QString& rel)
 QSet<QString> hostsIn(const QString& rel)
 {
     QSet<QString> hosts;
+    // Without comments: a URL in a note (a model not offered yet) is no connection
+    static const QRegularExpression comments("(?<!:)//[^\n]*|/\\*.*?\\*/", QRegularExpression::DotMatchesEverythingOption);
     static const QRegularExpression re("https://([a-zA-Z0-9.-]+)");
-    for (auto it = re.globalMatch(readSource(rel)); it.hasNext();) hosts << it.next().captured(1);
+    const QString code = readSource(rel).remove(comments);
+    for (auto it = re.globalMatch(code); it.hasNext();) hosts << it.next().captured(1);
     return hosts;
 }
 
 QSet<QString> expectedHosts()
 {
     QSet<QString> hosts = hostsIn("src/engine/Extensions.cpp") + hostsIn("src/app/UpdateCheck.cpp");
+    hosts.remove("example.org"); // placeholders in help texts, no connection
     for (const Ai::Preset& p : Ai::presets())
         if (!p.address.isEmpty() && !Ai::isLocal(p.address)) hosts << QUrl(p.address).host();
     return hosts;
@@ -45,6 +49,7 @@ void testHostsNamed()
     CHECK(hosts.contains("api.github.com"));
     CHECK(hosts.contains("api.anthropic.com"));
     CHECK(hosts.contains("huggingface.co"));
+    CHECK(!hosts.contains("storage.googleapis.com")); // only in a comment (sound events not downloadable yet)
     const QString markdown = readSource("PRIVACY.md");
     for (const char* lang : {"de", "en"}) {
         I18n::switchTo(lang);
@@ -73,6 +78,32 @@ void testEnglishComplete()
     CHECK(PrivacyNotice::html().contains("Datenschutz"));
 }
 
+// The answer belongs to its use: yes to subtitles does not open the chat (it sends much more), yes to the chat covers
+// subtitles; local servers never ask
+void testScope()
+{
+    QSettings().remove(PrivacyNotice::kAcceptedKey);
+    Ai::Endpoint cloud;
+    cloud.provider = "claude";
+    cloud.address = "https://api.anthropic.com";
+    CHECK(PrivacyNotice::needsQuestion(cloud, PrivacyNotice::Use::Chat));
+    CHECK(PrivacyNotice::needsQuestion(cloud, PrivacyNotice::Use::Subtitles));
+    PrivacyNotice::rememberYes(cloud, PrivacyNotice::Use::Subtitles);
+    CHECK(!PrivacyNotice::needsQuestion(cloud, PrivacyNotice::Use::Subtitles));
+    CHECK(PrivacyNotice::needsQuestion(cloud, PrivacyNotice::Use::Chat));
+    Ai::Endpoint other = cloud;
+    other.provider = "openai";
+    other.address = "https://api.openai.com/v1";
+    PrivacyNotice::rememberYes(other, PrivacyNotice::Use::Chat);
+    CHECK(!PrivacyNotice::needsQuestion(other, PrivacyNotice::Use::Chat));
+    CHECK(!PrivacyNotice::needsQuestion(other, PrivacyNotice::Use::Subtitles));
+    CHECK(PrivacyNotice::needsQuestion(cloud, PrivacyNotice::Use::Chat)); // per provider
+    // A chat yes from before this version ("provider|host") still counts
+    QSettings().setValue(PrivacyNotice::kAcceptedKey, QStringList{"claude|api.anthropic.com"});
+    CHECK(!PrivacyNotice::needsQuestion(cloud, PrivacyNotice::Use::Chat));
+    QSettings().remove(PrivacyNotice::kAcceptedKey);
+}
+
 void testNoQuestion()
 {
     QSettings().remove(PrivacyNotice::kAcceptedKey);
@@ -99,6 +130,7 @@ int main(int argc, char** argv)
     I18n::install("de");
     testHostsNamed();
     testEnglishComplete();
+    testScope();
     testNoQuestion();
     return Check::result();
 }
