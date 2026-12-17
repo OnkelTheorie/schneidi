@@ -394,7 +394,6 @@
  "Alt+Mausrad": "Alt+wheel",
  "Am Abspielkopf auf freie Spur legen": "Place on a free track at the playhead",
  "Am Abspielkopf einfügen": "Insert at the playhead",
- "Am Anfang der Timeline ist nichts – das Video wäre dort schwarz. Klick: alles rückt an den Anfang": "Nothing at the start of the timeline – the video would be black there. Click: everything moves up to the start",
  "Am Ende anhängen: %1": "Append at End: %1",
  "Am Ende der Timeline anhängen": "Append at End of Timeline",
  "Am Ende stehen bleiben": "Stop at the end",
@@ -4451,5 +4450,9 @@
  "Nur Echos": "Echoes only",
  "Tönungsstärke": "Tint amount",
  "Verzögerung": "Delay",
- "Verzögerte, verblassende Kopien des Eingangs ziehen hinterher (Zeit-Echo, Geisterspur, Echo-Klone einer freigestellten Person). Verzögerung je Kopie in Sekunden (ganze Bilder), jede Kopie um Abnahme schwächer, Tönung am stärksten bei der ältesten; das aktuelle Bild liegt oben. Vor dem Clip-Anfang gibt es keine Kopie. Anzahl 0 = aus": "Delayed, fading copies of the input trail behind it (time echo, ghost trail, echo clones of a cut-out person). Delay per copy in seconds (whole frames), each copy weaker by the falloff, the tint strongest on the oldest; the current picture lies on top. Before the clip's start there is no copy. Count 0 = off"
+ "Verzögerte, verblassende Kopien des Eingangs ziehen hinterher (Zeit-Echo, Geisterspur, Echo-Klone einer freigestellten Person). Verzögerung je Kopie in Sekunden (ganze Bilder), jede Kopie um Abnahme schwächer, Tönung am stärksten bei der ältesten; das aktuelle Bild liegt oben. Vor dem Clip-Anfang gibt es keine Kopie. Anzahl 0 = aus": "Delayed, fading copies of the input trail behind it (time echo, ghost trail, echo clones of a cut-out person). Delay per copy in seconds (whole frames), each copy weaker by the falloff, the tint strongest on the oldest; the current picture lies on top. Before the clip's start there is no copy. Count 0 = off",
+ "Leeren Anfang weglassen": "Leave out the empty start",
+ "Der leere Anfang (%1 s) wird weggelassen.": "The empty start (%1 s) is left out.",
+ "Der leere Anfang (%1 s) bleibt im Video – schwarz.": "The empty start (%1 s) stays in the video – black.",
+ "Beginnt der erste Clip nicht am Anfang der Timeline, startet der Export bei ihm – ohne schwarzen Vorlauf. Bild, Ton, Untertitel und Kapitel rücken mit. Die Timeline bleibt, wie sie ist. Ein In/Out-Bereich wird immer genau so exportiert.": "When the first clip does not start at the beginning of the timeline, the export starts at it – no black lead-in. Picture, sound, subtitles and chapters move along. The timeline stays as it is. An In/Out range is always exported exactly as set."
 }

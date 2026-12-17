@@ -1702,6 +1702,18 @@ int endFrame(const Timeline& tl)
     return end;
 }
 
+int leadGap(const Timeline& tl)
+{
+    int first = -1;
+    const auto take = [&first](int at) { first = first < 0 ? at : std::min(first, at); };
+    for (TrackKind k : {TrackKind::Video, TrackKind::Audio})
+        for (const Track& t : tl.tracks(k))
+            if (!t.clips.isEmpty()) take(t.clips.front().start); // (sorted by start)
+    for (const SubtitleTrack& st : tl.subtitles)
+        if (!st.cues.isEmpty()) take(st.cues.front().start);
+    return std::max(0, first);
+}
+
 bool sameNested(const Timeline& a, const Timeline& b)
 {
     if (a.nested == b.nested) return true;

@@ -66,6 +66,21 @@ RenderQueue::~RenderQueue()
         }
 }
 
+int RenderQueue::skippedStart(const RenderJob& job, const Timeline& tl)
+{
+    if (job.inOut || job.settings.keepEmptyStart) return 0;
+    const int lead = TimelineOps::leadGap(tl);
+    return lead < TimelineOps::endFrame(tl) ? lead : 0; // (nothing but subtitles: nothing to render anyway)
+}
+
+std::pair<int, int> RenderQueue::range(const RenderJob& job, const Timeline& tl)
+{
+    const int end = TimelineOps::endFrame(tl);
+    const int from = job.inOut ? std::clamp(job.from, 0, end) : skippedStart(job, tl);
+    const int to = job.inOut && job.to >= 0 ? std::clamp(job.to + 1, from, end) : end;
+    return {from, to};
+}
+
 ExportSettings RenderQueue::exportSettings(const RenderJob& job, const ProjectFormat& format)
 {
     const RenderFormatInfo& f = renderFormat(job.settings.format);
@@ -141,6 +156,8 @@ void RenderQueue::makeReview(ExportSettings& s)
 ExportSettings RenderQueue::exportSettings(const RenderJob& job, const Project& project)
 {
     ExportSettings s = exportSettings(job, project.sequenceFormat(job.sequence)); // the timeline's own resolution
+    // The whole timeline: from its first clip, unless the job keeps the empty start (the timeline as it is now)
+    if (const int skip = skippedStart(job, project.renderTimeline(job.sequence)); skip > 0) s.from = skip;
     // YouTube's chapter list next to the file, when the range has named markers (none: no empty file)
     if (job.settings.chaptersFile && !job.review) {
         const Timeline tl = project.renderTimeline(job.sequence);
@@ -175,9 +192,7 @@ TargetSize::Plan RenderQueue::sizePlan(const RenderJob& job, const Project& proj
     const ProjectFormat format = project.sequenceFormat(job.sequence);
     const RenderFormatInfo& f = renderFormat(job.settings.format);
     const Timeline tl = project.renderTimeline(job.sequence);
-    const int end = TimelineOps::endFrame(tl);
-    const int from = job.inOut ? std::clamp(job.from, 0, end) : 0;
-    const int to = job.inOut && job.to >= 0 ? std::clamp(job.to + 1, from, end) : end;
+    const auto [from, to] = range(job, tl);
     const FrameRate rate = job.settings.outputRate(format.rate);
     TargetSize::Input in;
     in.maxMb = job.settings.maxMb;
@@ -217,7 +232,7 @@ int RenderQueue::sourceBitrateK(const RenderJob& job, const Project& project)
     const ProjectFormat format = project.sequenceFormat(job.sequence);
     const QSize size = job.size.isEmpty() ? job.settings.outputSize(format.size()) : job.size;
     const Timeline tl = project.renderTimeline(job.sequence);
-    return SourceBitrate::target(tl, job.inOut ? job.from : 0, job.inOut ? job.to : -1, size,
+    return SourceBitrate::target(tl, job.inOut ? job.from : skippedStart(job, tl), job.inOut ? job.to : -1, size,
                                  job.settings.outputRate(format.rate),
                                  [](const QString& path) { return MediaProbe::videoRate(path); })
         .targetK;

@@ -209,6 +209,8 @@ schneidi_test(test_review_render) # `render review`: marks burned in at their fr
 target_link_libraries(test_review_render PRIVATE schneidi_cli_lib)
 schneidi_test(test_deliver_review) # Deliver › Prüf-Render: review jobs in the queue with the marks, normal ones without
 target_link_libraries(test_deliver_review PRIVATE schneidi_cli_lib)
+schneidi_test(test_skip_empty_start) # export leaves out an empty start: range, picture/sound/subtitles/chapters, size plan, CLI render/check, Deliver note
+target_link_libraries(test_skip_empty_start PRIVATE schneidi_cli_lib)
 schneidi_test(test_speech) # text to speech: piper extension, cache, fake piper, CLI op speak
 target_link_libraries(test_speech PRIVATE schneidi_cli_lib)
 schneidi_test(test_dub) # subtitle dubbing with Piper: core timing decisions, CLI op dub, prepareSpeech, ducking, one undo step

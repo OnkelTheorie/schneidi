@@ -291,6 +291,10 @@ void keepFadesApart(const Timeline& before, Timeline& after);
 void forgetSlotLengths(const Timeline& before, Timeline& after);
 
 int endFrame(const Timeline& tl);
+// Empty frames before the first clip or subtitle (0 = something starts at 0, or the timeline is empty): black at the
+// start of the video, hatched in the timeline. An export of the whole timeline leaves them out by default
+// (RenderSettings::keepEmptyStart, RenderQueue::skippedStart)
+int leadGap(const Timeline& tl);
 // The nested sequences (compound clips, multicam angles) of both are the same, their angles and frame sizes included;
 // Timeline's == leaves them out
 bool sameNested(const Timeline& a, const Timeline& b);

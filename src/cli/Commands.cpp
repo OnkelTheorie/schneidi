@@ -1456,8 +1456,13 @@ const QVector<Command>& commands()
                                       "fader/pan/EQ/compressor but without master fader and limiter (its mute/solo do "
                                       "not count there) - to mix again later or hand the sound on. MP4/MOV/MKV/WebM "
                                       "only, at least two audio tracks with clips. Default \"mix\" (one stream)"},
-          {"from", T::Time, "start of the range (default: timeline start)"},
+          {"from", T::Time, "start of the range (default: the first clip or subtitle - an empty start before it is "
+                            "left out, see keep_empty_start)"},
           {"to", T::Time, "end of the range, exclusive (default: timeline end)"},
+          {"keep_empty_start", T::Boolean, "keep an empty start (nothing before the first clip or subtitle: black and "
+                                           "silent in the video). Default false: without from/to the file starts at "
+                                           "the first clip, picture, sound, subtitles and chapters shifted along; the "
+                                           "answer's skipped_start_s says how much was left out"},
           {"timeline", T::String, "timeline to render (id or name; default: the open one)"},
           {"mute_tracks", T::Times, "tracks left out of this render only, e.g. [\"A2\"] (a voice track) or "
                                     "[\"V3\",\"A3\"]: audio tracks muted, video tracks hidden; the project stays "
@@ -1928,7 +1933,10 @@ const QVector<Command>& commands()
                   "'clip' = the last change before it; 'retention': {points, start_pct, end_pct, end_s, drops}.",
          {{"source", T::Path, "project (.schneidi) or rendered media file", true, true},
           {"timeline", T::String, "for a project: which timeline (id or name; default: the open one)"},
-          {"from", T::Time, "for a project: start of the range to check (default: start)"},
+          {"from", T::Time, "for a project: start of the range to check (default: the first clip, like render: an "
+                            "empty start is left out of the export; skipped_start_s says how much)"},
+          {"keep_empty_start", T::Boolean, "for a project: check it as render keep_empty_start exports it, with the "
+                                           "empty start (its black frames are a 'black' warning)"},
           {"to", T::Time, "for a project: end of the range (default: end of the timeline)"},
           {"target_lufs", T::Number, "loudness target (default -14 for web/streaming, -16 when the audio tracks are "
                                      "voices by name - a podcast, a call; -23 broadcast); sound.target_by says which"},

@@ -662,10 +662,19 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
             opt.targetLufs = kDeliveries[0].targetLufs;
             targetBy = "spoken word";
         }
-        const int from = a.contains("from") ? parseTime(a["from"], f, "from") : 0;
+        // Like render: without a range the export starts at the first clip (the empty start is left out), unless
+        // it is kept - then its black frames are a warning as before
+        const int lead = TimelineOps::leadGap(tl);
+        const bool ranged = a.contains("from") || a.contains("to") || a["keep_empty_start"].toBool();
+        const int skipped = ranged || lead >= end ? 0 : lead;
+        const int from = a.contains("from") ? parseTime(a["from"], f, "from") : skipped;
         const int to = a.contains("to") ? std::min(end, parseTime(a["to"], f, "to")) : end;
         if (to <= from) fail("BAD_ARGUMENT", "'to' must be after 'from'");
         result["range"] = range(from, to, f);
+        if (skipped > 0) {
+            result["skipped_start_s"] = std::round(skipped / f.rate.fps() * 1000) / 1000;
+            opt.rangeIsVideo = true; // the video starts at `from`: its opening is checked there
+        }
         issues += ExportCheck::timeline(tl, from, to, f, opt);
         // Sound only on muted tracks or in disabled clips: measured it is just "no sound", this says why
         if (const QString silent = silentMixNote(tl); !silent.isEmpty())

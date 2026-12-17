@@ -78,8 +78,8 @@ struct Options {
     // Story: the first strong moment (a loud hit, the first word, a text) later than this = late hook (vertical
     // videos and videos for a platform: hookLateShortS, others hookLateS)
     double hookLateShortS = 2, hookLateS = 5;
-    // The range is the whole video (the Deliver page's In/Out export): the opening checks (story_hook_late,
-    // story_no_hook) start at its `from`, not only at frame 0
+    // The range is the whole video (the Deliver page's In/Out export, an export that leaves out the empty start): the
+    // opening checks (story_hook_late, story_no_hook, the hook) start at its `from`, not only at frame 0
     bool rangeIsVideo = false;
 };
 
@@ -191,7 +191,8 @@ QRectF subtitleCueBlock(const SubtitleTrack& st, const QString& text, double W, 
 // Titles and subtitles in [from, to) that TikTok, Reels and Shorts would cover (Options::safe*) or that stick out of
 // the picture, one issue per title clip / subtitle track. Nothing for other formats.
 QVector<Issue> layout(const Timeline& tl, int from, int to, const ProjectFormat& f, const Options& o = {});
-// The hook check applies: vertical, the range starts at the beginning, the video is short (Options::hookMaxS)
+// The hook check applies: vertical, the range starts at the beginning (or is the video: Options::rangeIsVideo), the
+// video is short (Options::hookMaxS)
 bool wantsHook(int from, int to, const ProjectFormat& f, const Options& o = {});
 // Frames to compare for the hook: 0.1 s apart over the first hookS seconds of [from, to)
 QVector<int> hookFrames(int from, int to, const ProjectFormat& f, const Options& o = {});

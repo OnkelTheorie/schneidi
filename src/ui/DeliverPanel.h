@@ -103,7 +103,9 @@ private:
     void updateRateLabel(); // timeline entry of the frame rate, with the preset's cap
     void updateControls(); // fields depending on the format (audio only, quality)
     void updateChapters(); // chapter rows: named markers in the range?, a container with chapters?
+    void updateEmptyStart(); // the note "the empty start (1.2 s) is left out" while the whole timeline has one
     std::pair<int, int> chapterRange() const; // [from, to) the export renders: the whole timeline or In/Out
+    int wholeStart() const; // where an export of the whole timeline starts (its empty start left out, or 0)
     void setStatus(const QString& text, const QString& tip = {}); // the status line below the buttons (tip: details)
     void updateSourceBitrate(); // quality "like source": its target in the choice ("Wie Quelle (≈ 30 Mbit/s)")
     void reloadPresets(const QString& select = {});
@@ -145,6 +147,8 @@ private:
     QFormLayout* m_form = nullptr;
     QComboBox* m_threads; // threads for rendering (data: count, 0 = all)
     QComboBox* m_range; // whole timeline / In-Out range
+    QCheckBox* m_skipStart = nullptr;    // "Leeren Anfang weglassen" (!RenderSettings::keepEmptyStart), on by default
+    QLabel* m_emptyStartNote = nullptr; // how much is left out (or kept), while the whole timeline has an empty start
     QCheckBox* m_smart; // smart render (H.264/H.265 only)
     // The user's choice of smart render: shown unchecked while a size limit is set (it encodes everything), back with
     // the limit at 0
