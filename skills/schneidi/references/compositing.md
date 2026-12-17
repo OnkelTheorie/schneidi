@@ -37,8 +37,8 @@ carries own code (filter chain, shader) falls under the trust rule below.
 ## Coordinates and units
 - Positions and sizes are **0..1 of the clip's own picture** (x right, y down; a size is relative to the picture
   width). A 9:16 clip in a 16:9 timeline: 0..1 of the 9:16 picture, without the bars around it.
-- Pixel amounts (blur radius, soft edges, grow, shadow offset, outline/light_wrap/aura width, text size, 3D depth) are
-  **project pixels**.
+- Pixel amounts (blur radius, soft edges, grow, shadow offset, outline/light_wrap/aura width, sparkle
+  size/rise/spread, text size, 3D depth) are **project pixels**.
 - Colors `"#rrggbb"` or `"#aarrggbb"`; choices by id (`"mode":"screen"`); a missing value = the default.
 - Take a screen color from a `frames` image of the clip, not a guess.
 
@@ -78,6 +78,12 @@ authority when this list and the build differ. Inputs in brackets.
   over the aura) or aura (the glow alone, e.g. for a merge in `screen`). Change the color with the background on each
   beat section (fire orange, blue, red, purple). The graph works inside the clip's own picture: a person zoomed so far
   that the clip's edge is in view gets the aura cut off there - keep the source frame edge out of view.
+- **Sparkles around a person** (glitter of dance edits): `sparkle` [src] behind a `cutout` - glowing dots and
+  4-pointed star twinkles that appear near the outline (`around` outline|area|frame), drift up (`rise` px/s) and out,
+  fade in and out; `count` = new sparkles per second, `life` s, `size` px, `spread` = px from the edge, `star_share`
+  0..1, `color`, `seed`; `output` picture (sparkles over the person) or sparkles (alone, for a merge). Follows from
+  time and seed alone: scrubbing gives the same frame. Behind an `aura` the sparkles start at the glow's outer edge;
+  for sparkles at the person with an aura, feed `sparkle` the cutout with output sparkles and merge them on top.
 - **Depth and perspective:** `corner_pin` [src] (lays a picture or video onto four corners `c0x c0y` … `c3x c3y`, from
   the top left clockwise: a screen, a sign, a wall; `follow` = a tracker with mode quad carries the corners; recipe
   `screen_replace`), `camera` (no input, no picture: moves every layer whose depth `z` is above 0, near ones more than
