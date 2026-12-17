@@ -606,6 +606,13 @@ int main(int argc, char** argv)
         CHECK(ExportCheck::wantsHook(0, 750, v));
         CHECK(!ExportCheck::wantsHook(0, 750, f));
         CHECK(!ExportCheck::wantsHook(25, 750, v));
+        {
+            ExportCheck::Options video; // the range is the video (an export without its empty start): checked from there
+            video.rangeIsVideo = true;
+            CHECK(ExportCheck::wantsHook(25, 775, v, video));
+            CHECK(!ExportCheck::wantsHook(25, 775, f, video));
+            CHECK(!ExportCheck::wantsHook(25, 25 + 25 * 200, v, video));
+        }
         CHECK(!ExportCheck::wantsHook(0, 25 * 200, v));
         CHECK_EQ(ExportCheck::hookFrames(0, 750, v), QVector<int>({0, 3, 5, 8, 10, 13, 15, 18, 20, 23, 25}));
         CHECK_EQ(ExportCheck::hookFrames(0, 12, v).size(), 5);

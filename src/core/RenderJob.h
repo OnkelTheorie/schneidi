@@ -89,6 +89,11 @@ struct RenderSettings {
     // stream of its own, to mix again later. Off by default; saved as "separateAudio": true. Only containers with
     // several sound streams (takesSeparateAudio: MP4/MOV/MKV/MKA/WebM/MXF/NUT; path as in canChapters)
     bool separateAudio = false;
+    // Keep an empty start (TimelineOps::leadGap: nothing before the first clip or subtitle, black in the video) in an
+    // export of the whole timeline. Off by default: the export starts at the first clip (picture, sound, subtitles,
+    // chapters shifted along; RenderQueue::skippedStart). An In/Out range is always exported as it is. About the
+    // timeline, not the format: presets never carry it. Saved as "keepEmptyStart": true (absent = left out)
+    bool keepEmptyStart = false;
     bool canSeparateAudio(const QString& path = {}) const;
     static bool takesSeparateAudio(const QString& extension);
     // New settings default to Auto; saved settings without "encoder" (older versions) stay Software (fromJson)

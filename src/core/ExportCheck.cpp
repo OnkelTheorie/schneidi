@@ -887,7 +887,8 @@ QVector<Issue> layout(const Timeline& tl, int from, int to, const ProjectFormat&
 bool wantsHook(int from, int to, const ProjectFormat& f, const Options& o)
 {
     const double fps = f.rate.fps();
-    return isVertical(f) && from == 0 && to > 0 && to / fps <= o.hookMaxS && to / fps >= o.hookS / 2;
+    const double length = (to - from) / fps;
+    return isVertical(f) && (from == 0 || o.rangeIsVideo) && to > from && length <= o.hookMaxS && length >= o.hookS / 2;
 }
 
 QVector<int> hookFrames(int from, int to, const ProjectFormat& f, const Options& o)

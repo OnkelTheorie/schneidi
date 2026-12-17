@@ -197,58 +197,37 @@ void testGap()
     CHECK_EQ(f.project.timeline().video[0].clips[1].start, 150);
 }
 
-// An empty start (nothing at frame 0): the button on it closes it in one step; none while something starts at 0
+// An empty start (nothing at frame 0): no floating button over it any more (the export leaves it out); the editor still
+// closes it in one step; none while something starts at 0
 void testLeadGap()
 {
     Fixture f;
     CHECK_EQ(f.tv.leadGap(), 0);
-    CHECK(f.tv.leadGapButton()->isHidden());
     f.project.edit("away", [](Timeline& tl) {
         tl.video[0].clips.removeFirst(); // V1 now starts at 150, V2 at 50, A1 at 0
         tl.audio[0].clips.clear();
     });
     QApplication::processEvents();
     CHECK_EQ(f.tv.leadGap(), 50);
-    QToolButton* btn = f.tv.leadGapButton();
-    CHECK(btn->isVisible());
-    CHECK(btn->x() >= TimelineView::kHeaderW && btn->x() < f.x(50));
+    CHECK(!f.tv.findChild<QToolButton*>("timeline_close_lead_gap")); // the button is gone
     const int steps = f.project.undoStack()->index();
-    btn->click();
+    CHECK(f.editor.closeLeadGap());
     CHECK_EQ(f.project.timeline().video[1].clips[0].start, 0);
     CHECK_EQ(f.project.timeline().video[0].clips[0].start, 100); // everything moved up together
     CHECK_EQ(f.project.undoStack()->index(), steps + 1);
-    QApplication::processEvents();
-    CHECK(btn->isHidden());
     f.project.undoStack()->undo();
-    QApplication::processEvents();
-    CHECK(btn->isVisible());
-    // Scrolled past the gap: the button goes; every track locked: refused with a note
-    f.tv.setLeftFrame(400);
-    QApplication::processEvents();
-    CHECK(btn->isHidden());
-    f.tv.setLeftFrame(0);
-    QApplication::processEvents();
-    CHECK(btn->isVisible());
-    // Too narrow for the button beside the headers: none (never over the headers)
-    f.tv.resize(TimelineView::kHeaderW + 60, 500);
-    QApplication::processEvents();
-    CHECK(btn->isHidden());
-    f.tv.resize(1200, 500);
-    QApplication::processEvents();
-    CHECK(btn->isVisible());
     // A locked track with clips would stay while the rest moves: refused with a note, nothing moves (also when the
     // locked one holds the first clip and the unlocked ones are empty)
     QString said;
-    QObject::connect(&f.tv, &TimelineView::message, [&](const QString& m) { said = m; });
     f.editor.toggleTrackLock({TrackKind::Video, 0});
-    CHECK(!f.tv.closeLeadGap());
+    CHECK(!f.editor.closeLeadGap(&said));
     CHECK(said.contains("V1"));
     CHECK_EQ(f.project.timeline().video[1].clips[0].start, 50);
     CHECK_EQ(f.project.timeline().video[0].clips[0].start, 150);
     f.editor.toggleTrackLock({TrackKind::Video, 0});
     f.editor.toggleTrackLock({TrackKind::Video, 1});
     said.clear();
-    CHECK(!f.tv.closeLeadGap());
+    CHECK(!f.editor.closeLeadGap(&said));
     CHECK(said.contains("V2"));
     f.editor.toggleTrackLock({TrackKind::Video, 1});
     // Only subtitles: they move up too
@@ -261,7 +240,7 @@ void testLeadGap()
         tl.subtitles << st;
     });
     CHECK_EQ(f.tv.leadGap(), 30);
-    CHECK(f.tv.closeLeadGap());
+    CHECK(f.editor.closeLeadGap());
     CHECK_EQ(f.project.timeline().subtitles[0].cues[0].start, 0);
     f.project.undoStack()->undo();
     f.project.undoStack()->undo();

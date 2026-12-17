@@ -317,6 +317,7 @@ QJsonObject RenderSettings::toJson() const
     if (!chapters) o["chapters"] = false;
     if (chaptersFile) o["chaptersFile"] = true;
     if (separateAudio) o["separateAudio"] = true;
+    if (keepEmptyStart) o["keepEmptyStart"] = true;
     o["encoder"] = videoEncoderId(encoder);
     if (!smartRender) o["smartRender"] = false;
     if (outputColor != OutputColorSpace::Auto) o["outputColor"] = QString::fromLatin1(ColorSpace::id(outputColor));
@@ -356,6 +357,7 @@ RenderSettings RenderSettings::fromJson(const QJsonObject& o)
     s.chapters = o.value("chapters").toBool(true);
     s.chaptersFile = o.value("chaptersFile").toBool();
     s.separateAudio = o.value("separateAudio").toBool();
+    s.keepEmptyStart = o.value("keepEmptyStart").toBool();
     // Older files know only the software encoder: keep it, so nothing changes for them
     s.encoder = videoEncoderFromId(o.value("encoder").toString(), VideoEncoder::Software);
     s.smartRender = o.value("smartRender").toBool(true);
@@ -403,7 +405,7 @@ bool RenderSettings::operator==(const RenderSettings& o) const
     return format == o.format && shortSide == o.shortSide && normSize(size) == normSize(o.size)
            && quality == o.quality && audioBitrateK == o.audioBitrateK && subtitles == o.subtitles
            && embedSubtitles == o.embedSubtitles && chapters == o.chapters && chaptersFile == o.chaptersFile
-           && separateAudio == o.separateAudio
+           && separateAudio == o.separateAudio && keepEmptyStart == o.keepEmptyStart
            && audioBits == o.audioBits && audioChannels == o.audioChannels && audioFormat == o.audioFormat
            && encoder == o.encoder && smartRender == o.smartRender && outputColor == o.outputColor
            && maxMb == o.maxMb && maxFps == o.maxFps && rateNum == o.rateNum

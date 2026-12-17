@@ -43,6 +43,12 @@ public:
     // Cancel the running job (half file is deleted) and leave the rest as they are
     void cancel();
 
+    // Frames an export of the job leaves out at the start: the timeline's empty start (TimelineOps::leadGap) when the
+    // job renders the whole timeline and does not keep it (RenderSettings::keepEmptyStart), else 0
+    static int skippedStart(const RenderJob& job, const Timeline& tl);
+    // The frames [from, to) the job exports of `tl` (its In/Out range, or the whole timeline after skippedStart), cut to
+    // the timeline end
+    static std::pair<int, int> range(const RenderJob& job, const Timeline& tl);
     // Settings for the exporter (output size, codecs, range) from a job. Picks the video encoder: with Auto or a
     // hardware encoder this may wait once per session for the graphics card probe (HardwareEncoders).
     static ExportSettings exportSettings(const RenderJob& job, const ProjectFormat& format);

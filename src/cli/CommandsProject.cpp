@@ -1099,6 +1099,7 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         // them - the `chapters` argument does
         job.settings.chapters = RenderSettings{}.chapters;
         job.settings.chaptersFile = RenderSettings{}.chaptersFile;
+        job.settings.keepEmptyStart = RenderSettings{}.keepEmptyStart; // (the same: about the timeline)
         job.preset = p->name;
     }
     // Format ids are lower case ("H264" from an AI is h264)
@@ -1322,11 +1323,16 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         job.to = (a.contains("to") ? parseTime(a["to"], s.format(), "to") : end) - 1;
         if (job.to < job.from) fail("BAD_ARGUMENT", "'to' must be after 'from'");
     }
+    // The whole timeline starts at its first clip (or subtitle): an empty start before it is left out unless asked to
+    // keep it (RenderQueue::skippedStart; exportSettings takes the same start)
+    job.settings.keepEmptyStart = a["keep_empty_start"].toBool();
+    const int skipped = RenderQueue::skippedStart(job, tl);
+    const int rangeFrom = job.inOut ? job.from : skipped, rangeTo = job.inOut ? std::min(job.to + 1, end) : end;
     // Missing source files render as black picture and silence: refuse unless the caller wants that
     // (`check` says "File missing" too)
     if (!srtOnly) {
         const QStringList missing =
-            Exporter::missingSources(tl, job.inOut ? job.from : 0, job.inOut ? job.to + 1 : end);
+            Exporter::missingSources(tl, rangeFrom, rangeTo);
         if (!missing.isEmpty()) {
             if (!a["allow_missing"].toBool())
                 fail("MISSING_MEDIA", QString("%1 source file%2 missing (would render black and silent; relink or "
@@ -1341,7 +1347,6 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
     // the picture, so they are burned by default; plain subtitle lines stay out (a platform shows its own), with a note
     if (!srtOnly && !sheet && !a.contains("subtitles") && job.settings.subtitles == RenderSettings::NoSubtitles
         && !job.settings.audioOnly()) {
-        const int rangeFrom = job.inOut ? job.from : 0, rangeTo = job.inOut ? job.to + 1 : end;
         for (int i = 0; i < tl.subtitles.size(); ++i) {
             const SubtitleTrack& track = tl.subtitles[i];
             if (!track.enabled) continue;
@@ -1388,11 +1393,12 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         for (const Subtitles::SrtFile& srt : files) {
             QFile f(srt.path);
             if (!f.open(QIODevice::WriteOnly)
-                || f.write(Subtitles::toFile(srt.path, Subtitles::cuesOf(tl, srt), s.project.frameRate(), job.inOut ? job.from : 0, job.inOut ? job.to + 1 : -1)) < 0)
+                || f.write(Subtitles::toFile(srt.path, Subtitles::cuesOf(tl, srt), s.project.frameRate(), rangeFrom, job.inOut ? job.to + 1 : -1)) < 0)
                 fail("WRITE_FAILED", "cannot write " + srt.path);
             if (srt.path != out) more << srt.path;
         }
         QJsonObject o{{"out", out}, {"format", formatId}, {"cues", int(Subtitles::cuesOf(tl, files[0]).size())}};
+        if (skipped > 0) o["skipped_start_s"] = std::round(skipped / s.project.frameRate() * 1000) / 1000;
         if (!more.isEmpty()) o["srt_more"] = more; // the other subtitle tracks, next to out
         return o;
     }
@@ -1472,6 +1478,8 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
     }
     Exporter& ex = *exporter;
     QJsonObject o{{"out", out}, {"format", formatId}, {"render_s", std::round(timer.elapsed() / 100.0) / 10}};
+    // The empty start left out (seconds; the file starts at the first clip, its times are shifted by this)
+    if (es.from > 0 && !job.inOut) o["skipped_start_s"] = std::round(es.from / s.project.frameRate() * 1000) / 1000;
     if (maxMb > 0) {
         const auto mb = [](qint64 b) { return std::round(b / TargetSize::kBytesPerMb * 100) / 100; };
         o["max_mb"] = maxMb;
@@ -1503,7 +1511,6 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
     }
     if (a.contains("chapters") && job.settings.chapters && ex.chapters().isEmpty() && !srtOnly && !marks) {
         // Why: the format takes none (GIF, WAV, AVI …) while the range has named markers, or there are none
-        const int rangeFrom = job.inOut ? job.from : 0, rangeTo = job.inOut ? std::min(job.to + 1, end) : end;
         if (!es.chapters && Chapters::hasNamed(tl, rangeFrom, rangeTo))
             s.notes << QString("no chapters in the file: %1 takes none (MP4, MOV, MKV, WebM, M4A do); chapters \"txt\" "
                                "writes YouTube's list next to it")

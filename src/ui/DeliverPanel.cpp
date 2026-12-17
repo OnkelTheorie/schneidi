@@ -398,6 +398,19 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     m_range->setObjectName("renderRange");
     m_range->addItem(T("Ganze Timeline"));
     m_range->addItem(T("In/Out-Bereich"));
+    // An empty start (nothing before the first clip): left out of an export of the whole timeline unless kept
+    m_skipStart = new QCheckBox(T("Leeren Anfang weglassen"));
+    m_skipStart->setObjectName("renderSkipEmptyStart");
+    m_skipStart->setChecked(true);
+    m_skipStart->setToolTip(T("Beginnt der erste Clip nicht am Anfang der Timeline, startet der Export bei ihm – ohne "
+                              "schwarzen Vorlauf. Bild, Ton, Untertitel und Kapitel rücken mit. Die Timeline bleibt, "
+                              "wie sie ist. Ein In/Out-Bereich wird immer genau so exportiert."));
+    m_emptyStartNote = new QLabel;
+    m_emptyStartNote->setObjectName("renderEmptyStartNote");
+    m_emptyStartNote->setWordWrap(true);
+    m_emptyStartNote->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_emptyStartNote->setStyleSheet(QString("color: %1;").arg(Theme::textDim.name()));
+    m_emptyStartNote->hide();
     connect(project, &Project::timelineChanged, this, &DeliverPanel::updateRange);
     updateRange();
     // File name = the opened timeline's name (another timeline opened or renamed: follows, unless typed over)
@@ -471,6 +484,8 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     form->addRow(T("Schnellexport"), m_smart);
     form->addRow(T("Prüfen"), m_review);
     form->addRow(T("Bereich"), m_range);
+    form->addRow(QString(), m_skipStart);
+    form->addRow(QString(), m_emptyStartNote);
     form->addRow(T("CPU-Threads"), m_threads);
 
     m_addBtn = new QPushButton(T("Zur Render-Warteschlange hinzufügen"));
@@ -549,6 +564,14 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
         updateChapters();
     });
     connect(m_range, qOverload<int>(&QComboBox::currentIndexChanged), this, &DeliverPanel::updateChapters);
+    connect(m_range, qOverload<int>(&QComboBox::currentIndexChanged), this, &DeliverPanel::updateEmptyStart);
+    connect(m_skipStart, &QCheckBox::toggled, this, [this] {
+        updateEmptyStart();
+        updateChapters(); // (the range the chapters come from)
+    });
+    connect(m_project, &Project::timelineChanged, this, &DeliverPanel::updateEmptyStart);
+    connect(m_project, &Project::currentSequenceChanged, this, &DeliverPanel::updateEmptyStart);
+    updateEmptyStart();
     connect(m_copyChapters, &QPushButton::clicked, this, [this] { copyChapters(); });
     connect(m_project, &Project::timelineChanged, this, &DeliverPanel::updateChapters);
     connect(m_project, &Project::currentSequenceChanged, this, &DeliverPanel::updateChapters);
@@ -660,6 +683,7 @@ void DeliverPanel::applyPreset(int comboIndex)
     RenderSettings settings = m_presets.value(v.toInt()).settings;
     settings.chapters = m_chaptersWanted;
     settings.chaptersFile = m_chaptersFile->isChecked();
+    settings.keepEmptyStart = !m_skipStart->isChecked(); // (the same: about the timeline)
     m_applying = true;
     setSettings(settings);
     m_applying = false;
@@ -678,6 +702,7 @@ bool DeliverPanel::savePreset(const QString& rawName)
     // command line's `render preset:` the defaults)
     preset.settings.chapters = RenderSettings{}.chapters;
     preset.settings.chaptersFile = RenderSettings{}.chaptersFile;
+    preset.settings.keepEmptyStart = RenderSettings{}.keepEmptyStart;
     const auto it = std::find_if(user.begin(), user.end(), [&](const RenderPreset& p) { return p.name == name; });
     if (it != user.end()) *it = preset;
     else user << preset;
@@ -769,6 +794,7 @@ RenderSettings DeliverPanel::settings() const
     s.separateAudio = m_separateAudio->isChecked() && s.canSeparateAudio();
     s.chapters = m_chaptersWanted; // (the box shows it unchecked where nothing would be written)
     s.chaptersFile = s.chapters && m_chaptersFile->isChecked();
+    s.keepEmptyStart = !m_skipStart->isChecked();
     if (s.audioOnly() && s.subtitles == RenderSettings::BurnSubtitles) s.subtitles = RenderSettings::NoSubtitles;
     const QSize size = m_resolution->currentData().toSize();
     const QSize tl = m_project->timelineFormat().size();
@@ -805,6 +831,7 @@ void DeliverPanel::setSettings(const RenderSettings& s)
     m_chaptersWanted = s.chapters;
     updateChapters();
     m_chaptersFile->setChecked(s.chaptersFile);
+    m_skipStart->setChecked(!s.keepEmptyStart); // (toggled: the note and the chapters' range follow)
     if (!s.audioOnly()) selectSize(s.outputSize(m_project->timelineFormat().size()));
     m_applying = wasApplying;
     updateControls();
@@ -1037,8 +1064,30 @@ std::pair<int, int> DeliverPanel::chapterRange() const
     // The range as the export renders it (makeJob, cut to the timeline end)
     const Timeline& tl = m_project->timeline();
     const int end = TimelineOps::endFrame(tl);
-    if (!m_range || m_range->currentIndex() != 1) return {0, end};
+    if (!m_range || m_range->currentIndex() != 1) return {wholeStart(), end};
     return {std::max(0, tl.markIn), tl.markOut >= 0 ? std::min(end, tl.markOut + 1) : end};
+}
+
+int DeliverPanel::wholeStart() const
+{
+    // An export of the whole timeline: from its first clip unless the empty start is kept (RenderQueue::skippedStart)
+    RenderJob job;
+    job.settings.keepEmptyStart = m_skipStart && !m_skipStart->isChecked();
+    return RenderQueue::skippedStart(job, m_project->timeline());
+}
+
+void DeliverPanel::updateEmptyStart()
+{
+    if (!m_skipStart || !m_emptyStartNote) return;
+    const Timeline& tl = m_project->timeline();
+    const int lead = TimelineOps::leadGap(tl, true);
+    const bool applies = m_range->currentIndex() != 1 && lead > 0 && lead < TimelineOps::endFrame(tl);
+    m_skipStart->setEnabled(applies);
+    const QString seconds = QString::number(lead / m_project->frameRate(), 'f', 1).replace('.', I18n::decimalPoint());
+    m_emptyStartNote->setText(m_skipStart->isChecked()
+                                  ? T("Der leere Anfang (%1 s) wird weggelassen.").arg(seconds)
+                                  : T("Der leere Anfang (%1 s) bleibt im Video – schwarz.").arg(seconds));
+    m_emptyStartNote->setVisible(applies);
 }
 
 void DeliverPanel::updateChapters()
@@ -1371,9 +1420,10 @@ bool DeliverPanel::runCheck()
     // Copies (cheap, shared data): the progress dialog lets events run, an AI command may change the project meanwhile
     const ProjectFormat f = m_project->timelineFormat();
     const Timeline tl = m_project->timeline();
-    const int end = TimelineOps::endFrame(tl);
-    const int from = job.inOut ? job.from : 0;
-    const int to = job.inOut && job.to >= 0 ? std::min(end, job.to + 1) : end;
+    // The range as the export renders it (an empty start left out: no black start to warn about)
+    const auto [from, to] = RenderQueue::range(job, tl);
+    ExportCheck::Options opening;
+    opening.rangeIsVideo = from > 0 && !job.inOut; // the video starts at the first clip: its hook is checked there
     m_checkList->clear();
     m_fix = {};
     m_fixBtn->hide();
@@ -1412,7 +1462,7 @@ bool DeliverPanel::runCheck()
                 f, tl, from, to, [&](const QString& p) { return media(p) ? media(p)->length : 0; }, step(0, picture)))
             issues += *st;
         canceled = progress.wasCanceled();
-        if (!canceled) issues += CheckMeasure::hook(f, render, from, to);
+        if (!canceled) issues += CheckMeasure::hook(f, render, from, to, opening);
         if (!canceled) issues += CheckMeasure::bars(f, tl, from, to);
     }
     std::vector<float> peaks;
