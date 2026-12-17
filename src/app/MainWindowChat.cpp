@@ -2,6 +2,7 @@
 // MainWindow: the AI chat panel (app/AiChat.h, app/AiChatPanel.h): placing it beside the pages, the provider and its
 // key, the privacy notice, and the review mode (the changes of a request become one undo step or go back)
 #include "app/MainWindow.h"
+#include "app/PrivacyNotice.h"
 
 #include "app/AiChat.h"
 #include "app/AiChatPanel.h"
@@ -385,23 +386,7 @@ bool MainWindow::sendChat(const QString& text, const QString& note)
         return false;
     }
     // Before the first message to a cloud provider: what goes there (local servers keep everything here)
-    const QString host = QUrl(e.address).host();
-    const QString accepted = e.provider + "|" + host;
-    QStringList known = QSettings().value("ai/chat/privacyAccepted").toStringList();
-    if (!Ai::isLocal(e.address) && !known.contains(accepted)) {
-        QMessageBox box(QMessageBox::Information, T("KI-Chat"),
-                        T("Deine Nachrichten gehen an %1 (%2).").arg(Ai::presetName(e.provider), host),
-                        QMessageBox::Ok | QMessageBox::Cancel, this);
-        box.setInformativeText(T("Mit ihnen geht, was die KI für ihre Arbeit braucht: Inhalt des Projekts (Clips, "
-                                 "Dateinamen, Titel, Untertitel), Ergebnisse ihrer Werkzeuge, Transkripte und "
-                                 "Standbilder aus deinen Videos. Der Anbieter verarbeitet sie nach seinen eigenen "
-                                 "Regeln. Der Chat selbst bleibt nur hier im Speicher.\n\nDiese Frage kommt einmal je "
-                                 "Anbieter."));
-        box.setObjectName("ai_privacy");
-        if (box.exec() != QMessageBox::Ok) return false;
-        known << accepted;
-        if (!m_autosaveDisabled) QSettings().setValue("ai/chat/privacyAccepted", known);
-    }
+    if (!PrivacyNotice::confirmSend(this, e, PrivacyNotice::Use::Chat, !m_autosaveDisabled)) return false;
     if (const QString changes = chatChangesNote(); !changes.isEmpty()) m_chat->addNote(changes);
     if (!note.isEmpty()) m_chat->addNote(note); // last: nothing below refuses the request any more (send checked busy)
     const bool review = m_aiSettings.approval == AiSettings::Approval::Review;
