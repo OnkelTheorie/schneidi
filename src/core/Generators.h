@@ -44,11 +44,20 @@ QRectF progressFill(const TitleStyle& s, double W, double H, double fraction);
 // Entry / exit animation of a title (TitleStyle::enter, exit) at clip frame t of a clip `length` frames long:
 // scale of the whole title around its centre, opacity, and rise (up, in font sizes: times the size drawn before the
 // scale). Still (1, 1, 0) outside the animated frames and for TitleAnim::None; t is held inside the clip (a title
-// drawn in a transition's overlap); a progress bar only fades
+// drawn in a transition's overlap); a progress bar only fades. Typewriter (TitleAnim::Type): `typed` = how many
+// characters (graphemes, typeCount) are shown (-1 = all), caret = the cursor bar after them is drawn this frame
+// (blinking at 2 Hz while typing and for half a second after; leaving: from half a second before the deleting)
 struct TitleMotion {
     double scale = 1, opacity = 1, rise = 0;
-    bool still() const { return scale == 1 && opacity == 1 && rise == 0; }
+    int typed = -1;
+    bool caret = false;
+    bool still() const { return scale == 1 && opacity == 1 && rise == 0 && typed < 0 && !caret; }
 };
 TitleMotion titleMotion(const TitleStyle& s, double t, int length, double fps);
+// The characters a typewriter title types: graphemes (an umlaut with its combining mark, an emoji sequence = one),
+// line breaks not counted
+int typeCount(const QString& text);
+// How many frames typing `s`'s text takes (enter or exit): typeSpeed characters per second when set, else the length
+double typeFrames(const TitleStyle& s, bool leaving, double fps);
 
 } // namespace Generators

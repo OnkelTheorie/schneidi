@@ -618,6 +618,8 @@ void Inspector::buildLookSections(QVBoxLayout* page)
         c.title.exit = d.exit;
         c.title.enterLen = d.enterLen;
         c.title.exitLen = d.exitLen;
+        c.title.typeSpeed = d.typeSpeed;
+        c.title.typeCursor = d.typeCursor;
         c.title.scroll = d.scroll;
         c.title.scrollHold = d.scrollHold;
     }, {}, true);
@@ -647,6 +649,21 @@ void Inspector::buildLookSections(QVBoxLayout* page)
     };
     animRow(T("Auftritt"), T("Auftrittsanimation"), &TitleStyle::enter, &TitleStyle::enterLen, "titleEnterLen");
     animRow(T("Abgang"), T("Abgangsanimation"), &TitleStyle::exit, &TitleStyle::exitLen, "titleExitLen");
+    // Typewriter (TitleAnim::Type): the cursor after the typed letters, shown only with a typewriter in or out
+    auto* cursor = new QCheckBox(T("Blinkender Cursor"));
+    cursor->setObjectName("titleTypeCursor");
+    cursor->setFocusPolicy(Qt::ClickFocus);
+    connect(cursor, &QCheckBox::clicked, this, [this, V](bool on) {
+        apply(V, {}, T("Blinkender Cursor"), [on](Clip& c) { c.title.typeCursor = on; }, true);
+    });
+    anim.grid->addWidget(cursor, anim.rows++, 1, 1, 2);
+    m_refreshers << [current, cursor] {
+        const Clip* c = current();
+        if (!c) return;
+        cursor->setVisible(c->title.enter == TitleAnim::Type || c->title.exit == TitleAnim::Type);
+        const QSignalBlocker b(cursor);
+        cursor->setChecked(c->title.typeCursor);
+    };
 
     // Scrolling text (0.27, core/ScrollTitle.h): credits rolling up or a crawl along the bottom, over the whole clip.
     // Text titles only; with 3D letters the choice is greyed out and says why

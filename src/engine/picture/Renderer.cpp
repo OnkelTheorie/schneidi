@@ -1230,7 +1230,7 @@ struct Renderer::Impl {
     // Draws the title onto layer, whose top left is at (shift) of the output frame. bounds: instead of drawing, the
     // part of the output frame it covers (whole pixels, inside the frame)
     // The entry/exit animation (TitleStyle::enter, exit) is applied here: scale and rise in the layout, a partial
-    // opacity by drawing the title on its own and laying it on.
+    // opacity by drawing the title on its own and laying it on, a typewriter's typed letters and cursor in Text.
     void drawTitle(Image& layer, const Clip& c, double t, const Ctx& ctx, double sizeOverride = 0, QPoint shift = {},
                    QRect* bounds = nullptr)
     {
@@ -1306,7 +1306,7 @@ struct Renderer::Impl {
             w = std::max(w, fm.horizontalAdvance(line));
         const bool outline = st.outlineOn && outlineWidth > 0;
         if (st.look.solidOn) {
-            drawTitle3d(layer, c, t, ctx, text, w, size, boxPad, shift, bounds, rise);
+            drawTitle3d(layer, c, t, ctx, text, w, size, boxPad, shift, bounds, rise, m);
             return;
         }
         // Fill, edge, shadow, glow (0.19): only a styled title takes this path, a plain one is drawn as before
@@ -1346,6 +1346,8 @@ struct Renderer::Impl {
             p.outlineColor = outlineColor;
             p.outline = (outlineLayer ? 2 * outlineWidth : 0.0) * sy;
             p.room = (outline ? 2 * outlineWidth : 0.0) * sy;
+            p.reveal = m.typed; // typewriter (the layout stays that of the whole text)
+            p.caret = m.caret;
             if (bounds) {
                 *bounds |= Text::bounds(p).toAlignedRect();
                 return;
@@ -1660,7 +1662,7 @@ struct Renderer::Impl {
     // Real 3D letters (TitleLook::solidOn, engine/text3d) over the box: turned, they may reach anywhere in the picture.
     // text/w/size/boxPad as drawTitle laid them out
     void drawTitle3d(Image& layer, const Clip& c, double t, const Ctx& ctx, const QString& text, double w, double size,
-                     double boxPad, QPoint shift, QRect* bounds, double rise)
+                     double boxPad, QPoint shift, QRect* bounds, double rise, const Generators::TitleMotion& m)
     {
         const TitleStyle& st = c.title;
         const TitleLook& l = st.look;
@@ -1686,6 +1688,8 @@ struct Renderer::Impl {
                                     ? Keys::toColor(Keys::valueAt(c, AnimParam::TitleBoxColor, t))
                                     : st.boxColor;
         p.pad = (st.boxOn ? boxPad : 0.0) * sy;
+        p.reveal = m.typed; // typewriter: the typed letters (and the cursor) extruded where they stand in the whole text
+        p.caret = m.caret;
         if (st.boxOn && boxColor.alpha() > 0) { // the box alone (letters in no colour)
             Text::Params box = p;
             box.bg = boxColor;

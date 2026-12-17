@@ -228,14 +228,18 @@ inline constexpr TitleFillInfo kTitleFills[] = {
 // How a title comes in and goes out (0.19): over its first / last `enterLen` / `exitLen` seconds. Pop = a short
 // scale-up past the size and back (60 % -> 108 % -> 100 %), SlideUp = rising into place while fading in (leaving:
 // rising on while fading out); the exit is the entry backwards. Project files hold it only when set (older versions
-// show the title still).
-enum class TitleAnim { None, Fade, Pop, SlideUp };
+// show the title still). Type (typewriter): the characters appear one by one (whole graphemes, the layout stays that
+// of the full text), optionally with a blinking cursor after the last one; leaving: deleted backwards. Over the
+// animation's length, or at typeSpeed characters per second when set. Only plain and 3D text types; a counter, a
+// scrolling text, a shape, a drawing or a progress bar fades instead.
+enum class TitleAnim { None, Fade, Pop, SlideUp, Type };
 struct TitleAnimInfo { TitleAnim anim; const char* id; const char* name; };
 inline constexpr TitleAnimInfo kTitleAnims[] = {
     {TitleAnim::None, "none", N_("Keine")},
     {TitleAnim::Fade, "fade", N_("Weich blenden")},
     {TitleAnim::Pop, "pop", N_("Aufploppen")},
     {TitleAnim::SlideUp, "slide_up", N_("Hochgleiten")},
+    {TitleAnim::Type, "type", N_("Schreibmaschine")},
 };
 // A text title that moves through the picture over its whole clip (0.27, core/ScrollTitle.h): Roll = credits rising
 // from below the frame up and out (a line with a tab or " - " becomes two columns: role right-aligned, name
@@ -344,6 +348,9 @@ struct TitleStyle {
     TitleLook look; // fill, edge, shadow, glow (0.19; text and counter titles)
     TitleAnim enter = TitleAnim::None, exit = TitleAnim::None; // entry / exit animation (seconds below)
     double enterLen = 0.2, exitLen = 0.2;
+    // Typewriter (TitleAnim::Type): characters per second (0 = spread over enterLen / exitLen) and the blinking cursor
+    double typeSpeed = 0;
+    bool typeCursor = true;
     // Scrolling text (0.27, kind Text only; not with 3D letters): roll or crawl over the clip; scrollHold = a roll's
     // last block (the lines after the last empty one) stops in the middle and stays for the clip's last frames
     TitleScroll scroll = TitleScroll::None;

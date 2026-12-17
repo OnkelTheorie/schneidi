@@ -33,6 +33,9 @@ the same ad for 20 products: one row per product in a CSV, `templates` `fill` wi
 - Text: `title` with a clear style - big `size`, `bold`, `outline` or `box` for contrast. Check placement with
   `frames`. A pop-in: `"enter":"pop"` (also `fade`, `slide_up`; `exit` the same at the end; `{type, duration}`),
   not size keyframes.
+- A date or caption typed letter by letter (documentary look): `"enter":{"type":"type","duration":"1.5s"}` or
+  `"type_speed":14` (characters per second); a blinking cursor comes with it (`"cursor":false` without one), `exit`
+  `"type"` deletes it backwards. Sound stays separate (a key-click track if wanted).
 - Credits or an end roll: one `title` with `"scroll":"roll"` and the names as lines (`"Director\tAnna"` or
   `"Director - Anna"` makes two columns, an empty line between blocks), `duration` long enough to read (about 1 s per
   line); `{"type":"roll","hold":true}` stops the last block in the middle. A news ticker along the bottom:

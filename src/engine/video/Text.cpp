@@ -9,6 +9,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QStringList>
+#include <QTextBoundaryFinder>
 #include <QLinearGradient>
 #include <algorithm>
 #include <cfloat>
@@ -206,7 +207,30 @@ namespace {
 struct Layout {
     QPainterPath path;
     double ox = 0, oy = 0, k = 1, cw = 0, ch = 0;
+    QRectF ink; // the whole text's letters (a typewriter's box stands as for the whole text)
 };
+
+// The first n graphemes of a line (n < 0: all of it)
+QString graphemes(const QString& line, int n)
+{
+    if (n < 0) return line;
+    QTextBoundaryFinder f(QTextBoundaryFinder::Grapheme, line);
+    int end = 0;
+    for (int i = 0; i < n; ++i) {
+        const int next = f.toNextBoundary();
+        if (next < 0) break;
+        end = next;
+    }
+    return line.left(end);
+}
+
+int graphemeCount(const QString& line)
+{
+    QTextBoundaryFinder f(QTextBoundaryFinder::Grapheme, line);
+    int n = 0;
+    while (f.toNextBoundary() > 0) ++n;
+    return n;
+}
 
 Layout layoutOf(const Params& tp)
 {
@@ -231,10 +255,39 @@ Layout layoutOf(const Params& tp)
     l.k = k;
     l.ox = halign == 0 ? area.left() : halign == 1 ? area.left() + (area.width() - cw * k) / 2 : area.right() - cw * k;
     l.oy = valign == 0 ? area.top() : valign == 1 ? area.top() + (area.height() - ch * k) / 2 : area.bottom() - ch * k;
+    // Typewriter (reveal >= 0): each line's typed part drawn where it stands in the whole line; the cursor after the
+    // last typed grapheme (none typed: at the first line's start)
+    int left = tp.reveal;
+    QPointF caretAt;
+    bool caretSet = false;
+    QPainterPath whole;
     for (int i = 0; i < lines.size(); ++i) {
         const double adv = fm.horizontalAdvance(lines[i]);
         const double x = ext + (halign == 0 ? 0.0 : halign == 1 ? (blockW - adv) / 2 : blockW - adv);
-        l.path.addText(QPointF(x, ext + fm.ascent() + i * fm.lineSpacing()), font, lines[i]);
+        const QPointF base(x, ext + fm.ascent() + i * fm.lineSpacing());
+        if (tp.reveal < 0) {
+            l.path.addText(base, font, lines[i]);
+            caretAt = base + QPointF(adv, 0); // the end of the text
+            continue;
+        }
+        whole.addText(base, font, lines[i]);
+        if (left <= 0) {
+            if (!caretSet) caretAt = base;
+            caretSet = true;
+            continue;
+        }
+        const int count = graphemeCount(lines[i]);
+        const QString part = graphemes(lines[i], left);
+        left -= std::min(left, count);
+        l.path.addText(base, font, part);
+        caretAt = base + QPointF(fm.horizontalAdvance(part), 0);
+        if (left == 0) caretSet = true; // this line's end or inside it: the cursor stays here
+    }
+    l.ink = tp.reveal < 0 ? l.path.boundingRect() : whole.boundingRect();
+    if (tp.caret) { // a thin bar from the letters' top to below the baseline, a little apart from the last letter
+        const double size = font.pixelSize() > 0 ? font.pixelSize() : fm.height();
+        const double w = std::max(1.0, 0.07 * size);
+        l.path.addRect(QRectF(caretAt.x() + 0.06 * size, caretAt.y() - 0.8 * fm.ascent(), w, 0.8 * fm.ascent() + 0.6 * fm.descent()));
     }
     return l;
 }
@@ -265,14 +318,14 @@ void draw(uint8_t* rgba, int w, int h, const Params& tp)
     if (bg.alpha() > 0) {
         // As wide as the layout, but centred on the letters as drawn, not on their advances: the side bearings differ
         // per font (the box stood 17 px left and 9 px right of a subtitle with another system font)
-        const QRectF ink = path.boundingRect();
+        const QRectF& ink = lay.ink;
         const double x0 = ink.isEmpty() ? 0.0 : ink.center().x() - cw / 2;
         p.fillRect(QRectF(x0, 0, cw, ch), bg);
     }
     const Look* look = tp.look;
     if (look && tp.lookBehind && look->behind()) drawBehind(p, path, outline > 0 && ol.alpha() > 0 ? outline : 0.0, *look);
     if (outline > 0 && ol.alpha() > 0) p.strokePath(path, QPen(ol, outline, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    if (look && tp.lookFill && look->styledFill()) p.fillPath(path, fillBrush(*look, path.boundingRect(), cw, k));
+    if (look && tp.lookFill && look->styledFill()) p.fillPath(path, fillBrush(*look, lay.ink, cw, k));
     else p.fillPath(path, fg);
     p.end();
 }
