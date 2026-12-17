@@ -2008,6 +2008,8 @@ struct Renderer::Impl {
     {
         for (const Track& track : tl.video) {
             if (track.hidden) continue;
+            // Most tracks have none: no clip or transition lookup for them
+            if (std::none_of(track.clips.begin(), track.clips.end(), [](const Clip& c) { return c.isAdjustment(); })) continue;
             if (const Clip* c = clipAt(track, f); c && c->enabled && c->isAdjustment() && !gpuAdjustable(*c, f - c->start, ctx))
                 return true;
             for (const auto& s : spansAt(track, f, tl))
@@ -2581,15 +2583,30 @@ struct Renderer::Impl {
                         }
                 // An adjustment clip as a side: it works on the frame below with the strength of its side (fading
                 // out on the left, in on the right); the other side is drawn over it as a one-sided fade (trackLayer
-                // has no picture of the adjustment clip)
+                // has no picture of the adjustment clip). Two adjustment clips: each on the frame below as it was,
+                // the two results cross dissolved (never one on the other's result). Wipes, luma wipes and dips are
+                // this plain ramp on an adjustment clip.
                 const int len = s.length(), i = f - s.start;
-                for (const int id : {s.leftId, s.rightId})
-                    for (const Clip& sc : track.clips)
-                        if (id && sc.id == id && sc.enabled && sc.isAdjustment()) {
-                            const double side = id == s.leftId ? double(len - 1 - i) / len : double(i) / len;
-                            adjustBelow(canvas, sc, f - sc.start, ctx, trackClipLane(tl, trackIndex, sc, prefix),
-                                        adjustStrength(sc, f) * side, depth == 0 && !options.transparent);
-                        }
+                const bool black = depth == 0 && !options.transparent;
+                const Clip* sides[2] = {nullptr, nullptr};
+                for (const Clip& sc : track.clips)
+                    if (sc.enabled && sc.isAdjustment() && sc.id && (sc.id == s.leftId || sc.id == s.rightId))
+                        sides[sc.id == s.leftId ? 0 : 1] = &sc;
+                if (sides[0] && sides[1]) {
+                    Image right(canvas.w, canvas.h);
+                    std::memcpy(right.data(), canvas.data(), right.px.size());
+                    adjustBelow(canvas, *sides[0], f - sides[0]->start, ctx,
+                                trackClipLane(tl, trackIndex, *sides[0], prefix), adjustStrength(*sides[0], f), black);
+                    adjustBelow(right, *sides[1], f - sides[1]->start, ctx,
+                                trackClipLane(tl, trackIndex, *sides[1], prefix), adjustStrength(*sides[1], f), black);
+                    mix(canvas, right, double(i) / len);
+                    return; // (trackLayer: neither side has a picture of its own)
+                }
+                for (int side = 0; side < 2; ++side)
+                    if (const Clip* sc = sides[side])
+                        adjustBelow(canvas, *sc, f - sc->start, ctx, trackClipLane(tl, trackIndex, *sc, prefix),
+                                    adjustStrength(*sc, f) * (side == 0 ? double(len - 1 - i) / len : double(i) / len),
+                                    black);
                 Image layer = trackLayer(track, trackIndex, f, ctx, tl, prefix, depth);
                 if (!layer.empty()) Compose::over(canvas.data(), layer.data(), canvas.w, canvas.h, 1.0);
                 return;
@@ -3048,6 +3065,9 @@ struct Renderer::Impl {
                    // graded when `graded`: an adjustment clip, gpuAdjust)
             Mix,   // `a` and `b` each onto a transparent target, cross dissolved (t), the result over the target
             Luma,  // as Mix, wiped by `gradient` (progress t, softness)
+            Adjust, // an adjustment clip below full strength (gpuAdjust): `a` onto a new target cleared to `fill`,
+                    // drawn plain over the target, then once more placed by `m` and graded onto a `fill` target and
+                    // that over the target with `opacity` (what is below is drawn once)
         };
         Kind kind = Draw;
         // Draw: one of these
@@ -3459,7 +3479,8 @@ struct Renderer::Impl {
 
     // An adjustment clip on the card (gpuAdjustable, as adjustBelow): the draws so far become a group cleared to the
     // background (black: the output is opaque), drawn graded and placed by the clip's transform; with a strength below
-    // 1 that over the plain group (as mix: what the transform leaves free is black at that strength)
+    // 1 (GpuOp::Adjust) that over the plain picture at that strength (as mix: what the transform leaves free is black
+    // at that strength)
     void gpuAdjust(std::vector<GpuOp>& ops, const Clip& c, int f, const Ctx& ctx)
     {
         const int t = f - c.start;
@@ -3494,19 +3515,11 @@ struct Renderer::Impl {
             ops.push_back(std::move(adjusted));
             return;
         }
-        adjusted.a = ops;
-        GpuOp plain;
-        plain.kind = GpuOp::Group;
-        plain.fill = Qt::black;
-        plain.a = std::move(ops);
-        GpuOp strength; // the adjusted picture on its background, at strength k
-        strength.kind = GpuOp::Group;
-        strength.fill = Qt::black;
-        strength.opacity = k;
-        strength.a.push_back(std::move(adjusted));
+        adjusted.kind = GpuOp::Adjust; // the picture below made once, drawn plain and adjusted at strength k
+        adjusted.opacity = k;
+        adjusted.a = std::move(ops);
         ops.clear();
-        ops.push_back(std::move(plain));
-        ops.push_back(std::move(strength));
+        ops.push_back(std::move(adjusted));
     }
 
     // The draws of a timeline's picture at frame f (as renderTimeline)
@@ -3661,6 +3674,19 @@ struct Renderer::Impl {
                 Gpu::LutPtr lut = op.graded ? luts.get(g, op) : nullptr; // an adjustment clip's grade (gpuAdjust)
                 g.draw(dst, {t.get(), op.m, op.opacity, lut.get(), {}});
                 keep.textures.push_back(std::move(t));
+                break;
+            }
+            case GpuOp::Adjust: {
+                const float clear[4] = {float(op.fill.redF()), float(op.fill.greenF()), float(op.fill.blueF()), float(op.fill.alphaF())};
+                Gpu::TexturePtr below = g.target(size, clear), adjusted = g.target(size, clear);
+                if (!below || !adjusted) break;
+                runOps(g, *below, op.a, size, keep);
+                g.draw(dst, {below.get(), {}, 1.0, nullptr, {}});
+                Gpu::LutPtr lut = op.graded ? luts.get(g, op) : nullptr;
+                g.draw(*adjusted, {below.get(), op.m, 1.0, lut.get(), {}});
+                g.draw(dst, {adjusted.get(), {}, op.opacity, nullptr, {}});
+                keep.textures.push_back(std::move(below));
+                keep.textures.push_back(std::move(adjusted));
                 break;
             }
             case GpuOp::Mix:

@@ -20,6 +20,7 @@
 #include "engine/picture/gpu/Gpu.h"
 
 #include <QApplication>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTemporaryDir>
@@ -307,6 +308,202 @@ void testPreviewCpuFallback()
     if (Picture::Gpu::Service::instance()) CHECK(preview.render(5).gpu());
 }
 
+// ---- a frame on the CPU path and on the GPU path (where there is a card), as images ----
+struct Both {
+    QImage cpu, gpu; // gpu null without a card
+    bool onCard = false;
+};
+Both renderBoth(const Timeline& tl, int f, bool transparent = false)
+{
+    Both b;
+    for (const bool gpu : {false, true}) {
+        if (gpu && !Picture::Gpu::Service::instance()) break;
+        Picture::Options o;
+        o.format = kFormat;
+        o.mode = Picture::Mode::Export;
+        o.gpu = gpu;
+        o.transparent = transparent;
+        Picture::Renderer r(tl, o);
+        const Picture::Frame fr = r.render(f);
+        (gpu ? b.gpu : b.cpu) = fr.toImage();
+        if (gpu) b.onCard = fr.gpu();
+    }
+    return b;
+}
+// Mean difference of the colour channels (alpha too) of two pictures of the same size; 999 = not comparable
+double meanDiff(const QImage& a, const QImage& b)
+{
+    if (a.isNull() || b.isNull() || a.size() != b.size()) return 999;
+    const QImage x = a.convertToFormat(QImage::Format_ARGB32), y = b.convertToFormat(QImage::Format_ARGB32);
+    double sum = 0;
+    for (int yy = 0; yy < x.height(); ++yy)
+        for (int xx = 0; xx < x.width(); ++xx) {
+            const QRgb u = x.pixel(xx, yy), v = y.pixel(xx, yy);
+            sum += std::abs(qRed(u) - qRed(v)) + std::abs(qGreen(u) - qGreen(v)) + std::abs(qBlue(u) - qBlue(v))
+                   + std::abs(qAlpha(u) - qAlpha(v));
+        }
+    return sum / (x.width() * x.height() * 4.0);
+}
+// CPU = GPU (when there is a card) within `tol`
+bool same(const Both& b, double tol, const char* what)
+{
+    if (b.gpu.isNull()) return true;
+    const double d = meanDiff(b.cpu, b.gpu);
+    std::printf("       %s: CPU vs GPU mean %.3f (%s)\n", what, d, b.onCard ? "card" : "GPU path fell back to the CPU");
+    return d <= tol;
+}
+
+// ---- transitions: between two adjustment clips (a split one with a dissolve stays one look), to a media clip ----
+void testTransitions()
+{
+    std::printf("transitions\n");
+    // One desaturated adjustment clip 10..29, and the same split at 20 with a 6-frame dissolve on the cut
+    Clip whole = adjustment(2, 10, 20);
+    desaturate(whole);
+    Clip left = adjustment(2, 10, 10), right = adjustment(4, 20, 10);
+    desaturate(left);
+    desaturate(right);
+    right.in = 10;
+    right.out = 19;
+    left.transOut = right.transIn = 6;
+    Timeline split = scene(left);
+    split.video[1].clips << right;
+    for (int f : {17, 19, 20, 22}) {
+        const Both b = renderBoth(split, f);
+        CHECK(gray(b.cpu.pixel(40, 90)) && gray(b.cpu.pixel(120, 90)));
+        CHECK(meanDiff(b.cpu, render(scene(whole), f)) < 0.5);
+        CHECK(same(b, 0.5, "split dissolve"));
+    }
+    // The same with a zoom: no double zoom, no unzoomed picture showing through mid-dissolve
+    Clip zl = adjustment(2, 10, 10), zr = adjustment(4, 20, 10), zw = adjustment(2, 10, 20);
+    for (Clip* c : {&zl, &zr, &zw}) c->transform.zoomX = c->transform.zoomY = 2;
+    zr.in = 10;
+    zr.out = 19;
+    zl.transOut = zr.transIn = 6;
+    Timeline zsplit = scene(zl);
+    zsplit.video[1].clips << zr;
+    CHECK(meanDiff(render(zsplit, 20), render(scene(zw), 20)) < 0.5);
+    // Look A to look B: halfway between the two at the middle of the dissolve
+    Clip a = adjustment(2, 10, 10), b = adjustment(4, 20, 10);
+    desaturate(a);
+    b.transform.zoomX = b.transform.zoomY = 2;
+    b.in = 10;
+    b.out = 19;
+    a.transOut = b.transIn = 6;
+    Timeline ab = scene(a);
+    ab.video[1].clips << b;
+    {
+        const QImage mid = render(ab, 20); // progress 3/6
+        Clip soloA = a, soloB = b; // each alone, without its transition
+        soloA.transOut = soloB.transIn = 0;
+        const QImage onlyA = render(scene(soloA), 15), onlyB = render(scene(soloB), 25);
+        const QRgb pa = onlyA.pixel(10, 90), pb = onlyB.pixel(10, 90), pm = mid.pixel(10, 90);
+        std::printf("       A %s, B %s, middle %s\n", qPrintable(QColor(pa).name()), qPrintable(QColor(pb).name()),
+                    qPrintable(QColor(pm).name()));
+        CHECK(near(pm, qRgb((qRed(pa) + qRed(pb)) / 2, (qGreen(pa) + qGreen(pb)) / 2, (qBlue(pa) + qBlue(pb)) / 2), 4));
+        CHECK(same(renderBoth(ab, 20), 0.5, "look A to look B"));
+    }
+    // Adjustment clip to a media clip (a red still) on the same track: the gray fades out, the red fades in
+    QImage red(320, 180, QImage::Format_RGB32);
+    red.fill(qRgb(255, 0, 0));
+    const QString redPath = QFileInfo(g_bands).absolutePath() + "/red.png";
+    red.save(redPath);
+    Clip adj = adjustment(2, 10, 10);
+    desaturate(adj);
+    Clip m = media(5, redPath, 20, 10);
+    adj.transOut = m.transIn = 6;
+    Timeline am = scene(adj);
+    am.video[1].clips << m;
+    // No jump from the gray frame before the span to the red one after it (each step a part of the way)
+    QRgb prev = render(am, 16).pixel(120, 90);
+    CHECK(gray(prev));
+    int most = 0;
+    for (int f = 17; f <= 23; ++f) {
+        const Both both = renderBoth(am, f);
+        const QRgb p = both.cpu.pixel(120, 90); // the green band below, the red still over it
+        most = std::max({most, std::abs(qRed(p) - qRed(prev)), std::abs(qGreen(p) - qGreen(prev)),
+                         std::abs(qBlue(p) - qBlue(prev))});
+        prev = p;
+        CHECK(same(both, 0.5, "adjustment to media"));
+    }
+    std::printf("       adjustment to media: largest step %d\n", most);
+    CHECK(most < 90);
+    CHECK(near(prev, qRgb(255, 0, 0), 6));
+    CHECK(is(render(am, 25), 120, 90, qRgb(255, 0, 0)));
+}
+
+// ---- inside a compound clip: zoomed out, its free margin is transparent (the outer track shows) ----
+void testCompound()
+{
+    std::printf("compound clip\n");
+    Timeline inner = emptyTimeline();
+    TimelineOps::ensureTracks(inner, TrackKind::Video, 2);
+    inner.video[0].clips << media(1, g_bands, 0, 40);
+    Clip a = adjustment(2, 0, 40);
+    a.transform.zoomX = a.transform.zoomY = 0.5;
+    desaturate(a);
+    inner.video[1].clips << a;
+    QImage blue(320, 180, QImage::Format_RGB32);
+    blue.fill(qRgb(0, 0, 255));
+    const QString bluePath = QFileInfo(g_bands).absolutePath() + "/blue.png";
+    blue.save(bluePath);
+    Timeline outer = emptyTimeline();
+    TimelineOps::ensureTracks(outer, TrackKind::Video, 2);
+    outer.video[0].clips << media(10, bluePath, 0, 40);
+    Clip comp;
+    comp.id = 11;
+    comp.kind = ClipKind::Compound;
+    comp.sequenceId = 7;
+    comp.out = 39;
+    outer.video[1].clips << comp;
+    auto nested = std::make_shared<NestedTimelines>();
+    nested->insert(7, inner);
+    outer.nested = nested;
+    const Both b = renderBoth(outer, 5);
+    CHECK(is(b.cpu, 10, 10, qRgb(0, 0, 255)));          // the margin: the outer blue track
+    CHECK(gray(b.cpu.pixel(100, 90)));                  // the zoomed-out, gray picture
+    CHECK(same(b, 1.0, "compound"));
+}
+
+// ---- two stacked adjustment clips below full strength: CPU = GPU, on the card ----
+void testStacked()
+{
+    std::printf("stacked\n");
+    Timeline tl = emptyTimeline();
+    TimelineOps::ensureTracks(tl, TrackKind::Video, 3);
+    tl.video[0].clips << media(1, g_bands, 0, 40);
+    Clip a = adjustment(2, 5, 30), b = adjustment(3, 5, 30);
+    desaturate(a);
+    a.transform.opacity = 60;
+    a.transform.zoomX = a.transform.zoomY = 1.2;
+    EffectRegistry::add(b, "grade");
+    EffectRegistry::instance(b, "grade")->params["exposure"] = 1.0;
+    b.transform.opacity = 70;
+    b.transform.zoomX = b.transform.zoomY = 0.8;
+    tl.video[1].clips << a;
+    tl.video[2].clips << b;
+    const Both both = renderBoth(tl, 12);
+    CHECK(!both.cpu.isNull());
+    CHECK(same(both, 2.0, "stacked 60 % / 70 %"));
+    if (!both.gpu.isNull()) CHECK(both.onCard);
+    // Outside the zoomed-out picture: 30 % black over the 60 % adjusted frame
+    CHECK(qRed(both.cpu.pixel(5, 5)) < qRed(render(scene(adjustment(9, 0, 1)), 12).pixel(5, 5)));
+}
+
+// ---- transparent output: the margin of a zoomed-out adjustment clip is transparent ----
+void testTransparent()
+{
+    std::printf("transparent output\n");
+    Clip a = adjustment(2, 10, 10);
+    a.transform.zoomX = a.transform.zoomY = 0.5;
+    const Both b = renderBoth(scene(a), 12, true);
+    if (!CHECK(!b.cpu.isNull())) return;
+    CHECK_EQ(qAlpha(b.cpu.pixel(5, 5)), 0);
+    CHECK_EQ(qAlpha(b.cpu.pixel(160, 90)), 255);
+    CHECK(is(b.cpu, 100, 90, qRgb(255, 0, 0)));
+    CHECK(same(b, 0.5, "transparent"));
+}
+
 // ---- project file: round trip, the file's form ----
 void testProjectFile(const QString& dir)
 {
@@ -474,6 +671,10 @@ int main(int argc, char** argv)
     g_gpu = false;
     testPreviewEqualsExport();
     testPreviewCpuFallback();
+    testTransitions();
+    testCompound();
+    testStacked();
+    testTransparent();
     testProjectFile(tmp.path());
     testEditor();
     testCli(tmp.path());

@@ -21,7 +21,8 @@ One look over many clips (or over everything) without touching each clip: `{"op"
 id as `{adjustment: id}`); then `{"op":"color","clips":[<id>],"saturation":60,"contrast":1.1,"lut":"edit"}` grades
 the picture of every track below it. Tracks above it (titles, a logo) stay untouched - put text on a track above.
 Correct each shot first (per clip, `Match shots`), the shared look goes on the adjustment clip. `transform` opacity
-50 on it = half the look; `fade` in/out blends it in. Effects work the same way (`effect` with `blur`, `glow`,
+50 on it = half the look; `fade` in/out blends it in. A `transition` on it (or a dissolve between two adjustment
+clips: look A to look B) fades its strength; wipes, luma wipes and dips act as that plain fade there. Effects work the same way (`effect` with `blur`, `glow`,
 `ffmpeg_filter`, `shader`): a blur behind a title = an adjustment clip with `blur` on the track between the
 picture and the title, as long as the title.
 
