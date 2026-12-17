@@ -33,6 +33,21 @@ schneidi has seven pages – Media, Edit, Compositing, Color, Studio, Direct and
 - **Everything stays on your computer.** Speech recognition (whisper.cpp), text-based editing, sync by sound and rendering work offline – no account, no cloud, no telemetry, open source (AGPL-3.0-only). The only request schneidi makes by itself is a check for a new release on GitHub, at most once a day (off in File › Settings). The AI chat talks only to the provider you pick; with Ollama it stays on your computer too.
 - **Long recordings of one event.** Sync hours of recordings from several PCs or cameras by their sound and cut them in a multicam view that shows up to 16 angles at once.
 
+## Coming from Premiere Pro, Resolve or Final Cut?
+
+What editors who cut every day ask for first – no paid version, nothing locked:
+
+- **Your hands already know it:** shortcut presets for Premiere Pro and Final Cut, `.kys` import, two keys per function, mouse-wheel presets from Premiere, Vegas, Kdenlive, Shotcut or CapCut, Ctrl+K to find any command.
+- **Real trimming:** ripple, roll, slip and slide, a two-up/four-up trim view while you drag an edit, J/K/L with frame steps, sound while scrubbing – and the timeline **never zooms or scrolls by itself**, only when you do it.
+- **Bring a cut in, hand it over:** FCP7 XML, OpenTimelineIO and EDL in both directions.
+- **Plays without stutter:** own decoder on the graphics card, proxies made by the graphics card's encoder (offered when playback cannot keep up), a render cache, the picture on a second monitor.
+- **Color that reads your footage:** an input color space per clip (Apple Log, S-Log3, V-Log, LogC3, Display P3, HLG, PQ), wheels, curves, a qualifier, tracked windows, a stills gallery, scopes in their own window; export as Rec.709, Rec.2020, HLG or PQ, HDR passed through in 10 bit.
+- **Sound you can deliver:** a sample-exact audio engine, track automation with Touch and Latch write modes, 5.1/7.1 with routing and a surround panner, loudness to a target in one click, and **stems** – every audio track as a stream of its own in the export.
+- **Fast delivery:** Smart Render copies unchanged parts of H.264/H.265 recordings, ProRes and DNxHR, render to a file size, and a check before export that catches a forgotten black frame, missing media and wrong loudness.
+- **Multicam with 16 angles at once**, synced by sound; compound clips, several timelines per project, stabilization.
+
+Every detail: [FEATURES.md](FEATURES.md).
+
 ## Use with AI (MCP)
 
 schneidi is an [MCP](https://modelcontextprotocol.io) server too: Claude Code, Claude Desktop and other MCP clients
@@ -109,6 +124,8 @@ The short version, one line per item. **Every detail is in [FEATURES.md](FEATURE
 - Multicam with up to 16 angles at once, synced by sound
 - Text-based editing: delete words in the transcript to cut them
 - Speed ramps and smooth slow motion with own optical flow
+- A two-up/four-up trim view while dragging an edit; the timeline never zooms or scrolls unless you do it
+- Video stabilization; the preview on a second monitor
 - An overview strip of the whole timeline above the detail view (optional)
 - Sound while scrubbing; an optional magnetic main track; a Timeline settings tab with wheel, zoom and scrolling presets for people coming from other editors
 - Touch input on touch screens and tablets; phone and tablet layouts (an Android app as a prototype, no download yet)
@@ -147,6 +164,8 @@ The short version, one line per item. **Every detail is in [FEATURES.md](FEATURE
 **Export**
 - H.264, H.265 (also 10-bit), AV1, VP9, ProRes, DNxHR, GIF, image sequences, audio only; hardware encoders
 - Smart Render copies unchanged parts instead of encoding them again
+- Stems: every audio track as a stream of its own next to the mix, for a remix later
+- Proxies and a render cache, made by the graphics card when there is one
 - Render to a file size (for Discord, WhatsApp or mail)
 - Interlaced footage deinterlaced the same way in preview, proxy and export
 - A check before export: gaps, missing files, loudness, unreadable subtitles, text a phone app covers
