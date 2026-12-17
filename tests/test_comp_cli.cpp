@@ -197,9 +197,9 @@ int main(int argc, char** argv)
         const QString cycle = editError({t, cyc});
         if (!CHECK(cycle.contains("cycle"))) std::printf("       %s\n", qPrintable(cycle));
         CHECK(fileBytes() == before); // all or nothing
-        QJsonObject g = op(R"({"op":"comp","graph":{"nodes":[{"id":1,"type":"clip"},{"id":2,"type":"sparkle"}],"links":[[1,2]]}})");
+        QJsonObject g = op(R"({"op":"comp","graph":{"nodes":[{"id":1,"type":"clip"},{"id":2,"type":"bogus_node"}],"links":[[1,2]]}})");
         g["clips"] = QJsonArray{clip};
-        CHECK(editError({g}).contains("unknown node type 'sparkle'"));
+        CHECK(editError({g}).contains("unknown node type 'bogus_node'"));
         CHECK(editError({QJsonObject{{"op", "comp"}, {"clips", QJsonArray{clip}}, {"recipe", "bogus"}}}).contains("no recipe 'bogus'"));
     }
 

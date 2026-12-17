@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Compositing node kinds of package E (0.19): text, shadow, glitch, outline, light_wrap; aura (0.30)
+// Compositing node kinds of package E (0.19): text, shadow, glitch, outline, light_wrap; aura, sparkle (0.30)
 //
 // text       - a title drawn like a title clip (core TitleStyle + TitleLook: font, colour, outline, box, fill gradient
 //              or texture, 2.5D edge, shadow, glow), placed by the centre of its block (x, y 0..1 of the picture)
@@ -10,6 +10,8 @@
 //              inside over src, center half each; anti-aliased border, optional soft blur)
 // light_wrap - light of `bg` wraps softly around the inner edge of the keyed `fg` (screen or normal mix, alpha kept)
 // aura       - a glow hugging the outline of `src`: wide halo, bright core at the edge, rising flames (flicker)
+// sparkle    - glowing dots and 4-pointed star twinkles born near the outline of `src` (or on it, or anywhere), rising
+//              and fading; each particle's state follows from time and seed alone (no state across frames)
 #include "engine/picture/CompNodes.h"
 
 #include "core/I18n.h"
@@ -878,6 +880,272 @@ bool evalAura(NodeCtx& ctx, Buf* out)
     return true;
 }
 
+// ---------- sparkle ----------
+
+// A number in 0..1 from the seed, a particle and which of its values (deterministic, no state)
+inline double hash01(uint64_t seed, int64_t particle, int which)
+{
+    return double(mix(seed ^ (uint64_t(particle) * 0x9e3779b97f4a7c15ull) ^ (uint64_t(which) * 0xd1b54a32d192ed03ull))
+                  >> 11)
+           * (1.0 / 9007199254740992.0);
+}
+inline double smooth01(double e0, double e1, double x)
+{
+    const double t = std::clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+    return t * t * (3 - 2 * t);
+}
+
+// Glowing dots and 4-pointed star twinkles around `src` (the sparkle look of dance edits). Every particle's state is
+// computed from the time alone: birth slots at a fixed rate, of which count / cap hold a particle (by hash); it lives
+// about `life` seconds, starts near the outline (around outline), on the shape (area) or anywhere (frame), drifts up by
+// `rise` px/s and outwards, fades in and out; stars pulse in size. Same time + seed = same picture. Count is read at
+// the current time (the node sees no other): a keyframed count adds or removes particles, fading, never moves them.
+bool evalSparkle(NodeCtx& ctx, Buf* out)
+{
+    const Buf* src = ctx.input("src");
+    if (!src || (src->kind != Buf::Rgba && src->kind != Buf::Mask)) return false;
+    const int w = src->w, h = src->h;
+    const bool isRgba = src->kind == Buf::Rgba;
+    const bool sparklesOnly = !isRgba || ctx.num("output") >= 0.5; // 0 = picture, 1 = sparkles
+    const int around = std::clamp(int(std::lround(ctx.num("around"))), 0, 2); // outline, area, frame
+    const double count = std::clamp(ctx.num("count"), 0.0, 2000.0);
+    const double life = std::clamp(ctx.num("life"), 0.05, 20.0);
+    const double sizePx = std::max(0.0, ctx.num("size")) * ctx.scale;
+    const double risePx = ctx.num("rise") * ctx.scale;
+    const double spreadPx = std::max(0.0, ctx.num("spread")) * ctx.scale;
+    const double starShare = std::clamp(ctx.num("star_share"), 0.0, 1.0);
+    const QColor col = ctx.color("color");
+
+    *out = ctx.take(Buf::Rgba);
+    if (!sparklesOnly) {
+        out->px = src->px;
+        out->area = src->area;
+    } else {
+        out->area = QRect();
+    }
+    if (count <= 0 || sizePx <= 0 || col.alpha() == 0) return true;
+
+    // Where particles start: every particle has its own point in the picture (from its hash, in picture coordinates)
+    // and starts at the outline cell nearest to it, moved towards its point by up to `spread`. A shape that moves a
+    // little moves its particles a little; parts that stay keep theirs. The outline lives on a grid of g x g cells.
+    const int g = std::clamp(int(std::lround(std::min(w, h) / 160.0)), 2, 12);
+    const int gw = (w + g - 1) / g, gh = (h + g - 1) / g;
+    const int chs = src->channels();
+    auto alphaAt = [&](int x, int y) { return src->data()[size_t(y) * src->stride() + size_t(x) * chs + chs - 1]; };
+    const QRect claimed = src->contentArea() & QRect(0, 0, w, h);
+    thread_local std::vector<uint8_t> solidTL, emptyTL;
+    thread_local std::vector<int32_t> nearestTL;
+    std::vector<uint8_t>&solid = solidTL, &empty = emptyTL;
+    std::vector<int32_t>& nearest = nearestTL; // per cell: the nearest outline cell (-1 = none)
+    bool anySeed = false;
+    if (around != 2) {
+        if (claimed.isEmpty()) return true;
+        solid.assign(size_t(gw) * gh, 0);
+        empty.assign(size_t(gw) * gh, 1); // outside the content area everything is empty
+        const int cx0 = claimed.left() / g, cx1 = claimed.right() / g;
+        const int cy0 = claimed.top() / g, cy1 = claimed.bottom() / g;
+        Compose::forRows(cy1 - cy0 + 1, 4, [&](int r0, int r1) {
+            for (int cy = cy0 + r0; cy < cy0 + r1; ++cy) {
+                uint8_t* sRow = solid.data() + size_t(cy) * gw;
+                uint8_t* eRow = empty.data() + size_t(cy) * gw;
+                // a cell reaching out of the content area (but not out of the picture: the border is no edge) has
+                // empty pixels; the others are empty only when a pixel says so
+                const int yTop = cy * g, yBottom = std::min((cy + 1) * g, h) - 1;
+                const bool rowOut = yTop < claimed.top() || yBottom > claimed.bottom();
+                for (int cx = cx0; cx <= cx1; ++cx) {
+                    const int xLeft = cx * g, xRight = std::min((cx + 1) * g, w) - 1;
+                    eRow[cx] = rowOut || xLeft < claimed.left() || xRight > claimed.right();
+                }
+                for (int y = std::max(yTop, claimed.top()); y <= std::min(yBottom, claimed.bottom()); ++y) {
+                    const uint8_t* p = src->data() + size_t(y) * src->stride() + chs - 1;
+                    for (int x = claimed.left(); x <= claimed.right(); ++x)
+                        (p[size_t(x) * chs] >= 128 ? sRow : eRow)[x / g] = 1;
+                }
+            }
+        });
+        // Outline cells: solid with an empty pixel or an empty neighbour (outside the picture is no neighbour)
+        nearest.assign(size_t(gw) * gh, -1);
+        bool anySolid = false;
+        for (int cy = 0; cy < gh; ++cy)
+            for (int cx = 0; cx < gw; ++cx) {
+                const size_t i = size_t(cy) * gw + cx;
+                if (!solid[i]) continue;
+                anySolid = true;
+                const bool edge = empty[i] || (cx > 0 && empty[i - 1]) || (cx + 1 < gw && empty[i + 1])
+                                  || (cy > 0 && empty[i - gw]) || (cy + 1 < gh && empty[i + gw]);
+                if (edge) nearest[i] = int32_t(i), anySeed = true;
+            }
+        if (!anySolid || (around == 0 && !anySeed)) return true; // nothing to sparkle around
+        // Nearest outline cell for every cell: two raster passes (each cell takes the best of its neighbours')
+        if (anySeed) {
+            auto d2 = [&](int cx, int cy, int32_t s) {
+                const int dx = cx - int(s % gw), dy = cy - int(s / gw);
+                return dx * dx + dy * dy;
+            };
+            auto relax = [&](int cx, int cy, int nx, int ny) {
+                if (nx < 0 || ny < 0 || nx >= gw || ny >= gh) return;
+                const int32_t s = nearest[size_t(ny) * gw + nx];
+                if (s < 0) return;
+                int32_t& own = nearest[size_t(cy) * gw + cx];
+                if (own < 0 || d2(cx, cy, s) < d2(cx, cy, own)) own = s;
+            };
+            for (int cy = 0; cy < gh; ++cy)
+                for (int cx = 0; cx < gw; ++cx) {
+                    relax(cx, cy, cx - 1, cy), relax(cx, cy, cx - 1, cy - 1);
+                    relax(cx, cy, cx, cy - 1), relax(cx, cy, cx + 1, cy - 1);
+                }
+            for (int cy = gh - 1; cy >= 0; --cy)
+                for (int cx = gw - 1; cx >= 0; --cx) {
+                    relax(cx, cy, cx + 1, cy), relax(cx, cy, cx + 1, cy + 1);
+                    relax(cx, cy, cx, cy + 1), relax(cx, cy, cx - 1, cy + 1);
+                }
+        }
+    }
+    auto solidAt = [&](double x, double y) {
+        const int ix = std::clamp(int(x), 0, w - 1), iy = std::clamp(int(y), 0, h - 1);
+        return claimed.contains(ix, iy) && alphaAt(ix, iy) >= 128;
+    };
+
+    const double tSec = ctx.fps > 0 ? ctx.t / ctx.fps : 0;
+    const uint64_t seed = mix(uint64_t(std::llround(ctx.num("seed"))) + 0x5a4c1e7ull);
+    // Birth slots at a fixed rate (count's upper limit); a slot holds a particle when its hash is below count / cap.
+    // A higher count only adds particles (and a lower one removes some): keyframed counts keep the others in place.
+    // Particles near the threshold are fainter, so ones that come and go with a changing count fade instead of popping.
+    constexpr double kCap = 2000;
+    const double share = count / kCap;
+    const double slot = 1.0 / kCap;
+    const int64_t kFirst = int64_t(std::floor((tSec - life) / slot)) - 1, kLast = int64_t(std::floor(tSec / slot));
+    const float cr = col.red(), cg = col.green(), cb = col.blue();
+    const double colA = col.alphaF();
+    struct Particle {
+        double x, y, strength, armLen, armW, glowS, coreS, haloS;
+        QRect box;
+        bool star;
+    };
+    thread_local std::vector<Particle> partsTL;
+    std::vector<Particle>& parts = partsTL;
+    parts.clear();
+    QRect drawn;
+    for (int64_t k = kFirst; k <= kLast; ++k) {
+        if (((k - kFirst) & 1023) == 0 && ctx.cancelled()) return false;
+        const double keep = hash01(seed, k, 13);
+        if (keep >= share) continue;
+        const double birth = (double(k) + hash01(seed, k, 0)) * slot;
+        const double span = life * (0.7 + 0.3 * hash01(seed, k, 1));
+        const double age = tSec - birth;
+        if (age < 0 || age >= span) continue;
+        const double fadeByCount = std::clamp((share - keep) / (0.15 * share), 0.0, 1.0);
+        // Start point and the direction it drifts in (away from the shape)
+        const double hx = hash01(seed, k, 10) * w, hy = hash01(seed, k, 11) * h;
+        double x0 = hx, y0 = hy, ox, oy;
+        const double ang = hash01(seed, k, 2) * 6.283185307179586;
+        ox = std::cos(ang), oy = std::sin(ang);
+        if (around != 2 && !(around == 1 && solidAt(hx, hy))) {
+            const int32_t s = nearest[size_t(std::min(int(hy) / g, gh - 1)) * gw + std::min(int(hx) / g, gw - 1)];
+            if (s < 0) continue;
+            // somewhere in that outline cell, then towards the particle's own point by up to `spread`
+            const double ex = (s % gw + 0.15 + 0.7 * hash01(seed, k, 14)) * g;
+            const double ey = (s / gw + 0.15 + 0.7 * hash01(seed, k, 15)) * g;
+            const double dx = hx - ex, dy = hy - ey, dl = std::hypot(dx, dy);
+            const double r = spreadPx * hash01(seed, k, 16);
+            if (dl > 1e-6) {
+                const double f = std::min(1.0, r / dl);
+                x0 = ex + dx * f, y0 = ey + dy * f;
+                const double sign = solidAt(hx, hy) ? -1 : 1; // a point inside the shape: drift out the other way
+                ox = sign * dx / dl, oy = sign * dy / dl;
+            } else {
+                x0 = ex, y0 = ey;
+            }
+        }
+        const double a = age / span; // 0..1 of its life
+        // Motion: up by rise (0.6..1.4 of it), outwards (up to 0.6 spread over its life), a little sideways sway
+        const double outward = spreadPx * 0.6 * (0.3 + 0.7 * hash01(seed, k, 3)) * a;
+        const double sway = std::sin(age * (2 + 2 * hash01(seed, k, 4)) + hash01(seed, k, 5) * 6.2832) * sizePx * 0.6;
+        const double px = x0 + ox * outward + sway;
+        const double py = y0 + oy * outward - risePx * (0.6 + 0.8 * hash01(seed, k, 6)) * age;
+        // Fade in fast, out slowly; twinkle: stars pulse in size, dots in brightness
+        const double env = smooth01(0, 0.15, a) * (1 - smooth01(0.5, 1, a)) * colA * fadeByCount;
+        const double pulse = 0.5 + 0.5 * std::sin(6.283185307179586 * ((1.5 + 2 * hash01(seed, k, 7)) * age
+                                                                         + hash01(seed, k, 8)));
+        const bool star = hash01(seed, k, 9) < starShare;
+        const double s = sizePx * (0.7 + 0.6 * hash01(seed, k, 12 + 48));
+        double strength, reach;
+        double armLen = 0, armW = 0, glowS = 0, coreS = 0, haloS = 0;
+        if (star) {
+            armLen = std::max(1.5, s * 2.5 * (0.55 + 0.45 * pulse));
+            armW = std::max(0.5, armLen * 0.06);
+            glowS = std::max(0.6, armLen * 0.16);
+            haloS = std::max(1.0, armLen * 0.4);
+            strength = env;
+            reach = std::max(armLen, haloS * 3);
+        } else {
+            coreS = std::max(0.6, s * 0.35);
+            haloS = std::max(0.9, s * 0.9);
+            strength = env * (0.7 + 0.3 * pulse);
+            reach = haloS * 3;
+        }
+        if (strength <= 0.002) continue;
+        const QRect box = QRect(int(std::floor(px - reach)), int(std::floor(py - reach)), int(2 * reach) + 2,
+                                int(2 * reach) + 2)
+                          & QRect(0, 0, w, h);
+        if (box.isEmpty()) continue;
+        parts.push_back({px, py, strength, armLen, armW, glowS, coreS, haloS, box, star});
+        drawn |= box;
+    }
+    // Drawn in bands of rows on threads; within a band in particle order (the same picture on any machine)
+    Compose::forRows(h, 16, [&](int r0, int r1) {
+        for (size_t n = 0; n < parts.size(); ++n) {
+            if ((n & 63) == 63 && ctx.cancelled()) return;
+            const Particle& q = parts[n];
+            const int ya = std::max(q.box.top(), r0), yb = std::min(q.box.bottom(), r1 - 1);
+            for (int y = ya; y <= yb; ++y) {
+                uint8_t* o = out->data() + size_t(y) * out->stride() + size_t(q.box.left()) * 4;
+                const double dy = y + 0.5 - q.y;
+                for (int x = q.box.left(); x <= q.box.right(); ++x, o += 4) {
+                    const double dx = x + 0.5 - q.x;
+                    const double r2 = dx * dx + dy * dy;
+                    double I;
+                    if (q.star) {
+                        double arm = 0;
+                        const double ax = std::abs(dx) / q.armLen, ay = std::abs(dy) / q.armLen;
+                        if (ax < 1) {
+                            const double t = 1 - ax, ww = q.armW * (0.3 + 0.7 * t);
+                            arm = std::max(arm, t * t * std::exp(-dy * dy / (2 * ww * ww)));
+                        }
+                        if (ay < 1) {
+                            const double t = 1 - ay, ww = q.armW * (0.3 + 0.7 * t);
+                            arm = std::max(arm, t * t * std::exp(-dx * dx / (2 * ww * ww)));
+                        }
+                        // combined like light (screen): full only at the very centre
+                        I = 1 - (1 - arm) * (1 - std::exp(-r2 / (2 * q.glowS * q.glowS)))
+                                    * (1 - 0.25 * std::exp(-r2 / (2 * q.haloS * q.haloS)));
+                    } else {
+                        I = 1 - (1 - std::exp(-r2 / (2 * q.coreS * q.coreS)))
+                                    * (1 - 0.45 * std::exp(-r2 / (2 * q.haloS * q.haloS)));
+                    }
+                    const double sa = I * q.strength;
+                    if (sa < 0.004) continue;
+                    // white-hot in the middle, the color further out
+                    const float hot = float(std::clamp((I - 0.55) * 2.2, 0.0, 1.0));
+                    const float r = cr + (255 - cr) * hot, gr = cg + (255 - cg) * hot, b = cb + (255 - cb) * hot;
+                    // the sparkle over what is there (straight alpha)
+                    const float fa = float(sa), da = o[3] / 255.0f;
+                    const float oa = fa + da * (1 - fa);
+                    const float wd = da * (1 - fa);
+                    o[0] = uint8_t(std::lround((r * fa + o[0] * wd) / oa));
+                    o[1] = uint8_t(std::lround((gr * fa + o[1] * wd) / oa));
+                    o[2] = uint8_t(std::lround((b * fa + o[2] * wd) / oa));
+                    o[3] = uint8_t(std::lround(oa * 255));
+                }
+            }
+        }
+    });
+    if (ctx.cancelled()) return false;
+    // nothing outside: later nodes may skip it
+    out->area = sparklesOnly ? drawn : (src->contentArea() | drawn);
+    return true;
+}
+
 } // namespace
 
 void registerStyleNodes(QVector<NodeType>& out)
@@ -958,6 +1226,30 @@ void registerStyleNodes(QVector<NodeType>& out)
     aura.isVarying = [](const NodeType& k, const QVariantMap& v) { return numValue(k, v, "flicker") > 0; };
     aura.eval = evalAura;
     out << aura;
+
+    NodeType sparkle;
+    sparkle.id = "sparkle";
+    sparkle.name = T("Funkeln");
+    sparkle.description = T("Leuchtende Punkte und vierzackige Sterne, die um die Umrisse des Eingangs entstehen, "
+                            "aufsteigen und auf- und abblenden (Glitzer-Look bei freigestellten Personen). Anzahl = "
+                            "neue Funken pro Sekunde, Lebensdauer in Sekunden, Streuung = Abstand zur Kante in Pixeln, "
+                            "Sternanteil 0..1");
+    sparkle.inputs = {"src"};
+    sparkle.params = {color("color", N_("Farbe"), QColor(255, 214, 110)),
+                      num("count", N_("Anzahl pro Sekunde"), 40, 0, 2000, 1, 0),
+                      num("size", N_("Größe"), 5, 0.5, 100, 0.5, 1),
+                      num("life", N_("Lebensdauer"), 1.2, 0.05, 20, 0.05, 2),
+                      num("rise", N_("Steigen"), 60, -1000, 1000, 1, 0),
+                      num("spread", N_("Streuung"), 25, 0, 500, 0.5, 1),
+                      num("star_share", N_("Sternanteil"), 0.35, 0, 1, 0.01, 2),
+                      choice("around", N_("Entstehen"), {"outline", "area", "frame"},
+                             {T("An der Kante"), T("Auf der Form"), T("Im ganzen Bild")}),
+                      num("seed", N_("Startwert"), 1, 0, 1e6, 1, 0),
+                      choice("output", N_("Ausgabe"), {"picture", "sparkles"},
+                             {T("Bild mit Funkeln"), T("Nur Funkeln")})};
+    sparkle.varying = true; // the particles move with time
+    sparkle.eval = evalSparkle;
+    out << sparkle;
 }
 
 } // namespace Picture::Comp
