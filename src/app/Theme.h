@@ -48,6 +48,7 @@ inline QColor videoClip{0x3b, 0x6a, 0xa0};
 inline QColor audioClip{0x3c, 0x86, 0x4c};
 inline QColor titleClip{0x86, 0x5c, 0xa8};    // title purple
 inline QColor compoundClip{0x9a, 0x7b, 0x3c}; // Compound clips / nested timelines (ocher)
+inline QColor adjustmentClip{0xa8, 0x5e, 0x58}; // adjustment clips (muted coral)
 inline QColor subtitleClip{0x4d, 0x7d, 0x84}; // subtitle (gray-blue)
 inline QColor meterLow{0x3c, 0xc0, 0x5a};     // level green
 inline QColor meterMid{0xe0, 0xc0, 0x3a};     // level yellow (also solo)

@@ -255,7 +255,7 @@ Inspector::Inspector(Editor* editor, QWidget* parent) : QWidget(parent), m_edito
                           "oder dasselbe Bild vergrößert und unscharf, z. B. für Hochformat aus 16:9"));
     auto setFill = [this](FitFill fill) {
         apply(TrackKind::Video, {}, T("Hintergrund"), [fill](Clip& c) {
-            if (!c.isTitle()) c.transform.fill = fill;
+            if (!c.isGenerated()) c.transform.fill = fill;
         });
     };
     connect(fillBox, &QComboBox::activated, this, [fillBox, setFill](int i) { setFill(FitFill(fillBox->itemData(i).toInt())); });
@@ -273,8 +273,8 @@ Inspector::Inspector(Editor* editor, QWidget* parent) : QWidget(parent), m_edito
         if (!c) return;
         const QSignalBlocker b(fillBox);
         fillBox->setCurrentIndex(fillBox->findData(int(c->transform.fill)));
-        fillBox->setEnabled(!c->isTitle());
-        const bool blur = !c->isTitle() && c->transform.fill == FitFill::Blur;
+        fillBox->setEnabled(!c->isGenerated());
+        const bool blur = !c->isGenerated() && c->transform.fill == FitFill::Blur;
         for (Param* p : {fillBlur, fillDim}) {
             p->slider->setEnabled(blur);
             p->edit->setEnabled(blur);

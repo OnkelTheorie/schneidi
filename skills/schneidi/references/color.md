@@ -15,6 +15,16 @@ Neutral values: lift 0, gamma 0, gain 1, offset 25. `reset` true removes the gra
 Grade one shot, then `copy_attributes` from it to the others (or the same `color` values on all clips), then
 check each with `scopes` and adjust the outliers - same scene, same look.
 
+## Grade the whole edit at once: an adjustment clip
+One look over many clips (or over everything) without touching each clip: `{"op":"adjustment","at":"0s",
+"duration":"<timeline length>"}` puts an adjustment clip on a free video track above everything (the notes give its
+id as `{adjustment: id}`); then `{"op":"color","clips":[<id>],"saturation":60,"contrast":1.1,"lut":"edit"}` grades
+the picture of every track below it. Tracks above it (titles, a logo) stay untouched - put text on a track above.
+Correct each shot first (per clip, `Match shots`), the shared look goes on the adjustment clip. `transform` opacity
+50 on it = half the look; `fade` in/out blends it in. Effects work the same way (`effect` with `blur`, `glow`,
+`ffmpeg_filter`, `shader`): a blur behind a title = an adjustment clip with `blur` on the track between the
+picture and the title, as long as the title.
+
 ## Looks (second)
 `effects` lists the built-in LUTs (`lut` in the `color` op; also `.cube`/`.3dl` files). Log footage needs its
 conversion LUT first. A look on top of a bad correction stays bad.

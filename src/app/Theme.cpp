@@ -51,6 +51,7 @@ const QList<Role>& signalRoles()
         {"audioClip", &audioClip, N_("Audioclips")},
         {"titleClip", &titleClip, N_("Titel")},
         {"compoundClip", &compoundClip, N_("Verbundclips")},
+        {"adjustmentClip", &adjustmentClip, N_("Einstellungsebenen")},
         {"subtitleClip", &subtitleClip, N_("Untertitel")},
         {"meterLow", &meterLow, N_("Pegel grün")},
         {"meterMid", &meterMid, N_("Pegel gelb")},

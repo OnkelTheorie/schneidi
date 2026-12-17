@@ -150,6 +150,11 @@ template - `templates` `fill` with the clips and the hook text ([templates.md](t
     (`{"radius":16,"strength":0.5}`), `text3d` (real 3D letters: `true` or `{"depth":30,"bevel":2,"rot_y":-25,
     "side":"#8c8c8c","shine":0.3}`; to animate the turn use the comp node `text3d` with keyframes). One or two per
     title; glow, a deep edge or 3D only for the big moment.
+  - **A flash or zoom punch over everything** on a beat (dance edits, several tracks: picture, facecam, sticker):
+    an adjustment clip around the hit and the accent on it, not on each clip -
+    `{"op":"adjustment","at":"7.0s","duration":"0.6s"}`, then `{"op":"accent","clips":[<id>],"at":["7.2s"],
+    "preset":"drop"}` (`"flash"` for a white flash; the notes give the id as `{adjustment: id}`). Everything below it
+    punches as one picture; titles on a track above stay still. One long adjustment clip can carry many accents.
   - **Pushes and whip pans** between shots instead of dissolves: `transition` with `type` `push_left`/`push_up` …
     (the new shot pushes the old one out) or `whip_left` … (a fast push with motion blur; `blur` 0-100), 0.2-0.4 s
     on the beat. `ease` (`in_out` is the default for whips) shapes the speed; wipes (`wipe_*`, `softness`) work too.

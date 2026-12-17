@@ -90,6 +90,7 @@ constexpr const char* kTitleData = "title";
 constexpr const char* kCounterData = "title:counter";
 constexpr const char* kProgressData = "title:progress";
 constexpr const char* kCreditsData = "title:credits"; // a rolling credits title (core/ScrollTitle.h)
+constexpr const char* kAdjustmentData = "title:adjustment"; // an adjustment clip (ClipKind::Adjustment)
 constexpr const char* kShapePrefix = "shape:"; // List entry of a shape kind: "shape:<kind id>"
 constexpr const char* kDrawData = "draw";       // the paint tool
 constexpr const char* kEffectPrefix = "fx:"; // List entry of a filter: "fx:<effect ID>"
@@ -195,6 +196,7 @@ protected:
         else if (d == kCounterData) data->setData(MediaPool::MimeType, QByteArray(MediaPool::CounterItem));
         else if (d == kProgressData) data->setData(MediaPool::MimeType, QByteArray(MediaPool::ProgressItem));
         else if (d == kCreditsData) data->setData(MediaPool::MimeType, QByteArray(MediaPool::CreditsItem));
+        else if (d == kAdjustmentData) data->setData(MediaPool::MimeType, QByteArray(MediaPool::AdjustmentItem));
         else if (d.startsWith(kShapePrefix))
             data->setData(MediaPool::MimeType, MediaPool::shapeItem(d.mid(int(qstrlen(kShapePrefix)))).toUtf8());
         else if (d.startsWith(kEffectPrefix)) data->setData(EffectsLibrary::EffectMimeType, d.mid(3).toUtf8());
@@ -376,6 +378,29 @@ QPixmap creditsIcon()
         p.drawRoundedRect(QRectF(w / 2 - 2 - w * 0.22, y, w * 0.22, 2.4), 1.2, 1.2);
         p.drawRoundedRect(QRectF(w / 2 + 2, y, w * (i % 2 ? 0.16 : 0.24), 2.4), 1.2, 1.2);
     }
+    frameTile(p, pm);
+    return pm;
+}
+
+// Adjustment clip: a half-filled circle (the usual sign for an adjustment) over three thin layers
+QPixmap adjustmentIcon()
+{
+    QPixmap pm = titleTile();
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    const double w = pm.width() / pm.devicePixelRatio(), h = pm.height() / pm.devicePixelRatio();
+    const double d = std::min(w, h) * 0.46;
+    const QRectF r(w / 2 - d / 2, h / 2 - d / 2, d, d);
+    p.setPen(QPen(kGlyph, 1.6));
+    p.setBrush(Qt::NoBrush);
+    p.drawEllipse(r);
+    QPainterPath half;
+    half.moveTo(r.center());
+    half.arcTo(r, 90, 180);
+    half.closeSubpath();
+    p.setPen(Qt::NoPen);
+    p.setBrush(kGlyph);
+    p.drawPath(half);
     frameTile(p, pm);
     return pm;
 }
@@ -937,6 +962,10 @@ void EffectsLibrary::applyEntry(const QString& d)
         emit creditsRequested();
         return;
     }
+    if (d == kAdjustmentData) {
+        emit adjustmentRequested();
+        return;
+    }
     if (d == kTitleData || d == kCounterData || d == kProgressData) {
         emit titleRequested(int(d == kCounterData    ? TitleKind::Counter
                                 : d == kProgressData ? TitleKind::Progress
@@ -1261,7 +1290,12 @@ void EffectsLibrary::rebuild()
                                 Entry{T("Abspann"), kCreditsData, cachedIcon("title:credits", [] { return creditsIcon(); }),
                                       T("Rolltitel: Namen laufen von unten durchs Bild nach oben (Rolle und Name in "
                                         "zwei Spalten); Text, Tempo und Laufschrift im Inspector › Animation"),
-                                      true, {"credits", "Rolltitel", "roll", "Laufschrift", "crawl", "scroll", "Nachspann"}}};
+                                      true, {"credits", "Rolltitel", "roll", "Laufschrift", "crawl", "scroll", "Nachspann"}},
+                                Entry{T("Einstellungsebene"), kAdjustmentData, cachedIcon("title:adjustment", [] { return adjustmentIcon(); }),
+                                      T("Clip ohne eigenes Bild: seine Effekte, Farbe, Zoom und Deckkraft wirken auf alle "
+                                        "Videospuren darunter (ein Look für den ganzen Schnitt, ein Blitz oder Zoom auf "
+                                        "den Beat über alles)"),
+                                      true, {"adjustment", "adjustment layer", "Anpassungsebene", "Effektebene", "layer"}}};
     // Shapes & drawing: the paint tool first, then every shape kind (dropped = a shape title of that kind)
     auto shapes = [&] {
         QVector<Entry> out;

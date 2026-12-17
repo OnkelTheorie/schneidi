@@ -76,6 +76,37 @@ inline void drawCompoundBody(QPainter& p, const QRect& body, const QColor& base)
     p.restore();
 }
 
+// Adjustment clip in the clip body: no picture of its own, so a pane of fine diagonal lines (it lies over what is
+// below) and a half-filled circle (the usual sign for an adjustment) at the start
+inline void drawAdjustmentBody(QPainter& p, const QRect& body, const QColor& base)
+{
+    if (body.height() < 6 || body.width() < 6) return;
+    p.save();
+    p.setClipRect(body);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(base.lighter(135), 1));
+    for (int x = body.left() - body.height(); x < body.right(); x += 9)
+        p.drawLine(QPointF(x, body.bottom() + 1), QPointF(x + body.height() + 1, body.top()));
+    if (body.height() >= 12 && body.width() >= 24) {
+        const double d = std::min(16.0, body.height() - 6.0);
+        const QRectF r(body.left() + 6, body.center().y() - d / 2, d, d);
+        p.setPen(Qt::NoPen);
+        p.setBrush(base.darker(160));
+        p.drawEllipse(r.adjusted(-2, -2, 2, 2)); // a dark ring keeps it apart from the lines
+        p.setPen(QPen(base.lighter(190), 1.4));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(r);
+        QPainterPath half;
+        half.moveTo(r.center());
+        half.arcTo(r, 90, 180);
+        half.closeSubpath();
+        p.setPen(Qt::NoPen);
+        p.setBrush(base.lighter(190));
+        p.drawPath(half);
+    }
+    p.restore();
+}
+
 // Clip/track colors live in TimelineColors.h (shared with the overview strip)
 using TimelineColors::clipColor;
 using TimelineColors::trackColor;

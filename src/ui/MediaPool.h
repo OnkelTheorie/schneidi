@@ -63,6 +63,8 @@ public:
     static constexpr const char* ProgressItem = "schneidi:title:progress";
     // Rolling credits (0.27, Effects Library, Titles: "Abspann"), likewise
     static constexpr const char* CreditsItem = "schneidi:title:credits";
+    // Adjustment clip (Effects Library, Titles: "Einstellungsebene"), likewise: placed like a title, no picture of its own
+    static constexpr const char* AdjustmentItem = "schneidi:title:adjustment";
     // Shape title (0.22): "Form" next to "Text" in the Master
     static constexpr const char* ShapeItem = "schneidi:title:shape";
     // A shape of one kind (Effects Library, Shapes & drawing): "schneidi:title:shape:<kind id>" ("arrow")
@@ -75,7 +77,8 @@ public:
     }
     static bool isTitleItem(const QString& item)
     {
-        return item == TitleItem || item == CounterItem || item == ProgressItem || item == CreditsItem || item == ShapeItem
+        return item == TitleItem || item == CounterItem || item == ProgressItem || item == CreditsItem
+               || item == AdjustmentItem || item == ShapeItem
                || item.startsWith(QString::fromLatin1(ShapeItem) + ':');
     }
     // Timeline/compound clip (sequence) as an entry: "schneidi:seq:<id>" instead of a path

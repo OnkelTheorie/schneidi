@@ -291,7 +291,7 @@ const QVector<std::pair<QString, QStringList>>& editOpGroups()
         {"timeline", {"timeline", "new_timeline", "rename_timeline", "duplicate_timeline", "remove_timeline", "format",
                       "add_track", "remove_track", "track", "compound", "decompose", "place_timeline", "marker", "marks",
                       "section", "sections", "note", "hook_variants"}},
-        {"picture", {"effect", "transform", "reframe", "crop_bars", "picture_aspect", "hdr", "speed", "speed_ramp",
+        {"picture", {"adjustment", "effect", "transform", "reframe", "crop_bars", "picture_aspect", "hdr", "speed", "speed_ramp",
                      "fade", "transition", "keyframe", "accent", "copy_attributes", "blur_names"}},
         {"color", {"color", "still", "qualifier", "window", "track_window"}},
         {"sound", {"volume", "mixer", "duck", "normalize", "clean_voice", "audio_stream", "route", "track_volume",

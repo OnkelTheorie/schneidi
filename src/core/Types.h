@@ -475,7 +475,9 @@ inline const TransitionTypeInfo& transitionTypeInfo(TransitionType t)
 // as in DaVinci; in/out count in frames of that timeline.
 // Multicam: segment of a multicam clip (sequence with Sequence::multicam), shows the angle Clip::angle of it;
 // in/out count in frames of the multicam sequence (core/Multicam.h)
-enum class ClipKind { Media, Title, Compound, Multicam };
+// Adjustment ("Einstellungsebene"): a clip on a video track without a picture of its own; its effects, transform,
+// opacity and fades work on the picture of every video track below it during its range (adjustment layer)
+enum class ClipKind { Media, Title, Compound, Multicam, Adjustment };
 
 // Keyframes as in DaVinci: one list per clip and animatable parameter. Without keyframes the static value applies
 // (Clip::transform, Clip::title, Clip::volumeDb ...). Functions for it in core/Keyframes.h.
@@ -606,7 +608,7 @@ bool slotEnumFromId(const char* const (&ids)[N], const QString& id, E* value)
 struct Clip {
     int id = 0;
     ClipKind kind = ClipKind::Media;
-    QString mediaPath; // empty for titles (no media reference)
+    QString mediaPath; // empty for titles and adjustment clips (no media reference)
     TitleStyle title;  // only for kind == Title
     int sequenceId = 0; // only for kind == Compound/Multicam: sequence (Project::sequence) whose content the clip shows
     int angle = 0;      // only for kind == Multicam: index in Sequence::angles (video part: picture, audio part: sound)
@@ -697,12 +699,17 @@ struct Clip {
     bool isCompound() const { return kind == ClipKind::Compound; }
     bool isMulticam() const { return kind == ClipKind::Multicam; }
     bool isNested() const { return isCompound() || isMulticam(); } // content comes from a sequence
+    // Adjustment clip: no picture of its own, works on the tracks below it (ClipKind::Adjustment)
+    bool isAdjustment() const { return kind == ClipKind::Adjustment; }
+    // Made by schneidi, not from a file: every frame comes from settings, trimmable to any length (in may be negative)
+    bool isGenerated() const { return isTitle() || isAdjustment(); }
     // Name in timeline/Inspector: file name or first text line; compound clips carry the name of their sequence,
     // multicam segments the name of their angle (Project::clipName returns it, only a placeholder here)
     QString displayName() const
     {
         if (isCompound()) return T("Verbundclip");
         if (isMulticam()) return T("Multicam-Clip");
+        if (isAdjustment()) return T("Einstellungsebene");
         return isTitle() ? title.firstLine() : QFileInfo(mediaPath).fileName();
     }
 };

@@ -310,6 +310,20 @@ void Editor::addTitle(int frame, int track, int length, TitleKind kind, const st
         }
     }
     if (setup) setup(c);
+    placeGenerated(c, frame, track, length, kind == TitleKind::Drawing ? T("Zeichnen") : T("Titel einfügen"));
+}
+
+void Editor::addAdjustment(int frame, int track, int length)
+{
+    Clip c;
+    c.kind = ClipKind::Adjustment;
+    placeGenerated(c, frame, track, length, T("Einstellungsebene einfügen"));
+}
+
+void Editor::placeGenerated(Clip c, int frame, int track, int length, const QString& text)
+{
+    Project* p = m_project;
+    const Timeline& cur = p->timeline();
     c.start = std::max(0, frame);
     c.in = 0;
     // Placed with its final length: placing 5 s first and shortening afterwards overwrote what followed on the track
@@ -330,7 +344,7 @@ void Editor::addTitle(int frame, int track, int length, TitleKind kind, const st
     c.id = p->newClipId();
     std::optional<Project::GroupFollow> follow; // V1 makes room: a group whose V1 clips move aside follows them
     if (room) follow.emplace(p, QVector<int>{});
-    p->edit(kind == TitleKind::Drawing ? T("Zeichnen") : T("Titel einfügen"), [&](Timeline& tl) {
+    p->edit(text, [&](Timeline& tl) {
         if (room) MainTrack::openGap(tl, MainTrack::kMain, c.start, c.length());
         TimelineOps::ensureTracks(tl, TrackKind::Video, track + 1);
         TimelineOps::placeClip(tl.video[track], c, [p] { return p->newClipId(); }, tl.frameRate);

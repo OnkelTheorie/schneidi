@@ -524,6 +524,25 @@ void opTitle(Session& s, const QJsonObject& op)
     });
 }
 
+// ---------- adjustment ----------
+
+// An adjustment clip: no picture of its own, its effects/transform/opacity work on every video track below it
+void opAdjustment(Session& s, const QJsonObject& op)
+{
+    const int length = op.contains("duration") ? timeOf(s, op, "duration") : 5 * s.project.fps();
+    if (length <= 0) fail("BAD_ARGUMENT", "duration must be at least one frame");
+    const int at = std::max(0, timeOf(s, op, "at", 0));
+    const int track = op.contains("track") ? parseTrack(op.value("track")) : -1;
+    checkFrameLimit(qint64(at) + length, "adjustment clip");
+    const QHash<int, Clip> before = clipsIn(s, track, at, at + length);
+    s.selection.clear();
+    s.editor.addAdjustment(at, track, length);
+    if (s.selection.ids().isEmpty()) fail("FAILED", "could not place the adjustment clip (locked track?)");
+    const int id = *s.selection.ids().begin();
+    noteOverwritten(s, id, before);
+    s.notes << QJsonObject{{"adjustment", id}};
+}
+
 // ---------- trim ----------
 
 void opTrim(Session& s, const QJsonObject& op)
@@ -1490,6 +1509,19 @@ void addEditOps(QVector<OpDef>& ops)
                   {"enter", kAnimKeys},
                   {"exit", kAnimKeys},
                   {"scroll", kScrollKeys}}}
+        << OpDef{"adjustment", "{op:'adjustment', at?, duration?, track?}",
+                 "adjustment clip (adjustment layer): no picture of its own; its effects, colour, transform, opacity "
+                 "and fades work on everything on the video tracks below it during its range",
+                 "at (default 0), duration (default 5s). Without track it goes on the video track above every clip in "
+                 "that range (so it works on all of them); on `track` it overwrites [at, at+duration) like a title. "
+                 "Tracks above it stay untouched. The notes give its id as {adjustment: id}; then give it a look with "
+                 "the clip ops: color (grade the whole edit), effect (blur, glitch, ffmpeg_filter, shader …), "
+                 "transform / keyframe (zoom, position, rotation: a zoom punch over everything), accent with "
+                 "clips:[id] (punch / flash on beats), fade (in/out), keyframe param opacity (opacity 50 = half the "
+                 "effect). What its transform leaves free is black. Trim, move, split and delete it like any clip; "
+                 "`info` lists it with kind 'adjustment'. Example: {op:'adjustment', at:'0s', duration:'1:30'} then "
+                 "{op:'color', clips:[<id>], saturation:65, contrast:1.1}.",
+                 opAdjustment}
         << OpDef{"trim", "{op:'trim', clip, edge?:'start'|'end', by|to, mode?, overwrite?}",
                  "move a clip edge; mode normal (default, no ripple), ripple, roll (the cut), slip (content, by only), "
                  "slide (clip between its neighbours)",
