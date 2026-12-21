@@ -115,9 +115,11 @@ QVector<Issue> sound(const std::vector<float>& framePeaks, int offset, double in
 // ends or no audio clip plays. A natural pause does not drop to digital silence between two loud frames; a hole at
 // an edit does. "audio_hole" (warning), one per hole, `clip` = the clip with the edge (0 = a gap).
 inline constexpr double kMaxHoleS = 1.0;
+inline constexpr double kSpeechPauseInfoS = 1.2;
 inline constexpr double kHoleDb = -80;
 inline constexpr double kHoleEdgeDb = -40;
-QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePeaks, int offset, const ProjectFormat& f);
+QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePeaks, int offset, const ProjectFormat& f,
+                          const QVector<MediaInfo>& media = {});
 
 // What the master needs so the sound issues of sound() go away (the Deliver page's Fix button, `check`'s "fix"): the
 // limiter at the true-peak ceiling (peaks, or the fader goes up) and the master fader by the difference to the

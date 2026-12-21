@@ -483,6 +483,77 @@ int main(int argc, char** argv)
         std::vector<float> longer(200, lin(-20));
         for (int i = 70; i < 103; ++i) longer[size_t(i)] = 0;
         CHECK(ExportCheck::audioHoles(tl, longer, 0, f).isEmpty());
+
+        // Wanted pause between two spoken lines (speak/storyboard TTS or transcribed media) with continuous picture:
+        // ignored under 1.2 s, reported as info from 1.2 s on; without picture or with non-speech side stays warning
+        {
+            Timeline sp;
+            sp.video.resize(1);
+            sp.audio.resize(1);
+            sp.video[0].clips << clip(10, 0, 200, "/x/bg.mp4");
+            sp.audio[0].clips << clip(1, 0, 50, "/p/story-tts/speech-line1-abcdef0123456789.wav")
+                              << clip(2, 64, 136, "/p/story-tts/speech-line2-abcdef0123456789.wav"); // 0.56 s gap
+            std::vector<float> spPeaks(200, lin(-20));
+            for (int i = 50; i < 64; ++i) spPeaks[size_t(i)] = 0;
+            CHECK(ExportCheck::audioHoles(sp, spPeaks, 0, f).isEmpty()); // < 1.2 s -> no false alarm
+
+            // 1.16 s (29 frames at 25 fps) -> still ignored; 1.20 s (30 frames) -> info
+            sp.audio[0].clips[1].start = 79;
+            std::vector<float> p29(200, lin(-20));
+            for (int i = 50; i < 79; ++i) p29[size_t(i)] = 0;
+            CHECK(ExportCheck::audioHoles(sp, p29, 0, f).isEmpty());
+
+            sp.audio[0].clips[1].start = 80; // 1.20 s
+            std::vector<float> p30(200, lin(-20));
+            for (int i = 50; i < 80; ++i) p30[size_t(i)] = 0;
+            auto pauseInfo = ExportCheck::audioHoles(sp, p30, 0, f);
+            if (CHECK_EQ(checks(pauseInfo), QStringList({"audio_hole"}))) {
+                CHECK(pauseInfo[0].severity == ExportCheck::Severity::Info);
+                CHECK_EQ(pauseInfo[0].from, 50);
+                CHECK_EQ(pauseInfo[0].to, 80);
+                CHECK(pauseInfo[0].message.contains("1") && pauseInfo[0].message.contains("20"));
+            }
+
+            // 1.40 s pause -> info
+            sp.audio[0].clips[1].start = 85;
+            std::vector<float> p35(200, lin(-20));
+            for (int i = 50; i < 85; ++i) p35[size_t(i)] = 0;
+            pauseInfo = ExportCheck::audioHoles(sp, p35, 0, f);
+            if (CHECK_EQ(checks(pauseInfo), QStringList({"audio_hole"}))) {
+                CHECK(pauseInfo[0].severity == ExportCheck::Severity::Info);
+                CHECK(pauseInfo[0].message.contains("1") && pauseInfo[0].message.contains("40"));
+            }
+
+            // Media with transcript (non-TTS): same rule (< 1.2 s silent, >= 1.2 s info)
+            Timeline tr;
+            tr.video.resize(1);
+            tr.audio.resize(1);
+            tr.video[0].clips << clip(10, 0, 200, "/x/bg.mp4");
+            tr.audio[0].clips << clip(1, 0, 50, "/x/talk1.wav") << clip(2, 64, 136, "/x/talk2.wav");
+            MediaInfo m1{"/x/talk1.wav", "talk1.wav", 200, false, true, false};
+            m1.transcripts << MediaTranscript{0, "en", {{0, 500, "Hello"}}};
+            MediaInfo m2{"/x/talk2.wav", "talk2.wav", 200, false, true, false};
+            m2.transcripts << MediaTranscript{0, "en", {{0, 500, "world"}}};
+            const QVector<MediaInfo> media{m1, m2};
+            CHECK(ExportCheck::audioHoles(tr, spPeaks, 0, f, media).isEmpty());
+            tr.audio[0].clips[1].start = 85;
+            pauseInfo = ExportCheck::audioHoles(tr, p35, 0, f, media);
+            CHECK(pauseInfo.size() == 1 && pauseInfo[0].severity == ExportCheck::Severity::Info);
+
+            // Without continuous picture through the gap -> stays warning!
+            Timeline noPic = sp;
+            noPic.audio[0].clips[1].start = 64;
+            noPic.video[0].clips[0].out = 55; // picture ends inside the gap
+            auto warn = ExportCheck::audioHoles(noPic, spPeaks, 0, f);
+            CHECK(warn.size() == 1 && warn[0].severity == ExportCheck::Severity::Warning);
+
+            // One side non-speech -> stays warning!
+            Timeline mixed = sp;
+            mixed.audio[0].clips[1].start = 64;
+            mixed.audio[0].clips[1].mediaPath = "/x/sfx.wav";
+            warn = ExportCheck::audioHoles(mixed, spPeaks, 0, f);
+            CHECK(warn.size() == 1 && warn[0].severity == ExportCheck::Severity::Warning);
+        }
     }
 
     // --- Stutter: 60 fps with frames 61-89 missing (a jump of 0.5 s at 1 s), 2 at 2 s (3 frame durations) and one

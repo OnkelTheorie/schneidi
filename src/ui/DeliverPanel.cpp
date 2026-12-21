@@ -1478,7 +1478,7 @@ bool DeliverPanel::runCheck()
             const QVector<ExportCheck::Issue> heard =
                 ExportCheck::sound(peaks, from, loud->integrated, loud->truePeakDb, f, {}, render.masterLimiter);
             issues += heard;
-            issues += ExportCheck::audioHoles(render, peaks, from, f);
+            issues += ExportCheck::audioHoles(render, peaks, from, f, m_project->media());
             if (loud->integrated > -200)
                 sound = T("Lautheit %1 LUFS, True Peak %2 dBTP")
                             .arg(QString::number(loud->integrated, 'f', 1).replace('.', I18n::decimalPoint()),

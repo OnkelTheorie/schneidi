@@ -821,7 +821,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
                         }),
                         heard.end());
             issues += heard;
-            issues += ExportCheck::audioHoles(render, measured.peaks, from, f);
+            issues += ExportCheck::audioHoles(render, measured.peaks, from, f, s.project.media());
             const auto picture = [&](const QString& p) { return media(p) && media(p)->hasVideo && !media(p)->isImage; };
             if (const auto balance = CheckMeasure::mix(f, render, from, soundTo, picture, opt, progress(0.55, 1)))
                 issues += *balance;

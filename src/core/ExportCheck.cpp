@@ -18,6 +18,7 @@
 #include "core/Drawing.h"
 #include "core/TimelineOps.h"
 
+#include <QDir>
 #include <QFileInfo>
 #include <QFont>
 #include <QFontMetricsF>
@@ -844,16 +845,33 @@ QVector<Issue> sound(const std::vector<float>& framePeaks, int offset, double in
     return out;
 }
 
-QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePeaks, int offset, const ProjectFormat& f)
+QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePeaks, int offset, const ProjectFormat& f,
+                          const QVector<MediaInfo>& media)
 {
     QVector<Issue> out;
     const double fps = f.rate.fps();
     const float hole = float(std::pow(10.0, kHoleDb / 20)), edge = float(std::pow(10.0, kHoleEdgeDb / 20));
     // At least 25 ms (a frame at 25 fps, two at 60: a partly silent frame at a fade is no hole)
     const int n = int(framePeaks.size()), maxLen = int(std::lround(kMaxHoleS * fps)),
-              minLen = std::max(1, int(std::lround(0.025 * fps)));
+              minLen = std::max(1, int(std::lround(0.025 * fps))),
+              minSpeechPause = std::max(1, int(std::lround(kSpeechPauseInfoS * fps)));
     const bool solo = std::any_of(tl.audio.begin(), tl.audio.end(), [](const Track& t) { return t.solo; });
     const auto heard = [&](const Track& t) { return !t.muted && (!solo || t.solo); };
+    const auto isSpeechClip = [&](const Clip& c) {
+        if (c.kind != ClipKind::Media || c.mediaPath.isEmpty()) return false;
+        const QFileInfo fi(c.mediaPath);
+        const QString dir = fi.dir().dirName();
+        if (fi.fileName().startsWith(QLatin1String("speech-")) && (dir.endsWith(QLatin1String("-tts")) || dir == QLatin1String("tts")))
+            return true;
+        for (const MediaInfo& m : media) {
+            if (!PathKey::same(m.path, c.mediaPath)) continue;
+            if (const MediaTranscript* tr = m.transcript(c.audioStream))
+                return std::any_of(tr->words.begin(), tr->words.end(),
+                                   [](const TranscriptWord& w) { return !w.text.trimmed().isEmpty(); });
+            break;
+        }
+        return false;
+    };
     for (int i = 1; i < n;) {
         if (framePeaks[size_t(i)] >= hole) {
             ++i;
@@ -869,7 +887,7 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
         for (int k = j; k < std::min(n, j + near); ++k) after = after || framePeaks[size_t(k)] >= edge;
         const bool loudAround = before && after;
         i = j;
-        if (!loudAround || b - a < minLen || b - a > maxLen) continue;
+        if (!loudAround || b - a < minLen) continue;
         // At an edit: a frame no clip plays (a gap), or a clip edge within a frame of the hole
         bool gap = false;
         int edgeClip = 0;
@@ -882,7 +900,33 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
                     edgeClip = c.id;
         }
         if (!gap && !edgeClip) continue;
+        // Wanted pause between two spoken lines with continuous picture: no warning, info only from 1.2 s on
+        int leftClips = 0, rightClips = 0;
+        bool leftAllSpeech = true, rightAllSpeech = true;
+        for (const Track& t : tl.audio) {
+            if (!heard(t)) continue;
+            for (const Clip& c : t.clips) {
+                if (!c.enabled) continue;
+                if (c.start < a && c.end() > a - near) {
+                    ++leftClips;
+                    leftAllSpeech = leftAllSpeech && isSpeechClip(c);
+                }
+                if (c.start < b + near && c.end() > b) {
+                    ++rightClips;
+                    rightAllSpeech = rightAllSpeech && isSpeechClip(c);
+                }
+            }
+        }
+        const QVector<QPair<int, int>> pic = pictureCoverage(tl, a, b);
+        const bool pictureContinuous = pic.size() == 1 && pic[0].first <= a && pic[0].second >= b;
+        const bool speechPause = leftClips > 0 && rightClips > 0 && leftAllSpeech && rightAllSpeech && pictureContinuous;
         const QString s = num((b - a) / fps, 2);
+        if (speechPause) {
+            if (b - a < minSpeechPause) continue;
+            out << issue(Severity::Info, "audio_hole", T("Pause in der Sprache (%1 s)").arg(s), a, b, gap ? 0 : edgeClip);
+            continue;
+        }
+        if (b - a > maxLen) continue;
         out << issue(Severity::Warning, "audio_hole",
                      gap ? T("Ton bricht %1 s ab: Lücke zwischen den Clips der Tonspuren – schließen (delete_range from %2 "
                              "to %3)")
