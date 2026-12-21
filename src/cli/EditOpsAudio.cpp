@@ -1222,6 +1222,7 @@ struct DubSynthesis {
     int trackIndex = 0;
     QString sourceTrackName;
     QString voice;
+    QString text; // every spoken line, for its language
     Dub::Plan plan;
     QVector<Tts::Result> results; // final WAV result per line (matches plan.lines)
 };
@@ -1289,7 +1290,7 @@ DubSynthesis synthesizeDub(const Session& s, const QJsonObject& op, const std::f
         if (progress && plan.spedUpCount > 0) progress(0.6 + 0.4 * double(spedDone) / double(plan.spedUpCount));
     }
     if (progress) progress(1.0);
-    return DubSynthesis{trackIndex, subtitleTrackDisplayName(st, trackIndex), voice, std::move(plan), std::move(results)};
+    return DubSynthesis{trackIndex, subtitleTrackDisplayName(st, trackIndex), voice, allText, std::move(plan), std::move(results)};
 }
 
 // Subtitle track -> spoken voice track (Piper) on new audio track(s) (second track when a line runs over),
@@ -1309,6 +1310,7 @@ void opDub(Session& s, const QJsonObject& op)
     for (const QVector<Clip>& lane : built.clips)
         for (const Clip& c : lane) checkFrameLimit(qint64(c.start) + c.length(), "dub");
 
+    noteForeignVoice(s, synth.voice, synth.text);
     const bool wantDuck = op.value("duck").toBool(true);
     const Ducking::Params duckParams = Ducking::defaults(s.format().rate.fps());
     Ducking::Ranges duckRanges;
@@ -1486,6 +1488,7 @@ QJsonObject prepareSpeech(const QJsonObject& editArgs, Context& ctx)
     try {
         Session s(editArgs.value("project").toString()); // a copy of what the app shows: its path and timelines
         s.selectTimeline(editArgs.value("timeline"));
+        bool subtitlesMayChange = false;
         for (int i = 0; i < ops.size(); ++i) {
             QJsonObject op = ops[i].toObject();
             const QString name = op.value("op").toString();
@@ -1502,11 +1505,14 @@ QJsonObject prepareSpeech(const QJsonObject& editArgs, Context& ctx)
                 ops[i] = op;
             } else if (name == "dub") {
                 const DubSynthesis synth = synthesizeDub(s, op, ctx.progress);
-                op["voice"] = synth.voice; // the app takes the same voice (its default could differ)
+                // The app takes the same voice (its default could differ) - unless an earlier op of this batch may still
+                // change the subtitles: then their new text picks the voice there
+                if (!subtitlesMayChange) op["voice"] = synth.voice;
                 ops[i] = op;
             } else if (name == "storyboard") {
                 ops[i] = prepareStoryboardSpeech(s.path, op, ctx.progress);
             }
+            subtitlesMayChange = subtitlesMayChange || (name != "speak" && name != "dub");
         }
     } catch (const Error&) {
         return editArgs; // the op reports it where it runs

@@ -121,17 +121,17 @@ QString voiceLanguage(const QString& voice)
 
 QString textLanguage(const QString& text)
 {
-    // Only words the other language does not have ("die", "was", "in" are in both)
+    // Only words the other language does not have ("die", "was", "in", "an", "also" are in both)
     static const QSet<QString> de{"der", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "und", "oder",
         "aber", "nicht", "nur", "ich", "du", "er", "sie", "wir", "ihr", "mich", "dich", "sich", "mir", "dir", "ist", "sind",
         "bin", "bist", "wird", "werden", "haben", "habe", "hast", "hatte", "mit", "von", "vom", "zu", "zum", "zur", "auf",
         "aus", "bei", "beim", "für", "über", "unter", "nach", "vor", "wenn", "dann", "weil", "dass", "wie", "wo", "wer",
         "auch", "noch", "schon", "jetzt", "heute", "immer", "hier", "alle", "alles", "kein", "keine", "mein", "dein",
         "sein", "dieser", "diese", "dieses", "sehr", "mal", "ja", "nein", "im", "am", "kann", "muss", "machen", "macht"};
-    static const QSet<QString> en{"the", "a", "an", "and", "or", "but", "not", "only", "i", "you", "he", "she", "it", "we",
+    static const QSet<QString> en{"the", "a", "and", "or", "but", "not", "only", "i", "you", "he", "she", "it", "we",
         "they", "me", "him", "them", "my", "your", "his", "our", "their", "is", "are", "am", "were", "been", "have", "has",
         "had", "with", "from", "to", "of", "on", "at", "by", "for", "about", "after", "before", "if", "then", "because",
-        "that", "this", "these", "those", "how", "where", "who", "what", "when", "also", "now", "today", "always", "here",
+        "that", "this", "these", "those", "how", "where", "who", "what", "when", "now", "today", "always", "here",
         "all", "no", "yes", "very", "can", "must", "do", "does", "every", "everyone", "everybody", "into", "there"};
     int german = 0, english = 0;
     static const QRegularExpression split("[^\\p{L}']+");

@@ -255,6 +255,7 @@ void testPure()
     CHECK_EQ(Speech::textLanguage("Jetzt tanzt die ganze Stadt."), QString("de"));
     CHECK_EQ(Speech::textLanguage("The boss looked at me."), QString("en"));
     CHECK_EQ(Speech::textLanguage("What was in the hand of the winner?"), QString("en"));
+    CHECK(Speech::textLanguage("Also, Licht an!") != "en");
     CHECK(Speech::textLanguage("Max 2027!").isEmpty());
     CHECK(Speech::textLanguage("").isEmpty());
 }

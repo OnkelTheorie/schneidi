@@ -543,6 +543,23 @@ void testCliOpDub(const QString& dir, const QString& voice, const QString& log)
     o = run(prepared.value("ops").toArray());
     CHECK(!o.contains("error"));
     CHECK_EQ(fakeRuns(log), 5);
+    // Without a voice: written in when the subtitles are what the app will see, left open after an op that may change them
+    {
+        const QString voices = QDir(Extensions::rootDir()).filePath("piper/voices");
+        CHECK(QDir().mkpath(voices));
+        for (const Extensions::Item& i : Extensions::catalog())
+            if (i.kind == Extensions::Kind::Voice)
+                for (const QString& name : {i.fileName, i.fileName + ".json"})
+                    CHECK(QFile(QDir(voices).filePath(name)).open(QIODevice::WriteOnly));
+        const QJsonObject dub{{"op", "dub"}, {"track", "ST2"}, {"duck", false}};
+        const auto voiceAfter = [&](const QJsonArray& ops) {
+            const QJsonObject p = Cli::detail::prepareSpeech({{"project", path}, {"ops", ops}}, prepCtx);
+            return p.value("ops").toArray().last().toObject().value("voice").toString();
+        };
+        CHECK(!voiceAfter({dub}).isEmpty());
+        CHECK(voiceAfter({QJsonObject{{"op", "subtitles"}, {"track", "ST2"}}, dub}).isEmpty());
+        CHECK(QDir(voices).removeRecursively());
+    }
 }
 
 } // namespace
