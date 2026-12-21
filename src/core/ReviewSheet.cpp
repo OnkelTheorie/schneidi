@@ -406,6 +406,30 @@ QVector<Tile> shots(const Data& d, int maxTiles)
     return picked;
 }
 
+QStringList wrapSpeech(const QFontMetrics& fm, const QString& text, int maxWidth)
+{
+    const QString cleaned = text.simplified();
+    if (cleaned.isEmpty() || maxWidth <= 0) return {};
+    if (fm.horizontalAdvance(cleaned) <= maxWidth) return {cleaned};
+    const QStringList words = cleaned.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    QString line1;
+    int idx = 0;
+    while (idx < words.size()) {
+        const QString cand = line1.isEmpty() ? words[idx] : line1 + QLatin1Char(' ') + words[idx];
+        if (!line1.isEmpty() && fm.horizontalAdvance(cand) > maxWidth) break;
+        if (line1.isEmpty() && fm.horizontalAdvance(cand) > maxWidth) {
+            line1 = fm.elidedText(words[idx], Qt::ElideRight, maxWidth);
+            ++idx;
+            break;
+        }
+        line1 = cand;
+        ++idx;
+    }
+    if (idx >= words.size()) return {line1};
+    const QString rest = words.mid(idx).join(QLatin1Char(' '));
+    return {line1, fm.elidedText(rest, Qt::ElideRight, maxWidth)};
+}
+
 QImage sheet(const Data& d, QVector<Tile>& tiles)
 {
     const int W = kSheetWidth, margin = 12, gap = 8, cols = kSheetColumns;
@@ -414,13 +438,20 @@ QImage sheet(const Data& d, QVector<Tile>& tiles)
     const double aspect = d.format.width > 0 ? double(d.format.height) / d.format.width : 9.0 / 16;
     const int tileH = std::min(int(std::lround(tileW * aspect)), tileW * 2);
     const int labelH = 18, headerH = 44;
+    const bool hasSpeech = std::any_of(tiles.begin(), tiles.end(),
+                                       [](const Tile& t) { return !t.speech.trimmed().isEmpty(); });
+    const QFont speechFont = font(11);
+    const QFontMetrics speechFm(speechFont);
+    const int speechLineH = speechFm.lineSpacing();
+    const int speechH = hasSpeech ? speechLineH * 2 + 2 : 0;
+    const int footerH = labelH + speechH;
     const int tileRows = (int(tiles.size()) + cols - 1) / cols;
     const double span = std::max(20.0, std::ceil(lengthS / 15));
     const int rows = std::max(1, int(std::ceil(lengthS / span - 1e-9)));
     const int rulerH = 18, bandH = 18, namesH = 14, marksH = 56, waveH = 44, rowGap = 14;
     const int paceH = d.pace.empty() ? 0 : 34;
     const int rowH = rulerH + bandH + namesH + marksH + int(d.waves.size()) * waveH + paceH + rowGap;
-    const int H = headerH + tileRows * (tileH + labelH + gap) + gap + rows * rowH + margin;
+    const int H = headerH + tileRows * (tileH + footerH + gap) + gap + rows * rowH + margin;
 
     QImage out(W, H, QImage::Format_RGB32);
     out.fill(QColor(24, 24, 28));
@@ -448,7 +479,7 @@ QImage sheet(const Data& d, QVector<Tile>& tiles)
     // Tiles
     for (int i = 0; i < tiles.size(); ++i) {
         Tile& t = tiles[i];
-        const int x = margin + (i % cols) * (tileW + gap), y = headerH + (i / cols) * (tileH + labelH + gap);
+        const int x = margin + (i % cols) * (tileW + gap), y = headerH + (i / cols) * (tileH + footerH + gap);
         t.rect = QRect(x, y, tileW, tileH);
         p.fillRect(t.rect, Qt::black);
         if (!t.image.isNull()) {
@@ -477,10 +508,18 @@ QImage sheet(const Data& d, QVector<Tile>& tiles)
         p.setPen(QColor(220, 220, 220));
         p.drawText(QRect(x, y + tileH + 1, tileW, labelH - 2), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
                    QFontMetrics(p.font()).elidedText(label, Qt::ElideRight, tileW));
+        if (hasSpeech && !t.speech.trimmed().isEmpty()) {
+            p.setFont(speechFont);
+            p.setPen(QColor(180, 210, 240));
+            const QStringList lines = wrapSpeech(speechFm, t.speech, tileW);
+            for (int l = 0; l < lines.size(); ++l)
+                p.drawText(QRect(x, y + tileH + labelH + l * speechLineH, tileW, speechLineH),
+                           Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, lines[l]);
+        }
     }
 
     // Timeline rows
-    int y = headerH + tileRows * (tileH + labelH + gap) + gap;
+    int y = headerH + tileRows * (tileH + footerH + gap) + gap;
     for (int row = 0; row < rows; ++row) {
         Lane lane;
         lane.u = 1;

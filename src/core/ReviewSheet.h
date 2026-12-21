@@ -10,10 +10,12 @@
 #include "core/ProjectFormat.h"
 
 #include <QColor>
+#include <QFontMetrics>
 #include <QImage>
 #include <QPainter>
 #include <QRectF>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include <vector>
@@ -110,9 +112,12 @@ struct Tile {
     int from = 0, to = 0; // shot [from, to)
     int frame = 0;        // the frame shown (middle of the shot)
     QString clip;         // top clip's name there
+    QString speech;       // spoken words under this shot [from, to); empty = none
     QImage image;
     QRect rect;           // where sheet() put it (filled in by sheet())
 };
+// Wraps spoken text for a tile caption into at most 2 lines fitting within maxWidth, eliding overflow on line 2
+QStringList wrapSpeech(const QFontMetrics& fm, const QString& text, int maxWidth);
 // The shots of the timeline: [0, cut1), [cut1, cut2) … at most maxTiles (evenly picked when there are more)
 QVector<Tile> shots(const Data& d, int maxTiles = 24);
 constexpr int kSheetWidth = 1600;
