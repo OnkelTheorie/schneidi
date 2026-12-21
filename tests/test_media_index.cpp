@@ -255,6 +255,13 @@ int main(int argc, char** argv)
                                               QJsonObject{{"file", media}, {"shot", 5}, {"tags", "auto, straße"}}}}});
     CHECK_EQ(r["annotated"].toArray().size(), 2);
     CHECK(QFileInfo::exists(MediaIndex::notesDir()));
+    // Shot 1 is described, but nobody said when its action happens: one picture per shot leaves it out, several show it
+    {
+        Cli::Context one, many;
+        one.mcp = many.mcp = true;
+        CHECK_EQ(run("index", {{"file", media}}, &one)["sheet"].toArray().size(), 5);
+        CHECK_EQ(run("index", {{"file", media}, {"frames", 2}}, &many)["sheet"].toArray().size(), 12);
+    }
     const auto hitsOf = [&](const QString& query, const QJsonObject& more = {}) {
         QJsonObject a{{"files", QJsonArray{media}}, {"query", query}};
         for (auto it = more.begin(); it != more.end(); ++it) a[it.key()] = it.value();

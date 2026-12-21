@@ -1755,8 +1755,8 @@ const QVector<Command>& commands()
           {"thumbs", T::Path, "folder: also write a picture per shot (thumb = its path)"},
           {"sheet", T::Boolean, "MCP: show undescribed shots as a contact sheet (default true; sheet_left counts shots "
                                 "that did not fit)"},
-          {"frames", T::Integer, "with sheet: pictures per shot, 1..5 (default 1), evenly spread and labelled with "
-                                 "source seconds"},
+          {"frames", T::Integer, "with sheet: pictures per shot, 1..5 (default 1), evenly spread, labelled with source "
+                                 "seconds; above 1 also shows described shots without action_s"},
           {"sheet_offset", T::Integer, "with sheet: skip this many undescribed shots (to continue when sheet_left > 0)"}},
          cmdIndex},
         {"highlights", "Candidates for a highlight video: kills from the kill feed (of a known game - game, or "

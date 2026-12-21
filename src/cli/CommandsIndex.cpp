@@ -153,10 +153,13 @@ QJsonArray placements(const Session& s, const QString& file, double from, double
     return out;
 }
 
+// Looking for what happens (several pictures per shot) also needs the described shots whose action_s is still missing
+bool isOpen(const MediaIndex::Shot& s, int frames) { return s.desc.isEmpty() || (frames > 1 && !s.actionS); }
+
 // Shots as pictures (MCP: the AI looks and writes `annotate`): 1..5 evenly spread pictures per shot (not the very first
 // or last frame), next to each other, labelled "<file#>.<shot> @<sec>s". kSheetTiles limits total pictures; shots that
 // did not fit are counted in sheet_left and skipped with sheet_offset on the next call.
-void addSheet(const QVector<MediaIndex::Entry>& entries, bool onlyUndescribed, int frames, int sheetOffset,
+void addSheet(const QVector<MediaIndex::Entry>& entries, bool onlyOpen, int frames, int sheetOffset,
               Context& ctx, QJsonObject& result)
 {
     QVector<QImage> images;
@@ -171,7 +174,7 @@ void addSheet(const QVector<MediaIndex::Entry>& entries, bool onlyUndescribed, i
         ProjectFormat f;
         std::unique_ptr<Snapshot::Source> snap;
         for (const MediaIndex::Shot& s : e.shots) {
-            if (onlyUndescribed && !s.desc.isEmpty()) continue;
+            if (onlyOpen && !isOpen(s, frames)) continue;
             if (skipped < sheetOffset) {
                 ++skipped;
                 continue;
@@ -316,6 +319,10 @@ QJsonObject cmdIndex(const QJsonObject& a, Context& ctx)
         result["annotated"] = annotateAll(a["annotate"].toArray(), ctx);
         if (!a.contains("query")) return result;
     }
+    const int frames = a.contains("frames") ? a["frames"].toInt() : 1;
+    if (frames < 1 || frames > 5) fail("BAD_ARGUMENT", "frames must be 1..5");
+    const int sheetOffset = a.contains("sheet_offset") ? a["sheet_offset"].toInt() : 0;
+    if (sheetOffset < 0) fail("BAD_ARGUMENT", "sheet_offset must be >= 0");
     const Material m = materialOf(a);
     if (m.files.isEmpty()) fail("BAD_ARGUMENT", "give 'files' (or 'file'), or a 'project' whose media to index");
     const bool refresh = a["refresh"].toBool();
@@ -345,7 +352,7 @@ QJsonObject cmdIndex(const QJsonObject& a, Context& ctx)
     const QString thumbs = a["thumbs"].toString();
     QJsonArray media;
     bool allCached = true;
-    int undescribed = 0;
+    int undescribed = 0, open = 0;
     for (const MediaIndex::Entry& e : entries) {
         allCached = allCached && e.cached;
         std::unique_ptr<Snapshot::Source> snap;
@@ -373,17 +380,14 @@ QJsonObject cmdIndex(const QJsonObject& a, Context& ctx)
                 if (img.isNull() || !img.save(thumbFile, "JPG", 85)) thumbFile.clear();
             }
             if (s.desc.isEmpty()) ++undescribed;
+            if (e.video && isOpen(s, frames)) ++open;
             shots << shotJson(s, thumbFile);
         }
         media << QJsonObject{{"file", e.file}, {"duration_s", r3(e.duration)}, {"video", e.video}, {"shots", shots}};
     }
     result["media"] = media;
     result["cached"] = allCached;
-    const int frames = a.contains("frames") ? a["frames"].toInt() : 1;
-    if (frames < 1 || frames > 5) fail("BAD_ARGUMENT", "frames must be 1..5");
-    const int sheetOffset = a.contains("sheet_offset") ? a["sheet_offset"].toInt() : 0;
-    if (sheetOffset < 0) fail("BAD_ARGUMENT", "sheet_offset must be >= 0");
-    if (ctx.mcp && a["sheet"].toBool(true) && undescribed) addSheet(entries, true, frames, sheetOffset, ctx, result);
+    if (ctx.mcp && a["sheet"].toBool(true) && open) addSheet(entries, true, frames, sheetOffset, ctx, result);
     if (undescribed) {
         QString note = QString("%1 shots have no description yet: look at them (sheet, or `frames`) and write "
                                "{annotate:[{file, shot, desc, tags, action_s, who, where}]} - then `index` query finds them")
