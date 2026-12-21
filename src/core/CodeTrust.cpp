@@ -2,12 +2,15 @@
 #include "core/CodeTrust.h"
 
 #include "core/CompGraph.h"
+#include "core/EffectFolders.h"
 #include "core/PathKey.h"
+#include "core/Presets.h"
 #include "core/ProjectFile.h"
 #include "core/Types.h"
 
 #include <QCryptographicHash>
 #include <QDate>
+#include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QSet>
@@ -50,6 +53,23 @@ const QString& frozenMarker()
 {
     static const QString m = QStringLiteral("\x01untrusted custom code\x01");
     return m;
+}
+
+// The code of the bundled looks (assets/presets, built into the program): schneidi's own, trusted in every file. Read
+// without Presets::load, which asks admit()
+const QSet<QString>& bundled()
+{
+    static const QSet<QString> s = [] {
+        QSet<QString> out;
+        for (const auto& look : EffectFolders::builtinPresets()) {
+            QFile f(look.path);
+            if (!f.open(QIODevice::ReadOnly)) continue;
+            for (const EffectInstance& e : Presets::map(Presets::parse(f.readAll(), look.path, {})).effects)
+                for (const Item& it : itemsOf(e)) out << it.code;
+        }
+        return out;
+    }();
+    return s;
 }
 
 QString recordId(const QString& path)
@@ -133,6 +153,7 @@ bool isTrusted(const QString& code)
 {
     if (code.trimmed().isEmpty()) return true;
     if (code == frozenMarker()) return false;
+    if (bundled().contains(code)) return true;
     std::shared_lock lock(mutex());
     return trusted().contains(code);
 }
@@ -282,6 +303,7 @@ int prune(bool force)
 bool admit(const QString& path, const QStringList& codes)
 {
     if (codes.isEmpty()) return true;
+    const QSet<QString>& own = bundled(); // before the lock
     if (remembered(path, codes)) {
         trust(codes);
         return true;
@@ -289,7 +311,7 @@ bool admit(const QString& path, const QStringList& codes)
     std::unique_lock lock(mutex());
     bool all = true;
     for (const QString& c : codes)
-        if (!c.trimmed().isEmpty() && !trusted().contains(c)) {
+        if (!c.trimmed().isEmpty() && !own.contains(c) && !trusted().contains(c)) {
             foreign().insert(c);
             all = false;
         }
