@@ -3,6 +3,17 @@
 Goal: a video with a shape (a hook that holds, a build, a resolution, a call to action) that you checked yourself
 before anyone else sees it. Everything here is an `edit` op or a `render`/`check` option; nothing runs by itself.
 
+## From a script to pictures
+When you have a script and clips (not a recorded talking head), use `storyboard` instead of `speak` + `broll`:
+`{"op":"storyboard","lines":[{"text":"First line.","media":"/p/a.mp4","action":"3s","on":"line"},{"hold":"1.5s","media":"/p/b.png"}],"captions":"karaoke"}`.
+- Every line is spoken with Piper (cached per line) and gets a gapless picture until the next line starts (last line:
+  speech + `tail`, default 0.5 s). Use `pause` (seconds, default 0.2) for beats like a 0.8 s punch line, and `hold`
+  without `text` for a silent beat.
+- `action` (source time, e.g. `action_s` or `motion_peak_s` from `index`) lands on `on` (word text or 1-based number,
+  default last word); too little footage before/after clamps as little as needed and reports `off_ms`. Several pictures
+  in one line: `shots` with `from` on the second and later shots. Clips shorter than their slot slow down down to 0.7x;
+  `sound:true` keeps a clip's own audio under the voice.
+
 ## Sections: the shape of the timeline
 - `{"op":"sections","auto":true}` marks a first shape from the cuts: hook (the opening up to the first cut after
   1 s; at most 3 s vertical, 5 s otherwise), resolution (the last shot), build (the rest). Refine with

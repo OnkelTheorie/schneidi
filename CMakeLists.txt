@@ -243,6 +243,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/Vocabulary.h         src/core/Vocabulary.cpp
     src/core/TimelineStory.h      src/core/TimelineStory.cpp
     src/core/Story.h              src/core/Story.cpp
+    src/core/Storyboard.h         src/core/Storyboard.cpp
     src/core/Chapters.h           src/core/Chapters.cpp
     src/core/Voiceover.h          src/core/Voiceover.cpp
     src/core/Generators.h         src/core/Generators.cpp
@@ -778,7 +779,7 @@ add_library(schneidi_cli_lib ${SCHNEIDI_LIB_TYPE}
     src/cli/EditOpsAudio.cpp src/cli/EditOpsEdit.cpp src/cli/EditOpsSlideshow.cpp src/cli/EditOpsMulticam.cpp
     src/cli/EditOpsStory.cpp src/cli/EditOpsMusic.cpp src/cli/EditOpsSfx.cpp src/cli/EditOpsTalk.cpp
     src/cli/EditOpsTemplate.cpp src/cli/EditOpsComp.cpp src/cli/EditOpsShape.cpp src/cli/EditOpsDraw.cpp
-    src/cli/EditOpsCutout.cpp src/cli/EditOpsPauses.cpp
+    src/cli/EditOpsCutout.cpp src/cli/EditOpsPauses.cpp src/cli/EditOpsStoryboard.cpp
     src/cli/AnalysisDetail.h src/cli/Analysis.cpp src/cli/AnalysisAudio.cpp src/cli/AnalysisVideo.cpp src/cli/AnalysisPicture.cpp
     src/cli/AnalysisKillFeed.cpp
     src/cli/AnalysisHighlights.cpp src/cli/AnalysisCheck.cpp src/cli/AnalysisOverview.cpp src/cli/AnalysisBeats.cpp

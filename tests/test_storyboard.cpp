@@ -1,0 +1,702 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Storyboard: pure timing logic (core/Storyboard) and CLI edit op `storyboard` (gapless picture story from a script).
+#include "check.h"
+#include "fake_piper.h"
+
+#include "cli/Commands.h"
+#include "cli/CommandsDetail.h"
+#include "cli/Live.h"
+#include "core/ExportCheck.h"
+#include "core/LiveHost.h"
+#include "core/Project.h"
+#include "core/ProjectFile.h"
+#include "core/Retime.h"
+#include "core/Selection.h"
+#include "core/Speech.h"
+#include "core/Storyboard.h"
+#include "core/TimelineOps.h"
+#include "engine/Extensions.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTemporaryDir>
+#include <QUndoStack>
+
+#include <clocale>
+#include <cmath>
+#include <cstdio>
+
+namespace {
+
+TranscriptWord w(qint64 fromMs, qint64 toMs, const QString& text) { return {fromMs, toMs, text}; }
+
+Storyboard::Options makeOpts(FrameRate rate, int startFrame = 0, double pauseSec = 0.2, double tailSec = 0.5)
+{
+    Storyboard::Options o;
+    o.startFrame = startFrame;
+    o.rate = rate;
+    o.defaultPauseFrames = int(std::lround(pauseSec * rate.fps()));
+    o.tailFrames = int(std::lround(tailSec * rate.fps()));
+    return o;
+}
+
+int fakeRuns(const QString& log)
+{
+    QFile f(log);
+    if (!f.open(QIODevice::ReadOnly)) return 0;
+    return int(f.readAll().count("--model"));
+}
+
+QJsonObject runCmd(const QString& name, const QJsonObject& raw)
+{
+    const Cli::Command* cmd = Cli::find(name);
+    Cli::Context ctx;
+    return cmd->run(Cli::normalize(*cmd, raw), ctx);
+}
+
+QString editError(const QString& project, const QJsonArray& ops)
+{
+    try {
+        runCmd("edit", {{"project", project}, {"ops", ops}});
+        return {};
+    } catch (const Cli::Error& e) {
+        return e.code + ": " + e.message;
+    }
+}
+
+QJsonObject findStoryboardNote(const QJsonObject& editReply)
+{
+    for (const QJsonValue& v : editReply.value("notes").toArray())
+        if (v.isObject() && v.toObject().contains("storyboard")) return v.toObject().value("storyboard").toObject();
+    return {};
+}
+
+class FakeLiveHost : public LiveHost {
+public:
+    Project project;
+    Selection selection;
+    QString path;
+    Project* liveProject() override { return &project; }
+    QString liveProjectPath() const override { return path; }
+    Selection* liveSelection() override { return &selection; }
+    int livePlayhead() const override { return 0; }
+    bool livePlaying() const override { return false; }
+    void liveSeek(int) override {}
+    void livePlay(bool) override {}
+    bool liveSave(const QString& to, QString* error) override
+    {
+        if (!to.isEmpty()) path = to;
+        return ProjectFile::save(project.data(), path, error);
+    }
+    void liveGenerateProxies(const QStringList&) override {}
+    QJsonObject liveProxyState(const QString&) const override { return {}; }
+    void liveConnectionChanged(bool, const QString&) override {}
+    void liveChanged(const LiveChange&) override {}
+    void liveActivity(const LiveActivity&) override {}
+    bool liveOpen(const QStringList&, bool, QString*) override { return true; }
+};
+
+void testGaplessSlotsAndTail()
+{
+    std::printf("pure: gapless slots, pauses and tail\n");
+    const FrameRate r30{30, 1};
+    // 3 spoken lines at 30 fps:
+    // Line 1: 60 frames speech + 6 frames default pause (0.2s) -> [0, 66)
+    // Line 2: 45 frames speech + 24 frames custom pause (0.8s) -> [66, 135)
+    // Line 3: 50 frames speech + 15 frames tail (0.5s) -> [135, 200)
+    QVector<Storyboard::LineInput> lines;
+    lines << Storyboard::LineInput{"First line.", 60, {w(100, 500, "First"), w(500, 1000, "line.")}, std::nullopt,
+                                   std::nullopt, {{"a.mp4", 300, false}}}
+          << Storyboard::LineInput{"Punch line!", 45, {w(100, 600, "Punch"), w(600, 1200, "line!")}, std::nullopt,
+                                   24, {{"b.mp4", 300, false}}}
+          << Storyboard::LineInput{"The end.", 50, {w(100, 500, "The"), w(500, 1100, "end.")}, std::nullopt,
+                                   std::nullopt, {{"c.mp4", 300, false}}};
+
+    const Storyboard::Plan p = Storyboard::plan(lines, makeOpts(r30));
+    if (!CHECK(p.ok)) {
+        std::printf("       error: %s\n", qPrintable(p.error));
+        return;
+    }
+    CHECK_EQ(p.startFrame, 0);
+    CHECK_EQ(p.endFrame, 200);
+    if (!CHECK_EQ(int(p.lines.size()), 3)) return;
+    CHECK_EQ(p.lines[0].fromFrame, 0);
+    CHECK_EQ(p.lines[0].toFrame, 66);
+    CHECK_EQ(p.lines[1].fromFrame, 66);
+    CHECK_EQ(p.lines[1].toFrame, 135);
+    CHECK_EQ(p.lines[2].fromFrame, 135);
+    CHECK_EQ(p.lines[2].toFrame, 200);
+    for (int i = 0; i + 1 < p.lines.size(); ++i)
+        CHECK_EQ(p.lines[i].shots.last().endFrame, p.lines[i + 1].shots.first().startFrame);
+    for (const Storyboard::LinePlan& lp : p.lines)
+        for (const Storyboard::ShotPlan& sp : lp.shots) {
+            CHECK_EQ(sp.materialOut - sp.materialIn + 1, sp.endFrame - sp.startFrame);
+            CHECK(std::abs(sp.speed - 1.0) < 1e-6);
+        }
+}
+
+void testActionAlignmentAndMisses()
+{
+    std::printf("pure: action lands on word within one frame + too little before/after\n");
+    const FrameRate r30{30, 1};
+    const QVector<TranscriptWord> words{
+        w(200, 600, "Wait"), w(600, 900, "for"), w(900, 1500, "the"), w(1500, 2200, "boom!")};
+
+    {
+        Storyboard::ShotInput s;
+        s.media = "hit.mp4";
+        s.mediaLength = 300;
+        s.actionFrame = 90;
+        const Storyboard::Plan p = Storyboard::plan({{"Wait for the boom!", 90, words, std::nullopt, std::nullopt, {s}}},
+                                                    makeOpts(r30));
+        if (!CHECK(p.ok)) {
+            std::printf("       error: %s\n", qPrintable(p.error));
+            return;
+        }
+        const Storyboard::ShotPlan& sp = p.lines[0].shots[0];
+        CHECK(sp.hasAction);
+        CHECK_EQ(sp.word, QString("boom!"));
+        CHECK_EQ(sp.materialIn, 45);
+        CHECK_EQ(sp.materialOut, 45 + 105 - 1);
+        CHECK(std::abs(sp.offMs) <= 34);
+        CHECK_EQ(sp.offMs, 0);
+        Clip c;
+        c.start = sp.startFrame;
+        c.in = sp.materialIn;
+        c.out = sp.materialOut;
+        c.speed = sp.speed;
+        const RetimeMap map(c, 300);
+        CHECK_EQ(map.pictureFrame(c.in + (45 - c.start)), 90);
+    }
+
+    {
+        Storyboard::ShotInput sText;
+        sText.media = "hit.mp4";
+        sText.mediaLength = 300;
+        sText.actionFrame = 90;
+        sText.onWord = Storyboard::WordRef::byText("BOOM");
+        const Storyboard::Plan p1 = Storyboard::plan({{"Wait for the boom!", 90, words, std::nullopt, std::nullopt, {sText}}},
+                                                     makeOpts(r30));
+        CHECK(p1.ok && p1.lines[0].shots[0].materialIn == 45 && p1.lines[0].shots[0].offMs == 0);
+
+        Storyboard::ShotInput sIdx;
+        sIdx.media = "hit.mp4";
+        sIdx.mediaLength = 300;
+        sIdx.actionFrame = 90;
+        sIdx.onWord = Storyboard::WordRef::byIndex(2);
+        const Storyboard::Plan p2 = Storyboard::plan({{"Wait for the boom!", 90, words, std::nullopt, std::nullopt, {sIdx}}},
+                                                     makeOpts(r30));
+        CHECK(p2.ok && p2.lines[0].shots[0].word == "for" && p2.lines[0].shots[0].materialIn == 72
+              && p2.lines[0].shots[0].offMs == 0);
+    }
+
+    {
+        Storyboard::ShotInput s;
+        s.media = "early.mp4";
+        s.mediaLength = 300;
+        s.actionFrame = 15;
+        const Storyboard::Plan p = Storyboard::plan({{"Wait for the boom!", 90, words, std::nullopt, std::nullopt, {s}}},
+                                                    makeOpts(r30));
+        if (CHECK(p.ok)) {
+            const Storyboard::ShotPlan& sp = p.lines[0].shots[0];
+            CHECK_EQ(sp.materialIn, 0);
+            CHECK_EQ(sp.offMs, -1000);
+            CHECK(std::abs(sp.actionAtSeconds - 0.5) < 0.01);
+            CHECK(std::abs(sp.wordAtSeconds - 1.5) < 0.01);
+        }
+    }
+
+    {
+        Storyboard::ShotInput s;
+        s.media = "late.mp4";
+        s.mediaLength = 120;
+        s.actionFrame = 114;
+        const Storyboard::Plan p = Storyboard::plan({{"Wait for the boom!", 90, words, std::nullopt, std::nullopt, {s}}},
+                                                    makeOpts(r30));
+        if (CHECK(p.ok)) {
+            const Storyboard::ShotPlan& sp = p.lines[0].shots[0];
+            CHECK_EQ(sp.materialIn, 15);
+            CHECK_EQ(sp.materialOut, 119);
+            CHECK_EQ(sp.offMs, 1800);
+        }
+    }
+
+    {
+        Storyboard::ShotInput s;
+        s.media = "hit.mp4";
+        s.mediaLength = 300;
+        s.inFrame = 10;
+        s.actionFrame = 90;
+        const Storyboard::Plan p = Storyboard::plan({{"Wait for the boom!", 90, words, std::nullopt, std::nullopt, {s}}},
+                                                    makeOpts(r30));
+        CHECK(!p.ok);
+    }
+
+    {
+        Storyboard::ShotInput s;
+        s.media = "hit.mp4";
+        s.mediaLength = 300;
+        s.actionFrame = 90;
+        s.onWord = Storyboard::WordRef::byText("missing");
+        const Storyboard::Plan p = Storyboard::plan({{"Wait for the boom!", 90, words, std::nullopt, std::nullopt, {s}}},
+                                                    makeOpts(r30));
+        CHECK(!p.ok);
+        CHECK(p.error.contains("Wait") && p.error.contains("for") && p.error.contains("the") && p.error.contains("boom!"));
+    }
+}
+
+void testSlowDownAndTooShort()
+{
+    std::printf("pure: slow down only as needed, never below 0.7, too short error, images\n");
+    const FrameRate r30{30, 1};
+    const QVector<TranscriptWord> words{w(100, 1000, "Hello")};
+
+    {
+        const Storyboard::Plan p = Storyboard::plan(
+            {{"Hello", 85, words, std::nullopt, std::nullopt, {{"a.mp4", 100, false}}}}, makeOpts(r30));
+        CHECK(p.ok && std::abs(p.lines[0].shots[0].speed - 1.0) < 1e-6);
+    }
+
+    {
+        const Storyboard::Plan p = Storyboard::plan(
+            {{"Hello", 85, words, std::nullopt, std::nullopt, {{"a.mp4", 80, false}}}}, makeOpts(r30));
+        if (CHECK(p.ok)) {
+            const Storyboard::ShotPlan& sp = p.lines[0].shots[0];
+            CHECK(std::abs(sp.speed - 0.8) < 1e-4);
+            CHECK(sp.speed >= 0.7);
+            CHECK_EQ(sp.materialIn, 0);
+            CHECK_EQ(sp.materialOut, 99);
+            Clip c;
+            c.speed = sp.speed;
+            CHECK(c.retimedLength(80) >= 100);
+        }
+    }
+
+    {
+        const Storyboard::Plan p = Storyboard::plan(
+            {{"Hello", 85, words, std::nullopt, std::nullopt, {{"a.mp4", 70, false}}}}, makeOpts(r30));
+        if (CHECK(p.ok)) {
+            const Storyboard::ShotPlan& sp = p.lines[0].shots[0];
+            CHECK(sp.speed >= 0.7 - 1e-9 && sp.speed <= 0.7 + 1e-4);
+            Clip c;
+            c.speed = sp.speed;
+            CHECK(c.retimedLength(70) >= 100);
+        }
+    }
+
+    {
+        QVector<Storyboard::LineInput> lines;
+        lines << Storyboard::LineInput{"One", 30, {w(0, 500, "One")}, std::nullopt, std::nullopt, {{"ok.mp4", 120, false}}}
+              << Storyboard::LineInput{"Two", 85, words, std::nullopt, std::nullopt, {{"short.mp4", 69, false}}};
+        const Storyboard::Plan p = Storyboard::plan(lines, makeOpts(r30));
+        CHECK(!p.ok);
+        CHECK(p.error.contains("2"));
+        CHECK(p.error.contains("3.33"));
+        CHECK(p.error.contains("2.30"));
+    }
+
+    {
+        Storyboard::LineInput li;
+        li.holdFrames = 1000;
+        li.shots = {{"photo.png", 150, true}};
+        const Storyboard::Plan p = Storyboard::plan({li}, makeOpts(r30));
+        if (CHECK(p.ok)) {
+            const Storyboard::ShotPlan& sp = p.lines[0].shots[0];
+            CHECK(std::abs(sp.speed - 1.0) < 1e-6);
+            CHECK_EQ(sp.endFrame - sp.startFrame, 1000);
+            CHECK_EQ(sp.materialIn, 0);
+            CHECK_EQ(sp.materialOut, 999);
+        }
+    }
+}
+
+void testSilentBeatAndTwoShots()
+{
+    std::printf("pure: silent beat + two shots in one line\n");
+    const FrameRate r30{30, 1};
+    const QVector<TranscriptWord> words{
+        w(100, 400, "Open"), w(400, 600, "the"), w(600, 1000, "door"), w(1000, 1500, "and"), w(1500, 2200, "jump!")};
+
+    Storyboard::LineInput silent;
+    silent.holdFrames = 60;
+    silent.shots = {{"intro.png", 150, true}};
+
+    Storyboard::ShotInput s0;
+    s0.media = "a.mp4";
+    s0.mediaLength = 200;
+
+    Storyboard::ShotInput s1;
+    s1.media = "b.mp4";
+    s1.mediaLength = 300;
+    s1.fromWord = Storyboard::WordRef::byText("and");
+    s1.actionFrame = 60;
+    s1.onWord = Storyboard::WordRef::byText("jump");
+
+    Storyboard::LineInput spoken{"Open the door and jump!", 90, words, std::nullopt, std::nullopt, {s0, s1}};
+
+    const Storyboard::Plan p = Storyboard::plan({silent, spoken}, makeOpts(r30));
+    if (!CHECK(p.ok)) {
+        std::printf("       error: %s\n", qPrintable(p.error));
+        return;
+    }
+    if (!CHECK_EQ(int(p.lines.size()), 2)) return;
+    CHECK_EQ(p.lines[0].fromFrame, 0);
+    CHECK_EQ(p.lines[0].toFrame, 60);
+    CHECK_EQ(p.lines[0].speechFrames, 0);
+    CHECK_EQ(p.lines[1].fromFrame, 60);
+    CHECK_EQ(p.lines[1].toFrame, 165);
+    if (!CHECK_EQ(int(p.lines[1].shots.size()), 2)) return;
+    CHECK_EQ(p.lines[1].shots[0].startFrame, 60);
+    CHECK_EQ(p.lines[1].shots[0].endFrame, 90);
+    CHECK_EQ(p.lines[1].shots[1].startFrame, 90);
+    CHECK_EQ(p.lines[1].shots[1].endFrame, 165);
+    CHECK_EQ(p.lines[1].shots[1].materialIn, 45);
+    CHECK_EQ(p.lines[1].shots[1].offMs, 0);
+    CHECK_EQ(p.lines[1].shots[1].word, QString("jump!"));
+
+    Storyboard::ShotInput bad = s1;
+    bad.fromWord = {};
+    const Storyboard::Plan pBad = Storyboard::plan({{"Open the door and jump!", 90, words, std::nullopt, std::nullopt, {s0, bad}}},
+                                                   makeOpts(r30));
+    CHECK(!pBad.ok);
+}
+
+void testFrameRates30And2997()
+{
+    std::printf("pure: frame rates 30 and 29.97\n");
+    for (const FrameRate& rate : {FrameRate{30, 1}, FrameRate{30000, 1001}}) {
+        const double fps = rate.fps();
+        QVector<Storyboard::LineInput> lines;
+        for (int i = 0; i < 4; ++i) {
+            Storyboard::ShotInput sh;
+            sh.media = QString("c%1.mp4").arg(i);
+            sh.mediaLength = 400;
+            if (i == 3) sh.actionFrame = int(std::lround(3.0 * fps));
+            const QVector<TranscriptWord> words{w(200, 900, "Line"), w(900, 1600, "number"),
+                                                w(1600, 2300, QString::number(i + 1))};
+            lines << Storyboard::LineInput{QString("Line number %1").arg(i + 1), int(std::lround(2.5 * fps)), words,
+                                           std::nullopt, std::nullopt, {sh}};
+        }
+        const Storyboard::Plan p = Storyboard::plan(lines, makeOpts(rate));
+        if (!CHECK(p.ok)) {
+            std::printf("       fps %.3f error: %s\n", fps, qPrintable(p.error));
+            continue;
+        }
+        for (int i = 0; i + 1 < p.lines.size(); ++i) CHECK_EQ(p.lines[i].toFrame, p.lines[i + 1].fromFrame);
+        const Storyboard::ShotPlan& sp = p.lines[3].shots[0];
+        const double oneFrameMs = 1000.0 / fps;
+        if (!CHECK(std::abs(sp.offMs) < oneFrameMs))
+            std::printf("       fps %.3f offMs=%d (one frame %.2f ms)\n", fps, sp.offMs, oneFrameMs);
+        Clip c;
+        c.start = sp.startFrame;
+        c.in = sp.materialIn;
+        c.out = sp.materialOut;
+        c.speed = sp.speed;
+        const RetimeMap map(c, 400);
+        const int wordFrame = int(std::lround(sp.wordAtSeconds * fps));
+        const int shown = map.pictureFrame(c.in + (wordFrame - c.start));
+        CHECK(std::abs(shown - int(std::lround(3.0 * fps))) <= 1);
+    }
+}
+
+void writeBlankProject(const QString& path, FrameRate rate = {30, 1})
+{
+    ProjectData d;
+    d.format = {320, 180, rate};
+    d.timeline.video.resize(1);
+    d.timeline.audio.resize(1);
+    QFile f(path);
+    CHECK(f.open(QIODevice::WriteOnly));
+    f.write(ProjectFile::toJson(d, path));
+    f.close();
+}
+
+void testCliStoryboardOp(const QString& dir, const QString& voice, const QString& log)
+{
+    std::printf("op: six generated clips -> gapless, picture-only, sound:true, occupied, wrong word, captions, undo, prepareSpeech, plan\n");
+    if (!Check::haveFfmpeg()) return;
+
+    // Generate six short 5-second video clips with both picture and audio
+    QStringList clips;
+    for (int i = 0; i < 6; ++i) {
+        const QString p = Check::makeMedia(
+            QDir(dir).filePath(QString("clip%1.mp4").arg(i + 1)),
+            {"-f", "lavfi", "-i", QString("color=c=#%1%2%3:s=320x180:r=30:d=5").arg(30 + i * 30, 2, 16, QChar('0'))
+                                      .arg(80 + i * 20, 2, 16, QChar('0')).arg(140 - i * 15, 2, 16, QChar('0')),
+             "-f", "lavfi", "-i", QString("sine=frequency=%1:duration=5").arg(300 + i * 50),
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"});
+        if (!CHECK(!p.isEmpty())) return;
+        clips << p;
+    }
+    // Also a still image for silent beat / image test
+    const QString stillPath = QDir(dir).filePath("card.png");
+    QImage img(320, 180, QImage::Format_RGB32);
+    img.fill(Qt::darkBlue);
+    CHECK(img.save(stillPath));
+
+    const QStringList texts{
+        "First sentence opens the story.",
+        "Second beat builds the tension.",
+        "Third moment drops the hammer!",
+        "Fourth cut shows the reaction.",
+        "Fifth line turns the whole thing.",
+        "Sixth line lands the ending."
+    };
+
+    // ---- 1. Six lines with six generated clips: gapless V1, picture-only by default, captions track, notes ----
+    const QString proj1 = QDir(dir).filePath("story6.schneidi");
+    writeBlankProject(proj1);
+    QJsonArray lines6;
+    for (int i = 0; i < 6; ++i) {
+        QJsonObject l{{"text", texts[i]}, {"media", clips[i]}};
+        if (i == 2) {
+            l["action"] = "2.5s";
+            l["on"] = "hammer";
+            l["pause"] = 0.6;
+        }
+        lines6 << l;
+    }
+    const QJsonObject op6{{"op", "storyboard"}, {"lines", lines6}, {"voice", voice}, {"captions", "karaoke"}, {"max_words", 3}};
+    QJsonObject res = runCmd("edit", {{"project", proj1}, {"ops", QJsonArray{op6}}});
+    const QJsonObject sbNote = findStoryboardNote(res);
+    CHECK(sbNote.value("length_s").toDouble() > 8.0);
+    const QJsonArray noteLines = sbNote.value("lines").toArray();
+    if (CHECK_EQ(int(noteLines.size()), 6)) {
+        CHECK_EQ(noteLines[0].toObject().value("n").toInt(), 1);
+        CHECK_EQ(noteLines[2].toObject().value("n").toInt(), 3);
+        const QJsonObject shot2 = noteLines[2].toObject().value("shots").toArray().first().toObject();
+        CHECK_EQ(shot2.value("word").toString(), QString("hammer!"));
+        CHECK(std::abs(shot2.value("off_ms").toInt()) <= 34); // within 1 frame at 30 fps
+    }
+
+    // Load saved project and verify zero black frame ranges on V1, picture-only default, one voice track, one captions track
+    {
+        ProjectData back;
+        QString err;
+        if (!CHECK(ProjectFile::load(proj1, &back, &err))) return;
+        const Timeline& tl = back.timeline;
+        if (!CHECK(tl.video.size() >= 1) || !CHECK_EQ(int(tl.video[0].clips.size()), 6)) return;
+        CHECK_EQ(tl.video[0].clips.first().start, 0);
+        for (int i = 0; i + 1 < tl.video[0].clips.size(); ++i)
+            CHECK_EQ(tl.video[0].clips[i].end(), tl.video[0].clips[i + 1].start);
+        const int vEnd = tl.video[0].clips.last().end();
+        const int tlEnd = TimelineOps::endFrame(tl);
+        CHECK_EQ(vEnd, tlEnd); // picture runs all the way to the end (incl. tail)
+
+        // ExportCheck must report ZERO "black" issues
+        Project p;
+        p.load(back);
+        const QVector<ExportCheck::Issue> issues = ExportCheck::timeline(p.renderTimeline(), 0, tlEnd, p.format());
+        int blackIssues = 0;
+        for (const ExportCheck::Issue& is : issues)
+            if (is.check == QLatin1String("black")) ++blackIssues;
+        CHECK_EQ(blackIssues, 0);
+
+        // Picture-only by default: ONLY the 6 voice clips on A1, NO clip audio from clips[0..5] anywhere
+        CHECK_EQ(int(tl.audio.size()), 1);
+        CHECK_EQ(int(tl.audio[0].clips.size()), 6);
+        for (const Clip& ac : tl.audio[0].clips) {
+            CHECK(!clips.contains(ac.mediaPath));
+            CHECK(ac.mediaPath.endsWith(".wav"));
+        }
+        // ONE subtitle track covering all 6 lines
+        if (CHECK_EQ(int(tl.subtitles.size()), 1)) {
+            const SubtitleTrack& st = tl.subtitles[0];
+            CHECK(st.captions.mode == CaptionMode::Karaoke);
+            CHECK(st.cues.size() >= 6);
+            CHECK(st.cues.last().end <= vEnd + 1);
+        }
+    }
+
+    // ---- 2. Occupied track refused with NOTHING changed ----
+    {
+        ProjectData beforeData;
+        CHECK(ProjectFile::load(proj1, &beforeData, nullptr));
+        const QString beforeDump = Check::dump(beforeData.timeline);
+        const QString errMsg = editError(proj1, {QJsonObject{{"op", "storyboard"},
+                                                             {"lines", QJsonArray{QJsonObject{{"text", "Clash."}, {"media", clips[0]}}}},
+                                                             {"voice", voice}}});
+        CHECK(errMsg.startsWith("FAILED"));
+        ProjectData afterData;
+        CHECK(ProjectFile::load(proj1, &afterData, nullptr));
+        CHECK_EQ(Check::dump(afterData.timeline), beforeDump);
+    }
+
+    // ---- 3. Wrong word in `on` lists the line's words; `in` + `action` refused; bad nested key refused ----
+    {
+        const QString projErr = QDir(dir).filePath("err.schneidi");
+        writeBlankProject(projErr);
+        const QString badOn = editError(projErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{QJsonObject{{"text", "Alpha beta gamma."}, {"media", clips[0]}, {"action", "2s"}, {"on", "delta"}}}}}});
+        CHECK(badOn.startsWith("BAD_ARGUMENT"));
+        CHECK(badOn.contains("Alpha") && badOn.contains("beta") && badOn.contains("gamma."));
+
+        const QString bothInAction = editError(projErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{QJsonObject{{"text", "Alpha beta."}, {"media", clips[0]}, {"in", "1s"}, {"action", "2s"}}}}}});
+        CHECK(bothInAction.startsWith("BAD_ARGUMENT"));
+
+        const QString badNested = editError(projErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{QJsonObject{{"text", "Alpha."}, {"media", clips[0]}, {"bogus_key", 1}}}}}});
+        CHECK(badNested.startsWith("BAD_ARGUMENT") && badNested.contains("lines[0]: unknown key 'bogus_key'"));
+    }
+
+    // ---- 4. sound:true keeps clip's own audio on another track without overwriting voice ----
+    {
+        const QString projSound = QDir(dir).filePath("sound.schneidi");
+        writeBlankProject(projSound);
+        QJsonArray lines;
+        lines << QJsonObject{{"text", "Quiet picture."}, {"media", clips[0]}}
+              << QJsonObject{{"text", "Loud clip audio!"}, {"media", clips[1]}, {"sound", true}}
+              << QJsonObject{{"hold", "1.5s"}, {"media", stillPath}};
+        runCmd("edit", {{"project", projSound}, {"ops", QJsonArray{QJsonObject{{"op", "storyboard"}, {"lines", lines}, {"voice", voice}}}}});
+        ProjectData back;
+        CHECK(ProjectFile::load(projSound, &back, nullptr));
+        const Timeline& tl = back.timeline;
+        CHECK_EQ(int(tl.video[0].clips.size()), 3);
+        // A1 = 2 voice clips; A2 = 1 clip audio from clips[1]
+        if (CHECK(tl.audio.size() >= 2)) {
+            CHECK_EQ(int(tl.audio[0].clips.size()), 2);
+            CHECK_EQ(int(tl.audio[1].clips.size()), 1);
+            CHECK_EQ(tl.audio[1].clips[0].mediaPath, clips[1]);
+            CHECK_EQ(tl.audio[1].clips[0].start, tl.video[0].clips[1].start);
+            CHECK_EQ(tl.audio[1].clips[0].end(), tl.video[0].clips[1].end());
+        }
+    }
+
+    // ---- 5. One undo step (in-app LiveHost with unlimited undo stack, including captions) ----
+    {
+        FakeLiveHost host;
+        ProjectData init;
+        init.format = {320, 180, {30, 1}};
+        init.timeline = emptyTimeline();
+        host.project.load(init);
+        host.path = QDir(dir).filePath("live.schneidi");
+        Cli::Live::ScopedHost guard(&host);
+        const int undoBefore = host.project.undoStack()->index();
+        const QJsonObject opLive{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"captions", "word"},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "Line one."}, {"media", clips[0]}},
+                QJsonObject{{"text", "Line two with sound."}, {"media", clips[1]}, {"sound", true}},
+                QJsonObject{{"text", "Line three."}, {"shots", QJsonArray{
+                    QJsonObject{{"media", clips[2]}},
+                    QJsonObject{{"from", 2}, {"media", clips[3]}, {"action", "2s"}, {"on", 2}}
+                }}}
+            }}
+        };
+        runCmd("edit", {{"project", "@app"}, {"ops", QJsonArray{opLive}}});
+        CHECK_EQ(host.project.undoStack()->index(), undoBefore + 1);
+        CHECK_EQ(int(host.project.timeline().video[0].clips.size()), 4); // 1 + 1 + 2 shots
+        CHECK_EQ(int(host.project.timeline().subtitles.size()), 1);
+
+        // One single undo restores the completely empty timeline
+        host.project.undoStack()->undo();
+        CHECK(host.project.timeline().video[0].clips.isEmpty());
+        for (const Track& a : host.project.timeline().audio) CHECK(a.clips.isEmpty());
+        CHECK(host.project.timeline().subtitles.isEmpty());
+
+        // Redo restores everything
+        host.project.undoStack()->redo();
+        CHECK_EQ(int(host.project.timeline().video[0].clips.size()), 4);
+        CHECK_EQ(int(host.project.timeline().subtitles.size()), 1);
+    }
+
+    // ---- 6. dry_run & plan + prepareSpeech (0 new piper runs after prepareSpeech) ----
+    {
+        const QString projPlan = QDir(dir).filePath("plan.schneidi");
+        writeBlankProject(projPlan);
+        const QJsonObject opPlan{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"captions", "lines"},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "Planned opening line."}, {"media", clips[0]}},
+                QJsonObject{{"text", "Planned closing line."}, {"media", clips[1]}, {"action", "2s"}}
+            }}
+        };
+        // prepareSpeech synthesizes & caches all lines beforehand
+        QDir(Speech::folder(projPlan)).removeRecursively();
+        QFile::remove(log);
+        Cli::Context prepCtx;
+        const QJsonObject prepared =
+            Cli::detail::prepareSpeech(QJsonObject{{"project", projPlan}, {"ops", QJsonArray{opPlan}}}, prepCtx);
+        CHECK_EQ(fakeRuns(log), 2);
+        CHECK_EQ(prepared.value("ops").toArray().first().toObject().value("voice").toString(), voice);
+
+        // dry_run: 0 new piper calls, project stays empty
+        const QJsonObject dryRes = runCmd("edit", {{"project", projPlan}, {"ops", prepared.value("ops")}, {"dry_run", true}});
+        CHECK_EQ(fakeRuns(log), 2);
+        CHECK(!dryRes.value("saved").toBool());
+        CHECK(!findStoryboardNote(dryRes).isEmpty());
+        {
+            ProjectData checkEmpty;
+            CHECK(ProjectFile::load(projPlan, &checkEmpty, nullptr));
+            CHECK(checkEmpty.timeline.video[0].clips.isEmpty());
+        }
+
+        // plan:true then plan_id + run:"all": 0 new piper calls, then saved
+        const QJsonObject planRes = runCmd("edit", {{"project", projPlan}, {"ops", prepared.value("ops")}, {"plan", true}});
+        CHECK_EQ(fakeRuns(log), 2);
+        const QString planId = planRes.value("plan").toObject().value("id").toString();
+        CHECK(!planId.isEmpty());
+        runCmd("edit", {{"project", projPlan}, {"plan_id", planId}, {"run", "all"}});
+        CHECK_EQ(fakeRuns(log), 2);
+        ProjectData back;
+        CHECK(ProjectFile::load(projPlan, &back, nullptr));
+        CHECK_EQ(int(back.timeline.video[0].clips.size()), 2);
+        CHECK_EQ(int(back.timeline.subtitles.size()), 1);
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (qEnvironmentVariableIsSet("SCHNEIDI_FAKE_PIPER")) {
+        QCoreApplication app(argc, argv);
+        return fakePiper(app.arguments());
+    }
+    Check::initEnv();
+    QGuiApplication app(argc, argv);
+    Check::initApp("storyboard");
+    Check::initEngine();
+    std::setlocale(LC_NUMERIC, "C");
+    QDir(Extensions::rootDir()).removeRecursively();
+
+    testGaplessSlotsAndTail();
+    testActionAlignmentAndMisses();
+    testSlowDownAndTooShort();
+    testSilentBeatAndTwoShots();
+    testFrameRates30And2997();
+
+    QTemporaryDir tmp;
+    if (!CHECK(tmp.isValid())) return Check::result();
+    const QString log = tmp.filePath("piper.log");
+    qputenv("SCHNEIDI_PIPER", QCoreApplication::applicationFilePath().toUtf8());
+    qputenv("SCHNEIDI_FAKE_PIPER", log.toUtf8());
+    const QString voice = tmp.filePath("en_US-test-medium.onnx");
+    QFile(voice).open(QIODevice::WriteOnly);
+    QFile(voice + ".json").open(QIODevice::WriteOnly);
+    qputenv("SCHNEIDI_TTS_WORDS", "estimate");
+
+    testCliStoryboardOp(tmp.path(), voice, log);
+
+    qunsetenv("SCHNEIDI_FAKE_PIPER");
+    qunsetenv("SCHNEIDI_PIPER");
+    QDir(Extensions::rootDir()).removeRecursively();
+    return Check::result();
+}

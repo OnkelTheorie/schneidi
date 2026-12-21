@@ -27,6 +27,10 @@ struct Data;
 namespace Beats {
 struct Result;
 }
+namespace Tts {
+struct Request;
+struct Result;
+}
 struct BrandKit;
 struct CompRecipe;
 
@@ -239,6 +243,7 @@ void addStoryOps(QVector<OpDef>& ops); // EditOpsStory.cpp: story sections, note
 void addMusicOps(QVector<OpDef>& ops); // EditOpsMusic.cpp: music edit
 void addSfxOps(QVector<OpDef>& ops);   // EditOpsSfx.cpp: sound effects
 void addTalkOps(QVector<OpDef>& ops);  // EditOpsTalk.cpp: talking head / interview
+void addStoryboardOps(QVector<OpDef>& ops); // EditOpsStoryboard.cpp: script to gapless picture story
 // Compositing graph (0.19, EditOpsComp.cpp): ops comp, comp_from, node, track_node
 void addCompOps(QVector<OpDef>& ops);
 // Shapes (0.22, EditOpsShape.cpp): ops shape, clip_shape; a shape title as `info` shows it
@@ -313,9 +318,15 @@ QJsonObject withSoundSync(const QJsonObject& editArgs, Context& ctx);
 void applyInterpolate(Session& s, const QJsonObject& op, const QVector<int>& ids, double slowest);
 // The edit op 'captions' (EditOpsEdit.cpp), for ops that make word captions of their own (speak)
 void captionsOp(Session& s, const QJsonObject& op);
-// Live: the speech of the 'speak' and 'dub' ops is made here in schneidi-cli (piper, whisper), the app finds the files
-// ready; each op gets its voice written in (the default voice is the same in both then)
+// Live: the speech of the 'speak', 'dub' and 'storyboard' ops is made here in schneidi-cli (piper, whisper), the app
+// finds the files ready; each op gets its voice written in (the default voice is the same in both then)
 QJsonObject prepareSpeech(const QJsonObject& editArgs, Context& ctx);
+// Shared Piper speech helpers from EditOpsAudio.cpp (reused by EditOpsStoryboard.cpp)
+QString resolveVoice(const QJsonObject& op);
+Tts::Result makeSpeech(const Tts::Request& r);
+// Live preparation of one 'storyboard' op (EditOpsStoryboard.cpp, called by prepareSpeech)
+QJsonObject prepareStoryboardSpeech(const QString& projectPath, const QJsonObject& op,
+                                    const std::function<void(double)>& progress = {});
 // Live: the pictures Auto-Reframe ops ('reframe', new_timeline with reframe:'auto') need are measured here in
 // schneidi-cli into the shared cache (engine/ReframeAnalysis), so the app does not decode while the user waits
 void prepareReframe(const QJsonObject& editArgs, Context& ctx);

@@ -856,12 +856,13 @@ QJsonObject cmdEdit(const QJsonObject& a, Context& ctx)
                                                                                          .left(60));
         fail("BAD_ARGUMENT", came + ": edit needs a non-empty list of operations" + example);
     }
-    // A plan keeps where the app's playhead is now: `speak` without `at` lands there, not where the playhead is when
-    // the user runs the plan (the playhead is not part of the plan's base)
+    // A plan keeps where the app's playhead is now: `speak` / `storyboard` without `at` lands there, not where the
+    // playhead is when the user runs the plan (the playhead is not part of the plan's base)
     if (plan && s.app.contains("playhead"))
         for (int i = 0; i < ops.size(); ++i) {
             QJsonObject op = ops[i].toObject();
-            if (op.value("op").toString() != "speak" || op.contains("at")) continue;
+            const QString name = op.value("op").toString();
+            if ((name != "speak" && name != "storyboard") || op.contains("at")) continue;
             op["at"] = s.app.value("playhead").toInt(0);
             ops[i] = op;
         }
