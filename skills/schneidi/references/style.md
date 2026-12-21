@@ -77,3 +77,16 @@ Logo, brand colors and fonts belong in the brand kit ([brand.md](brand.md)), not
 A rule is a target, not a grid: cut where the sentence or the movement ends, nearest to the wanted pace. After the
 edit measure your own render the same way (`scenes` `min:"0.1s"`, `loudness`, a `frames` sheet) and compare it with the
 style sheet before you say it is done. What the user asks for right now goes before it.
+
+## One look over everything: ink print on the beat
+Very different clips (renders, stock, game, photos) become one video when they share a hard look, one accent colour and
+one recurring figure. Few ideas, repeated on the beat, beat many effects.
+1. Tempo first: `music_bed` with a fixed `bpm`, or `beats` of the song. Place the clips on beats: calm start (3-4 beats a
+   shot), then a new picture on every beat, one or two beats of black with a single word before the drop, then the figure
+   large. Give every clip 2-3 frames more than its slot; the next `place` overwrites them, so no black gap flashes.
+2. `{op:'adjustment', at:0, duration:<end>, track:<one above the clips>}`, then `{op:'effect', clips:[<its id>],
+   preset:'ink'}`. Orange things keep the accent colour; `params` color1 = accent, color2 = paper, p1 = brighter/darker.
+3. Strips on the beat: `{op:'effect', clips:[<its id>], effect:'shader', params:{p3:<bpm>}}` - counted from the start of
+   the adjustment clip, so start it on a beat.
+4. Zoom in (`transform` zoom 1.5-1.8): small figures drown in black and white. Words go on a track ABOVE the
+   adjustment clip, heavy font, dark box behind them. Look at it with `frames` before rendering.

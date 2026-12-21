@@ -1578,7 +1578,7 @@ QVector<OpDef> makeOps()
          opSubtitles, {}, {{"cues[]", kSubCueKeys}, {"words[]", kSubWordKeys}, {"readable", kReadableKeys}}},
         {"effect", "{op:'effect', clips, effect, params?:{key: value}, enabled?, remove?} or {op:'effect', clips, preset} "
                    "or {op:'effect', clips, effect, move:'up'|'down'|'first'|'last'|place}",
-         "add/set/remove an effect (ids and parameters: `effects`); preset = effect preset from `effects` (bundled look 'edit' = LUT + light glow, one step); move = "
+         "add/set/remove an effect (ids and parameters: `effects`); preset = effect preset from `effects` (bundled looks: 'edit' = LUT + light glow; 'ink' = black and white print + orange accent, on an adjustment clip over the whole edit; its shader.p3 = BPM flashes inverted strips on the beats); move = "
          "change the order the clip's effects render in",
          "Effects render in the order `info` lists them (a new one comes last), which matters: blur then pixelate "
          "gives soft blocks, pixelate then blur a smooth picture. move:'up' renders the effect one place "

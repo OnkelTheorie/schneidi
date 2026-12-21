@@ -76,6 +76,9 @@ constexpr Look kLooks[] = {
     {"edit", N_("Social-Media-Look"),
      N_("Wie in Social-Media-Videos: kräftigere Farben, Schatten türkis, Lichter orange, leichtes Glühen; Hauttöne "
         "bleiben natürlich")},
+    {"ink", N_("Tinte"),
+     N_("Hartes Schwarz-Weiß wie gedruckt, nur Orangetöne bleiben als Akzentfarbe; verbindet ganz verschiedene Clips. Am "
+        "besten auf einer Einstellungsebene. Wert 3 = Tempo in BPM: dann blitzen auf jedem Schlag umgekehrte Streifen")},
 };
 
 QString lookPath(const char* id) { return QString(kLookDir) + QString::fromLatin1(id) + ".xml"; }

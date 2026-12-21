@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Test the bundled look "Edit" (assets/presets/edit.xml = LUT assets/luts/edit.cube + a light glow): listed in the
+// Test the bundled looks: "Ink" (a shader, see testInk) and "Edit" (assets/presets/edit.xml = LUT assets/luts/edit.cube + a light glow): listed in the
 // Effects Library and by `effects`, found by name for the `effect` op, applied as one undo step, and its pixels go the
 // expected way (shadows teal, highlights orange, saturation up but skin not neon); the glow's strength keeps it mild.
 // Before/after pictures: LOOK_EDIT_DUMP=<dir> build/tests/test_look_edit
@@ -7,6 +7,7 @@
 
 #include "cli/Commands.h"
 #include "cli/CommandsDetail.h"
+#include "core/CodeTrust.h"
 #include "core/Editor.h"
 #include "core/EffectFolders.h"
 #include "core/EffectRegistry.h"
@@ -15,6 +16,7 @@
 #include "core/Selection.h"
 #include "engine/ColorGrade.h"
 #include "engine/VideoEffects.h"
+#include "engine/picture/CustomEffects.h"
 
 #include <QApplication>
 #include <QDir>
@@ -235,6 +237,74 @@ void dump(const QString& dir)
 
 } // namespace
 
+// The bundled look "Ink" (assets/presets/ink.xml = a shader): its code is schneidi's own, so it renders without asking for
+// trust - also in a project somebody else made with it - while changed code stays foreign. White paper, black ink, the
+// accent colour on orange things, inverted strips only with a tempo (p3)
+void testInk()
+{
+    CodeTrust::resetForTests();
+    const QString path = Cli::detail::findAsset(Cli::detail::Asset::Preset, "ink");
+    CHECK_EQ(path, QString(":/presets/ink.xml"));
+    CHECK(!EffectFolders::builtinPresetDescription(path).isEmpty());
+    const Presets::Mapped m = Presets::map(Presets::load(path));
+    CHECK(m.skipped.isEmpty());
+    CHECK_EQ(int(m.effects.size()), 1);
+    if (m.effects.size() != 1) return;
+    const EffectInstance& e = m.effects.first();
+    CHECK_EQ(e.effectId, QString("shader"));
+    const QString code = e.params.value("code").toString();
+    CHECK(code.contains("vec4 effect(vec2 uv)"));
+    CHECK(CodeTrust::isTrusted(code));
+    CHECK(CodeTrust::admit("/somewhere/of-a-friend.schneidi", {code}));
+    CHECK(!CodeTrust::isTrusted(code + "\n// changed"));
+    CHECK_EQ(e.params.value("p3").toDouble(), 0.0); // no strips until a tempo is set
+
+    if (QString why; !Picture::Custom::shaderRenderable(&why)) {
+        qInfo("ink: not drawn here (%s)", qPrintable(why));
+        return;
+    }
+    CHECK_EQ(Picture::Custom::checkShader(code), QString());
+    // Left third dark, middle light, right orange
+    const int W = 540, H = 960;
+    QImage in(W, H, QImage::Format_RGBA8888);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+            in.setPixelColor(x, y, x < W / 3 ? QColor(12, 12, 16) : x < 2 * W / 3 ? QColor(235, 235, 235) : QColor(225, 110, 50));
+    Picture::Custom::ShaderValues v;
+    v.fps = 30;
+    v.p[1] = e.params.value("p2").toDouble();
+    v.color1 = e.params.value("color1").value<QColor>();
+    v.color2 = e.params.value("color2").value<QColor>();
+    const auto draw = [&](double seconds, double bpm) {
+        QImage out = in.copy();
+        v.seconds = seconds;
+        v.frame = std::lround(seconds * 30);
+        v.p[2] = bpm;
+        QString err;
+        CHECK(Picture::Custom::applyShader(code, v, out.bits(), W, H, &err));
+        CHECK_EQ(err, QString());
+        return out;
+    };
+    const auto mean = [&](const QImage& img, int x0, int x1) {
+        double r = 0, g = 0, b = 0;
+        int n = 0;
+        for (int y = 0; y < H; y += 3)
+            for (int x = x0; x < x1; x += 3, ++n) {
+                const QColor c = img.pixelColor(x, y);
+                r += c.red(), g += c.green(), b += c.blue();
+            }
+        return Rgb{int(r / n), int(g / n), int(b / n)};
+    };
+    const QImage still = draw(0.5, 0);
+    const Rgb dark = mean(still, 10, W / 3 - 40), light = mean(still, W / 3 + 40, 2 * W / 3 - 40), hot = mean(still, 2 * W / 3 + 40, W - 10);
+    CHECK(dark.r < 60);
+    CHECK(light.r > 200 && std::abs(light.r - light.b) < 25);
+    CHECK(hot.r - hot.b > 60);
+    // 120 BPM: a strip on the beat (0.5 s), none between the beats
+    CHECK(mean(draw(0.5667, 120), 10, W / 3 - 40).r > dark.r + 15);
+    CHECK(std::abs(mean(draw(0.75, 120), 10, W / 3 - 40).r - dark.r) < 6);
+}
+
 int main(int argc, char** argv)
 {
     Check::initEnv();
@@ -245,6 +315,7 @@ int main(int argc, char** argv)
     testOneUndoStep();
     testColors();
     testGlowMild();
+    testInk();
     if (const QByteArray d = qgetenv("LOOK_EDIT_DUMP"); !d.isEmpty()) dump(QString::fromLocal8Bit(d));
     return Check::result();
 }

@@ -4457,5 +4457,7 @@
  "Der leere Anfang (%1 s) wird weggelassen.": "The empty start (%1 s) is left out.",
  "Der leere Anfang (%1 s) bleibt im Video – schwarz.": "The empty start (%1 s) stays in the video – black.",
  "Beginnt der erste Clip nicht am Anfang der Timeline, startet der Export bei ihm – ohne schwarzen Vorlauf. Bild, Ton, Untertitel und Kapitel rücken mit. Die Timeline bleibt, wie sie ist. Ein In/Out-Bereich wird immer genau so exportiert.": "When the first clip does not start at the beginning of the timeline, the export starts at it – no black lead-in. Picture, sound, subtitles and chapters move along. The timeline stays as it is. An In/Out range is always exported exactly as set.",
-  "Storyboard": "Storyboard"
+  "Storyboard": "Storyboard",
+  "Tinte": "Ink",
+  "Hartes Schwarz-Weiß wie gedruckt, nur Orangetöne bleiben als Akzentfarbe; verbindet ganz verschiedene Clips. Am besten auf einer Einstellungsebene. Wert 3 = Tempo in BPM: dann blitzen auf jedem Schlag umgekehrte Streifen": "Hard black and white like a print, only orange tones stay as the accent color; ties very different clips together. Best on an adjustment clip. Value 3 = tempo in BPM: inverted strips then flash on every beat"
 }
