@@ -243,6 +243,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/Vocabulary.h         src/core/Vocabulary.cpp
     src/core/TimelineStory.h      src/core/TimelineStory.cpp
     src/core/Story.h              src/core/Story.cpp
+    src/core/Storyboard.h         src/core/Storyboard.cpp
     src/core/Chapters.h           src/core/Chapters.cpp
     src/core/Voiceover.h          src/core/Voiceover.cpp
     src/core/Generators.h         src/core/Generators.cpp

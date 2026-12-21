@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "core/Storyboard.h"
+#include "core/Retime.h"
+
+#include <QFileInfo>
+#include <QStringList>
+
+#include <algorithm>
+#include <cmath>
+
+namespace Storyboard {
+
+namespace {
+
+QString stripPunct(const QString& text)
+{
+    const QString t = text.trimmed();
+    qsizetype a = 0, b = t.size();
+    while (a < b && (t[a].isPunct() || t[a].isSymbol())) ++a;
+    while (b > a && (t[b - 1].isPunct() || t[b - 1].isSymbol())) --b;
+    return t.mid(a, b - a);
+}
+
+QString formatWordList(const QVector<TranscriptWord>& words, int lineNumber)
+{
+    QStringList parts;
+    parts.reserve(words.size());
+    for (int i = 0; i < words.size(); ++i)
+        parts << QStringLiteral("%1:\"%2\"").arg(i + 1).arg(words[i].text);
+    return QStringLiteral("words in line %1: %2").arg(lineNumber).arg(parts.join(QStringLiteral(", ")));
+}
+
+QString fmtSec(double s) { return QString::number(s, 'f', 2); }
+
+int retimedMaterialLength(int mediaLength, double speed)
+{
+    if (mediaLength <= 0) return 0;
+    if (speed == 1.0) return mediaLength;
+    return int(std::clamp(double(mediaLength) / speed, 1.0, double(1 << 30)));
+}
+
+// Largest speed in [kMinSpeed, 1.0) where source range [srcIn, mediaLength) provides at least `slotLen` material
+// frames without exceeding Clip::retimedLength(mediaLength). Assumes kMinSpeed already fits.
+double solveSlowSpeed(int mediaLength, int srcIn, int slotLen)
+{
+    const auto fits = [&](double v) {
+        const int avail = retimedMaterialLength(mediaLength, v);
+        const int sIn = srcIn > 0 ? RetimeMap::materialForPicture(srcIn, v) : 0;
+        return sIn + slotLen <= avail;
+    };
+    const int availSource = mediaLength - srcIn;
+    double hi = std::clamp(double(availSource) / double(slotLen), kMinSpeed, 1.0);
+    if (fits(hi)) return hi;
+    double lo = kMinSpeed;
+    for (int iter = 0; iter < 32; ++iter) {
+        const double mid = 0.5 * (lo + hi);
+        if (fits(mid)) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
+} // namespace
+
+int resolveWord(const QVector<TranscriptWord>& words, const WordRef& ref, int lineNumber, const QString& field,
+                QString* error, int preferFrom, int preferTo)
+{
+    const auto fail = [&](const QString& msg) {
+        if (error) *error = msg;
+        return -1;
+    };
+    if (words.isEmpty())
+        return fail(QStringLiteral("line %1: '%2' cannot match a word (line %1 has no spoken words)")
+                        .arg(lineNumber)
+                        .arg(field));
+    if (ref.kind == WordRef::Kind::Index) {
+        if (ref.index < 1 || ref.index > words.size())
+            return fail(QStringLiteral("line %1: '%2' word number %3 out of range 1..%4 (%5)")
+                            .arg(lineNumber)
+                            .arg(field)
+                            .arg(ref.index)
+                            .arg(words.size())
+                            .arg(formatWordList(words, lineNumber)));
+        return ref.index - 1;
+    }
+    if (ref.kind == WordRef::Kind::Text) {
+        const QString query = ref.text.trimmed();
+        if (query.isEmpty())
+            return fail(QStringLiteral("line %1: '%2' word is empty (%3)")
+                            .arg(lineNumber)
+                            .arg(field, formatWordList(words, lineNumber)));
+        const QString cleanQuery = stripPunct(query);
+        const int from = std::clamp(preferFrom, 0, int(words.size()));
+        const int to = (preferTo < 0 || preferTo > words.size()) ? int(words.size()) : std::max(from, preferTo);
+        const auto search = [&](int a, int b) -> int {
+            for (int i = a; i < b; ++i)
+                if (words[i].text.trimmed().compare(query, Qt::CaseInsensitive) == 0) return i;
+            if (!cleanQuery.isEmpty())
+                for (int i = a; i < b; ++i)
+                    if (stripPunct(words[i].text).compare(cleanQuery, Qt::CaseInsensitive) == 0) return i;
+            return -1;
+        };
+        if (const int idx = search(from, to); idx >= 0) return idx;
+        if (const int idx = search(0, int(words.size())); idx >= 0) return idx;
+        return fail(QStringLiteral("line %1: '%2' word \"%3\" not found (%4)")
+                        .arg(lineNumber)
+                        .arg(field, query, formatWordList(words, lineNumber)));
+    }
+    return fail(QStringLiteral("line %1: missing '%2' word").arg(lineNumber).arg(field));
+}
+
+Plan plan(const QVector<LineInput>& lines, const Options& options)
+{
+    Plan out;
+    const auto fail = [&](const QString& msg) {
+        out.ok = false;
+        out.error = msg;
+        return out;
+    };
+    if (lines.isEmpty()) return fail(QStringLiteral("storyboard needs at least one line"));
+    const double fps = options.rate.fps();
+    if (fps <= 0.0 || !std::isfinite(fps)) return fail(QStringLiteral("invalid frame rate"));
+    if (options.startFrame < 0) return fail(QStringLiteral("'at' must not be before 0"));
+    if (options.defaultPauseFrames < 0) return fail(QStringLiteral("'pause' must not be negative"));
+    if (options.tailFrames < 0) return fail(QStringLiteral("'tail' must not be negative"));
+
+    out.startFrame = options.startFrame;
+    out.lines.reserve(lines.size());
+    int cursor = options.startFrame;
+
+    for (int i = 0; i < lines.size(); ++i) {
+        const LineInput& line = lines[i];
+        const int lineNum = i + 1;
+        const bool lastLine = (i + 1 == lines.size());
+        const QString said = line.text.trimmed();
+        const bool spoken = !said.isEmpty();
+
+        if (line.shots.isEmpty())
+            return fail(QStringLiteral("line %1: missing 'media' or 'shots'").arg(lineNum));
+        if (line.pauseFrames.has_value() && *line.pauseFrames < 0)
+            return fail(QStringLiteral("line %1: 'pause' must not be negative").arg(lineNum));
+
+        int slotStart = cursor;
+        int slotEnd = cursor;
+        if (spoken) {
+            if (line.holdFrames.has_value())
+                return fail(QStringLiteral("line %1: 'hold' is only for silent beats without 'text' (use 'pause' after "
+                                           "spoken lines)")
+                                .arg(lineNum));
+            if (line.speechFrames <= 0)
+                return fail(QStringLiteral("line %1: spoken audio has no length").arg(lineNum));
+            const int extra = line.pauseFrames.has_value() ? *line.pauseFrames
+                              : lastLine                   ? options.tailFrames
+                                                           : options.defaultPauseFrames;
+            slotEnd = slotStart + line.speechFrames + extra;
+        } else {
+            if (!line.holdFrames.has_value() || *line.holdFrames <= 0)
+                return fail(QStringLiteral("line %1: a silent beat without 'text' needs 'hold' (> 0)").arg(lineNum));
+            slotEnd = slotStart + *line.holdFrames + line.pauseFrames.value_or(0);
+        }
+        cursor = slotEnd;
+
+        // Compute gapless shot boundaries within [slotStart, slotEnd)
+        QVector<int> shotStarts;
+        QVector<int> shotWordStarts;
+        shotStarts.reserve(line.shots.size());
+        shotWordStarts.reserve(line.shots.size());
+        shotStarts << slotStart;
+        shotWordStarts << 0;
+
+        if (line.shots[0].fromWord.isSet())
+            return fail(QStringLiteral("line %1: 'from' is only for the second and later shots (shot 1 starts with the line)")
+                            .arg(lineNum));
+
+        if (line.shots.size() > 1) {
+            if (!spoken)
+                return fail(QStringLiteral("line %1: multiple 'shots' need spoken 'text' to cut on words via 'from'")
+                                .arg(lineNum));
+            for (int k = 1; k < line.shots.size(); ++k) {
+                const ShotInput& sh = line.shots[k];
+                if (!sh.fromWord.isSet())
+                    return fail(QStringLiteral("line %1, shot %2: missing 'from' (word or 1-based number where this "
+                                               "shot cuts in)")
+                                    .arg(lineNum)
+                                    .arg(k + 1));
+                QString err;
+                const int wIdx =
+                    resolveWord(line.words, sh.fromWord, lineNum, QStringLiteral("from"), &err, shotWordStarts.back() + 1);
+                if (wIdx < 0) return fail(err);
+                const int cutFrame = slotStart + int(std::lround(double(line.words[wIdx].from) * fps / 1000.0));
+                if (cutFrame <= shotStarts.back())
+                    return fail(QStringLiteral("line %1, shot %2: 'from' word \"%3\" starts at or before the previous shot")
+                                    .arg(lineNum)
+                                    .arg(k + 1)
+                                    .arg(line.words[wIdx].text));
+                if (cutFrame >= slotEnd)
+                    return fail(QStringLiteral("line %1, shot %2: 'from' word \"%3\" lies past the end of the line")
+                                    .arg(lineNum)
+                                    .arg(k + 1)
+                                    .arg(line.words[wIdx].text));
+                shotStarts << cutFrame;
+                shotWordStarts << wIdx;
+            }
+        }
+
+        LinePlan lp;
+        lp.lineNumber = lineNum;
+        lp.said = said;
+        lp.fromFrame = slotStart;
+        lp.toFrame = slotEnd;
+        lp.speechFrames = spoken ? line.speechFrames : 0;
+        lp.shots.reserve(line.shots.size());
+
+        for (int k = 0; k < line.shots.size(); ++k) {
+            const ShotInput& sh = line.shots[k];
+            const int sStart = shotStarts[k];
+            const int sEnd = (k + 1 < line.shots.size()) ? shotStarts[k + 1] : slotEnd;
+            const int slotLen = sEnd - sStart;
+            const QString mediaName = QFileInfo(sh.media).fileName().isEmpty() ? sh.media : QFileInfo(sh.media).fileName();
+
+            if (sh.inFrame.has_value() && sh.actionFrame.has_value())
+                return fail(QStringLiteral("line %1: 'in' and 'action' cannot be used together").arg(lineNum));
+            if (!sh.actionFrame.has_value() && sh.onWord.isSet())
+                return fail(QStringLiteral("line %1: 'on' requires 'action'").arg(lineNum));
+
+            ShotPlan sp;
+            sp.media = sh.media;
+            sp.isImage = sh.isImage;
+            sp.sound = sh.sound;
+            sp.startFrame = sStart;
+            sp.endFrame = sEnd;
+
+            if (sh.isImage) {
+                if (sh.actionFrame.has_value())
+                    return fail(QStringLiteral("line %1: still image %2 has no 'action' time").arg(lineNum).arg(mediaName));
+                sp.speed = 1.0;
+                sp.materialIn = 0;
+                sp.materialOut = slotLen - 1;
+                sp.inSeconds = 0.0;
+                sp.outSeconds = double(slotLen) / fps;
+                lp.shots << sp;
+                continue;
+            }
+
+            if (sh.mediaLength <= 0)
+                return fail(QStringLiteral("line %1: clip %2 has no video frames").arg(lineNum).arg(mediaName));
+
+            if (sh.actionFrame.has_value()) {
+                if (!spoken)
+                    return fail(QStringLiteral("line %1: 'action' requires spoken 'text' (a silent beat has no words; "
+                                               "use 'in' instead)")
+                                    .arg(lineNum));
+                if (*sh.actionFrame < 0 || *sh.actionFrame > sh.mediaLength)
+                    return fail(QStringLiteral("line %1: 'action' (%2 s) lies outside clip %3 (%4 s)")
+                                    .arg(lineNum)
+                                    .arg(fmtSec(double(*sh.actionFrame) / fps), mediaName,
+                                         fmtSec(double(sh.mediaLength) / fps)));
+
+                const int wFrom = shotWordStarts[k];
+                const int wTo = (k + 1 < line.shots.size()) ? shotWordStarts[k + 1] : int(line.words.size());
+                int wIdx = -1;
+                if (sh.onWord.isSet()) {
+                    QString err;
+                    wIdx = resolveWord(line.words, sh.onWord, lineNum, QStringLiteral("on"), &err, wFrom, wTo);
+                    if (wIdx < 0) return fail(err);
+                } else {
+                    if (line.words.isEmpty())
+                        return fail(QStringLiteral("line %1: 'action' needs spoken words to align to").arg(lineNum));
+                    wIdx = (wTo > wFrom) ? (wTo - 1) : (int(line.words.size()) - 1);
+                }
+
+                double speed = 1.0;
+                if (sh.mediaLength < slotLen) {
+                    const int maxAtMin = retimedMaterialLength(sh.mediaLength, kMinSpeed);
+                    if (maxAtMin < slotLen)
+                        return fail(QStringLiteral("line %1: clip %2 is too short (%3 s available, %4 s needed; "
+                                                   "even at 0.7x at most %5 s)")
+                                        .arg(lineNum)
+                                        .arg(mediaName, fmtSec(double(sh.mediaLength) / fps),
+                                             fmtSec(double(slotLen) / fps), fmtSec(double(maxAtMin) / fps)));
+                    speed = solveSlowSpeed(sh.mediaLength, 0, slotLen);
+                }
+
+                const int availMat = retimedMaterialLength(sh.mediaLength, speed);
+                const int maxMatIn = std::max(0, availMat - slotLen);
+                const double actionMat = double(*sh.actionFrame) / speed;
+                const double wordTimelinePos = double(slotStart) + double(line.words[wIdx].from) * fps / 1000.0;
+                const double sInIdeal = actionMat - (wordTimelinePos - double(sStart));
+                const int sIn = std::clamp(int(std::lround(sInIdeal)), 0, maxMatIn);
+                const double actualActionTimelinePos = double(sStart) + (actionMat - double(sIn));
+
+                sp.speed = speed;
+                sp.materialIn = sIn;
+                sp.materialOut = sIn + slotLen - 1;
+                sp.inSeconds = (double(sIn) * speed) / fps;
+                sp.outSeconds = std::min(double(sh.mediaLength), double(sIn + slotLen) * speed) / fps;
+                sp.hasAction = true;
+                sp.word = line.words[wIdx].text;
+                sp.wordAtSeconds = wordTimelinePos / fps;
+                sp.actionAtSeconds = actualActionTimelinePos / fps;
+                sp.offMs = int(std::lround((sp.actionAtSeconds - sp.wordAtSeconds) * 1000.0));
+            } else {
+                const int srcIn = sh.inFrame.value_or(0);
+                if (srcIn < 0 || srcIn >= sh.mediaLength)
+                    return fail(QStringLiteral("line %1: 'in' (%2 s) lies outside clip %3 (%4 s)")
+                                    .arg(lineNum)
+                                    .arg(fmtSec(double(srcIn) / fps), mediaName, fmtSec(double(sh.mediaLength) / fps)));
+                const int availSource = sh.mediaLength - srcIn;
+                double speed = 1.0;
+                int sIn = srcIn;
+                if (availSource < slotLen) {
+                    const int maxAtMin = retimedMaterialLength(sh.mediaLength, kMinSpeed);
+                    const int minInAtMin = srcIn > 0 ? RetimeMap::materialForPicture(srcIn, kMinSpeed) : 0;
+                    if (minInAtMin + slotLen > maxAtMin)
+                        return fail(QStringLiteral("line %1: clip %2 is too short (%3 s available, %4 s needed; "
+                                                   "even at 0.7x at most %5 s)")
+                                        .arg(lineNum)
+                                        .arg(mediaName, fmtSec(double(availSource) / fps),
+                                             fmtSec(double(slotLen) / fps),
+                                             fmtSec(double(std::max(0, maxAtMin - minInAtMin)) / fps)));
+                    speed = solveSlowSpeed(sh.mediaLength, srcIn, slotLen);
+                    sIn = srcIn > 0 ? RetimeMap::materialForPicture(srcIn, speed) : 0;
+                }
+                sp.speed = speed;
+                sp.materialIn = sIn;
+                sp.materialOut = sIn + slotLen - 1;
+                sp.inSeconds = (double(sIn) * speed) / fps;
+                sp.outSeconds = std::min(double(sh.mediaLength), double(sIn + slotLen) * speed) / fps;
+            }
+            lp.shots << sp;
+        }
+        out.lines << lp;
+    }
+
+    out.endFrame = cursor;
+    out.ok = true;
+    return out;
+}
+
+} // namespace Storyboard

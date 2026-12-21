@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+// Pure timing logic for the `storyboard` edit op: turns a script of spoken lines (with word times) and silent beats
+// plus their picture clips into gapless timeline cuts, material in/out points, slow-down speeds (never below 0.7x)
+// and action-to-word alignment misses. No Qt GUI, no disk I/O.
+
+#include "core/ProjectFormat.h"
+#include "core/Types.h"
+
+#include <QString>
+#include <QVector>
+
+#include <optional>
+
+namespace Storyboard {
+
+inline constexpr double kDefaultPauseSeconds = 0.2;
+inline constexpr double kDefaultTailSeconds = 0.5;
+inline constexpr double kMinSpeed = 0.7;
+
+struct WordRef {
+    enum class Kind { None, Index, Text };
+    Kind kind = Kind::None;
+    int index = 0; // 1-based word number when kind == Index
+    QString text;  // word text when kind == Text
+
+    bool isSet() const { return kind != Kind::None; }
+    static WordRef byIndex(int oneBased) { return {Kind::Index, oneBased, {}}; }
+    static WordRef byText(const QString& t) { return {Kind::Text, 0, t}; }
+};
+
+struct ShotInput {
+    QString media;
+    int mediaLength = 0;            // probed length in project frames (ignored for images)
+    bool isImage = false;
+    bool sound = false;             // keep clip's own sound under the line
+    std::optional<int> inFrame;     // explicit source in frame (mutually exclusive with actionFrame)
+    std::optional<int> actionFrame; // source frame where the action happens
+    WordRef onWord;                 // word the action must land on (default: last word of the shot/line)
+    WordRef fromWord;               // required for shot index >= 1 (word where this shot cuts in)
+};
+
+struct LineInput {
+    QString text;                   // empty = silent beat
+    int speechFrames = 0;           // probed WAV duration in project frames (spoken lines)
+    QVector<TranscriptWord> words;  // ms from the start of this line's speech
+    std::optional<int> holdFrames;  // required for silent beat (frames, > 0)
+    std::optional<int> pauseFrames; // optional line-level pause override (frames, >= 0)
+    QVector<ShotInput> shots;       // >= 1 shot
+};
+
+struct Options {
+    int startFrame = 0;         // timeline frame where line 1 starts
+    FrameRate rate{25, 1};      // exact project frame rate (e.g. 30/1 or 30000/1001)
+    int defaultPauseFrames = 0; // silence between spoken lines when line.pauseFrames is unset
+    int tailFrames = 0;         // picture tail after the last spoken line when its pauseFrames is unset
+};
+
+struct ShotPlan {
+    QString media;
+    bool isImage = false;
+    bool sound = false;
+    int startFrame = 0;      // timeline start frame
+    int endFrame = 0;        // timeline end frame (exclusive)
+    int materialIn = 0;      // Clip::in (material frames)
+    int materialOut = 0;     // Clip::out (material frames, inclusive; length == endFrame - startFrame)
+    double speed = 1.0;      // Clip::speed (kMinSpeed .. 1.0)
+    double inSeconds = 0.0;  // source in time in seconds
+    double outSeconds = 0.0; // source out time in seconds
+    bool hasAction = false;
+    double actionAtSeconds = 0.0; // timeline seconds where the action actually lands
+    QString word;                 // matched word text
+    double wordAtSeconds = 0.0;   // timeline seconds where the target word starts
+    int offMs = 0;                // rounded (actionAtSeconds - wordAtSeconds) * 1000
+};
+
+struct LinePlan {
+    int lineNumber = 0; // 1-based
+    QString said;
+    int fromFrame = 0;    // timeline start frame of this line's picture slot
+    int toFrame = 0;      // timeline end frame of this line's picture slot (exclusive)
+    int speechFrames = 0; // 0 for a silent beat
+    QVector<ShotPlan> shots;
+};
+
+struct Plan {
+    bool ok = false;
+    QString error;
+    int startFrame = 0;
+    int endFrame = 0;
+    QVector<LinePlan> lines;
+};
+
+// Resolve `ref` (1-based index or text) against `words`, preferring matches in [preferFrom, preferTo).
+// Returns the 0-based index, or -1 and sets `error` listing the line's words.
+int resolveWord(const QVector<TranscriptWord>& words, const WordRef& ref, int lineNumber, const QString& field,
+                QString* error, int preferFrom = 0, int preferTo = -1);
+
+// Compute gapless cuts, source in/out points, slow-down speeds and action misses for all lines.
+Plan plan(const QVector<LineInput>& lines, const Options& options);
+
+} // namespace Storyboard
