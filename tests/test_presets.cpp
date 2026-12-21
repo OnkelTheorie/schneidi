@@ -461,8 +461,8 @@ int main(int argc, char** argv)
         names.sort();
         usable.sort();
         // sorted (headers "Mitgeliefert"/"Eigene")
-        CHECK_EQ(names, (QStringList{"Eigene", "Hell", "Mitgeliefert", "Shut-off", "Social-Media-Look", "Starker Glow", "kaputt"}));
-        CHECK_EQ(usable, (QStringList{"Hell", "Shut-off", "Social-Media-Look", "Starker Glow"}));
+        CHECK_EQ(names, (QStringList{"Eigene", "Hell", "Mitgeliefert", "Shut-off", "Social-Media-Look", "Starker Glow", "Tinte", "kaputt"}));
+        CHECK_EQ(usable, (QStringList{"Hell", "Shut-off", "Social-Media-Look", "Starker Glow", "Tinte"}));
         for (int i = 0; i < list->count(); ++i)
             if (list->item(i)->text() == "Shut-off") CHECK(list->item(i)->toolTip().contains("qtblend"));
         const auto sub = tree->findItems("Kdenlive", Qt::MatchExactly | Qt::MatchRecursive);
