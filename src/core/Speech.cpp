@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStandardPaths>
 
 #include <algorithm>
@@ -116,6 +117,33 @@ QString voiceLanguage(const QString& voice)
     const QString name = QFileInfo(voice).fileName();
     const QRegularExpressionMatch m = re.match(name.startsWith("piper-voice-") ? name.mid(12) : name);
     return m.hasMatch() ? m.captured(1) : QString();
+}
+
+QString textLanguage(const QString& text)
+{
+    // Only words the other language does not have ("die", "was", "in" are in both)
+    static const QSet<QString> de{"der", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "und", "oder",
+        "aber", "nicht", "nur", "ich", "du", "er", "sie", "wir", "ihr", "mich", "dich", "sich", "mir", "dir", "ist", "sind",
+        "bin", "bist", "wird", "werden", "haben", "habe", "hast", "hatte", "mit", "von", "vom", "zu", "zum", "zur", "auf",
+        "aus", "bei", "beim", "für", "über", "unter", "nach", "vor", "wenn", "dann", "weil", "dass", "wie", "wo", "wer",
+        "auch", "noch", "schon", "jetzt", "heute", "immer", "hier", "alle", "alles", "kein", "keine", "mein", "dein",
+        "sein", "dieser", "diese", "dieses", "sehr", "mal", "ja", "nein", "im", "am", "kann", "muss", "machen", "macht"};
+    static const QSet<QString> en{"the", "a", "an", "and", "or", "but", "not", "only", "i", "you", "he", "she", "it", "we",
+        "they", "me", "him", "them", "my", "your", "his", "our", "their", "is", "are", "am", "were", "been", "have", "has",
+        "had", "with", "from", "to", "of", "on", "at", "by", "for", "about", "after", "before", "if", "then", "because",
+        "that", "this", "these", "those", "how", "where", "who", "what", "when", "also", "now", "today", "always", "here",
+        "all", "no", "yes", "very", "can", "must", "do", "does", "every", "everyone", "everybody", "into", "there"};
+    int german = 0, english = 0;
+    static const QRegularExpression split("[^\\p{L}']+");
+    for (const QString& word : text.toLower().split(split, Qt::SkipEmptyParts)) {
+        const bool inDe = de.contains(word), inEn = en.contains(word);
+        if (inDe && !inEn) ++german;
+        if (inEn && !inDe) ++english;
+        if (word.contains(QChar(0xE4)) || word.contains(QChar(0xF6)) || word.contains(QChar(0xFC)) || word.contains(QChar(0xDF)))
+            ++german;
+    }
+    if (german == english) return {};
+    return german > english ? QStringLiteral("de") : QStringLiteral("en");
 }
 
 QVector<TranscriptWord> estimateWords(const QString& text, qint64 from, qint64 to, qint64 pauseMs)

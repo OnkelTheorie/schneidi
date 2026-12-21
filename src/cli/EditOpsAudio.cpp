@@ -1148,7 +1148,27 @@ void opCleanVoice(Session& s, const QJsonObject& op)
 
 // ---------- speak & dub ----------
 
-QString resolveVoice(const QJsonObject& op)
+QString spokenText(const QJsonObject& op)
+{
+    QStringList parts{op.value("text").toString()};
+    for (const QJsonValue& line : op.value("lines").toArray()) parts << line.toObject().value("text").toString();
+    return parts.join(' ').trimmed();
+}
+
+void noteForeignVoice(Session& s, const QString& voice, const QString& text)
+{
+    const QString name = Extensions::voiceName(voice);
+    const QString spoken = Speech::voiceLanguage(name), written = Speech::textLanguage(text);
+    if (spoken.isEmpty() || written.isEmpty() || spoken == written) return;
+    QString better;
+    for (const Extensions::Item& i : Extensions::catalog())
+        if (better.isEmpty() && i.kind == Extensions::Kind::Voice && Speech::voiceLanguage(Extensions::voiceName(i.id)) == written)
+            better = Extensions::voiceName(i.id);
+    s.notes << QString("the text looks like '%1', but the voice %2 speaks '%3': it will sound wrong%4")
+                   .arg(written, name, spoken, better.isEmpty() ? QString() : QString(" - use or install the voice %1").arg(better));
+}
+
+QString resolveVoice(const QJsonObject& op, const QString& text)
 {
     QString voice = op.value("voice").toString().trimmed();
     if (voice.contains('/') || voice.contains('\\') || voice.endsWith(".onnx", Qt::CaseInsensitive)) voice = absolute(voice);
@@ -1156,7 +1176,7 @@ QString resolveVoice(const QJsonObject& op)
         const QVector<const Extensions::Item*> items = Extensions::parseList(voice);
         if (items.size() == 1 && items.first()->kind == Extensions::Kind::Voice) voice = items.first()->id;
     }
-    voice = voice.isEmpty() ? Tts::defaultVoice() : voice;
+    voice = voice.isEmpty() ? Tts::defaultVoice(text.isEmpty() ? spokenText(op) : text) : voice;
     if (const QString why = Tts::notReady(voice); !why.isEmpty()) {
         QStringList voices;
         for (const Extensions::Item& i : Extensions::catalog())
@@ -1220,7 +1240,6 @@ DubSynthesis synthesizeDub(const Session& s, const QJsonObject& op, const std::f
         op.contains("max_speed") ? numberOf(op, "max_speed", Dub::kMinMaxSpeed, Dub::kMaxMaxSpeed) : Dub::kDefaultMaxSpeed;
     if (op.contains("duck") && !op.value("duck").isBool()) fail("BAD_ARGUMENT", "'duck' must be true or false");
     if (op.contains("name") && !op.value("name").isString()) fail("BAD_ARGUMENT", "'name' must be a string");
-    const QString voice = resolveVoice(op);
 
     const SubtitleTrack& st = tl.subtitles[trackIndex];
     QVector<DubCue> cues;
@@ -1230,6 +1249,9 @@ DubSynthesis synthesizeDub(const Session& s, const QJsonObject& op, const std::f
         cues << DubCue{i + 1, st.cues[i].start, st.cues[i].end, st.cues[i].text};
     }
     if (cues.isEmpty()) fail("BAD_ARGUMENT", QString("subtitle track ST%1 has no text to speak").arg(trackIndex + 1));
+    QString allText;
+    for (const DubCue& c : cues) allText += c.text + ' ';
+    const QString voice = resolveVoice(op, allText);
 
     const double fps = s.format().rate.fps();
     const QString folder = Speech::folder(s.path);
@@ -1345,6 +1367,7 @@ void opSpeak(Session& s, const QJsonObject& op)
                    .arg(Extensions::voiceName(speech.voice), speech.cached ? ", made before" : "")
                    .arg(track + 1)
                    .arg(tc(at, s.format()));
+    noteForeignVoice(s, speech.voice, req.text);
     if (!req.words) return;
     // The words as the media transcript (Transcript panel, op 'captions' later) and as captions now
     const QString lang = Speech::voiceLanguage(Extensions::voiceName(speech.voice));

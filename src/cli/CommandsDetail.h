@@ -322,7 +322,11 @@ void captionsOp(Session& s, const QJsonObject& op);
 // finds the files ready; each op gets its voice written in (the default voice is the same in both then)
 QJsonObject prepareSpeech(const QJsonObject& editArgs, Context& ctx);
 // Shared Piper speech helpers from EditOpsAudio.cpp (reused by EditOpsStoryboard.cpp)
-QString resolveVoice(const QJsonObject& op);
+// `text`: what is spoken (picks the language of the default voice); empty = the op's own `text` and lines[].text
+QString resolveVoice(const QJsonObject& op, const QString& text = {});
+QString spokenText(const QJsonObject& op);
+// Tells the AI when the voice speaks another language than the text is written in
+void noteForeignVoice(Session& s, const QString& voice, const QString& text);
 Tts::Result makeSpeech(const Tts::Request& r);
 // Live preparation of one 'storyboard' op (EditOpsStoryboard.cpp, called by prepareSpeech)
 QJsonObject prepareStoryboardSpeech(const QString& projectPath, const QJsonObject& op,

@@ -348,6 +348,7 @@ void opStoryboard(Session& s, const QJsonObject& op)
     if (s.project.undoStack()->index() > undoBefore + 1) s.project.combineSteps(undoBefore, T("Storyboard"));
 
     // ---- 5. Notes ----
+    if (hasAnySpoken) noteForeignVoice(s, voice, spokenText(op));
     for (const QString& n : silentMediaSoundNotes) s.notes << n;
     QJsonArray linesJson;
     for (const Storyboard::LinePlan& lp : plan.lines) {

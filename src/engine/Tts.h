@@ -40,8 +40,9 @@ struct Result {
     QString voice;                 // the voice used (id or path)
 };
 
-// The voice for an empty Options::voice: an installed one of the UI language, else the first installed; empty = none
-QString defaultVoice();
+// The voice for an empty Options::voice: an installed one of the language the text is written in (when that is clear),
+// else of the UI language, else the first installed; empty = none
+QString defaultVoice(const QString& text = {});
 // Error text for the user when speech cannot be made (no piper, no voice); empty = ready
 QString notReady(const QString& voice = {});
 
