@@ -100,11 +100,12 @@ QString voiceVersion(const QString& voice)
 
 } // namespace
 
-QString defaultVoice()
+QString defaultVoice(const QString& text)
 {
     const QStringList voices = Extensions::installedVoices();
-    for (const QString& v : voices)
-        if (Speech::voiceLanguage(Extensions::voiceName(v)) == I18n::language()) return v;
+    for (const QString& language : {Speech::textLanguage(text), I18n::language()})
+        for (const QString& v : voices)
+            if (!language.isEmpty() && Speech::voiceLanguage(Extensions::voiceName(v)) == language) return v;
     return voices.value(0);
 }
 
@@ -220,7 +221,7 @@ bool Speaker::start(const Request& request, QString* error)
     if (m_running) return fail("already running");
     if (Speech::normalizedText(request.text).isEmpty()) return fail(T("Kein Text."));
     m_request = request;
-    if (m_request.options.voice.isEmpty()) m_request.options.voice = defaultVoice();
+    if (m_request.options.voice.isEmpty()) m_request.options.voice = defaultVoice(m_request.text);
     if (const QString why = notReady(m_request.options.voice); !why.isEmpty()) return fail(why);
     m_request.options.voiceVersion = voiceVersion(m_request.options.voice);
     if (!QDir().mkpath(request.folder)) return fail(T("Ordner kann nicht angelegt werden: %1").arg(request.folder));

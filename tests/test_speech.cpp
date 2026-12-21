@@ -112,6 +112,17 @@ void testCatalog()
     QFile(QDir(dir).filePath(ramona->fileName)).open(QIODevice::WriteOnly);
     QFile(QDir(dir).filePath(ramona->fileName + ".json")).open(QIODevice::WriteOnly);
     if (I18n::language() == "de") CHECK_EQ(Tts::defaultVoice(), ramona->id);
+    // The text decides, not the language of the program: an English voice reading German sounds terrible
+    for (const Extensions::Item& i : Extensions::catalog()) {
+        if (i.kind != Extensions::Kind::Voice || Speech::voiceLanguage(Extensions::voiceName(i.id)) != "en") continue;
+        QFile(QDir(dir).filePath(i.fileName)).open(QIODevice::WriteOnly);
+        QFile(QDir(dir).filePath(i.fileName + ".json")).open(QIODevice::WriteOnly);
+        CHECK_EQ(Tts::defaultVoice("In dieser Stadt arbeiten alle Roboter. Nur ich nicht."), ramona->id);
+        CHECK_EQ(Tts::defaultVoice("In this town everybody works, but not me."), i.id);
+        CHECK_EQ(Tts::defaultVoice("42"), Tts::defaultVoice()); // unclear: as before
+        CHECK(Extensions::remove(i));
+        break;
+    }
     CHECK(Extensions::remove(*ramona));
     CHECK(Extensions::remove(*thorsten));
     CHECK(!Extensions::isInstalled(*thorsten));
@@ -239,6 +250,14 @@ void testPure()
     CHECK_EQ(Speech::voiceLanguage("piper-voice-en_US-ljspeech"), QString("en"));
     CHECK_EQ(Speech::voiceLanguage("/x/en_GB-alan-medium.onnx"), QString("en"));
     CHECK(Speech::voiceLanguage("myvoice.onnx").isEmpty());
+    CHECK_EQ(Speech::textLanguage("Nummer fünf haut Steine klein."), QString("de"));
+    CHECK_EQ(Speech::textLanguage("Und tanzte mit."), QString("de"));
+    CHECK_EQ(Speech::textLanguage("Jetzt tanzt die ganze Stadt."), QString("de"));
+    CHECK_EQ(Speech::textLanguage("The boss looked at me."), QString("en"));
+    CHECK_EQ(Speech::textLanguage("What was in the hand of the winner?"), QString("en"));
+    CHECK(Speech::textLanguage("Also, Licht an!") != "en");
+    CHECK(Speech::textLanguage("Max 2027!").isEmpty());
+    CHECK(Speech::textLanguage("").isEmpty());
 }
 
 void testEstimate()

@@ -44,6 +44,10 @@ QByteArray stdinText(const QString& text); // UTF-8, one line
 // Language of a voice ("de_DE-thorsten", a model file "en_US-ljspeech-medium.onnx" -> "de" / "en"); empty = unknown
 QString voiceLanguage(const QString& voice);
 
+// Language a text is written in, by its everyday words and letters: "de", "en" (the languages voices are offered for),
+// or empty when neither clearly leads (names, numbers, other languages)
+QString textLanguage(const QString& text);
+
 // Word times without a recogniser: the words share [speechFromMs, speechToMs) by their length in characters, a
 // sentence end weighs like `pauseMs` of silence after it (piper's sentence pause). Rough, but the right order and
 // pace for word captions.
