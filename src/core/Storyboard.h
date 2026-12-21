@@ -8,6 +8,7 @@
 #include "core/Types.h"
 
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include <optional>
@@ -17,6 +18,9 @@ namespace Storyboard {
 inline constexpr double kDefaultPauseSeconds = 0.2;
 inline constexpr double kDefaultTailSeconds = 0.5;
 inline constexpr double kMinSpeed = 0.7;
+inline constexpr int kActionMissNoteMs = 150;
+inline constexpr int kActionSuggestMs = 80;
+inline constexpr int kActionSuggestMax = 4;
 
 struct WordRef {
     enum class Kind { None, Index, Text };
@@ -72,6 +76,8 @@ struct ShotPlan {
     QString word;                 // matched word text
     double wordAtSeconds = 0.0;   // timeline seconds where the target word starts
     int offMs = 0;                // rounded (actionAtSeconds - wordAtSeconds) * 1000
+    QStringList onSuggestions;    // ready-to-use `on` values (quoted word or 1-based index, <= 4) landing within 80 ms
+    QString missNote;             // plain-text note when |offMs| > kActionMissNoteMs
 };
 
 struct LinePlan {

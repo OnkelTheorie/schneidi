@@ -198,7 +198,7 @@ const QHash<QString, Tool>& tools()
              {{"source"}, {"clips", "measure each"}},
              {"tracks", "timeline", "from", "to", "channels", "audio_stream"}},
             {"check",
-             "What goes wrong before rendering or handing over: media, gaps, sound, subtitles, phone UI, pace, hook. "
+             "What goes wrong before rendering or handing over: media, gaps, bars, sound, subtitles, phone UI, pace, hook. "
              "Apply its 'fix' ops with `edit`.",
              {{"source", "project or rendered file"},
               {"for", "", {"shorts", "reels", "tiktok", "podcast", "youtube", "web", "broadcast"}},

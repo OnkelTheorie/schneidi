@@ -30,7 +30,7 @@ struct Issue {
     QString check;   // stable id: "offline", "black", "subtitle_end", "subtitle_short", "subtitle_fast", "no_sound",
                      // "clipping", "true_peak", "loudness", "silence_end", "silence_start", "silence", "black_file",
                      // "frozen", "no_video", "no_audio", "under_music", "music_loud", "safe_area", "subtitle_safe_area",
-                     // "slow_hook", "stutter", "missing_effect", "encoder_quality", "black_bars", "too_long",
+                     // "slow_hook", "stutter", "missing_effect", "encoder_quality", "black_bars", "bars", "too_long",
                      // "pace_slow", "story_no_hook", "story_hook_late", "story_resolution_late",
                      // "story_open_question", "story_no_cta", "story_gap", "retention_drop", "comp_unused_input",
                      // "comp_output_mask", "comp_slow", "key_edges", "custom_effect_skipped", "custom_code_untrusted",
@@ -84,8 +84,14 @@ struct Options {
 };
 
 // Picture, media and subtitles of the range [from, to) without decoding: too long for the platform, offline media, effects this version does
-// not have (skipped), frames without any picture (black), subtitles that are too short, too fast to read or run past the end
+// not have (skipped), frames without any picture (black), video/image clips on the lowest visible layer leaving black
+// bars (bars), subtitles that are too short, too fast to read or run past the end
 QVector<Issue> timeline(const Timeline& tl, int from, int to, const ProjectFormat& f, const Options& o = {});
+// Video/image clips on the lowest visible picture layer whose shape differs from the frame's (>= 2 % of the frame
+// left black, no fit:'blur', no zoom that fills, nothing visible below): one warning ("bars") per run of neighbouring
+// clips of the same file. aspectOf = clip aspect ratio (default: MediaAspect::ofClip, cached per file).
+QVector<Issue> bars(const Timeline& tl, int from, int to, const ProjectFormat& f,
+                    const std::function<double(const Clip&)>& aspectOf = {});
 // Only the length: [from, to) longer than Options::maxLengthS ("too_long"); part of timeline(), for rendered files alone
 QVector<Issue> length(int from, int to, const ProjectFormat& f, const Options& o = {});
 // Chapters of [from, to) from the named markers (core/Chapters.h) that YouTube would not show ("chapters_youtube",
@@ -109,9 +115,11 @@ QVector<Issue> sound(const std::vector<float>& framePeaks, int offset, double in
 // ends or no audio clip plays. A natural pause does not drop to digital silence between two loud frames; a hole at
 // an edit does. "audio_hole" (warning), one per hole, `clip` = the clip with the edge (0 = a gap).
 inline constexpr double kMaxHoleS = 1.0;
+inline constexpr double kSpeechPauseInfoS = 1.2;
 inline constexpr double kHoleDb = -80;
 inline constexpr double kHoleEdgeDb = -40;
-QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePeaks, int offset, const ProjectFormat& f);
+QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePeaks, int offset, const ProjectFormat& f,
+                          const QVector<MediaInfo>& media = {});
 
 // What the master needs so the sound issues of sound() go away (the Deliver page's Fix button, `check`'s "fix"): the
 // limiter at the true-peak ceiling (peaks, or the fader goes up) and the master fader by the difference to the

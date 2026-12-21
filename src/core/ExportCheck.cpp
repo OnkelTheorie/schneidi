@@ -10,11 +10,15 @@
 #include "core/I18n.h"
 #include "core/Keyframes.h"
 #include "core/Loudness.h"
+#include "core/MediaAspect.h"
+#include "core/PathKey.h"
+#include "core/Reframe.h"
 #include "core/Retime.h"
 #include "core/Shapes.h"
 #include "core/Drawing.h"
 #include "core/TimelineOps.h"
 
+#include <QDir>
 #include <QFileInfo>
 #include <QFont>
 #include <QFontMetricsF>
@@ -452,6 +456,155 @@ QVector<Issue> timeline(const Timeline& tl, int from, int to, const ProjectForma
 
     // Compositing graphs: nodes without effect, graphs too slow to play
     out += comp(tl, from, to, f);
+    // Video/image clips on the lowest visible picture layer leaving black bars
+    out += bars(tl, from, to, f);
+    return out;
+}
+
+namespace {
+
+QString aspectText(double r)
+{
+    if (r <= 0 || !std::isfinite(r)) return {};
+    static constexpr std::pair<int, int> kCommon[] = {
+        {16, 9}, {9, 16}, {1, 1}, {4, 5}, {5, 4}, {4, 3}, {3, 4}, {21, 9}, {2, 3}, {3, 2}, {16, 10}, {10, 16}};
+    for (const auto& [w, h] : kCommon)
+        if (std::abs(r - double(w) / h) < 0.015 * r) return QString("%1:%2").arg(w).arg(h);
+    return QString("%1:1").arg(num(r, 2));
+}
+
+bool clipLeavesBars(const Clip& c, double aspect, QSizeF frame, int tFrom, int tTo)
+{
+    if (aspect <= 0 || frame.isEmpty()) return false;
+    const double frameArea = frame.width() * frame.height();
+    const QSizeF fitted = MediaAspect::fit(aspect, frame);
+    // Ignore shape differences under 2 % of the frame
+    if (1.0 - (fitted.width() * fitted.height()) / frameArea < 0.02) return false;
+    if (c.transform.hasBlurFill()) return false;
+
+    QVector<int> times{tFrom, tTo, tFrom + (tTo - tFrom) / 2};
+    static const QVector<AnimParam> kParams{AnimParam::ZoomX,    AnimParam::ZoomY,    AnimParam::PosX,
+                                            AnimParam::PosY,     AnimParam::CropLeft, AnimParam::CropRight,
+                                            AnimParam::CropTop,  AnimParam::CropBottom};
+    for (int t : Keys::keyTimes(c, kParams))
+        if (t >= tFrom && t <= tTo) times << t;
+    std::sort(times.begin(), times.end());
+    times.erase(std::unique(times.begin(), times.end()), times.end());
+
+    const QRectF frameRect(0, 0, frame.width(), frame.height());
+    for (int t : times) {
+        const double zx = c.transform.transformOn ? std::abs(Keys::valueAt(c, AnimParam::ZoomX, t)) : 1.0;
+        const double zy = c.transform.transformOn ? std::abs(Keys::valueAt(c, AnimParam::ZoomY, t)) : 1.0;
+        const double px = c.transform.transformOn ? Keys::valueAt(c, AnimParam::PosX, t) : 0.0;
+        const double py = c.transform.transformOn ? Keys::valueAt(c, AnimParam::PosY, t) : 0.0;
+        const double cl = c.transform.cropOn ? std::max(0.0, Keys::valueAt(c, AnimParam::CropLeft, t)) : 0.0;
+        const double cr = c.transform.cropOn ? std::max(0.0, Keys::valueAt(c, AnimParam::CropRight, t)) : 0.0;
+        const double ct = c.transform.cropOn ? std::max(0.0, Keys::valueAt(c, AnimParam::CropTop, t)) : 0.0;
+        const double cb = c.transform.cropOn ? std::max(0.0, Keys::valueAt(c, AnimParam::CropBottom, t)) : 0.0;
+        const double left = frame.width() / 2.0 + px + (-fitted.width() / 2.0 + cl) * zx;
+        const double right = frame.width() / 2.0 + px + (fitted.width() / 2.0 - cr) * zx;
+        const double top = frame.height() / 2.0 - py + (-fitted.height() / 2.0 + ct) * zy;
+        const double bottom = frame.height() / 2.0 - py + (fitted.height() / 2.0 - cb) * zy;
+        const QRectF pic = right > left && bottom > top ? QRectF(left, top, right - left, bottom - top) : QRectF();
+        if (1.0 - area(pic.intersected(frameRect)) / frameArea >= 0.02) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+QVector<Issue> bars(const Timeline& tl, int from, int to, const ProjectFormat& f,
+                    const std::function<double(const Clip&)>& aspectOf)
+{
+    QVector<Issue> out;
+    if (to <= from || f.width <= 0 || f.height <= 0) return out;
+    const QSizeF frame(f.width, f.height);
+    const double W = f.width, H = f.height;
+    const double fps = f.rate.fps();
+
+    // Intervals of [lo, hi) not covered by any visible picture clip on tracks 0..trackIdx-1
+    const auto uncovered = [&](int trackIdx, int lo, int hi) {
+        QVector<QPair<int, int>> lower;
+        for (int tj = 0; tj < trackIdx; ++tj) {
+            if (tl.video[tj].hidden) continue;
+            for (const Clip& b : tl.video[tj].clips) {
+                if (!b.enabled || b.isAdjustment() || b.end() <= lo || b.start >= hi) continue;
+                if (Keys::hasOpacity(b) && !Keys::animated(b, AnimParam::Opacity) && b.transform.opacity <= 0) continue;
+                if (b.isTitle()) {
+                    // Only a full-frame solid shape fills the frame below; ordinary text/shapes do not
+                    if (!b.title.isShape() || b.title.shape.fill != ShapeFill::Color
+                        || !titleBlock(b, 0, W, H).contains(QRectF(0, 0, W, H)))
+                        continue;
+                }
+                lower.append({std::max(lo, b.start), std::min(hi, b.end())});
+            }
+        }
+        std::sort(lower.begin(), lower.end());
+        QVector<QPair<int, int>> merged;
+        for (const auto& r : lower) {
+            if (!merged.isEmpty() && r.first <= merged.last().second)
+                merged.last().second = std::max(merged.last().second, r.second);
+            else
+                merged.append(r);
+        }
+        QVector<QPair<int, int>> free;
+        int at = lo;
+        for (const auto& [a, b] : merged) {
+            if (a > at) free.append({at, a});
+            at = std::max(at, b);
+        }
+        if (at < hi) free.append({at, hi});
+        return free;
+    };
+
+    struct BarSeg {
+        int from = 0, to = 0;
+        int clip = 0;
+        QString media;
+        double aspect = 0;
+    };
+    QVector<BarSeg> segs;
+    for (int ti = 0; ti < tl.video.size(); ++ti) {
+        if (tl.video[ti].hidden) continue;
+        for (const Clip& c : tl.video[ti].clips) {
+            if (!c.enabled || !Reframe::canReframe(c) || c.end() <= from || c.start >= to) continue;
+            if (Keys::hasOpacity(c) && !Keys::animated(c, AnimParam::Opacity) && c.transform.opacity <= 0) continue;
+            const double aspect = aspectOf ? aspectOf(c) : MediaAspect::ofClip(c);
+            if (aspect <= 0) continue;
+            const int a = std::max(from, c.start), b = std::min(to, c.end());
+            for (const auto& [ua, ub] : uncovered(ti, a, b)) {
+                const int tFrom = std::max(0, ua - c.start);
+                const int tTo = std::max(tFrom, ub - 1 - c.start);
+                if (clipLeavesBars(c, aspect, frame, tFrom, tTo)) segs.append({ua, ub, c.id, c.mediaPath, aspect});
+            }
+        }
+    }
+    std::stable_sort(segs.begin(), segs.end(), [](const BarSeg& x, const BarSeg& y) { return x.from < y.from; });
+
+    const QString frameShape =
+        QString("%1 (%2×%3)").arg(aspectText(W / H)).arg(f.width).arg(f.height);
+    for (int i = 0; i < segs.size();) {
+        int runFrom = segs[i].from, runTo = segs[i].to;
+        const QString media = segs[i].media;
+        const double aspect = segs[i].aspect;
+        QVector<int> ids{segs[i].clip};
+        int j = i + 1;
+        while (j < segs.size() && segs[j].from == runTo && PathKey::same(segs[j].media, media)
+               && std::abs(segs[j].aspect - aspect) <= 0.01 * aspect) {
+            runTo = segs[j].to;
+            if (!ids.contains(segs[j].clip)) ids << segs[j].clip;
+            ++j;
+        }
+        const QString file = QFileInfo(media).fileName().isEmpty() ? media : QFileInfo(media).fileName();
+        Issue is = issue(Severity::Warning, "bars",
+                         T("%1 (%2) lässt im %3-Bild schwarze Balken (%4–%5 s) – mit reframe füllen oder transform "
+                           "fit:'blur'")
+                             .arg(file, aspectText(aspect), frameShape, num(runFrom / fps), num(runTo / fps)),
+                         runFrom, runTo, ids.first());
+        if (ids.size() > 1) is.clips = ids;
+        out << is;
+        i = j;
+    }
     return out;
 }
 
@@ -692,16 +845,33 @@ QVector<Issue> sound(const std::vector<float>& framePeaks, int offset, double in
     return out;
 }
 
-QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePeaks, int offset, const ProjectFormat& f)
+QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePeaks, int offset, const ProjectFormat& f,
+                          const QVector<MediaInfo>& media)
 {
     QVector<Issue> out;
     const double fps = f.rate.fps();
     const float hole = float(std::pow(10.0, kHoleDb / 20)), edge = float(std::pow(10.0, kHoleEdgeDb / 20));
     // At least 25 ms (a frame at 25 fps, two at 60: a partly silent frame at a fade is no hole)
     const int n = int(framePeaks.size()), maxLen = int(std::lround(kMaxHoleS * fps)),
-              minLen = std::max(1, int(std::lround(0.025 * fps)));
+              minLen = std::max(1, int(std::lround(0.025 * fps))),
+              minSpeechPause = std::max(1, int(std::lround(kSpeechPauseInfoS * fps)));
     const bool solo = std::any_of(tl.audio.begin(), tl.audio.end(), [](const Track& t) { return t.solo; });
     const auto heard = [&](const Track& t) { return !t.muted && (!solo || t.solo); };
+    const auto isSpeechClip = [&](const Clip& c) {
+        if (c.kind != ClipKind::Media || c.mediaPath.isEmpty()) return false;
+        const QFileInfo fi(c.mediaPath);
+        const QString dir = fi.dir().dirName();
+        if (fi.fileName().startsWith(QLatin1String("speech-")) && (dir.endsWith(QLatin1String("-tts")) || dir == QLatin1String("tts")))
+            return true;
+        for (const MediaInfo& m : media) {
+            if (!PathKey::same(m.path, c.mediaPath)) continue;
+            if (const MediaTranscript* tr = m.transcript(c.audioStream))
+                return std::any_of(tr->words.begin(), tr->words.end(),
+                                   [](const TranscriptWord& w) { return !w.text.trimmed().isEmpty(); });
+            break;
+        }
+        return false;
+    };
     for (int i = 1; i < n;) {
         if (framePeaks[size_t(i)] >= hole) {
             ++i;
@@ -717,7 +887,7 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
         for (int k = j; k < std::min(n, j + near); ++k) after = after || framePeaks[size_t(k)] >= edge;
         const bool loudAround = before && after;
         i = j;
-        if (!loudAround || b - a < minLen || b - a > maxLen) continue;
+        if (!loudAround || b - a < minLen) continue;
         // At an edit: a frame no clip plays (a gap), or a clip edge within a frame of the hole
         bool gap = false;
         int edgeClip = 0;
@@ -730,7 +900,33 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
                     edgeClip = c.id;
         }
         if (!gap && !edgeClip) continue;
+        // Wanted pause between two spoken lines with continuous picture: no warning, info only from 1.2 s on
+        int leftClips = 0, rightClips = 0;
+        bool leftAllSpeech = true, rightAllSpeech = true;
+        for (const Track& t : tl.audio) {
+            if (!heard(t)) continue;
+            for (const Clip& c : t.clips) {
+                if (!c.enabled) continue;
+                if (c.start < a && c.end() > a - near) {
+                    ++leftClips;
+                    leftAllSpeech = leftAllSpeech && isSpeechClip(c);
+                }
+                if (c.start < b + near && c.end() > b) {
+                    ++rightClips;
+                    rightAllSpeech = rightAllSpeech && isSpeechClip(c);
+                }
+            }
+        }
+        const QVector<QPair<int, int>> pic = pictureCoverage(tl, a, b);
+        const bool pictureContinuous = pic.size() == 1 && pic[0].first <= a && pic[0].second >= b;
+        const bool speechPause = leftClips > 0 && rightClips > 0 && leftAllSpeech && rightAllSpeech && pictureContinuous;
         const QString s = num((b - a) / fps, 2);
+        if (speechPause) {
+            if (b - a < minSpeechPause) continue;
+            out << issue(Severity::Info, "audio_hole", T("Pause in der Sprache (%1 s)").arg(s), a, b, gap ? 0 : edgeClip);
+            continue;
+        }
+        if (b - a > maxLen) continue;
         out << issue(Severity::Warning, "audio_hole",
                      gap ? T("Ton bricht %1 s ab: Lücke zwischen den Clips der Tonspuren – schließen (delete_range from %2 "
                              "to %3)")

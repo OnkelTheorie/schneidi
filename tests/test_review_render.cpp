@@ -15,6 +15,8 @@
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
+#include <QFont>
+#include <QFontMetrics>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
@@ -111,6 +113,38 @@ int main(int argc, char** argv)
         CHECK(lampLit(d, Lamp::Bar, 120) && !lampLit(d, Lamp::Bar, 105)); // beat 8 = bar one, beat 7 not
         CHECK(!lampRect(Lamp::Hit, {960, 540}).intersects(stripRect({960, 540})));
         CHECK(QRect(QPoint(), QSize(960, 540)).contains(lampRect(Lamp::Kill, {960, 540})));
+
+        // Speech wrapping (max 2 lines, elided) and sheet layout preservation without speech
+        {
+            QFont f;
+            f.setPixelSize(11);
+            const QFontMetrics fm(f);
+            CHECK_EQ(wrapSpeech(fm, "Short line.", 250), QStringList({"Short line."}));
+            const QString longText =
+                "This is a much longer spoken sentence that certainly cannot fit on one or even two lines in a tile";
+            const QStringList wrapped = wrapSpeech(fm, longText, 180);
+            if (CHECK_EQ(int(wrapped.size()), 2)) {
+                CHECK(fm.horizontalAdvance(wrapped[0]) <= 180);
+                CHECK(fm.horizontalAdvance(wrapped[1]) <= 180);
+                CHECK(wrapped[1].endsWith(QChar(0x2026)) || wrapped[1].endsWith("..."));
+            }
+
+            QVector<Tile> plainTiles = shots(d);
+            const QImage plainSheet = sheet(d, plainTiles);
+            QVector<Tile> speechTiles = shots(d);
+            speechTiles[0].speech = "Opening spoken sentence under tile one.";
+            speechTiles[1].speech = longText;
+            const QImage speechSheet = sheet(d, speechTiles);
+            CHECK(speechSheet.height() > plainSheet.height());
+            CHECK_EQ(plainTiles[0].rect, speechTiles[0].rect); // first row picture rect starts at same place
+            // Speech text actually draws bright pixels below the tile's filename label
+            const QRect r0 = speechTiles[0].rect;
+            int bright = 0;
+            for (int y = r0.bottom() + 20; y < std::min(speechSheet.height(), r0.bottom() + 48); ++y)
+                for (int x = r0.left(); x <= r0.right(); ++x)
+                    if (speechSheet.pixelColor(x, y).lightness() > 80) ++bright;
+            CHECK(bright > 20);
+        }
     }
 
     // ---- Synthetic project: recording (shot at 4.44 s, kill feed line from 4.6 s), green, blue; click track on A2
@@ -290,12 +324,47 @@ int main(int argc, char** argv)
     }
 
     // ---- Without a music track: no beat grid, a note; review_hits off: no hits
+    int noSpeechHeight = 0;
     {
         const QJsonObject n = run("render", {{"project", project}, {"out", dir.filePath("nobeat.png")}, {"review", "sheet"},
                                              {"beats_track", "off"}, {"review_hits", false}});
         CHECK(!n.contains("beats"));
         CHECK_EQ(n["marks"]["hits"].toInt(), 0);
         CHECK_EQ(n["offsets"].toArray().size(), 0);
+        noSpeechHeight = n["size"][1].toInt();
+        for (const QJsonValue& tv : n["tiles"].toArray()) CHECK(!tv.toObject().contains("speech"));
+    }
+
+    // ---- Review sheet with transcript speech under tiles: prints sentence part below picture, taller layout
+    {
+        const QString speechProj = dir.filePath("review_speech.schneidi");
+        QFile::copy(project, speechProj);
+        ProjectData sd;
+        QString err;
+        if (CHECK(ProjectFile::load(speechProj, &sd, &err))) {
+            for (MediaInfo& mi : sd.media) {
+                if (mi.path == rec) {
+                    mi.transcripts << MediaTranscript{0, "en",
+                                                      {{200, 900, "First"}, {900, 1800, "shot"}, {1800, 2600, "opens."}}};
+                } else if (mi.path == song) {
+                    mi.transcripts << MediaTranscript{0, "en",
+                                                      {{5100, 5800, "Green!"},
+                                                       {6200, 6900, "Final"},
+                                                       {6900, 7700, "blue."}}};
+                }
+            }
+            CHECK(ProjectFile::save(sd, speechProj, &err));
+        }
+        const QString speechPng = dir.filePath("sheet_speech.png");
+        const QJsonObject sp = run("render", {{"project", speechProj}, {"out", speechPng}, {"review", "sheet"},
+                                              {"beats_track", "off"}, {"review_hits", false}});
+        CHECK(sp["size"][1].toInt() > noSpeechHeight);
+        const QJsonArray tiles = sp["tiles"].toArray();
+        if (CHECK_EQ(tiles.size(), 3)) {
+            CHECK_EQ(tiles[0]["speech"].toString(), QString("First shot opens."));
+            CHECK_EQ(tiles[1]["speech"].toString(), QString("Green!"));
+            CHECK_EQ(tiles[2]["speech"].toString(), QString("Final blue."));
+        }
     }
 
     // ---- Documented in the schema

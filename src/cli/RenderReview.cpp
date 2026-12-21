@@ -13,6 +13,7 @@
 #include "core/ReviewSheet.h"
 #include "core/TimelineOps.h"
 #include "core/TimelineStory.h"
+#include "core/TranscriptCut.h"
 #include "engine/AudioAnalysis.h"
 #include "engine/picture/ReviewOverlay.h"
 #include "engine/Snapshot.h"
@@ -367,25 +368,44 @@ QJsonObject reviewSheetRender(Session& s, const Timeline& tl, const ReviewSheet:
 {
     using namespace ReviewSheet;
     QVector<Tile> tiles = shots(d);
-    std::unique_ptr<Snapshot::Source> src = Snapshot::Source::timeline(s.format(), tl);
+    const ProjectFormat f = s.format();
+    const QVector<TranscriptCut::Word> words =
+        TranscriptCut::timelineWords(tl, s.project.media(), f.rate.fps(), -1, true);
+    const bool anySolo = std::any_of(tl.audio.begin(), tl.audio.end(), [](const Track& tr) { return tr.solo; });
+    const auto heardTrack = [&](int idx) {
+        return idx >= 0 && idx < tl.audio.size() && !tl.audio[idx].muted && (!anySolo || tl.audio[idx].solo);
+    };
+    std::unique_ptr<Snapshot::Source> src = Snapshot::Source::timeline(f, tl);
     for (int i = 0; i < tiles.size(); ++i) {
         if (ctx.progress) ctx.progress(0.5 + 0.45 * i / std::max<qsizetype>(1, tiles.size()));
         Tile& t = tiles[i];
         if (src) t.image = src->frame(t.frame, 360);
         t.clip = nameOf(s.project, topClip(tl, t.frame));
+        QStringList said;
+        for (const TranscriptCut::Word& w : words) {
+            if (!heardTrack(w.track)) continue;
+            const int mid = w.from + (w.spokenTo - w.from) / 2;
+            if (mid >= t.from && mid < t.to) {
+                const QString trimmed = w.text.trimmed();
+                if (!trimmed.isEmpty()) said << trimmed;
+            }
+        }
+        t.speech = said.join(QLatin1Char(' '));
     }
     const QImage img = sheet(d, tiles);
     QDir().mkpath(QFileInfo(out).absolutePath());
     if (img.isNull() || !img.save(out)) fail("WRITE_FAILED", "cannot write " + out);
     if (ctx.mcp) ctx.images << img;
     QJsonArray list;
-    const ProjectFormat f = s.format();
-    for (const Tile& t : tiles)
-        list << QJsonObject{{"from_s", seconds(t.from, f)},
-                            {"to_s", seconds(t.to, f)},
-                            {"frame", t.frame},
-                            {"clip", t.clip},
-                            {"rect", QJsonArray{t.rect.x(), t.rect.y(), t.rect.width(), t.rect.height()}}};
+    for (const Tile& t : tiles) {
+        QJsonObject to{{"from_s", seconds(t.from, f)},
+                       {"to_s", seconds(t.to, f)},
+                       {"frame", t.frame},
+                       {"clip", t.clip},
+                       {"rect", QJsonArray{t.rect.x(), t.rect.y(), t.rect.width(), t.rect.height()}}};
+        if (!t.speech.isEmpty()) to["speech"] = t.speech;
+        list << to;
+    }
     return QJsonObject{{"out", out}, {"size", QJsonArray{img.width(), img.height()}}, {"tiles", list}};
 }
 

@@ -349,6 +349,9 @@ void opStoryboard(Session& s, const QJsonObject& op)
 
     // ---- 5. Notes ----
     for (const QString& n : silentMediaSoundNotes) s.notes << n;
+    for (const Storyboard::LinePlan& lp : plan.lines)
+        for (const Storyboard::ShotPlan& sp : lp.shots)
+            if (!sp.missNote.isEmpty()) s.notes << sp.missNote;
     QJsonArray linesJson;
     for (const Storyboard::LinePlan& lp : plan.lines) {
         QJsonArray shotsJson;
@@ -440,7 +443,8 @@ void addStoryboardOps(QVector<OpDef>& ops)
         "picture runs until the next line starts, the last one until its speech ends + tail (default 0.5 s). "
         "action = source time where the event happens; on = word (text or 1-based number, default last word of the "
         "shot/line) it lands on; if the clip lacks footage before or after, the in point clamps as little as needed and "
-        "off_ms reports the miss. in and action exclude each other. A video shorter than its slot slows down only as "
+        "off_ms reports the miss (shots with |off_ms| > 150 also add a plain-text note with the line number, miss, "
+        "reason and up to 4 ready-to-use 'on' words landing within 80 ms). in and action exclude each other. A video shorter than its slot slows down only as "
         "needed, never below 0.7x (still too short = error naming the line, seconds needed and seconds available; stills "
         "take any length). sound:true keeps the clip's own audio on a free track under the line (default: picture only). "
         "captions: true, 'karaoke', 'word' or 'lines' adds one shared subtitle track across all lines (max_words). "

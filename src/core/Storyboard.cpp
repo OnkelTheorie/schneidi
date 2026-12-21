@@ -299,6 +299,57 @@ Plan plan(const QVector<LineInput>& lines, const Options& options)
                 sp.wordAtSeconds = wordTimelinePos / fps;
                 sp.actionAtSeconds = actualActionTimelinePos / fps;
                 sp.offMs = int(std::lround((sp.actionAtSeconds - sp.wordAtSeconds) * 1000.0));
+
+                if (std::abs(sp.offMs) > kActionMissNoteMs) {
+                    struct Candidate {
+                        int wordIdx = 0;
+                        int distToTarget = 0;
+                        int absOffMs = 0;
+                        QString onValue;
+                    };
+                    QVector<Candidate> cands;
+                    for (int j = 0; j < line.words.size(); ++j) {
+                        const double candWordPos = double(slotStart) + double(line.words[j].from) * fps / 1000.0;
+                        const double candInIdeal = actionMat - (candWordPos - double(sStart));
+                        const int candIn = std::clamp(int(std::lround(candInIdeal)), 0, maxMatIn);
+                        const double candActionPos = double(sStart) + (actionMat - double(candIn));
+                        const int candOff = int(std::lround((candActionPos - candWordPos) * 1000.0 / fps));
+                        if (std::abs(candOff) > kActionSuggestMs) continue;
+                        const QString clean = stripPunct(line.words[j].text);
+                        const QString query = clean.isEmpty() ? line.words[j].text.trimmed() : clean;
+                        const bool textWorks =
+                            !query.isEmpty()
+                            && resolveWord(line.words, WordRef::byText(query), lineNum, QStringLiteral("on"), nullptr, wFrom, wTo) == j;
+                        const QString onVal = textWorks ? QStringLiteral("\"%1\"").arg(query) : QString::number(j + 1);
+                        cands << Candidate{j, std::abs(j - wIdx), std::abs(candOff), onVal};
+                    }
+                    if (cands.size() > kActionSuggestMax) {
+                        std::sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) {
+                            if (a.distToTarget != b.distToTarget) return a.distToTarget < b.distToTarget;
+                            if (a.absOffMs != b.absOffMs) return a.absOffMs < b.absOffMs;
+                            return a.wordIdx < b.wordIdx;
+                        });
+                        cands.resize(kActionSuggestMax);
+                        std::sort(cands.begin(), cands.end(),
+                                  [](const Candidate& a, const Candidate& b) { return a.wordIdx < b.wordIdx; });
+                    }
+                    for (const Candidate& c : cands) sp.onSuggestions << c.onValue;
+                    const QString prefix = line.shots.size() > 1
+                                               ? QStringLiteral("line %1, shot %2").arg(lineNum).arg(k + 1)
+                                               : QStringLiteral("line %1").arg(lineNum);
+                    const QString why = sp.offMs < 0 ? QStringLiteral("early; clip starts too late")
+                                                     : QStringLiteral("late; clip ends too early");
+                    const QString tail =
+                        sp.onSuggestions.isEmpty()
+                            ? QStringLiteral("no word in line %1 lands within %2 ms").arg(lineNum).arg(kActionSuggestMs)
+                            : QStringLiteral("would land within %1 ms on: %2")
+                                  .arg(kActionSuggestMs)
+                                  .arg(sp.onSuggestions.join(QStringLiteral(", ")));
+                    sp.missNote = QStringLiteral("%1: action misses \"%2\" by %3 ms (%4) - %5")
+                                      .arg(prefix, sp.word)
+                                      .arg(std::abs(sp.offMs))
+                                      .arg(why, tail);
+                }
             } else {
                 const int srcIn = sh.inFrame.value_or(0);
                 if (srcIn < 0 || srcIn >= sh.mediaLength)

@@ -180,6 +180,111 @@ int main(int argc, char** argv)
         }
     }
 
+    // --- Bars (frame shape mismatch): video/image on lowest visible picture layer leaving > 2% black
+    {
+        ProjectFormat v;
+        v.width = 1080;
+        v.height = 1920;
+        v.rate = {25, 1};
+        const auto aspectOf = [](const Clip& c) -> double {
+            if (c.mediaPath.endsWith("wide.mp4") || c.mediaPath.endsWith("wide.png")) return 16.0 / 9.0;
+            if (c.mediaPath.endsWith("other.mp4")) return 4.0 / 3.0;
+            if (c.mediaPath.endsWith("almost.mp4")) return 1080.0 / 1900.0; // ~1.04% diff < 2%
+            if (c.mediaPath.endsWith("vert.mp4")) return 9.0 / 16.0;
+            return 0.0;
+        };
+
+        // Single 16:9 clip in 9:16 frame -> warning with file, shapes, seconds
+        {
+            Timeline tl;
+            tl.video.resize(1);
+            tl.video[0].clips << clip(1, 25, 100, "/x/wide.mp4"); // 1.0..5.0 s
+            const auto issues = ExportCheck::bars(tl, 0, 150, v, aspectOf);
+            if (CHECK_EQ(checks(issues), QStringList({"bars"}))) {
+                CHECK(issues[0].severity == ExportCheck::Severity::Warning);
+                CHECK_EQ(issues[0].clip, 1);
+                CHECK(issues[0].clips.isEmpty());
+                CHECK_EQ(issues[0].from, 25);
+                CHECK_EQ(issues[0].to, 125);
+                CHECK(issues[0].message.contains("wide.mp4"));
+                CHECK(issues[0].message.contains("16:9"));
+                CHECK(issues[0].message.contains("9:16"));
+                CHECK(issues[0].message.contains("1080×1920"));
+                CHECK(issues[0].message.contains("1") && issues[0].message.contains("5"));
+            }
+        }
+
+        // Ignore < 2% difference, matching shape, fit:'blur', zoom that fills
+        {
+            Timeline tl;
+            tl.video.resize(1);
+            Clip fitBlur = clip(1, 0, 50, "/x/wide.mp4");
+            fitBlur.transform.fill = FitFill::Blur;
+            Clip zoomed = clip(2, 50, 50, "/x/wide.mp4");
+            zoomed.transform.zoomX = zoomed.transform.zoomY = 1920.0 / (1080.0 * 9.0 / 16.0); // 3.1605x
+            Clip almost = clip(3, 100, 50, "/x/almost.mp4");
+            Clip match = clip(4, 150, 50, "/x/vert.mp4");
+            tl.video[0].clips << fitBlur << zoomed << almost << match;
+            CHECK(ExportCheck::bars(tl, 0, 200, v, aspectOf).isEmpty());
+
+            // Partially zoomed (1.5x) or fit:'blur' with transformOn == false still leaves bars
+            tl.video[0].clips[0].transform.transformOn = false;
+            tl.video[0].clips[1].transform.zoomX = tl.video[0].clips[1].transform.zoomY = 1.5;
+            const auto partial = ExportCheck::bars(tl, 0, 200, v, aspectOf);
+            if (CHECK_EQ(checks(partial), QStringList({"bars"}))) {
+                // Neighbouring clips of same file merge into one run
+                CHECK_EQ(partial[0].clip, 1);
+                CHECK_EQ(partial[0].clips, QVector<int>({1, 2}));
+                CHECK_EQ(partial[0].from, 0);
+                CHECK_EQ(partial[0].to, 100);
+            }
+        }
+
+        // One finding per run of neighbouring clips of same file; another file between splits runs
+        {
+            Timeline tl;
+            tl.video.resize(1);
+            tl.video[0].clips << clip(1, 0, 50, "/x/wide.mp4")
+                              << clip(2, 50, 50, "/x/wide.mp4")
+                              << clip(3, 100, 50, "/x/other.mp4")
+                              << clip(4, 150, 50, "/x/wide.mp4");
+            const auto issues = ExportCheck::bars(tl, 0, 200, v, aspectOf);
+            if (CHECK_EQ(checks(issues), QStringList({"bars", "bars", "bars"}))) {
+                CHECK_EQ(issues[0].clip, 1);
+                CHECK_EQ(issues[0].clips, QVector<int>({1, 2}));
+                CHECK_EQ(issues[0].from, 0);
+                CHECK_EQ(issues[0].to, 100);
+                CHECK_EQ(issues[1].clip, 3);
+                CHECK(issues[1].clips.isEmpty());
+                CHECK_EQ(issues[2].clip, 4);
+                CHECK(issues[2].clips.isEmpty());
+            }
+        }
+
+        // Not for titles, compound clips, adjustment clips, or overlays on V2 above a filled V1 picture;
+        // still images on V1 and clips on V2 when V1 is empty/hidden ARE flagged
+        {
+            Timeline tl;
+            tl.video.resize(2);
+            Clip titleClip = title(1, 0, 50, "HI", 0, 0);
+            Clip comp = clip(2, 50, 50);
+            comp.kind = ClipKind::Compound;
+            comp.sequenceId = 7;
+            Clip adj = clip(3, 100, 50);
+            adj.kind = ClipKind::Adjustment;
+            Clip filled = clip(4, 150, 50, "/x/vert.mp4");
+            Clip still = clip(5, 200, 50, "/x/wide.png");
+            tl.video[0].clips << titleClip << comp << adj << filled << still;
+            // Overlay on V2 over filled V1 -> ignored; V2 over empty V1 (250..300) -> flagged
+            tl.video[1].clips << clip(6, 150, 50, "/x/wide.mp4") << clip(7, 250, 50, "/x/wide.mp4");
+            const auto issues = ExportCheck::bars(tl, 0, 300, v, aspectOf);
+            if (CHECK_EQ(checks(issues), QStringList({"bars", "bars"}))) {
+                CHECK_EQ(issues[0].clip, 5);
+                CHECK_EQ(issues[1].clip, 7);
+            }
+        }
+    }
+
     // --- Picture: a forgotten frame between clips, a hidden track and a disabled clip do not count as picture
     {
         Timeline tl;
@@ -378,6 +483,77 @@ int main(int argc, char** argv)
         std::vector<float> longer(200, lin(-20));
         for (int i = 70; i < 103; ++i) longer[size_t(i)] = 0;
         CHECK(ExportCheck::audioHoles(tl, longer, 0, f).isEmpty());
+
+        // Wanted pause between two spoken lines (speak/storyboard TTS or transcribed media) with continuous picture:
+        // ignored under 1.2 s, reported as info from 1.2 s on; without picture or with non-speech side stays warning
+        {
+            Timeline sp;
+            sp.video.resize(1);
+            sp.audio.resize(1);
+            sp.video[0].clips << clip(10, 0, 200, "/x/bg.mp4");
+            sp.audio[0].clips << clip(1, 0, 50, "/p/story-tts/speech-line1-abcdef0123456789.wav")
+                              << clip(2, 64, 136, "/p/story-tts/speech-line2-abcdef0123456789.wav"); // 0.56 s gap
+            std::vector<float> spPeaks(200, lin(-20));
+            for (int i = 50; i < 64; ++i) spPeaks[size_t(i)] = 0;
+            CHECK(ExportCheck::audioHoles(sp, spPeaks, 0, f).isEmpty()); // < 1.2 s -> no false alarm
+
+            // 1.16 s (29 frames at 25 fps) -> still ignored; 1.20 s (30 frames) -> info
+            sp.audio[0].clips[1].start = 79;
+            std::vector<float> p29(200, lin(-20));
+            for (int i = 50; i < 79; ++i) p29[size_t(i)] = 0;
+            CHECK(ExportCheck::audioHoles(sp, p29, 0, f).isEmpty());
+
+            sp.audio[0].clips[1].start = 80; // 1.20 s
+            std::vector<float> p30(200, lin(-20));
+            for (int i = 50; i < 80; ++i) p30[size_t(i)] = 0;
+            auto pauseInfo = ExportCheck::audioHoles(sp, p30, 0, f);
+            if (CHECK_EQ(checks(pauseInfo), QStringList({"audio_hole"}))) {
+                CHECK(pauseInfo[0].severity == ExportCheck::Severity::Info);
+                CHECK_EQ(pauseInfo[0].from, 50);
+                CHECK_EQ(pauseInfo[0].to, 80);
+                CHECK(pauseInfo[0].message.contains("1") && pauseInfo[0].message.contains("20"));
+            }
+
+            // 1.40 s pause -> info
+            sp.audio[0].clips[1].start = 85;
+            std::vector<float> p35(200, lin(-20));
+            for (int i = 50; i < 85; ++i) p35[size_t(i)] = 0;
+            pauseInfo = ExportCheck::audioHoles(sp, p35, 0, f);
+            if (CHECK_EQ(checks(pauseInfo), QStringList({"audio_hole"}))) {
+                CHECK(pauseInfo[0].severity == ExportCheck::Severity::Info);
+                CHECK(pauseInfo[0].message.contains("1") && pauseInfo[0].message.contains("40"));
+            }
+
+            // Media with transcript (non-TTS): same rule (< 1.2 s silent, >= 1.2 s info)
+            Timeline tr;
+            tr.video.resize(1);
+            tr.audio.resize(1);
+            tr.video[0].clips << clip(10, 0, 200, "/x/bg.mp4");
+            tr.audio[0].clips << clip(1, 0, 50, "/x/talk1.wav") << clip(2, 64, 136, "/x/talk2.wav");
+            MediaInfo m1{"/x/talk1.wav", "talk1.wav", 200, false, true, false};
+            m1.transcripts << MediaTranscript{0, "en", {{0, 500, "Hello"}}};
+            MediaInfo m2{"/x/talk2.wav", "talk2.wav", 200, false, true, false};
+            m2.transcripts << MediaTranscript{0, "en", {{0, 500, "world"}}};
+            const QVector<MediaInfo> media{m1, m2};
+            CHECK(ExportCheck::audioHoles(tr, spPeaks, 0, f, media).isEmpty());
+            tr.audio[0].clips[1].start = 85;
+            pauseInfo = ExportCheck::audioHoles(tr, p35, 0, f, media);
+            CHECK(pauseInfo.size() == 1 && pauseInfo[0].severity == ExportCheck::Severity::Info);
+
+            // Without continuous picture through the gap -> stays warning!
+            Timeline noPic = sp;
+            noPic.audio[0].clips[1].start = 64;
+            noPic.video[0].clips[0].out = 55; // picture ends inside the gap
+            auto warn = ExportCheck::audioHoles(noPic, spPeaks, 0, f);
+            CHECK(warn.size() == 1 && warn[0].severity == ExportCheck::Severity::Warning);
+
+            // One side non-speech -> stays warning!
+            Timeline mixed = sp;
+            mixed.audio[0].clips[1].start = 64;
+            mixed.audio[0].clips[1].mediaPath = "/x/sfx.wav";
+            warn = ExportCheck::audioHoles(mixed, spPeaks, 0, f);
+            CHECK(warn.size() == 1 && warn[0].severity == ExportCheck::Severity::Warning);
+        }
     }
 
     // --- Stutter: 60 fps with frames 61-89 missing (a jump of 0.5 s at 1 s), 2 at 2 s (3 frame durations) and one
@@ -1460,6 +1636,43 @@ int main(int argc, char** argv)
     CHECK(checksOf(run("check", {{"source", wide}, {"timeline", "Short"}, {"sound", false}})).contains("safe_area"));
     for (const QString& c : checksOf(run("check", {{"source", wide}, {"timeline", "Timeline 1"}, {"sound", false}})))
         CHECK(c != "safe_area");
+
+    // --- CLI `check` finding `bars`: ready-to-run fix (reframe) and alternative (transform fit:'blur')
+    {
+        const QString barsProj = dir.filePath("bars.schneidi");
+        const QString barsAlt = dir.filePath("bars_alt.schneidi");
+        run("new", {{"project", barsProj}, {"width", 270}, {"height", 480}, {"fps", 25}, {"media", QJsonArray{moving}}});
+        run("edit", {{"project", barsProj},
+                     {"ops", QString(R"([{"op":"place","media":"%1","at":0,"in":0,"out":"2s"},
+                                        {"op":"place","media":"%1","at":"2s","in":"2s","out":"4s"}])")
+                                 .arg(moving)}});
+        QFile::copy(barsProj, barsAlt);
+        const QJsonObject checkRes = run("check", {{"source", barsProj}, {"sound", false}});
+        QJsonObject barsIssue;
+        for (const QJsonValue& v : checkRes["issues"].toArray())
+            if (v["check"].toString() == "bars") barsIssue = v.toObject();
+        if (CHECK(!barsIssue.isEmpty())) {
+            CHECK_EQ(barsIssue["severity"].toString(), QString("warning"));
+            CHECK(barsIssue["message"].toString().contains("moving.mp4"));
+            CHECK(barsIssue["message"].toString().contains("16:9"));
+            CHECK(barsIssue["message"].toString().contains("9:16"));
+            const QJsonObject fixOp = barsIssue["fix"].toObject();
+            const QJsonObject altOp = barsIssue["alternative"].toObject();
+            CHECK_EQ(fixOp["op"].toString(), QString("reframe"));
+            CHECK_EQ(fixOp["clips"].toArray().size(), 2);
+            CHECK_EQ(altOp["op"].toString(), QString("transform"));
+            CHECK_EQ(altOp["fit"].toString(), QString("blur"));
+            CHECK_EQ(altOp["clips"].toArray(), fixOp["clips"].toArray());
+            // Applying fix (reframe) resolves `bars`
+            CHECK(!run("edit", {{"project", barsProj}, {"ops", QString::fromUtf8(QJsonDocument(QJsonArray{fixOp}).toJson())}})
+                       .contains("failed"));
+            CHECK(!checksOf(run("check", {{"source", barsProj}, {"sound", false}})).contains("bars"));
+            // Applying alternative (transform fit:'blur') also resolves `bars`
+            CHECK(!run("edit", {{"project", barsAlt}, {"ops", QString::fromUtf8(QJsonDocument(QJsonArray{altOp}).toJson())}})
+                       .contains("failed"));
+            CHECK(!checksOf(run("check", {{"source", barsAlt}, {"sound", false}})).contains("bars"));
+        }
+    }
 
     return Check::result();
 }

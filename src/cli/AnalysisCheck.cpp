@@ -349,6 +349,15 @@ QJsonObject issueJson(const ExportCheck::Issue& i, const ProjectFormat& f)
         for (int id : i.clips) clips << id;
         o["clips"] = clips;
     }
+    if (i.check == QLatin1String("bars") && (i.clip > 0 || !i.clips.isEmpty())) {
+        QJsonArray ids;
+        if (!i.clips.isEmpty())
+            for (int id : i.clips) ids << id;
+        else
+            ids << i.clip;
+        o["fix"] = QJsonObject{{"op", "reframe"}, {"clips", ids}};
+        o["alternative"] = QJsonObject{{"op", "transform"}, {"clips", ids}, {"fit", "blur"}};
+    }
     return o;
 }
 
@@ -812,7 +821,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
                         }),
                         heard.end());
             issues += heard;
-            issues += ExportCheck::audioHoles(render, measured.peaks, from, f);
+            issues += ExportCheck::audioHoles(render, measured.peaks, from, f, s.project.media());
             const auto picture = [&](const QString& p) { return media(p) && media(p)->hasVideo && !media(p)->isImage; };
             if (const auto balance = CheckMeasure::mix(f, render, from, soundTo, picture, opt, progress(0.55, 1)))
                 issues += *balance;

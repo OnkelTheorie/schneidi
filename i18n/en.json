@@ -13,6 +13,7 @@
  "%1 %2 (Aufnahme)": "%1 %2 (recording)",
  "%1 %2 (berechnet)": "%1 %2 (computed)",
  "%1 (%2)": "%1 (%2)",
+ "%1 (%2) lässt im %3-Bild schwarze Balken (%4–%5 s) – mit reframe füllen oder transform fit:'blur'": "%1 (%2) leaves black bars in the %3 frame (%4–%5 s) – fill with reframe or transform fit:'blur'",
  "%1 (+%2 weitere)": "%1 (+%2 more)",
  "%1 (Kopie %2)": "%1 (copy %2)",
  "%1 (Kopie)": "%1 (copy)",
@@ -2809,6 +2810,7 @@
  "Passt zum Feld „%1“": "Fits the slot “%1”",
  "Pastell": "Pastel",
  "Pause (%1)": "Pause (%1)",
+ "Pause in der Sprache (%1 s)": "pause in the speech (%1 s)",
  "Pause nach Sätzen": "Pause after sentences",
  "Pause von {s} s": "pause of {s} s",
  "Pause von {s} s von {from} zu {to} (Sprecherwechsel: {gap} s bleiben)": "pause of {s} s from {from} to {to} (a turn change: {gap} s stay)",
@@ -4454,5 +4456,6 @@
  "Leeren Anfang weglassen": "Leave out the empty start",
  "Der leere Anfang (%1 s) wird weggelassen.": "The empty start (%1 s) is left out.",
  "Der leere Anfang (%1 s) bleibt im Video – schwarz.": "The empty start (%1 s) stays in the video – black.",
- "Beginnt der erste Clip nicht am Anfang der Timeline, startet der Export bei ihm – ohne schwarzen Vorlauf. Bild, Ton, Untertitel und Kapitel rücken mit. Die Timeline bleibt, wie sie ist. Ein In/Out-Bereich wird immer genau so exportiert.": "When the first clip does not start at the beginning of the timeline, the export starts at it – no black lead-in. Picture, sound, subtitles and chapters move along. The timeline stays as it is. An In/Out range is always exported exactly as set."
+ "Beginnt der erste Clip nicht am Anfang der Timeline, startet der Export bei ihm – ohne schwarzen Vorlauf. Bild, Ton, Untertitel und Kapitel rücken mit. Die Timeline bleibt, wie sie ist. Ein In/Out-Bereich wird immer genau so exportiert.": "When the first clip does not start at the beginning of the timeline, the export starts at it – no black lead-in. Picture, sound, subtitles and chapters move along. The timeline stays as it is. An In/Out range is always exported exactly as set.",
+  "Storyboard": "Storyboard"
 }
