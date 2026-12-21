@@ -349,6 +349,9 @@ void opStoryboard(Session& s, const QJsonObject& op)
 
     // ---- 5. Notes ----
     for (const QString& n : silentMediaSoundNotes) s.notes << n;
+    for (const Storyboard::LinePlan& lp : plan.lines)
+        for (const Storyboard::ShotPlan& sp : lp.shots)
+            if (!sp.missNote.isEmpty()) s.notes << sp.missNote;
     QJsonArray linesJson;
     for (const Storyboard::LinePlan& lp : plan.lines) {
         QJsonArray shotsJson;

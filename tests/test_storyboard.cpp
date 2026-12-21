@@ -251,6 +251,142 @@ void testActionAlignmentAndMisses()
     }
 }
 
+void testActionMissNotes()
+{
+    std::printf("pure: action miss notes (|off_ms| > 150, why, <=4 words within 80 ms, duplicate words, none)\n");
+    const FrameRate r30{30, 1};
+
+    // Within 150 ms: no note
+    {
+        const QVector<TranscriptWord> words{w(200, 600, "Wait"), w(600, 1200, "now")};
+        Storyboard::ShotInput s;
+        s.media = "ok.mp4";
+        s.mediaLength = 300;
+        s.actionFrame = 14; // 467 ms vs word "now" at 600 ms -> -133 ms (<= 150 ms)
+        s.onWord = Storyboard::WordRef::byText("now");
+        const Storyboard::Plan p = Storyboard::plan({{"Wait now", 60, words, std::nullopt, std::nullopt, {s}}}, makeOpts(r30));
+        if (CHECK(p.ok)) {
+            const Storyboard::ShotPlan& sp = p.lines[0].shots[0];
+            CHECK(std::abs(sp.offMs) <= 150);
+            CHECK(sp.missNote.isEmpty());
+            CHECK(sp.onSuggestions.isEmpty());
+        }
+    }
+
+    // Clamped at start (clip starts too late): offMs = -1000, word "for" at 520 ms lands within 80 ms
+    {
+        const QVector<TranscriptWord> words{
+            w(150, 480, "Wait"), w(520, 880, "for"), w(900, 1450, "the"), w(1500, 2200, "boom!")};
+        Storyboard::ShotInput s;
+        s.media = "early.mp4";
+        s.mediaLength = 300;
+        s.actionFrame = 15; // 500 ms -> earliest & latest reachable when targeting 1500 ms
+        const Storyboard::Plan p = Storyboard::plan({{"Wait for the boom!", 90, words, std::nullopt, std::nullopt, {s}}},
+                                                    makeOpts(r30));
+        if (CHECK(p.ok)) {
+            const Storyboard::ShotPlan& sp = p.lines[0].shots[0];
+            CHECK_EQ(sp.offMs, -1000);
+            CHECK(sp.missNote.contains("line 1"));
+            CHECK(sp.missNote.contains("1000 ms"));
+            CHECK(sp.missNote.contains("clip starts too late"));
+            CHECK(sp.missNote.contains("\"Wait\"") && sp.missNote.contains("\"for\""));
+            CHECK_EQ(sp.onSuggestions, QStringList({"\"Wait\"", "\"for\""}));
+            // Re-planning with either suggested word actually lands within 80 ms
+            for (const QString& wText : {QString("Wait"), QString("for")}) {
+                s.onWord = Storyboard::WordRef::byText(wText);
+                const Storyboard::Plan fixed =
+                    Storyboard::plan({{"Wait for the boom!", 90, words, std::nullopt, std::nullopt, {s}}}, makeOpts(r30));
+                CHECK(fixed.ok && std::abs(fixed.lines[0].shots[0].offMs) <= 80);
+            }
+        }
+    }
+
+    // Clamped at end (clip ends too early): media 120f (4.0s), slot 105f (3.5s), action at 114f (3.8s)
+    // Reachable action timeline times: [3.3s, 3.8s]; word "end" at 3320 ms is within 80 ms
+    {
+        const QVector<TranscriptWord> words{
+            w(200, 800, "Wait"), w(1500, 2200, "middle"), w(3320, 3450, "end")};
+        Storyboard::ShotInput s;
+        s.media = "late.mp4";
+        s.mediaLength = 120;
+        s.actionFrame = 114;
+        s.onWord = Storyboard::WordRef::byText("middle");
+        const Storyboard::Plan p = Storyboard::plan({{"Wait middle end", 90, words, std::nullopt, std::nullopt, {s}}},
+                                                    makeOpts(r30));
+        if (CHECK(p.ok)) {
+            const Storyboard::ShotPlan& sp = p.lines[0].shots[0];
+            CHECK_EQ(sp.offMs, 1800);
+            CHECK(sp.missNote.contains("line 1"));
+            CHECK(sp.missNote.contains("1800 ms"));
+            CHECK(sp.missNote.contains("clip ends too early"));
+            CHECK(sp.missNote.contains("\"end\""));
+            s.onWord = Storyboard::WordRef::byText("end");
+            const Storyboard::Plan fixed =
+                Storyboard::plan({{"Wait middle end", 90, words, std::nullopt, std::nullopt, {s}}}, makeOpts(r30));
+            CHECK(fixed.ok && std::abs(fixed.lines[0].shots[0].offMs) <= 80);
+        }
+    }
+
+    // At most 4 suggestions when many words land within 80 ms (media 180f, slot 105f, action 60f -> reachable [0..2.0s])
+    {
+        const QVector<TranscriptWord> words{
+            w(200, 450, "one"),  w(500, 750, "two"),   w(800, 1050, "three"),
+            w(1100, 1350, "four"), w(1400, 1650, "five"), w(1700, 1950, "six"), w(2600, 2900, "seven")};
+        Storyboard::ShotInput s;
+        s.media = "many.mp4";
+        s.mediaLength = 180;
+        s.actionFrame = 60; // 2.0 s -> max reachable 2.0 s, target "seven" at 2.6 s -> offMs = -600
+        const Storyboard::Plan p = Storyboard::plan(
+            {{"one two three four five six seven", 90, words, std::nullopt, std::nullopt, {s}}}, makeOpts(r30));
+        if (CHECK(p.ok)) {
+            const Storyboard::ShotPlan& sp = p.lines[0].shots[0];
+            CHECK_EQ(sp.offMs, -600);
+            CHECK_EQ(int(sp.onSuggestions.size()), 4);
+            for (const QString& sug : sp.onSuggestions) CHECK(sp.missNote.contains(sug));
+        }
+    }
+
+    // Duplicate word: "the" appears at word 1 (100 ms) and word 4 (1200 ms); only word 4 is reachable -> suggests 4
+    {
+        const QVector<TranscriptWord> words{
+            w(100, 300, "the"), w(350, 600, "big"), w(650, 900, "dog"), w(1200, 1500, "the"), w(2400, 2800, "end")};
+        Storyboard::ShotInput s;
+        s.media = "dup.mp4";
+        s.mediaLength = 110;
+        s.actionFrame = 42; // 1.4 s; maxMatIn = 5 -> reachable [1.233 s, 1.400 s] -> only word 4 (1200 ms, 33 ms off)
+        s.onWord = Storyboard::WordRef::byText("end");
+        const Storyboard::Plan p = Storyboard::plan(
+            {{"the big dog the end", 90, words, std::nullopt, std::nullopt, {s}}}, makeOpts(r30));
+        if (CHECK(p.ok)) {
+            const Storyboard::ShotPlan& sp = p.lines[0].shots[0];
+            CHECK(std::abs(sp.offMs) > 150);
+            CHECK_EQ(sp.onSuggestions, QStringList({"4"}));
+            CHECK(sp.missNote.contains("4"));
+            s.onWord = Storyboard::WordRef::byIndex(4);
+            const Storyboard::Plan fixed =
+                Storyboard::plan({{"the big dog the end", 90, words, std::nullopt, std::nullopt, {s}}}, makeOpts(r30));
+            CHECK(fixed.ok && std::abs(fixed.lines[0].shots[0].offMs) <= 80);
+        }
+    }
+
+    // No word in the line lands within 80 ms
+    {
+        const QVector<TranscriptWord> words{w(600, 1200, "late"), w(1500, 2200, "words")};
+        Storyboard::ShotInput s;
+        s.media = "tiny.mp4";
+        s.mediaLength = 300;
+        s.actionFrame = 3; // 100 ms -> earliest word is 600 ms (500 ms away)
+        const Storyboard::Plan p = Storyboard::plan({{"late words", 90, words, std::nullopt, std::nullopt, {s}}},
+                                                    makeOpts(r30));
+        if (CHECK(p.ok)) {
+            const Storyboard::ShotPlan& sp = p.lines[0].shots[0];
+            CHECK(sp.onSuggestions.isEmpty());
+            CHECK(!sp.missNote.isEmpty());
+            CHECK(sp.missNote.contains("no word"));
+        }
+    }
+}
+
 void testSlowDownAndTooShort()
 {
     std::printf("pure: slow down only as needed, never below 0.7, too short error, images\n");
@@ -660,6 +796,29 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
         CHECK_EQ(int(back.timeline.video[0].clips.size()), 2);
         CHECK_EQ(int(back.timeline.subtitles.size()), 1);
     }
+
+    // ---- 7. Plain-text note emitted when |off_ms| > 150 ----
+    {
+        const QString projMiss = QDir(dir).filePath("miss.schneidi");
+        writeBlankProject(projMiss);
+        const QJsonObject opMiss{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "One two three four five."},
+                            {"media", clips[0]},
+                            {"action", "0.2s"},
+                            {"on", "five"}}
+            }}
+        };
+        const QJsonObject missRes = runCmd("edit", {{"project", projMiss}, {"ops", QJsonArray{opMiss}}});
+        QString plainNote;
+        for (const QJsonValue& nv : missRes.value("notes").toArray())
+            if (nv.isString() && nv.toString().contains("line 1")) plainNote = nv.toString();
+        CHECK(!plainNote.isEmpty());
+        CHECK(plainNote.contains("clip starts too late"));
+        CHECK(plainNote.contains("ms"));
+    }
 }
 
 } // namespace
@@ -679,6 +838,7 @@ int main(int argc, char** argv)
 
     testGaplessSlotsAndTail();
     testActionAlignmentAndMisses();
+    testActionMissNotes();
     testSlowDownAndTooShort();
     testSilentBeatAndTwoShots();
     testFrameRates30And2997();
