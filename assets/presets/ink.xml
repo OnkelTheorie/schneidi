@@ -17,10 +17,10 @@ vec4 effect(vec2 uv) {
     float flip = p5 > 0.5 ? 1.0 : 0.0;
     vec2 at = uv;
     if (p3 > 1.0) {
-        float beats = time * p3 / 60.0 + 0.02;
-        float n = floor(beats), f = floor((beats - n) * 60.0 / p3 * fps);
+        float t = time + 0.5 / fps, n = floor(t * p3 / 60.0); // half a frame: a beat between two frames
+        float f = floor((t - n * 60.0 / p3) * fps);
         float len = p4 > 0.5 ? p4 : 3.0;
-        if (n > 0.5 && f < len) {
+        if (f < len) {
             float mid = 0.2 + 0.6 * hash(vec2(n, 3.0)), h = (0.10 + 0.30 * hash(vec2(n, 7.0))) * (f + 1.0) / len;
             float edge = 0.012 * sin(uv.x * 9.0 + n) + 0.006 * sin(uv.x * 31.0 + n * 2.0);
             if (abs(uv.y + edge - mid) < h) { flip = 1.0 - flip; at.x += (hash(vec2(n, 11.0)) - 0.5) * 0.18; }

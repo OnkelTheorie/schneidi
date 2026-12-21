@@ -303,6 +303,11 @@ void testInk()
     // 120 BPM: a strip on the beat (0.5 s), none between the beats
     CHECK(mean(draw(0.5667, 120), 10, W / 3 - 40).r > dark.r + 15);
     CHECK(std::abs(mean(draw(0.75, 120), 10, W / 3 - 40).r - dark.r) < 6);
+    // The first beat (the clip starts on it) has its strip too; at 60 fps nothing starts a frame early
+    CHECK(mean(draw(2 / 30.0, 120), 10, W / 3 - 40).r > dark.r + 15);
+    v.fps = 60;
+    CHECK(std::abs(mean(draw(59 / 60.0, 60), 10, W / 3 - 40).r - dark.r) < 6);
+    CHECK(mean(draw(1 + 2 / 60.0, 60), 10, W / 3 - 40).r > dark.r + 15);
 }
 
 int main(int argc, char** argv)
