@@ -4456,5 +4456,6 @@
  "Leeren Anfang weglassen": "Leave out the empty start",
  "Der leere Anfang (%1 s) wird weggelassen.": "The empty start (%1 s) is left out.",
  "Der leere Anfang (%1 s) bleibt im Video – schwarz.": "The empty start (%1 s) stays in the video – black.",
- "Beginnt der erste Clip nicht am Anfang der Timeline, startet der Export bei ihm – ohne schwarzen Vorlauf. Bild, Ton, Untertitel und Kapitel rücken mit. Die Timeline bleibt, wie sie ist. Ein In/Out-Bereich wird immer genau so exportiert.": "When the first clip does not start at the beginning of the timeline, the export starts at it – no black lead-in. Picture, sound, subtitles and chapters move along. The timeline stays as it is. An In/Out range is always exported exactly as set."
+ "Beginnt der erste Clip nicht am Anfang der Timeline, startet der Export bei ihm – ohne schwarzen Vorlauf. Bild, Ton, Untertitel und Kapitel rücken mit. Die Timeline bleibt, wie sie ist. Ein In/Out-Bereich wird immer genau so exportiert.": "When the first clip does not start at the beginning of the timeline, the export starts at it – no black lead-in. Picture, sound, subtitles and chapters move along. The timeline stays as it is. An In/Out range is always exported exactly as set.",
+  "Storyboard": "Storyboard"
 }
