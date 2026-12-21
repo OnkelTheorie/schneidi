@@ -175,10 +175,10 @@ const QHash<QString, Tool>& tools()
              {{"file", "song or project"}, {"beats", "list every beat"}},
              {"apply", "project", "timeline", "tracks", "from", "to", "audio_stream", "min_bpm", "max_bpm", "markers"}},
             {"index",
-             "Material index: every shot with quality, speech, sounds, descriptions (cached). query finds shots; "
-             "annotate describes them.",
-             {{"file"}, {"files"}, {"project"}, {"query"}, {"annotate", "[{file, shot, desc}]"}},
-             {"timeline", "top", "refresh", "thumbs", "sheet"}},
+             "Material index: every shot with quality, motion_peak_s (hint), speech, sounds, facts (cached). query "
+             "finds shots; annotate sets desc, tags, action_s, who, where.",
+             {{"file"}, {"files"}, {"project"}, {"query"}, {"annotate", "[{file, shot, desc?, tags?, action_s?, who?, where?}]"}},
+             {"timeline", "top", "refresh", "thumbs", "sheet", "frames", "sheet_offset"}},
             {"highlights",
              "Highlight candidates, best first: kill feed kills (cs2, valorant) and loud moments as source ranges. "
              "'keep' fits op keep; hit_s = the hit (accents).",

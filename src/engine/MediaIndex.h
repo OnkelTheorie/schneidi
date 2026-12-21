@@ -32,7 +32,7 @@
 
 namespace MediaIndex {
 
-inline constexpr int kVersion = 2; // bump when a measure changes (old cache entries are measured anew); 2: real audio events
+inline constexpr int kVersion = 3; // bump when a measure changes (old cache entries are measured anew); 2: real audio events, 3: motion_peak_s
 
 struct Quality {
     double sharp = 0;      // 0..1 (blurry below 0.3)
@@ -52,11 +52,15 @@ struct Shot {
     int n = 0;              // 1-based
     double from = 0, to = 0; // seconds in the file, [from, to)
     double thumb = 0;       // seconds of a picture that shows the shot (its middle)
+    std::optional<double> motionPeakS; // measured hint: source second with the most movement in the shot
     Quality quality;
     QVector<AudioEvents::Event> events; // inside the shot
     QString speech;          // words spoken in it (addSpeech), may be empty
     QString desc;            // written (annotate)
     QStringList tags;
+    std::optional<double> actionS; // written (annotate): source second of the main action inside [from, to]
+    QStringList who;         // written (annotate): people seen in the shot
+    QString where;           // written (annotate): place / location
 };
 
 struct Entry {
@@ -88,10 +92,23 @@ struct Note {
     int shot = 0;            // its number then
     QString desc;
     QStringList tags;
+    std::optional<double> actionS;
+    QStringList who;
+    QString where;
+};
+struct NotePatch {
+    std::optional<QString> desc;
+    std::optional<QStringList> tags;
+    // Outer optional: whether action_s was provided; inner nullopt: clear it
+    std::optional<std::optional<double>> actionS;
+    std::optional<QStringList> who;
+    std::optional<QString> where;
 };
 QVector<Note> notes(const QString& file);
-// The note for shot `shot` of e (replaces an earlier one of that shot; desc or tags nullopt = keep what it has).
-// Updates e. false + *error when it cannot be saved or the shot does not exist.
+// Updates the note for shot `shot` of e: only keys set in `patch` change (empty values clear them).
+// Updates e. false + *error when it cannot be saved, the shot does not exist, or action_s is outside [from, to].
+bool annotate(Entry& e, int shot, const NotePatch& patch, QString* error = nullptr);
+// Convenience overload (desc/tags only, leaves action_s/who/where untouched)
 bool annotate(Entry& e, int shot, const std::optional<QString>& desc, const std::optional<QStringList>& tags,
               QString* error = nullptr);
 

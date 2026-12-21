@@ -72,7 +72,8 @@ A vertical podcast clip (speaker, topic on top, word captions, logo): the `podca
 - **Jump cuts** after a pause or word cut (one take, a part skipped; `check` lists them as `jump_cut`):
   `{"op":"hide_jumps"}` pushes every second clip in (zoom 1.12 around the speaker), so the jump looks like a second
   camera.
-- **B-roll to what is said:** after `index` (shots described with `annotate`), `{"op":"broll"}` puts the matching shot
+- **B-roll to what is said:** after `index` (with `frames` 1..5 to see what happens in each shot, described with
+  `annotate` including `desc`, `tags`, `action_s`, `who`, `where`), `{"op":"broll"}` puts the matching shot
   of the material over each sentence on V2 (picture only); best as a plan.
 
 ## Sound

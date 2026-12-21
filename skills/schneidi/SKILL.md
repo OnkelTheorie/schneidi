@@ -61,9 +61,11 @@ Details: [references/compositing.md](references/compositing.md); every value: `e
    `highlights` (loud or exciting moments), `beats` for a song (tempo, bars, phrases, breaks, drops). You cannot
    edit well what you have not looked at. With a lot of material (vlog, interview, B-roll) build the material
    index once: `index` with the files or the project lists every shot with its quality (sharp/blurry,
-   dark/overexposed, motion, pan, face likely; counted faces with the `faces` extension), speech and sounds, and shows the undescribed shots as a sheet -
-   describe them with `annotate` ([{file, shot, desc, tags}], kept for good), then `index` `query` ("ruhige
-   Totale vom Laden", "wo lacht er") finds them, with a project also in timeline time. `peaks {events:true}` also
+   dark/overexposed, motion, pan, face likely; counted faces with the `faces` extension), `motion_peak_s` (measured
+   hint when `action_s` is unset), speech and sounds, and shows the undescribed shots as a sheet (`frames` 1..5
+   pictures per shot with timestamps, `sheet_offset` when `sheet_left` remains) - describe them with `annotate`
+   ([{file, shot, desc, tags, action_s, who, where}], kept for good), then `index` `query` ("ruhige Totale vom Laden",
+   "wo lacht er", person or place) finds them, with a project also in timeline time. `peaks {events:true}` also
    says what is heard: speech, music, laughter, applause, cheering, shots, screams, silence.
 2. **Say the plan in 2-3 sentences** (length, structure, format), then go ahead. Don't wait for approval unless the
    plan rests on a guess about something important that the user can easily answer.

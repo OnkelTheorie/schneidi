@@ -41,7 +41,7 @@ QJsonObject run(const QString& name, const QJsonObject& raw, Cli::Context* given
         return cmd->run(Cli::normalize(*cmd, raw), ctx);
     } catch (const Cli::Error& e) {
         std::printf("%s: %s %s\n", qPrintable(name), qPrintable(e.code), qPrintable(e.message));
-        return QJsonObject{{"failed", e.code}};
+        return QJsonObject{{"failed", e.code}, {"error", e.message}};
     }
 }
 
@@ -86,6 +86,29 @@ void searchOnly()
     hits = IndexSearch::search("dunkel", shots);
     CHECK(hits.size() == 1 && hits[0].file == "b.mp4" && hits[0].n == 2 && hits[0].why == "quality dark");
     CHECK(IndexSearch::search("Applaus", shots).isEmpty());
+
+    // who and where: weight like tags, reason fields who/where; a name in the query prefers shots with that person
+    QVector<IndexSearch::Shot> people(3);
+    people[0] = {"p.mp4", 1, 0, 4, "Anna redet im Laden", {"anna"}, {}, {}, 1.0};
+    people[1] = {"p.mp4", 2, 4, 8, "ruhiger Blick", {}, {}, {}, 0.5};
+    people[1].who = {"Anna Müller", "Ben"};
+    people[1].where = "Küche";
+    people[2] = {"p.mp4", 3, 8, 12, "Blick nach draußen", {}, {}, {}, 1.0};
+    people[2].where = "Laden";
+    hits = IndexSearch::search("Anna", people);
+    if (CHECK_EQ(hits.size(), 2)) {
+        CHECK_EQ(hits[0].n, 2); // person in `who` preferred over tag/desc mention
+        CHECK(hits[0].why.contains("who 'anna'"));
+        CHECK_EQ(hits[0].reasons[0].field, QString("who"));
+    }
+    hits = IndexSearch::search("Küche", people);
+    if (CHECK_EQ(hits.size(), 1)) {
+        CHECK_EQ(hits[0].n, 2);
+        CHECK(hits[0].why.contains("where 'kuche'"));
+        CHECK_EQ(hits[0].reasons[0].field, QString("where"));
+    }
+    hits = IndexSearch::search("shop", people); // English synonym finds where:"Laden"
+    CHECK(!hits.isEmpty() && hits[0].n == 3 && hits[0].reasons[0].field == "where");
 }
 
 } // namespace
@@ -180,12 +203,51 @@ int main(int argc, char** argv)
     CHECK(r["cached"].toBool()); // from disk
     CHECK_EQ(eventCalls, 1);
 
-    // MCP: the undescribed shots come as a sheet to look at
+    // MCP: the undescribed shots come as a sheet to look at (frames=1 default, labelled with seconds)
     Cli::Context mcp;
     mcp.mcp = true;
     r = run("index", {{"file", media}}, &mcp);
     CHECK_EQ(mcp.images.size(), 1);
     CHECK_EQ(r["sheet"].toArray().size(), 6);
+    if (r["sheet"].toArray().size() == 6) {
+        const QString lbl = r["sheet"].toArray()[0].toObject()["label"].toString();
+        CHECK(lbl.startsWith("1.1 @") && lbl.endsWith("s"));
+    }
+
+    // Sheet with frames:3: 3 pictures per shot, evenly spread (not first/last frame), next to each other, labelled with seconds
+    {
+        Cli::Context mcp3;
+        mcp3.mcp = true;
+        const QJsonObject r3 = run("index", {{"file", media}, {"frames", 3}}, &mcp3);
+        CHECK_EQ(mcp3.images.size(), 1);
+        if (mcp3.images.size() == 1) {
+            // 6 shots * 3 frames = 18 tiles, laid out 2 shots (6 tiles) per row -> 3 rows, frames of each shot side by side
+            CHECK_EQ(mcp3.images[0].width(), 6 * 320);
+            CHECK_EQ(mcp3.images[0].height(), 3 * 180);
+        }
+        const QJsonArray tiles = r3["sheet"].toArray();
+        CHECK_EQ(tiles.size(), 18);
+        CHECK_EQ(r3["sheet_left"].toInt(), 0);
+        if (tiles.size() == 18) {
+            for (int si = 0; si < 6; ++si) {
+                const double fromS = shots[si].toObject()["from_s"].toDouble();
+                const double toS = shots[si].toObject()["to_s"].toDouble();
+                double prevAt = fromS;
+                for (int k = 0; k < 3; ++k) {
+                    const QJsonObject tile = tiles[si * 3 + k].toObject();
+                    CHECK_EQ(tile["shot"].toInt(), si + 1);
+                    const QString lbl = tile["label"].toString();
+                    CHECK(lbl.startsWith(QString("1.%1 @").arg(si + 1)) && lbl.endsWith("s"));
+                    const double at = tile["at_s"].toDouble();
+                    CHECK(at > prevAt && at < toS);
+                    prevAt = at;
+                }
+            }
+        }
+        // Invalid frames rejected
+        CHECK_EQ(run("index", {{"file", media}, {"frames", 0}}, &mcp3)["failed"].toString(), QString("BAD_ARGUMENT"));
+        CHECK_EQ(run("index", {{"file", media}, {"frames", 6}}, &mcp3)["failed"].toString(), QString("BAD_ARGUMENT"));
+    }
 
     // annotate -> query finds it by tag and description; synonyms in both languages; an event via "lacht"
     r = run("index", {{"annotate", QJsonArray{QJsonObject{{"file", media}, {"shot", 1}, {"desc", "ruhige Totale vom Laden"},
@@ -345,6 +407,175 @@ int main(int argc, char** argv)
         if (CHECK_EQ(pan.size(), 1)) CHECK_EQ(pan[0].n, 4);
     }
 
+    // Shot facts: action_s, who, where; partial annotate; empty value clears; range error; old notes format round-trip;
+    // query by person & place (preferring shots with that person)
+    {
+        // Range error: action_s outside shot's [from, to] fails and names the shot's range
+        const QJsonObject badHigh =
+            run("index", {{"annotate", QJsonArray{QJsonObject{{"file", media}, {"shot", 1}, {"action_s", 5.5}}}}});
+        CHECK_EQ(badHigh["failed"].toString(), QString("BAD_ARGUMENT"));
+        CHECK(badHigh["error"].toString().contains("0") && badHigh["error"].toString().contains("2"));
+        const QJsonObject badLow =
+            run("index", {{"annotate", QJsonArray{QJsonObject{{"file", media}, {"shot", 2}, {"action_s", 0.5}}}}});
+        CHECK_EQ(badLow["failed"].toString(), QString("BAD_ARGUMENT"));
+        CHECK(badLow["error"].toString().contains("2") && badLow["error"].toString().contains("4"));
+
+        // Write action_s, who, where onto shot 2; shot 3 gets "Anna" only in desc/tags to verify person preference
+        const QJsonObject ann = run(
+            "index",
+            {{"annotate", QJsonArray{
+                              QJsonObject{{"file", media}, {"shot", 2}, {"desc", "Anna öffnet die Tür"},
+                                          {"action_s", 2.8}, {"who", QJsonArray{"Anna", "Ben"}}, {"where", "Küche"}},
+                              QJsonObject{{"file", media}, {"shot", 3}, {"desc", "Anna im Flur"},
+                                          {"tags", QJsonArray{"anna", "flur"}}}}}});
+        if (CHECK_EQ(ann["annotated"].toArray().size(), 2)) {
+            const QJsonObject a2 = ann["annotated"].toArray().at(0).toObject();
+            CHECK(std::abs(a2["action_s"].toDouble() - 2.8) < 1e-6);
+            CHECK_EQ(a2["who"].toArray().size(), 2);
+            CHECK_EQ(a2["where"].toString(), QString("Küche"));
+        }
+
+        // Listed per shot in `index` answer (and survives cache clear)
+        MediaIndex::clearMemoryCache();
+        const QJsonArray reloaded = run("index", {{"file", media}})["media"].toArray()[0].toObject()["shots"].toArray();
+        const QJsonObject rs2 = reloaded[1].toObject();
+        CHECK(std::abs(rs2["action_s"].toDouble() - 2.8) < 1e-6);
+        CHECK_EQ(rs2["who"].toArray().size(), 2);
+        CHECK_EQ(rs2["where"].toString(), QString("Küche"));
+
+        // Query by person: prefers shot 2 (who: ["Anna"]) over shot 3 (desc/tags "Anna"), reason field 'who'
+        const QJsonArray personHits = hitsOf("Anna");
+        if (CHECK(personHits.size() >= 2)) {
+            CHECK_EQ(personHits[0].toObject()["shot"].toInt(), 2);
+            CHECK(personHits[0].toObject()["why"].toString().contains("who 'anna'"));
+        }
+        // Query by place: reason field 'where'
+        const QJsonArray placeHits = hitsOf("Küche");
+        if (CHECK(!placeHits.isEmpty())) {
+            CHECK_EQ(placeHits[0].toObject()["shot"].toInt(), 2);
+            CHECK(placeHits[0].toObject()["why"].toString().contains("where 'kuche'"));
+        }
+
+        // Partial annotate: updating only `where` keeps desc, action_s, who intact
+        run("index", {{"annotate", QJsonArray{QJsonObject{{"file", media}, {"shot", 2}, {"where", "Garten"}}}}});
+        const QJsonObject afterPartial =
+            run("index", {{"file", media}})["media"].toArray()[0].toObject()["shots"].toArray()[1].toObject();
+        CHECK_EQ(afterPartial["desc"].toString(), QString("Anna öffnet die Tür"));
+        CHECK(std::abs(afterPartial["action_s"].toDouble() - 2.8) < 1e-6);
+        CHECK_EQ(afterPartial["who"].toArray().size(), 2);
+        CHECK_EQ(afterPartial["where"].toString(), QString("Garten"));
+
+        // Empty value clears the field without touching the others
+        run("index", {{"annotate", QJsonArray{QJsonObject{{"file", media}, {"shot", 2}, {"action_s", ""}}}}});
+        const QJsonObject afterClearAction =
+            run("index", {{"file", media}})["media"].toArray()[0].toObject()["shots"].toArray()[1].toObject();
+        CHECK(!afterClearAction.contains("action_s"));
+        CHECK_EQ(afterClearAction["where"].toString(), QString("Garten"));
+        CHECK_EQ(afterClearAction["who"].toArray().size(), 2);
+
+        run("index", {{"annotate", QJsonArray{QJsonObject{{"file", media}, {"shot", 2}, {"who", QJsonArray{}}, {"where", ""}}}}});
+        const QJsonObject afterClearBoth =
+            run("index", {{"file", media}})["media"].toArray()[0].toObject()["shots"].toArray()[1].toObject();
+        CHECK(!afterClearBoth.contains("who"));
+        CHECK(!afterClearBoth.contains("where"));
+        CHECK_EQ(afterClearBoth["desc"].toString(), QString("Anna öffnet die Tür"));
+
+        // Old notes file format (only shot, from, to, desc, tags) still loads cleanly
+        const QString legacyClip = dir.filePath("legacy_notes.mp4");
+        CHECK(QFile::copy(media, legacyClip));
+        run("index", {{"annotate", QJsonArray{QJsonObject{{"file", legacyClip}, {"shot", 1},
+                                                          {"desc", "Altformat"}, {"tags", QJsonArray{"alt"}}}}}});
+        // Rewrite every notes file for legacyClip in the old schema (no action_s/who/where keys)
+        for (const QFileInfo& fi : QDir(MediaIndex::notesDir()).entryInfoList({"*.json"}, QDir::Files)) {
+            QFile f(fi.absoluteFilePath());
+            if (!f.open(QIODevice::ReadOnly)) continue;
+            QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
+            f.close();
+            if (obj["file"].toString() != legacyClip) continue;
+            QJsonArray stripped;
+            for (const QJsonValue& nv : obj["notes"].toArray()) {
+                const QJsonObject no = nv.toObject();
+                stripped << QJsonObject{{"shot", no["shot"]}, {"from", no["from"]}, {"to", no["to"]},
+                                        {"desc", no["desc"]}, {"tags", no["tags"]}};
+            }
+            obj["notes"] = stripped;
+            CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+        }
+        MediaIndex::clearMemoryCache();
+        const QJsonObject legacyShot =
+            run("index", {{"file", legacyClip}})["media"].toArray()[0].toObject()["shots"].toArray()[0].toObject();
+        CHECK_EQ(legacyShot["desc"].toString(), QString("Altformat"));
+        CHECK_EQ(legacyShot["tags"].toArray().size(), 1);
+        CHECK(!legacyShot.contains("action_s") && !legacyShot.contains("who") && !legacyShot.contains("where"));
+    }
+
+    // motion_peak_s: generated clip that is still for 3 s and then moves -> peak >= 3.0 s; hidden once action_s is set
+    {
+        const QString motionClip = Check::makeMedia(
+            dir.filePath("still_then_move.mp4"),
+            {"-f", "lavfi", "-i", "color=c=0x202020:s=320x180:r=25:d=6", "-f", "lavfi", "-i",
+             "color=c=white:s=100x100:r=25:d=6", "-filter_complex",
+             "[0][1]overlay=x='10+max(0,t-3)*60':y=40:shortest=1[v]", "-map", "[v]", "-c:v", "libx264", "-pix_fmt",
+             "yuv420p"});
+        if (CHECK(!motionClip.isEmpty())) {
+            const QJsonArray mShots = run("index", {{"file", motionClip}})["media"].toArray()[0].toObject()["shots"].toArray();
+            if (CHECK_EQ(mShots.size(), 1)) {
+                const QJsonObject s0 = mShots[0].toObject();
+                CHECK(s0.contains("motion_peak_s"));
+                const double peak = s0["motion_peak_s"].toDouble(-1);
+                std::printf("still_then_move motion_peak_s=%.3f\n", peak);
+                CHECK(peak >= 3.0 && peak <= 6.0);
+                // Survives disk cache reload
+                MediaIndex::clearMemoryCache();
+                const QJsonObject s0Cached =
+                    run("index", {{"file", motionClip}})["media"].toArray()[0].toObject()["shots"].toArray()[0].toObject();
+                CHECK(std::abs(s0Cached["motion_peak_s"].toDouble(-1) - peak) < 1e-6);
+                // Once action_s is set, motion_peak_s (the hint) is replaced by action_s
+                run("index", {{"annotate", QJsonArray{QJsonObject{{"file", motionClip}, {"shot", 1}, {"action_s", 3.5}}}}});
+                const QJsonObject s0Act =
+                    run("index", {{"file", motionClip}})["media"].toArray()[0].toObject()["shots"].toArray()[0].toObject();
+                CHECK(std::abs(s0Act["action_s"].toDouble() - 3.5) < 1e-6);
+                CHECK(!s0Act.contains("motion_peak_s"));
+                // Clearing action_s brings the measured hint back
+                run("index", {{"annotate", QJsonArray{QJsonObject{{"file", motionClip}, {"shot", 1}, {"action_s", QJsonValue::Null}}}}});
+                const QJsonObject s0Back =
+                    run("index", {{"file", motionClip}})["media"].toArray()[0].toObject()["shots"].toArray()[0].toObject();
+                CHECK(!s0Back.contains("action_s") && s0Back.contains("motion_peak_s"));
+            }
+        }
+    }
+
+    // Overflow past kSheetTiles (40): 3 undescribed copies * 6 shots = 18 shots; with frames:3 only 13 shots (39 tiles)
+    // fit, sheet_left == 5, and sheet_offset:13 shows the remaining 5 shots (15 tiles)
+    {
+        const QString copy1 = dir.filePath("sheet_copy1.mp4");
+        const QString copy2 = dir.filePath("sheet_copy2.mp4");
+        const QString copy3 = dir.filePath("sheet_copy3.mp4");
+        CHECK(QFile::copy(media, copy1));
+        CHECK(QFile::copy(media, copy2));
+        CHECK(QFile::copy(media, copy3));
+        Cli::Context mcpPage1;
+        mcpPage1.mcp = true;
+        const QJsonObject p1 = run("index", {{"files", QJsonArray{copy1, copy2, copy3}}, {"frames", 3}}, &mcpPage1);
+        CHECK_EQ(mcpPage1.images.size(), 1);
+        CHECK_EQ(p1["sheet"].toArray().size(), 39);
+        CHECK_EQ(p1["sheet_left"].toInt(), 5);
+        Cli::Context mcpPage2;
+        mcpPage2.mcp = true;
+        const QJsonObject p2 =
+            run("index", {{"files", QJsonArray{copy1, copy2, copy3}}, {"frames", 3}, {"sheet_offset", 13}}, &mcpPage2);
+        CHECK_EQ(mcpPage2.images.size(), 1);
+        CHECK_EQ(p2["sheet"].toArray().size(), 15);
+        CHECK_EQ(p2["sheet_left"].toInt(), 0);
+        // The first tile of page 2 is the 14th shot (file 3, shot 2)
+        if (!p2["sheet"].toArray().isEmpty()) {
+            const QJsonObject first2 = p2["sheet"].toArray()[0].toObject();
+            CHECK_EQ(first2["file"].toString(), copy3);
+            CHECK_EQ(first2["shot"].toInt(), 2);
+        }
+    }
+
     // Errors: an unknown shot, a missing file
     CHECK_EQ(run("index", {{"annotate", QJsonArray{QJsonObject{{"file", media}, {"shot", 40}, {"desc", "x"}}}}})["failed"].toString(),
              QString("BAD_ARGUMENT"));
@@ -355,7 +586,8 @@ int main(int argc, char** argv)
     if (CHECK(cmd)) {
         std::printf("index description %lld chars\n", static_cast<long long>(cmd->summary.size()));
         CHECK(cmd->summary.size() < 700);
-        CHECK(cmd->params.size() <= 10);
+        CHECK(cmd->params.size() <= 12);
+        CHECK(cmd->summary.contains("motion_peak_s") && cmd->summary.contains("a hint, not the action"));
     }
     // YAMNet installed but failing on a file (the heuristics answered): the entry is found again, measured once
     {

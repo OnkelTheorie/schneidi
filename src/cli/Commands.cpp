@@ -1737,11 +1737,11 @@ const QVector<Command>& commands()
           {"markers", T::String, "with apply: phrases (default) or bars"}},
          cmdBeats},
         {"index", "Material index: per shot (cut) of each file its time, quality (sharp/blurry, dark/overexposed, "
-                  "motion, pan, face likely; faces + face_box with the faces extension), speech (project transcripts), "
-                  "hearable events, tags and description; cached, so a second call is instant. Building it shows the "
-                  "shots without a description as a sheet: describe them with annotate (kept apart from the cache). "
-                  "query searches it (German/English, e.g. \"wo lacht er\", \"ruhige Totale vom Laden\"): hits as "
-                  "file + source seconds, with a project also where they play on the timeline.",
+                  "motion, pan, face likely; faces + face_box with the faces extension), motion_peak_s (measured "
+                  "movement peak: a hint, not the action, shown when action_s is unset), speech (project transcripts), "
+                  "hearable events, desc, tags, action_s, who and where; cached. Shows undescribed shots as a sheet "
+                  "(frames 1..5 per shot): describe them with annotate (kept apart from the cache). query searches it "
+                  "(German/English, incl. who/where): hits as file + source seconds, with a project also on the timeline.",
          {{"file", T::Path, "media file", false, true},
           {"files", T::Paths, "several media files"},
           {"project", T::Path, "a project (or \"@app\"): its media (unless files are given), their transcripts, and hits "
@@ -1749,11 +1749,15 @@ const QVector<Command>& commands()
           {"timeline", T::String, "with project: which timeline the hits are placed on (default: the open one)"},
           {"query", T::String, "search words or a question; returns 'hits' (file, shot, from_s, to_s, score, why)"},
           {"top", T::Integer, "with query: at most this many hits (default 10)"},
-          {"annotate", T::Json, "write descriptions: [{file, shot, desc?, tags?}] (shot = its n; replaces that shot's "
-                                "earlier text)"},
+          {"annotate", T::Json, "write shot facts: [{file, shot, desc?, tags?, action_s?, who?, where?}] (shot = its n; "
+                                "partial updates keep other keys; empty value clears)"},
           {"refresh", T::Boolean, "measure again even when cached"},
           {"thumbs", T::Path, "folder: also write a picture per shot (thumb = its path)"},
-          {"sheet", T::Boolean, "MCP: show undescribed shots as a contact sheet (default true)"}},
+          {"sheet", T::Boolean, "MCP: show undescribed shots as a contact sheet (default true; sheet_left counts shots "
+                                "that did not fit)"},
+          {"frames", T::Integer, "with sheet: pictures per shot, 1..5 (default 1), evenly spread and labelled with "
+                                 "source seconds"},
+          {"sheet_offset", T::Integer, "with sheet: skip this many undescribed shots (to continue when sheet_left > 0)"}},
          cmdIndex},
         {"highlights", "Candidates for a highlight video: kills from the kill feed (of a known game - game, or "
                        "from the folder or file name: cs2, valorant - or any with region + color, see "
