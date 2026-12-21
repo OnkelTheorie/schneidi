@@ -355,12 +355,19 @@ int main(int argc, char** argv)
                            {"follow", QJsonObject{{"clip", 1}, {"nod", 2}}}},
                           "follow", "nod", "node");
 
-        // Template fill & cut_pauses
+        // Template fill, cut_pauses & storyboard
         expectNestedError({{"op", "fill"}, {"slot", "clip1"}, {"value", QJsonObject{{"file", "/x/a.mp4"}, {"form", "1s"}}}},
                           "value", "form", "from");
         expectNestedError({{"op", "cut_pauses"},
                            {"ranges", QJsonArray{QJsonObject{{"form", 10}, {"to", 20}}}}},
                           "ranges[0]", "form", "from");
+        expectNestedError({{"op", "storyboard"},
+                           {"lines", QJsonArray{QJsonObject{{"text", "Hi"}, {"media", "/x/a.mp4"}, {"acton", "1s"}}}}},
+                          "lines[0]", "acton", "action");
+        expectNestedError({{"op", "storyboard"},
+                           {"lines", QJsonArray{QJsonObject{{"text", "Hi there"},
+                                                            {"shots", QJsonArray{QJsonObject{{"media", "/x/a.mp4"}, {"acton", "1s"}}}}}}}},
+                          "lines[0].shots[0]", "acton", "action");
 
         // Uniform "<path>: must be an object" wording across nested checks
         expectMustBeObject({{"op", "subtitle"}, {"text", "Hi"}, {"at", 0}, {"style", 1}}, "style");
@@ -535,6 +542,8 @@ int main(int argc, char** argv)
         CHECK(hasNestedKeys(opHelp("draw"), "follow", {"clip", "node"}));
         CHECK(hasNestedKeys(opHelp("fill"), "value", {"file", "from", "to", "text"}));
         CHECK(hasNestedKeys(opHelp("cut_pauses"), "ranges[]", {"from", "to"}));
+        CHECK(hasNestedKeys(opHelp("storyboard"), "lines[]", {"text", "media", "shots", "in", "action", "on", "pause", "hold", "sound"}));
+        CHECK(hasNestedKeys(opHelp("storyboard"), "lines[].shots[]", {"media", "from", "in", "action", "on", "sound"}));
         CHECK(hasNestedKeys(opHelp("snap_to_beat"), "events[]", {"clip", "offset", "from_end", "source", "media"}));
     }
 

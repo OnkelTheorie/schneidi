@@ -45,6 +45,7 @@ node kinds and blend modes.
 | 3D text | op `title` with `text3d`; turning: node `text3d` with keyframes |
 | Shapes, arrows, lines that draw themselves | op `shape` (`reveal`, `draw_on`), op `draw` |
 | Word-by-word captions, the spoken word lit up | op `captions` |
+| Script to gapless voiced picture story with timed action | op `storyboard` ([references/story.md](references/story.md)) |
 | Speed ramp, freeze frame, reverse | op `speed_ramp`, op `speed` |
 | Zoom punch on hits or beats | op `accent` |
 | One grade, blur, flash or punch over all tracks below (adjustment layer) | op `adjustment`, then `color` / `effect` / `accent` on its id |
