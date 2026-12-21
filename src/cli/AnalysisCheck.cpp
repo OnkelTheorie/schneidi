@@ -349,6 +349,15 @@ QJsonObject issueJson(const ExportCheck::Issue& i, const ProjectFormat& f)
         for (int id : i.clips) clips << id;
         o["clips"] = clips;
     }
+    if (i.check == QLatin1String("bars") && (i.clip > 0 || !i.clips.isEmpty())) {
+        QJsonArray ids;
+        if (!i.clips.isEmpty())
+            for (int id : i.clips) ids << id;
+        else
+            ids << i.clip;
+        o["fix"] = QJsonObject{{"op", "reframe"}, {"clips", ids}};
+        o["alternative"] = QJsonObject{{"op", "transform"}, {"clips", ids}, {"fit", "blur"}};
+    }
     return o;
 }
 

@@ -13,6 +13,7 @@
  "%1 %2 (Aufnahme)": "%1 %2 (recording)",
  "%1 %2 (berechnet)": "%1 %2 (computed)",
  "%1 (%2)": "%1 (%2)",
+ "%1 (%2) lässt im %3-Bild schwarze Balken (%4–%5 s) – mit reframe füllen oder transform fit:'blur'": "%1 (%2) leaves black bars in the %3 frame (%4–%5 s) – fill with reframe or transform fit:'blur'",
  "%1 (+%2 weitere)": "%1 (+%2 more)",
  "%1 (Kopie %2)": "%1 (copy %2)",
  "%1 (Kopie)": "%1 (copy)",
