@@ -1632,6 +1632,7 @@ QVector<OpDef> makeOps()
     addMusicOps(ops);
     addSfxOps(ops);
     addTalkOps(ops);
+    addStoryboardOps(ops);
     addCompOps(ops);
     addCutoutOps(ops);
     addShapeOps(ops);

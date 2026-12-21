@@ -12,6 +12,7 @@
 #include "core/Retime.h"
 #include "core/Project.h"
 #include "core/Selection.h"
+#include "core/Storyboard.h"
 #include "core/Subtitles.h"
 #include "core/TimelineOps.h"
 #include "core/Voiceover.h"
@@ -605,6 +606,77 @@ int Editor::placeSourceRange(const QString& path, int in, int out, int frame, in
         placeSource(tl, m2, sIn, len, at, track, track, speed, &given);
     });
     return len;
+}
+
+QVector<int> Editor::placeStoryboard(const Storyboard::Plan& plan, const QVector<QString>& voicePaths, int videoTrack,
+                                     int voiceTrack)
+{
+    if (!plan.ok || plan.lines.isEmpty()) return {};
+    const int vTrack = std::max(0, videoTrack);
+    if (isTrackLocked({TrackKind::Video, vTrack})) return {};
+    const bool hasVoice = std::any_of(voicePaths.begin(), voicePaths.end(), [](const QString& p) { return !p.isEmpty(); });
+    if (hasVoice && (voiceTrack < 0 || isTrackLocked({TrackKind::Audio, voiceTrack}))) return {};
+
+    QSet<int> beforeVideo;
+    if (vTrack < m_project->timeline().video.size())
+        for (const Clip& c : m_project->timeline().video[vTrack].clips) beforeVideo.insert(c.id);
+
+    m_project->edit(T("Storyboard"), [&](Timeline& tl) {
+        // 1. Place all spoken voice lines onto the dedicated voice track
+        if (hasVoice) {
+            TimelineOps::ensureTracks(tl, TrackKind::Audio, voiceTrack + 1);
+            const QVector<int> givenVoice{voiceTrack};
+            for (int i = 0; i < plan.lines.size() && i < voicePaths.size(); ++i) {
+                if (voicePaths[i].isEmpty()) continue;
+                const MediaInfo* vm = m_project->mediaInfo(voicePaths[i]);
+                if (!vm || !vm->hasAudio || vm->length <= 0) continue;
+                placeSource(tl, *vm, 0, vm->length, plan.lines[i].fromFrame, -1, voiceTrack, 1.0, &givenVoice);
+            }
+        }
+
+        // 2. Place all picture shots gaplessly on vTrack (keeping clip sound on a free non-voice audio track if asked)
+        const auto freeNonVoiceTracks = [&](int count, int from, int to) {
+            QVector<int> picked;
+            picked.reserve(count);
+            for (int j = 0; picked.size() < count; ++j) {
+                if (hasVoice && j == voiceTrack) continue;
+                if (j < tl.audio.size()) {
+                    const Track& t = tl.audio[j];
+                    if (t.locked) continue;
+                    const bool busy = std::any_of(t.clips.begin(), t.clips.end(),
+                                                  [&](const Clip& c) { return c.start < to && c.end() > from; });
+                    if (busy) continue;
+                }
+                picked << j;
+            }
+            return picked;
+        };
+
+        for (const Storyboard::LinePlan& lp : plan.lines) {
+            for (const Storyboard::ShotPlan& sp : lp.shots) {
+                const MediaInfo* info = m_project->mediaInfo(sp.media);
+                if (!info || !info->hasVideo || info->length <= 0) continue;
+                MediaInfo placed = *info;
+                if (!sp.sound) placed.hasAudio = false;
+                const int len = sp.endFrame - sp.startFrame;
+                if (placed.hasAudio) {
+                    const int streams = std::max(1, int(m_streamPresets.placements(placed).size()));
+                    const QVector<int> aTracks = freeNonVoiceTracks(streams, sp.startFrame, sp.endFrame);
+                    placeSource(tl, placed, sp.materialIn, len, sp.startFrame, vTrack, aTracks.value(0, 0), sp.speed,
+                                &aTracks);
+                } else {
+                    placeSource(tl, placed, sp.materialIn, len, sp.startFrame, vTrack, vTrack, sp.speed);
+                }
+            }
+        }
+    });
+
+    QVector<int> videoIds;
+    if (vTrack < m_project->timeline().video.size())
+        for (const Clip& c : m_project->timeline().video[vTrack].clips)
+            if (!beforeVideo.contains(c.id)) videoIds << c.id;
+    if (!videoIds.isEmpty()) m_selection->set(QSet<int>(videoIds.begin(), videoIds.end()));
+    return videoIds;
 }
 
 int Editor::unmutedSoundTrack(const Timeline& tl, const MediaInfo& m, int aTrack, int start, int length, int vTrack) const

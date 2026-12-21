@@ -35,6 +35,9 @@ struct Options;
 namespace Accents {
 struct Amounts;
 }
+namespace Storyboard {
+struct Plan;
+}
 
 // Editing operations at user level (what a click/shortcut triggers).
 // The UI only calls Editor methods, never TimelineOps directly -> new tools
@@ -492,6 +495,11 @@ public:
     // template's muted track (a "Mix" track, or an empty muted one) goes onto an unmuted one (unmutedSoundTrack)
     int placeSourceRange(const QString& path, int in, int out, int frame, int track, double speed = 1.0,
                          PlaceParts parts = PlaceParts::Both);
+    // Storyboard (core/Storyboard.h): places voice clips on `voiceTrack` and picture shots on `videoTrack` (keeping
+    // a shot's own audio on a free track other than `voiceTrack` when `shot.sound` is true) in one undo step.
+    // Returns the placed video clip ids.
+    QVector<int> placeStoryboard(const Storyboard::Plan& plan, const QVector<QString>& voicePaths, int videoTrack,
+                                 int voiceTrack);
     // The audio track instead of muted aTrack for the only stream of m placed over [start, start + length); -1 = keep
     int unmutedSoundTrack(const Timeline& tl, const MediaInfo& m, int aTrack, int start, int length, int vTrack) const;
     // Target tracks for F9/F10 ... (like DaVinci Destination Controls), index 0 = V1/A1

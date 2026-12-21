@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// schneidi-cli: edit op `storyboard` - from a script of spoken lines and silent beats to a gapless picture story
+// (Piper voice per line, action-on-word shot alignment, automatic slow-down down to 0.7x, optional clip sound and
+// one shared captions track). Pure timing lives in core/Storyboard.h/.cpp.
+#include "cli/CommandsDetail.h"
+
+#include "core/I18n.h"
+#include "core/Speech.h"
+#include "core/Storyboard.h"
+#include "core/TimelineOps.h"
+#include "engine/Engine.h"
+#include "engine/Extensions.h"
+#include "engine/Tts.h"
+
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonObject>
+
+#include <algorithm>
+#include <cmath>
+
+namespace Cli::detail {
+
+namespace {
+
+const QStringList kLineKeys{"text", "media", "shots", "in", "action", "on", "pause", "hold", "sound"};
+const QStringList kShotKeys{"media", "from", "in", "action", "on", "sound"};
+
+double round3(double v) { return std::round(v * 1000.0) / 1000.0; }
+
+// Pause / tail: accepts seconds as a number (e.g. 0.2, 0.8, matching op `speak`) or a time string ("0.8s", "00:00:00:15")
+int parseSecondsOrTime(const QJsonValue& v, const ProjectFormat& fmt, const QString& what, double maxSeconds = 60.0)
+{
+    if (v.isDouble()) {
+        const double d = v.toDouble();
+        if (!std::isfinite(d) || d < 0.0 || d > maxSeconds)
+            fail("BAD_ARGUMENT", QString("%1 must be between 0 and %2 seconds, got %3").arg(what).arg(maxSeconds).arg(d));
+        return int(std::lround(d * fmt.rate.fps()));
+    }
+    if (v.isString()) return parseTime(v, fmt, what);
+    fail("BAD_ARGUMENT", QString("%1 must be seconds (e.g. 0.5) or a time string (\"0.5s\")").arg(what));
+}
+
+int parseSourceTime(const QJsonValue& v, const ProjectFormat& fmt, const QString& what)
+{
+    if (v.isObject())
+        fail("BAD_ARGUMENT", QString("%1 is a source time (frames, \"2s\", timecode), not a timeline position like "
+                                     "{clip, offset}")
+                                 .arg(what));
+    return parseTime(v, fmt, what);
+}
+
+Storyboard::WordRef parseWordRef(const QJsonValue& v, const QString& what)
+{
+    if (v.isDouble()) {
+        const double d = v.toDouble();
+        if (!std::isfinite(d) || d < 1.0 || d != std::floor(d) || d > 1000000.0)
+            fail("BAD_ARGUMENT", QString("%1: word number must be a whole number >= 1, got %2").arg(what).arg(d));
+        return Storyboard::WordRef::byIndex(int(d));
+    }
+    if (v.isString()) {
+        const QString t = v.toString().trimmed();
+        if (t.isEmpty()) fail("BAD_ARGUMENT", QString("%1: word text is empty").arg(what));
+        return Storyboard::WordRef::byText(t);
+    }
+    fail("BAD_ARGUMENT", QString("%1 must be a word (text) or a 1-based word number").arg(what));
+}
+
+// Probes a media file without modifying the project's Media Pool (so a later validation failure leaves nothing changed)
+MediaInfo probeWithoutImport(const Session& s, const QString& file, const QString& what)
+{
+    if (file.trimmed().isEmpty())
+        fail("BAD_ARGUMENT", QString("%1: missing 'media' (path to a video or image file)").arg(what));
+    const QString path = absolute(file);
+    if (const MediaInfo* existing = s.project.mediaInfo(path)) return *existing;
+    if (!QFileInfo::exists(path)) fail("NOT_FOUND", "media not found: " + path);
+    const MediaInfo info = Engine::probe(s.format(), path);
+    if (info.length <= 0 || (!info.hasVideo && !info.hasAudio)) fail("BAD_MEDIA", unreadableMessage(path));
+    return info;
+}
+
+bool parseCaptionsOption(const QJsonObject& op, QString* styleOut)
+{
+    if (!op.contains("captions") || op.value("captions").isNull()) return false;
+    const QJsonValue v = op.value("captions");
+    if (v.isBool()) {
+        if (!v.toBool()) return false;
+        if (styleOut) *styleOut = QStringLiteral("karaoke");
+        return true;
+    }
+    if (v.isString()) {
+        const QString s = v.toString().trimmed();
+        if (s == QLatin1String("karaoke") || s == QLatin1String("word") || s == QLatin1String("lines")) {
+            if (styleOut) *styleOut = s;
+            return true;
+        }
+    }
+    fail("BAD_ARGUMENT", "'captions' must be true, false, 'karaoke', 'word' or 'lines'");
+}
+
+bool lineNeedsWords(const QJsonObject& lineObj, bool wantCaptions)
+{
+    if (wantCaptions) return true;
+    if (lineObj.contains("action") && !lineObj.value("action").isNull()) return true;
+    if (lineObj.value("shots").isArray()) {
+        const QJsonArray shots = lineObj.value("shots").toArray();
+        if (shots.size() > 1) return true;
+        for (const QJsonValue& sv : shots)
+            if (sv.isObject() && sv.toObject().contains("action") && !sv.toObject().value("action").isNull()) return true;
+    }
+    return false;
+}
+
+void opStoryboard(Session& s, const QJsonObject& op)
+{
+    const ProjectFormat& fmt = s.format();
+    const double fps = fmt.rate.fps();
+
+    if (!op.value("lines").isArray())
+        fail("BAD_ARGUMENT", "missing 'lines': list of {text?, media|shots, in?, action?, on?, pause?, hold?, sound?}");
+    const QJsonArray linesArr = op.value("lines").toArray();
+    if (linesArr.isEmpty()) fail("BAD_ARGUMENT", "'lines' must not be empty");
+
+    const double speechSpeed =
+        op.contains("speed") && !op.value("speed").isNull()
+            ? numberOf(op, "speed", Speech::kMinSpeed, Speech::kMaxSpeed)
+            : 1.0;
+    const int defaultPauseFrames =
+        op.contains("pause") && !op.value("pause").isNull()
+            ? parseSecondsOrTime(op.value("pause"), fmt, QStringLiteral("pause"))
+            : int(std::lround(Storyboard::kDefaultPauseSeconds * fps));
+    const int tailFrames =
+        op.contains("tail") && !op.value("tail").isNull()
+            ? parseSecondsOrTime(op.value("tail"), fmt, QStringLiteral("tail"))
+            : int(std::lround(Storyboard::kDefaultTailSeconds * fps));
+    const int startFrame =
+        op.contains("at") && !op.value("at").isNull() ? timeOf(s, op, "at") : s.app.value("playhead").toInt(0);
+    if (startFrame < 0) fail("BAD_ARGUMENT", "'at' must not be before 0");
+
+    QString captionStyle;
+    const bool wantCaptions = parseCaptionsOption(op, &captionStyle);
+    if (op.contains("max_words") && !op.value("max_words").isNull()) numberOf(op, "max_words", 1, 50);
+
+    // Picture track (default V1)
+    int videoTrack = 0;
+    if (op.contains("track") && !op.value("track").isNull()) {
+        TrackKind k = TrackKind::Video;
+        videoTrack = parseTrack(op.value("track"), &k);
+        if (k != TrackKind::Video) fail("BAD_ARGUMENT", "'track' must be a video track (V1 …)");
+    }
+    const Timeline& tl = s.project.timeline();
+    if (videoTrack < tl.video.size() && tl.video[videoTrack].locked)
+        fail("FAILED", QString("%1 is locked").arg(trackName({TrackKind::Video, videoTrack})));
+
+    // Voice track (default -1 -> first free audio track)
+    int preferredVoiceTrack = -1;
+    if (op.contains("voice_track") && !op.value("voice_track").isNull()) {
+        TrackKind k = TrackKind::Audio;
+        preferredVoiceTrack = parseTrack(op.value("voice_track"), &k);
+        if (k != TrackKind::Audio) fail("BAD_ARGUMENT", "'voice_track' must be an audio track (A1 …)");
+        if (preferredVoiceTrack < tl.audio.size() && tl.audio[preferredVoiceTrack].locked)
+            fail("FAILED", QString("%1 is locked").arg(trackName({TrackKind::Audio, preferredVoiceTrack})));
+    }
+
+    // ---- 1. Parse and validate all lines & probe all picture media (no project mutations yet) ----
+    QVector<Storyboard::LineInput> lineInputs;
+    lineInputs.reserve(linesArr.size());
+    QVector<bool> needWordsForLine;
+    needWordsForLine.reserve(linesArr.size());
+    QStringList silentMediaSoundNotes;
+    QStringList picturePathsToImport;
+    bool hasAnySpoken = false;
+
+    const auto parseShotObj = [&](const QJsonObject& obj, const QString& where, bool defaultSound,
+                                  bool allowFrom) -> Storyboard::ShotInput {
+        if (!obj.contains("media") || !obj.value("media").isString())
+            fail("BAD_ARGUMENT", QString("%1: missing 'media' (path to a video or image file)").arg(where));
+        const MediaInfo mi = probeWithoutImport(s, obj.value("media").toString(), where);
+        if (!mi.hasVideo)
+            fail("BAD_ARGUMENT", QString("%1: %2 has no video picture").arg(where, QFileInfo(mi.path).fileName()));
+        if (!picturePathsToImport.contains(mi.path)) picturePathsToImport << mi.path;
+
+        Storyboard::ShotInput sh;
+        sh.media = mi.path;
+        sh.mediaLength = mi.length;
+        sh.isImage = mi.isImage;
+
+        if (obj.contains("sound") && !obj.value("sound").isNull()) {
+            if (!obj.value("sound").isBool()) fail("BAD_ARGUMENT", QString("%1.sound must be true or false").arg(where));
+            sh.sound = obj.value("sound").toBool();
+        } else {
+            sh.sound = defaultSound;
+        }
+        if (sh.sound && !mi.hasAudio)
+            silentMediaSoundNotes << QString("%1: %2 has no audio stream").arg(where, QFileInfo(mi.path).fileName());
+
+        const bool hasIn = obj.contains("in") && !obj.value("in").isNull();
+        const bool hasAction = obj.contains("action") && !obj.value("action").isNull();
+        if (hasIn && hasAction) fail("BAD_ARGUMENT", QString("%1: 'in' and 'action' cannot be used together").arg(where));
+        if (hasIn) sh.inFrame = parseSourceTime(obj.value("in"), fmt, where + QStringLiteral(".in"));
+        if (hasAction) sh.actionFrame = parseSourceTime(obj.value("action"), fmt, where + QStringLiteral(".action"));
+        if (obj.contains("on") && !obj.value("on").isNull())
+            sh.onWord = parseWordRef(obj.value("on"), where + QStringLiteral(".on"));
+        if (allowFrom && obj.contains("from") && !obj.value("from").isNull())
+            sh.fromWord = parseWordRef(obj.value("from"), where + QStringLiteral(".from"));
+        return sh;
+    };
+
+    for (int i = 0; i < linesArr.size(); ++i) {
+        const QString where = QStringLiteral("lines[%1]").arg(i);
+        if (!linesArr[i].isObject()) fail("BAD_ARGUMENT", where + QStringLiteral(": must be an object"));
+        const QJsonObject lo = linesArr[i].toObject();
+        checkObjectKeys(lo, kLineKeys, where);
+
+        Storyboard::LineInput li;
+        const bool hasText = lo.contains("text") && !lo.value("text").isNull();
+        if (hasText) {
+            if (!lo.value("text").isString()) fail("BAD_ARGUMENT", where + QStringLiteral(".text must be a string"));
+            li.text = lo.value("text").toString();
+            if (Speech::normalizedText(li.text).isEmpty())
+                fail("BAD_ARGUMENT", QString("%1: 'text' has no spoken words").arg(where));
+            hasAnySpoken = true;
+        }
+        if (lo.contains("hold") && !lo.value("hold").isNull())
+            li.holdFrames = parseSourceTime(lo.value("hold"), fmt, where + QStringLiteral(".hold"));
+        if (lo.contains("pause") && !lo.value("pause").isNull())
+            li.pauseFrames = parseSecondsOrTime(lo.value("pause"), fmt, where + QStringLiteral(".pause"));
+
+        bool lineSound = false;
+        if (lo.contains("sound") && !lo.value("sound").isNull()) {
+            if (!lo.value("sound").isBool()) fail("BAD_ARGUMENT", where + QStringLiteral(".sound must be true or false"));
+            lineSound = lo.value("sound").toBool();
+        }
+
+        const bool hasMedia = lo.contains("media") && !lo.value("media").isNull();
+        const bool hasShots = lo.contains("shots") && !lo.value("shots").isNull();
+        if (hasMedia == hasShots)
+            fail("BAD_ARGUMENT", QString("%1: give either 'media' or 'shots' (not both)").arg(where));
+
+        if (hasMedia) {
+            li.shots << parseShotObj(lo, where, lineSound, false);
+        } else {
+            if (!lo.value("shots").isArray() || lo.value("shots").toArray().isEmpty())
+                fail("BAD_ARGUMENT", where + QStringLiteral(".shots must be a non-empty list of shot objects"));
+            if ((lo.contains("in") && !lo.value("in").isNull()) || (lo.contains("action") && !lo.value("action").isNull())
+                || (lo.contains("on") && !lo.value("on").isNull()))
+                fail("BAD_ARGUMENT", QString("%1: put 'in', 'action' and 'on' on each object inside 'shots'").arg(where));
+            const QJsonArray shotsArr = lo.value("shots").toArray();
+            li.shots.reserve(shotsArr.size());
+            for (int k = 0; k < shotsArr.size(); ++k) {
+                const QString sw = QStringLiteral("%1.shots[%2]").arg(where).arg(k);
+                if (!shotsArr[k].isObject()) fail("BAD_ARGUMENT", sw + QStringLiteral(": must be an object"));
+                const QJsonObject so = shotsArr[k].toObject();
+                checkObjectKeys(so, kShotKeys, sw);
+                li.shots << parseShotObj(so, sw, lineSound, true);
+            }
+        }
+
+        needWordsForLine << lineNeedsWords(lo, wantCaptions);
+        lineInputs << std::move(li);
+    }
+
+    if (wantCaptions && !hasAnySpoken)
+        fail("BAD_ARGUMENT", "'captions' requires at least one line with 'text'");
+
+    // ---- 2. Synthesize speech for spoken lines (cached via Piper, no project mutation yet) ----
+    QString voice;
+    if (hasAnySpoken) voice = resolveVoice(op);
+    const QString ttsFolder = Speech::folder(s.path);
+    QVector<Tts::Result> speechResults(lineInputs.size());
+    QVector<QString> voicePaths(lineInputs.size());
+    QString wordSourceUsed;
+
+    for (int i = 0; i < lineInputs.size(); ++i) {
+        if (lineInputs[i].text.trimmed().isEmpty()) continue;
+        Tts::Request req;
+        req.text = lineInputs[i].text;
+        req.options.voice = voice;
+        req.options.speed = speechSpeed;
+        req.folder = ttsFolder;
+        req.words = needWordsForLine[i];
+        const Tts::Result res = makeSpeech(req);
+        const MediaInfo vm = probeWithoutImport(s, res.path, QStringLiteral("lines[%1]").arg(i));
+        if (!vm.hasAudio || vm.length <= 0) fail("TTS_FAILED", "spoken file has no audio: " + res.path);
+        lineInputs[i].speechFrames = vm.length;
+        lineInputs[i].words = res.words;
+        voicePaths[i] = vm.path;
+        speechResults[i] = res;
+        if (wordSourceUsed.isEmpty() && !res.wordSource.isEmpty()) wordSourceUsed = res.wordSource;
+    }
+
+    // ---- 3. Pure timing plan + range & occupied-track checks BEFORE touching the project ----
+    Storyboard::Options opts;
+    opts.startFrame = startFrame;
+    opts.rate = fmt.rate;
+    opts.defaultPauseFrames = defaultPauseFrames;
+    opts.tailFrames = tailFrames;
+    const Storyboard::Plan plan = Storyboard::plan(lineInputs, opts);
+    if (!plan.ok) fail("BAD_ARGUMENT", plan.error);
+
+    checkFrameLimit(plan.endFrame, QStringLiteral("storyboard"));
+
+    if (videoTrack < tl.video.size()) {
+        for (const Clip& c : tl.video[videoTrack].clips) {
+            if (c.start < plan.endFrame && c.end() > plan.startFrame)
+                fail("FAILED", QString("%1 is not free in %2..%3 (clip %4 lies at %5..%6); move it, choose another 'at', "
+                                       "or use another 'track'")
+                                   .arg(trackName({TrackKind::Video, videoTrack}), tc(plan.startFrame, fmt),
+                                        tc(plan.endFrame, fmt))
+                                   .arg(c.id)
+                                   .arg(tc(c.start, fmt), tc(c.end(), fmt)));
+        }
+    }
+
+    const int voiceTrack =
+        hasAnySpoken ? Speech::freeAudioTrack(tl, plan.startFrame, plan.endFrame, preferredVoiceTrack) : -1;
+
+    // ---- 4. Commit all media, clips and captions in ONE undo step ----
+    for (const QString& p : picturePathsToImport) s.media(p);
+    const QString lang = hasAnySpoken ? Speech::voiceLanguage(Extensions::voiceName(voice)) : QString();
+    for (int i = 0; i < voicePaths.size(); ++i) {
+        if (voicePaths[i].isEmpty()) continue;
+        s.media(voicePaths[i]);
+        if (!speechResults[i].words.isEmpty())
+            s.project.setTranscript(voicePaths[i], MediaTranscript{0, lang, speechResults[i].words});
+    }
+
+    const int undoBefore = s.project.undoStack()->index();
+    const QVector<int> placedVideo = s.editor.placeStoryboard(plan, voicePaths, videoTrack, voiceTrack);
+    if (placedVideo.isEmpty())
+        fail("FAILED", QString("could not place storyboard on %1 (locked?)").arg(trackName({TrackKind::Video, videoTrack})));
+
+    if (wantCaptions) {
+        QJsonArray allWords;
+        for (int i = 0; i < plan.lines.size(); ++i) {
+            const int lineStart = plan.lines[i].fromFrame;
+            for (const TranscriptWord& w : speechResults[i].words) {
+                const int from = lineStart + int(std::lround(double(w.from) * fps / 1000.0));
+                const int to = std::max(from + 1, lineStart + int(std::lround(double(w.to) * fps / 1000.0)));
+                allWords << QJsonObject{{"from", from}, {"to", to}, {"text", w.text}};
+            }
+        }
+        QJsonObject c{{"op", "captions"}, {"words", allWords}, {"style", captionStyle}};
+        if (op.contains("max_words") && !op.value("max_words").isNull()) c["max_words"] = op.value("max_words");
+        captionsOp(s, c);
+    }
+
+    if (s.project.undoStack()->index() > undoBefore + 1) s.project.combineSteps(undoBefore, T("Storyboard"));
+
+    // ---- 5. Notes ----
+    for (const QString& n : silentMediaSoundNotes) s.notes << n;
+    QJsonArray linesJson;
+    for (const Storyboard::LinePlan& lp : plan.lines) {
+        QJsonArray shotsJson;
+        for (const Storyboard::ShotPlan& sp : lp.shots) {
+            QJsonObject so{{"media", sp.media},
+                           {"in_s", round3(sp.inSeconds)},
+                           {"out_s", round3(sp.outSeconds)},
+                           {"speed", round3(sp.speed)}};
+            if (sp.hasAction) {
+                so["action_at_s"] = round3(sp.actionAtSeconds);
+                so["word"] = sp.word;
+                so["word_at_s"] = round3(sp.wordAtSeconds);
+                so["off_ms"] = sp.offMs;
+            }
+            shotsJson << so;
+        }
+        linesJson << QJsonObject{{"n", lp.lineNumber},
+                                 {"said", lp.said},
+                                 {"from_s", seconds(lp.fromFrame, fmt)},
+                                 {"to_s", seconds(lp.toFrame, fmt)},
+                                 {"shots", shotsJson}};
+    }
+    s.notes << QJsonObject{{"storyboard", QJsonObject{{"length_s", seconds(plan.endFrame - plan.startFrame, fmt)},
+                                                      {"lines", linesJson}}}};
+}
+
+} // namespace
+
+QJsonObject prepareStoryboardSpeech(const QString& projectPath, const QJsonObject& op,
+                                    const std::function<void(double)>& progress)
+{
+    const QJsonArray lines = op.value("lines").toArray();
+    if (lines.isEmpty()) return op;
+    QString unusedStyle;
+    const bool wantCaptions = parseCaptionsOption(op, &unusedStyle);
+    const double speed =
+        op.contains("speed") && !op.value("speed").isNull()
+            ? numberOf(op, "speed", Speech::kMinSpeed, Speech::kMaxSpeed)
+            : 1.0;
+
+    struct Todo {
+        QString text;
+        bool words = false;
+    };
+    QVector<Todo> todo;
+    for (const QJsonValue& lv : lines) {
+        if (!lv.isObject()) continue;
+        const QJsonObject lo = lv.toObject();
+        if (!lo.value("text").isString()) continue;
+        const QString text = lo.value("text").toString();
+        if (Speech::normalizedText(text).isEmpty()) continue;
+        todo << Todo{text, lineNeedsWords(lo, wantCaptions)};
+    }
+    if (todo.isEmpty()) return op;
+
+    const QString voice = resolveVoice(op);
+    const QString folder = Speech::folder(projectPath);
+    for (int i = 0; i < todo.size(); ++i) {
+        Tts::Request r;
+        r.text = todo[i].text;
+        r.options.voice = voice;
+        r.options.speed = speed;
+        r.folder = folder;
+        r.words = todo[i].words;
+        Tts::Result result;
+        QString error;
+        const auto subProgress = [&](double p) {
+            if (progress) progress((double(i) + p) / double(todo.size()));
+        };
+        Tts::speak(r, &result, &error, progress ? std::function<void(double)>(subProgress) : std::function<void(double)>{});
+    }
+    QJsonObject out = op;
+    out["voice"] = voice; // the app uses the exact same voice and hits the cache
+    return out;
+}
+
+void addStoryboardOps(QVector<OpDef>& ops)
+{
+    ops << OpDef{
+        "storyboard",
+        "{op:'storyboard', lines:[{text?, media|shots, in?, action?, on?, pause?, hold?, sound?}], voice?, speed?, "
+        "pause?, at?, captions?, max_words?, tail?, track?, voice_track?}",
+        "script to gapless picture story: Piper voice per line, timed shots with action-on-word alignment, optional captions",
+        "Each entry in lines is one spoken sentence or beat in order (text spoken via Piper, cached per line like "
+        "'speak'; without text it is a silent beat and needs hold, e.g. \"2s\"). pause = silence after a line (seconds "
+        "like 0.8 or time string \"0.8s\"; line value, else op pause, default 0.2 s). Picture: media (video or still "
+        "image) with optional source in, or shots:[{media, from?, in?, action?, on?, sound?}] where the second and later "
+        "shots each need from (word text or 1-based word number where they cut in). Pictures are gapless: each line's "
+        "picture runs until the next line starts, the last one until its speech ends + tail (default 0.5 s). "
+        "action = source time where the event happens; on = word (text or 1-based number, default last word of the "
+        "shot/line) it lands on; if the clip lacks footage before or after, the in point clamps as little as needed and "
+        "off_ms reports the miss. in and action exclude each other. A video shorter than its slot slows down only as "
+        "needed, never below 0.7x (still too short = error naming the line, seconds needed and seconds available; stills "
+        "take any length). sound:true keeps the clip's own audio on a free track under the line (default: picture only). "
+        "captions: true, 'karaoke', 'word' or 'lines' adds one shared subtitle track across all lines (max_words). "
+        "voice, speed (0.5..2), at (default playhead / 0), track (default V1; must be free in the range, nothing "
+        "overwritten), voice_track (default first free audio track, one track for all lines). One undo step; all checks "
+        "run before anything is placed. Notes: storyboard {length_s, lines:[{n, said, from_s, to_s, shots:[{media, in_s, "
+        "out_s, speed, action_at_s, word, word_at_s, off_ms}]}]}.",
+        opStoryboard,
+        {},
+        {{"lines[]", kLineKeys}, {"lines[].shots[]", kShotKeys}}};
+}
+
+} // namespace Cli::detail

@@ -1144,6 +1144,8 @@ void opCleanVoice(Session& s, const QJsonObject& op)
     if (voiceEq && !done.isEmpty()) s.notes << QString("EQ preset 'voice' on the clips' audio track(s)");
 }
 
+} // namespace
+
 // ---------- speak & dub ----------
 
 QString resolveVoice(const QJsonObject& op)
@@ -1165,6 +1167,16 @@ QString resolveVoice(const QJsonObject& op)
     return voice;
 }
 
+Tts::Result makeSpeech(const Tts::Request& r)
+{
+    Tts::Result result;
+    QString error;
+    if (!Tts::speak(r, &result, &error)) fail("TTS_FAILED", error);
+    return result;
+}
+
+namespace {
+
 // The speech request of a 'speak' op (voice resolved: an installed id or a file; empty voice = default)
 Tts::Request speechRequest(const QString& projectPath, const QJsonObject& op)
 {
@@ -1177,14 +1189,6 @@ Tts::Request speechRequest(const QString& projectPath, const QJsonObject& op)
     r.folder = Speech::folder(projectPath);
     r.words = op.contains("captions") && op.value("captions") != QJsonValue(false);
     return r;
-}
-
-Tts::Result makeSpeech(const Tts::Request& r)
-{
-    Tts::Result result;
-    QString error;
-    if (!Tts::speak(r, &result, &error)) fail("TTS_FAILED", error);
-    return result;
 }
 
 struct DubCue {
@@ -1453,7 +1457,7 @@ QJsonObject prepareSpeech(const QJsonObject& editArgs, Context& ctx)
     bool any = false;
     for (const QJsonValue& v : ops) {
         const QString name = v.toObject().value("op").toString();
-        any = any || name == "speak" || name == "dub";
+        any = any || name == "speak" || name == "dub" || name == "storyboard";
     }
     if (!any) return editArgs;
     try {
@@ -1477,6 +1481,8 @@ QJsonObject prepareSpeech(const QJsonObject& editArgs, Context& ctx)
                 const DubSynthesis synth = synthesizeDub(s, op, ctx.progress);
                 op["voice"] = synth.voice; // the app takes the same voice (its default could differ)
                 ops[i] = op;
+            } else if (name == "storyboard") {
+                ops[i] = prepareStoryboardSpeech(s.path, op, ctx.progress);
             }
         }
     } catch (const Error&) {
