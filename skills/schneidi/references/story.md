@@ -10,9 +10,12 @@ When you have a script and clips (not a recorded talking head), use `storyboard`
   speech + `tail`, default 0.5 s). Use `pause` (seconds, default 0.2) for beats like a 0.8 s punch line, and `hold`
   without `text` for a silent beat.
 - `action` (source time, e.g. `action_s` or `motion_peak_s` from `index`) lands on `on` (word text or 1-based number,
-  default last word); too little footage before/after clamps as little as needed and reports `off_ms`. Several pictures
+  default last word); too little footage before/after clamps as little as needed, reports `off_ms`, and for
+  `|off_ms| > 150` adds a plain-text note with why and up to 4 ready `on` words landing within 80 ms. Several pictures
   in one line: `shots` with `from` on the second and later shots. Clips shorter than their slot slow down down to 0.7x;
   `sound:true` keeps a clip's own audio under the voice.
+- Run `check` afterwards: mismatched clip shapes warn as `bars` with ready `reframe` / `transform fit:'blur'` ops;
+  wanted pauses between spoken lines over continuous video stay quiet under 1.2 s (info from 1.2 s on).
 
 ## Sections: the shape of the timeline
 - `{"op":"sections","auto":true}` marks a first shape from the cuts: hook (the opening up to the first cut after
@@ -40,9 +43,10 @@ one undo step) or `discard:true`. A plan is void once the project changes (`PLAN
 `rough_cut` are best as a plan.
 
 ## Look at your own edit: the review render
-Before the real render, `render` with `review` `"sheet"` (one PNG: a tile per shot, beat grid, cuts, hits, sections,
-waveforms) or `"video"` (small and fast, the marks burned in). Its answer has `offsets` (each hit to its nearest beat
-in ms) and `cuts_off_beat`. It changes nothing; check, fix, then render for real.
+Before the real render, `render` with `review` `"sheet"` (one PNG: a tile per shot with any spoken transcript line
+under it, beat grid, cuts, hits, sections, waveforms) or `"video"` (small and fast, the marks burned in). Its answer
+has `offsets` (each hit to its nearest beat in ms) and `cuts_off_beat`. It changes nothing; check, fix, then render for
+real.
 
 ## Building blocks for the shape
 - Talking: `cut_pauses` (pauses of a conversation), `rough_cut` (script → timeline from the best takes),
