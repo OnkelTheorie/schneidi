@@ -188,9 +188,10 @@ QVector<Hit> search(const QString& query, const QVector<Shot>& shots, int top)
 
     QVector<Hit> hits;
     for (const Shot& s : shots) {
-        QStringList tags;
+        QStringList tags, who;
         for (const QString& t : s.tags) tags += words(t);
-        const QStringList desc = words(s.desc), speech = words(s.speech);
+        for (const QString& p : s.who) who += words(p);
+        const QStringList where = words(s.where), desc = words(s.desc), speech = words(s.speech);
         double total = 0;
         int matched = 0;
         QVector<Reason> reasons;
@@ -206,9 +207,12 @@ QVector<Hit> search(const QString& query, const QVector<Shot>& shots, int top)
                     event = e;
                 }
             };
+            // A name in the query prefers shots with that person (exact query word, slightly above tags/where)
+            consider(3.2 * termScore(m.terms.first(), who), {"who", m.terms.first()});
             for (int i = 0; i < m.terms.size(); ++i) {
                 const QString& term = m.terms[i];
                 const double weight = i == 0 ? 1.0 : 0.8; // the asked word beats its synonyms
+                consider(3.0 * weight * termScore(term, where), {"where", term});
                 consider(3.0 * weight * termScore(term, tags), {"tag", term});
                 consider(2.0 * weight * termScore(term, desc), {"desc", term});
                 consider(1.5 * weight * termScore(term, speech), {"speech", term});

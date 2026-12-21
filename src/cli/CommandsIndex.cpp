@@ -45,6 +45,10 @@ QJsonObject shotJson(const MediaIndex::Shot& s, const QString& thumbFile)
     }
     if (!s.tags.isEmpty()) o["tags"] = QJsonArray::fromStringList(s.tags);
     if (!s.desc.isEmpty()) o["desc"] = s.desc;
+    if (s.actionS) o["action_s"] = r3(*s.actionS);
+    else if (s.motionPeakS) o["motion_peak_s"] = r3(*s.motionPeakS);
+    if (!s.who.isEmpty()) o["who"] = QJsonArray::fromStringList(s.who);
+    if (!s.where.isEmpty()) o["where"] = s.where;
     return o;
 }
 
@@ -149,50 +153,91 @@ QJsonArray placements(const Session& s, const QString& file, double from, double
     return out;
 }
 
-// Shots as pictures (MCP: the AI looks and writes `annotate`): the middle picture of each, labelled "<file#>.<shot>"
-void addSheet(const QVector<MediaIndex::Entry>& entries, bool onlyUndescribed, Context& ctx, QJsonObject& result)
+// Looking for what happens (several pictures per shot) also needs the described shots whose action_s is still missing
+bool isOpen(const MediaIndex::Shot& s, int frames) { return s.desc.isEmpty() || (frames > 1 && !s.actionS); }
+
+// Shots as pictures (MCP: the AI looks and writes `annotate`): 1..5 evenly spread pictures per shot (not the very first
+// or last frame), next to each other, labelled "<file#>.<shot> @<sec>s". kSheetTiles limits total pictures; shots that
+// did not fit are counted in sheet_left and skipped with sheet_offset on the next call.
+void addSheet(const QVector<MediaIndex::Entry>& entries, bool onlyOpen, int frames, int sheetOffset,
+              Context& ctx, QJsonObject& result)
 {
     QVector<QImage> images;
     QStringList labels;
     QJsonArray shown;
-    for (int fi = 0; fi < entries.size() && images.size() < kSheetTiles; ++fi) {
+    int skipped = 0;
+    int sheetLeft = 0;
+    for (int fi = 0; fi < entries.size(); ++fi) {
         const MediaIndex::Entry& e = entries[fi];
         if (!e.video) continue;
-        MediaSource ms;
-        try {
-            ms = openMedia({{"file", e.file}});
-        } catch (const Error&) {
-            continue;
-        }
-        const ProjectFormat f = pictureFormat(ms);
-        const auto snap = Snapshot::Source::media(f, e.file);
+        std::optional<MediaSource> ms;
+        ProjectFormat f;
+        std::unique_ptr<Snapshot::Source> snap;
         for (const MediaIndex::Shot& s : e.shots) {
-            if (images.size() >= kSheetTiles) break;
-            if (onlyUndescribed && !s.desc.isEmpty()) continue;
-            const QImage img = snap->frame(std::clamp(int(std::lround(s.thumb * f.rate.fps())), 0, std::max(0, ms.info.length - 1)), 320);
-            if (img.isNull()) continue;
-            images << img;
-            labels << QString("%1.%2").arg(fi + 1).arg(s.n);
-            shown << QJsonObject{{"label", labels.back()}, {"file", e.file}, {"shot", s.n}};
+            if (onlyOpen && !isOpen(s, frames)) continue;
+            if (skipped < sheetOffset) {
+                ++skipped;
+                continue;
+            }
+            if (images.size() + frames > kSheetTiles) {
+                ++sheetLeft;
+                continue;
+            }
+            if (!snap) {
+                try {
+                    ms = openMedia({{"file", e.file}});
+                } catch (const Error&) {
+                    break;
+                }
+                f = pictureFormat(*ms);
+                snap = Snapshot::Source::media(f, e.file);
+            }
+            QVector<QImage> shotImgs;
+            QStringList shotLabels;
+            QVector<double> shotTimes;
+            const double fps = f.rate.fps();
+            for (int k = 0; k < frames; ++k) {
+                const double at = frames == 1 ? s.thumb : s.from + (k + 0.5) * (s.to - s.from) / frames;
+                const int frame = std::clamp(int(std::lround(at * fps)), 0, std::max(0, ms->info.length - 1));
+                const QImage img = snap->frame(frame, 320);
+                if (img.isNull()) continue;
+                shotImgs << img;
+                shotLabels << QString("%1.%2 @%3s").arg(fi + 1).arg(s.n).arg(at, 0, 'f', 1);
+                shotTimes << r3(at);
+            }
+            if (shotImgs.isEmpty()) continue;
+            for (int k = 0; k < shotImgs.size(); ++k) {
+                images << shotImgs[k];
+                labels << shotLabels[k];
+                shown << QJsonObject{{"label", shotLabels[k]}, {"file", e.file}, {"shot", s.n}, {"at_s", shotTimes[k]}};
+            }
         }
     }
+    if (sheetLeft > 0) result["sheet_left"] = sheetLeft;
     if (images.isEmpty()) return;
-    ctx.images << ContactSheet::compose(images, labels, images.size() > 16 ? 6 : 4);
+    // Keep all frames of a shot side by side on the same row when frames > 1
+    const int cols = frames == 1 ? (images.size() > 16 ? 6 : 4)
+                                 : std::min<int>(int(images.size()), std::max(1, 6 / frames) * frames);
+    ctx.images << ContactSheet::compose(images, labels, cols);
     result["sheet"] = shown;
 }
 
 QJsonArray annotateAll(const QJsonArray& list, Context& ctx)
 {
+    static const QStringList kAllowed{"file", "shot", "desc", "tags", "action_s", "who", "where"};
     QJsonArray done;
     for (const QJsonValue& v : list) {
-        if (!v.isObject()) fail("BAD_ARGUMENT", "annotate: each entry is {file, shot, desc?, tags?}");
+        if (!v.isObject()) fail("BAD_ARGUMENT", "annotate: each entry is {file, shot, desc?, tags?, action_s?, who?, where?}");
         const QJsonObject o = v.toObject();
         for (auto it = o.begin(); it != o.end(); ++it)
-            if (!QStringList{"file", "shot", "desc", "tags"}.contains(it.key()))
-                fail("BAD_ARGUMENT", QString("annotate: unknown key '%1' (allowed: file, shot, desc, tags)").arg(it.key()));
+            if (!kAllowed.contains(it.key()))
+                fail("BAD_ARGUMENT",
+                     QString("annotate: unknown key '%1' (allowed: file, shot, desc, tags, action_s, who, where)").arg(it.key()));
         const QString file = absolute(o["file"].toString());
         if (file.isEmpty() || !o["shot"].isDouble()) fail("BAD_ARGUMENT", "annotate: each entry needs 'file' and 'shot'");
-        if (!o.contains("desc") && !o.contains("tags")) fail("BAD_ARGUMENT", "annotate: give 'desc' and/or 'tags'");
+        if (!o.contains("desc") && !o.contains("tags") && !o.contains("action_s") && !o.contains("who")
+            && !o.contains("where"))
+            fail("BAD_ARGUMENT", "annotate: give at least one of 'desc', 'tags', 'action_s', 'who', 'where'");
         std::optional<MediaIndex::Entry> e = MediaIndex::cached(file);
         if (!e) {
             Material m;
@@ -201,23 +246,65 @@ QJsonArray annotateAll(const QJsonArray& list, Context& ctx)
             if (built.isEmpty()) fail("NOT_FOUND", "file not found: " + file);
             e = built.first();
         }
-        std::optional<QString> desc;
-        std::optional<QStringList> tags;
-        if (o.contains("desc")) desc = o["desc"].toString();
+        MediaIndex::NotePatch patch;
+        if (o.contains("desc")) {
+            if (!o["desc"].isNull() && !o["desc"].isString()) fail("BAD_ARGUMENT", "annotate: desc must be text");
+            patch.desc = o["desc"].toString();
+        }
         if (o.contains("tags")) {
             QStringList t;
             const QJsonValue tv = o["tags"];
-            if (tv.isString()) t = tv.toString().split(',', Qt::SkipEmptyParts);
-            else
+            if (tv.isNull()) {
+            } else if (tv.isString()) {
+                t = tv.toString().split(',', Qt::SkipEmptyParts);
+            } else if (tv.isArray()) {
                 for (const QJsonValue& x : tv.toArray()) t << x.toString();
-            tags = t;
+            } else {
+                fail("BAD_ARGUMENT", "annotate: tags must be a list of strings or comma-separated text");
+            }
+            patch.tags = t;
+        }
+        if (o.contains("action_s")) {
+            const QJsonValue av = o["action_s"];
+            if (av.isNull() || (av.isString() && av.toString().trimmed().isEmpty())) {
+                patch.actionS = std::optional<double>{std::nullopt};
+            } else if (av.isDouble() && std::isfinite(av.toDouble())) {
+                patch.actionS = std::optional<double>{av.toDouble()};
+            } else {
+                fail("BAD_ARGUMENT", "annotate: action_s must be a number in seconds (or empty/null to clear)");
+            }
+        }
+        if (o.contains("who")) {
+            QStringList w;
+            const QJsonValue wv = o["who"];
+            if (wv.isNull()) {
+            } else if (wv.isString()) {
+                w = wv.toString().split(',', Qt::SkipEmptyParts);
+            } else if (wv.isArray()) {
+                for (const QJsonValue& x : wv.toArray()) {
+                    if (!x.isString()) fail("BAD_ARGUMENT", "annotate: who entries must be strings");
+                    w << x.toString();
+                }
+            } else {
+                fail("BAD_ARGUMENT", "annotate: who must be a list of names (or empty to clear)");
+            }
+            patch.who = w;
+        }
+        if (o.contains("where")) {
+            if (!o["where"].isNull() && !o["where"].isString()) fail("BAD_ARGUMENT", "annotate: where must be text");
+            patch.where = o["where"].toString();
         }
         QString error;
-        if (!MediaIndex::annotate(*e, o["shot"].toInt(), desc, tags, &error)) fail("BAD_ARGUMENT", error);
+        if (!MediaIndex::annotate(*e, o["shot"].toInt(), patch, &error)) fail("BAD_ARGUMENT", error);
         for (const MediaIndex::Shot& s : e->shots)
-            if (s.n == o["shot"].toInt())
-                done << QJsonObject{{"file", file}, {"shot", s.n}, {"from_s", r3(s.from)}, {"to_s", r3(s.to)},
-                                    {"desc", s.desc}, {"tags", QJsonArray::fromStringList(s.tags)}};
+            if (s.n == o["shot"].toInt()) {
+                QJsonObject out{{"file", file}, {"shot", s.n}, {"from_s", r3(s.from)}, {"to_s", r3(s.to)},
+                                {"desc", s.desc}, {"tags", QJsonArray::fromStringList(s.tags)}};
+                if (s.actionS) out["action_s"] = r3(*s.actionS);
+                if (!s.who.isEmpty()) out["who"] = QJsonArray::fromStringList(s.who);
+                if (!s.where.isEmpty()) out["where"] = s.where;
+                done << out;
+            }
     }
     return done;
 }
@@ -232,6 +319,10 @@ QJsonObject cmdIndex(const QJsonObject& a, Context& ctx)
         result["annotated"] = annotateAll(a["annotate"].toArray(), ctx);
         if (!a.contains("query")) return result;
     }
+    const int frames = a.contains("frames") ? a["frames"].toInt() : 1;
+    if (frames < 1 || frames > 5) fail("BAD_ARGUMENT", "frames must be 1..5");
+    const int sheetOffset = a.contains("sheet_offset") ? a["sheet_offset"].toInt() : 0;
+    if (sheetOffset < 0) fail("BAD_ARGUMENT", "sheet_offset must be >= 0");
     const Material m = materialOf(a);
     if (m.files.isEmpty()) fail("BAD_ARGUMENT", "give 'files' (or 'file'), or a 'project' whose media to index");
     const bool refresh = a["refresh"].toBool();
@@ -261,7 +352,7 @@ QJsonObject cmdIndex(const QJsonObject& a, Context& ctx)
     const QString thumbs = a["thumbs"].toString();
     QJsonArray media;
     bool allCached = true;
-    int undescribed = 0;
+    int undescribed = 0, open = 0;
     for (const MediaIndex::Entry& e : entries) {
         allCached = allCached && e.cached;
         std::unique_ptr<Snapshot::Source> snap;
@@ -289,17 +380,24 @@ QJsonObject cmdIndex(const QJsonObject& a, Context& ctx)
                 if (img.isNull() || !img.save(thumbFile, "JPG", 85)) thumbFile.clear();
             }
             if (s.desc.isEmpty()) ++undescribed;
+            if (e.video && isOpen(s, frames)) ++open;
             shots << shotJson(s, thumbFile);
         }
         media << QJsonObject{{"file", e.file}, {"duration_s", r3(e.duration)}, {"video", e.video}, {"shots", shots}};
     }
     result["media"] = media;
     result["cached"] = allCached;
-    if (ctx.mcp && a["sheet"].toBool(true) && undescribed) addSheet(entries, true, ctx, result);
-    if (undescribed)
-        result["note"] = QString("%1 shots have no description yet: look at them (sheet, or `frames`) and write "
-                                 "{annotate:[{file, shot, desc, tags}]} - then `index` query finds them")
-                             .arg(undescribed);
+    if (ctx.mcp && a["sheet"].toBool(true) && open) addSheet(entries, true, frames, sheetOffset, ctx, result);
+    if (undescribed) {
+        QString note = QString("%1 shots have no description yet: look at them (sheet, or `frames`) and write "
+                               "{annotate:[{file, shot, desc, tags, action_s, who, where}]} - then `index` query finds them")
+                           .arg(undescribed);
+        if (const int left = result["sheet_left"].toInt(); left > 0)
+            note += QString(" (%1 more did not fit on this sheet; pass sheet_offset:%2 or annotate these first)")
+                        .arg(left)
+                        .arg(sheetOffset + (result["sheet"].toArray().size() / frames));
+        result["note"] = note;
+    }
     return result;
 }
 

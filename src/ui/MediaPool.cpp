@@ -2262,6 +2262,8 @@ QString qualityName(const QString& q)
 QString reasonText(const IndexSearch::Reason& r)
 {
     if (r.field == "tag") return T("Schlagwort „%1“").arg(r.term);
+    if (r.field == "who") return QStringLiteral("%1: %2").arg(T("Name"), r.term);
+    if (r.field == "where") return QStringLiteral("%1: %2").arg(T("Ort"), r.term);
     if (r.field == "desc") return T("Beschreibung „%1“").arg(r.term);
     if (r.field == "speech") return T("Gesagt „%1“").arg(r.term);
     if (r.field == "event") return T("Ton: %1").arg(eventName(r.term));

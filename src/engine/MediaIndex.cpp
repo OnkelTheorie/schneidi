@@ -254,6 +254,37 @@ Quality qualityOf(const std::vector<FrameStat>& stats, size_t first, size_t last
     return q;
 }
 
+// Source second with the most movement inside the shot (from the per-frame MAD already measured; not across the cut
+// into the shot). A short 5-frame rolling mean smooths single-frame codec spikes while staying pinpoint on brief
+// actions. nullopt when the shot has no movement at all.
+std::optional<double> motionPeakOf(const std::vector<FrameStat>& stats, size_t first, size_t last)
+{
+    if (last <= first + 1) return std::nullopt;
+    constexpr size_t kHalf = 2; // 5-frame window (~0.2 s at 25 fps)
+    double best = 0;
+    size_t bestIdx = first + 1;
+    for (size_t i = first + 1; i < last; ++i) {
+        const size_t lo = i > first + 1 + kHalf ? i - kHalf : first + 1;
+        const size_t hi = std::min(last, i + kHalf + 1);
+        double sum = 0;
+        int n = 0;
+        for (size_t j = lo; j < hi; ++j)
+            if (stats[j].mad >= 0) {
+                sum += stats[j].mad;
+                ++n;
+            }
+        if (n == 0) continue;
+        const double avg = sum / n;
+        if (avg > best) {
+            best = avg;
+            bestIdx = i;
+        }
+    }
+    // Ignore pure codec quantization noise on still shots (< 0.2 luma levels out of 255)
+    if (best < 0.2) return std::nullopt;
+    return round3(stats[bestIdx].seconds);
+}
+
 // Shots of the measured pictures: cuts as `scenes` finds them
 QVector<Shot> shotsOf(std::vector<FrameStat>& stats, double duration)
 {
@@ -278,6 +309,7 @@ QVector<Shot> shotsOf(std::vector<FrameStat>& stats, double duration)
         s.from = k == 0 ? 0.0 : round3(stats[a].seconds);
         s.to = b < stats.size() ? round3(stats[b].seconds) : round3(std::max(duration, stats.back().seconds));
         s.thumb = round3(stats[a + (b - a) / 2].seconds);
+        s.motionPeakS = motionPeakOf(stats, a, b);
         s.quality = qualityOf(stats, a, b);
         shots << s;
     }
@@ -299,6 +331,7 @@ QJsonObject toJson(const Entry& e, const QVector<AudioEvents::Event>& events)
                       {"motion", q.motion}, {"skin", q.skin},      {"dark", q.dark},
                       {"overexposed", q.overexposed}, {"blurry", q.blurry}, {"pan", q.pan},
                       {"face", q.face}};
+        if (s.motionPeakS) o["motion_peak_s"] = *s.motionPeakS;
         if (q.faces >= 0) o["faces"] = q.faces;
         if (q.faces > 0) o["face_box"] = QJsonArray{q.faceX, q.faceY, q.faceW, q.faceH};
         shots << o;
@@ -331,6 +364,7 @@ std::optional<Entry> fromJson(const QJsonObject& o)
         s.from = j["from"].toDouble();
         s.to = j["to"].toDouble();
         s.thumb = j["thumb"].toDouble();
+        if (j.contains("motion_peak_s") && j["motion_peak_s"].isDouble()) s.motionPeakS = j["motion_peak_s"].toDouble();
         Quality& q = s.quality;
         q.sharp = j["sharp"].toDouble();
         q.bright = j["bright"].toDouble();
@@ -496,6 +530,9 @@ void applyNotes(Entry& e)
         }
         s.desc = best ? best->desc : QString();
         s.tags = best ? best->tags : QStringList();
+        s.actionS = best ? best->actionS : std::nullopt;
+        s.who = best ? best->who : QStringList();
+        s.where = best ? best->where : QString();
     }
 }
 
@@ -692,13 +729,18 @@ QVector<Note> notes(const QString& file)
         n.to = o["to"].toDouble();
         n.desc = o["desc"].toString();
         for (const QJsonValue& t : o["tags"].toArray()) n.tags << t.toString();
+        if (o.contains("action_s") && o["action_s"].isDouble()) n.actionS = o["action_s"].toDouble();
+        for (const QJsonValue& w : o["who"].toArray()) {
+            const QString name = w.toString().trimmed();
+            if (!name.isEmpty()) n.who << name;
+        }
+        n.where = o["where"].toString().trimmed();
         out << n;
     }
     return out;
 }
 
-bool annotate(Entry& e, int shot, const std::optional<QString>& desc, const std::optional<QStringList>& tags,
-              QString* error)
+bool annotate(Entry& e, int shot, const NotePatch& patch, QString* error)
 {
     Shot* s = nullptr;
     for (Shot& x : e.shots)
@@ -707,12 +749,26 @@ bool annotate(Entry& e, int shot, const std::optional<QString>& desc, const std:
         if (error) *error = QString("%1 has no shot %2 (it has %3)").arg(e.file).arg(shot).arg(e.shots.size());
         return false;
     }
-    if (desc) s->desc = desc->trimmed();
-    if (tags) {
-        s->tags.clear();
-        for (const QString& t : *tags)
-            if (!t.trimmed().isEmpty() && !s->tags.contains(t.trimmed())) s->tags << t.trimmed();
+    if (patch.actionS && patch.actionS->has_value()) {
+        const double val = **patch.actionS;
+        if (!std::isfinite(val) || val < s->from - 1e-6 || val > s->to + 1e-6) {
+            if (error)
+                *error = QString("action_s (%1s) is outside shot %2 range [%3s, %4s]")
+                             .arg(round3(val))
+                             .arg(shot)
+                             .arg(round3(s->from))
+                             .arg(round3(s->to));
+            return false;
+        }
     }
+    const auto cleanList = [](const QStringList& in) {
+        QStringList out;
+        for (const QString& item : in) {
+            const QString trimmed = item.trimmed();
+            if (!trimmed.isEmpty() && !out.contains(trimmed)) out << trimmed;
+        }
+        return out;
+    };
     QMutexLocker lock(&g_mutex); // one writer at a time per process (the file is replaced atomically)
     // ... and across processes (two AIs describing shots of the same file at once): read, change and write back under
     // one lock, or the later writer drops the other's note. Stale only when its process is gone.
@@ -724,6 +780,25 @@ bool annotate(Entry& e, int shot, const std::optional<QString>& desc, const std:
         return false;
     }
     QVector<Note> ns = notes(e.file);
+    Note updated{s->from, s->to, s->n, s->desc, s->tags, s->actionS, s->who, s->where};
+    // Merge from the best overlapping note on disk so concurrent partial updates do not clobber other keys
+    double bestShare = 0.5;
+    for (const Note& n : ns) {
+        const double overlap = std::min(s->to, n.to) - std::max(s->from, n.from);
+        const double share = overlap / std::max({s->to - s->from, n.to - n.from, 1e-3});
+        if (share >= bestShare) {
+            bestShare = share;
+            updated = {s->from, s->to, s->n, n.desc, n.tags, n.actionS, n.who, n.where};
+        }
+    }
+    if (patch.desc) updated.desc = patch.desc->trimmed();
+    if (patch.tags) updated.tags = cleanList(*patch.tags);
+    if (patch.actionS)
+        updated.actionS = patch.actionS->has_value() ? std::optional<double>(round3(std::clamp(**patch.actionS, s->from, s->to)))
+                                                     : std::nullopt;
+    if (patch.who) updated.who = cleanList(*patch.who);
+    if (patch.where) updated.where = patch.where->trimmed();
+
     // The shot's earlier note goes (also one written for a shot that overlaps it mostly)
     ns.erase(std::remove_if(ns.begin(), ns.end(),
                             [&](const Note& n) {
@@ -731,11 +806,18 @@ bool annotate(Entry& e, int shot, const std::optional<QString>& desc, const std:
                                 return overlap / std::max({s->to - s->from, n.to - n.from, 1e-3}) >= 0.5;
                             }),
              ns.end());
-    if (!s->desc.isEmpty() || !s->tags.isEmpty()) ns << Note{s->from, s->to, s->n, s->desc, s->tags};
+    if (!updated.desc.isEmpty() || !updated.tags.isEmpty() || updated.actionS.has_value() || !updated.who.isEmpty()
+        || !updated.where.isEmpty())
+        ns << updated;
     QJsonArray arr;
-    for (const Note& n : ns)
-        arr << QJsonObject{{"shot", n.shot}, {"from", n.from}, {"to", n.to}, {"desc", n.desc},
-                           {"tags", QJsonArray::fromStringList(n.tags)}};
+    for (const Note& n : ns) {
+        QJsonObject obj{{"shot", n.shot}, {"from", n.from}, {"to", n.to}, {"desc", n.desc},
+                        {"tags", QJsonArray::fromStringList(n.tags)}};
+        if (n.actionS) obj["action_s"] = *n.actionS;
+        if (!n.who.isEmpty()) obj["who"] = QJsonArray::fromStringList(n.who);
+        if (!n.where.isEmpty()) obj["where"] = n.where;
+        arr << obj;
+    }
     // By path, and a copy by content (name, size, first MB) for the file found under another path later
     const QByteArray json = QJsonDocument(QJsonObject{{"file", e.file}, {"notes", arr}}).toJson(QJsonDocument::Indented);
     for (const QString& path : {notesFile(e.file), contentNotesFile(e.file)}) {
@@ -748,8 +830,19 @@ bool annotate(Entry& e, int shot, const std::optional<QString>& desc, const std:
             return false;
         }
     }
+    s->desc = updated.desc;
+    s->tags = updated.tags;
+    s->actionS = updated.actionS;
+    s->who = updated.who;
+    s->where = updated.where;
     contentChanged();
     return true;
+}
+
+bool annotate(Entry& e, int shot, const std::optional<QString>& desc, const std::optional<QStringList>& tags,
+              QString* error)
+{
+    return annotate(e, shot, NotePatch{desc, tags, std::nullopt, std::nullopt, std::nullopt}, error);
 }
 
 QVector<IndexSearch::Shot> searchable(const Entry& e)
@@ -764,6 +857,8 @@ QVector<IndexSearch::Shot> searchable(const Entry& e)
         x.desc = s.desc;
         x.tags = s.tags;
         x.speech = s.speech;
+        x.who = s.who;
+        x.where = s.where;
         for (const AudioEvents::Event& ev : s.events) x.events << IndexSearch::Event{ev.kind, ev.from, ev.to, ev.conf};
         const Quality& q = s.quality;
         x.motion = q.motion;

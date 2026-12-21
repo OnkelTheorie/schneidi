@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 // Searching the material index (engine/MediaIndex) locally, without a model: the words of a question against the
-// shots' descriptions, tags, speech and hearable events, plus their measured quality ("ruhig" = little motion,
-// "dunkel" = dark). A small German/English synonym table bridges the two languages and the event ids ("lacht" ->
-// laughter, "Applaus" -> applause), part-word matches catch compounds ("Ladentheke" for "Laden") and inflections.
-// Pure functions.
+// shots' descriptions, tags, people (who), places (where), speech and hearable events, plus their measured quality
+// ("ruhig" = little motion, "dunkel" = dark). A small German/English synonym table bridges the two languages and the
+// event ids ("lacht" -> laughter, "Applaus" -> applause), part-word matches catch compounds ("Ladentheke" for "Laden")
+// and inflections. Pure functions.
 
 #include <QString>
 #include <QStringList>
@@ -28,11 +28,13 @@ struct Shot {
     QVector<Event> events;
     double motion = 0;     // mean change between pictures (MediaIndex::Quality::motion); < 0 = no picture
     bool dark = false, overexposed = false, blurry = false, sharp = false, pan = false, face = false;
+    QStringList who;       // people seen in the shot
+    QString where;         // place / location
 };
 
 // Why a shot matched one word of the question
 struct Reason {
-    QString field; // tag, desc, speech, event, quality
+    QString field; // who, where, tag, desc, speech, event, quality
     QString term;  // the matching word, the event id or the quality ("calm", "dark", "face likely" …)
     double conf = 0; // events: their confidence
 };
