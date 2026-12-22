@@ -231,6 +231,11 @@ Plan plan(const QVector<LineInput>& lines, const Options& options, const QVector
         lp.toFrame = slotEnd;
         lp.speechFrames = spoken ? line.speechFrames : 0;
         lp.shots.reserve(line.shots.size());
+        lp.voiceClips.reserve(line.voiceClips.size());
+        for (VoiceClipPlan vc : line.voiceClips) {
+            vc.startFrame += slotStart;
+            lp.voiceClips << vc;
+        }
 
         for (int k = 0; k < line.shots.size(); ++k) {
             const ShotInput& sh = line.shots[k];

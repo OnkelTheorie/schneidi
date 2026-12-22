@@ -12,6 +12,7 @@
 #include "core/Retime.h"
 #include "core/Project.h"
 #include "core/Selection.h"
+#include "core/PathKey.h"
 #include "core/Storyboard.h"
 #include "core/Subtitles.h"
 #include "core/TimelineOps.h"
@@ -614,7 +615,10 @@ QVector<int> Editor::placeStoryboard(const Storyboard::Plan& plan, const QVector
     if (!plan.ok || plan.lines.isEmpty()) return {};
     const int vTrack = std::max(0, videoTrack);
     if (isTrackLocked({TrackKind::Video, vTrack})) return {};
-    const bool hasVoice = std::any_of(voicePaths.begin(), voicePaths.end(), [](const QString& p) { return !p.isEmpty(); });
+    const bool hasVoice =
+        std::any_of(voicePaths.begin(), voicePaths.end(), [](const QString& p) { return !p.isEmpty(); })
+        || std::any_of(plan.lines.begin(), plan.lines.end(),
+                       [](const Storyboard::LinePlan& lp) { return !lp.voiceClips.isEmpty(); });
     if (hasVoice && (voiceTrack < 0 || isTrackLocked({TrackKind::Audio, voiceTrack}))) return {};
 
     QSet<int> beforeVideo;
@@ -626,11 +630,33 @@ QVector<int> Editor::placeStoryboard(const Storyboard::Plan& plan, const QVector
         if (hasVoice) {
             TimelineOps::ensureTracks(tl, TrackKind::Audio, voiceTrack + 1);
             const QVector<int> givenVoice{voiceTrack};
-            for (int i = 0; i < plan.lines.size() && i < voicePaths.size(); ++i) {
-                if (voicePaths[i].isEmpty()) continue;
+            for (int i = 0; i < plan.lines.size(); ++i) {
+                const Storyboard::LinePlan& lp = plan.lines[i];
+                if (!lp.voiceClips.isEmpty()) {
+                    for (const Storyboard::VoiceClipPlan& vc : lp.voiceClips) {
+                        const MediaInfo* vm = m_project->mediaInfo(vc.media);
+                        if (!vm || !vm->hasAudio || vm->length <= 0) continue;
+                        const int sIn = std::clamp(vc.materialIn, 0, vm->length - 1);
+                        const int sOut = std::clamp(vc.materialOut, sIn, vm->length - 1);
+                        const int len = sOut - sIn + 1;
+                        placeSource(tl, *vm, sIn, len, vc.startFrame, -1, voiceTrack, 1.0, &givenVoice);
+                        if (vc.fadeIn > 0 || vc.fadeOut > 0) {
+                            for (Clip& c : tl.audio[voiceTrack].clips) {
+                                if (c.start == vc.startFrame && c.in == sIn && c.out == sOut
+                                    && PathKey::same(c.mediaPath, vm->path)) {
+                                    c.fadeIn = vc.fadeIn;
+                                    c.fadeOut = vc.fadeOut;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if (i >= voicePaths.size() || voicePaths[i].isEmpty()) continue;
                 const MediaInfo* vm = m_project->mediaInfo(voicePaths[i]);
                 if (!vm || !vm->hasAudio || vm->length <= 0) continue;
-                placeSource(tl, *vm, 0, vm->length, plan.lines[i].fromFrame, -1, voiceTrack, 1.0, &givenVoice);
+                placeSource(tl, *vm, 0, vm->length, lp.fromFrame, -1, voiceTrack, 1.0, &givenVoice);
             }
         }
 

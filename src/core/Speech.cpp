@@ -183,6 +183,55 @@ QVector<TranscriptWord> estimateWords(const QString& text, qint64 from, qint64 t
     return out;
 }
 
+MappedWords mapWordsToText(const QString& text, const QVector<TranscriptWord>& measured, qint64 speechFromMs,
+                           qint64 speechToMs, qint64 pauseMs, const QString& measuredSource)
+{
+    const QString clean = normalizedText(text);
+    const QStringList textWords = clean.split(' ', Qt::SkipEmptyParts);
+    if (textWords.isEmpty()) {
+        if (measured.isEmpty()) return {};
+        return {measured, measuredSource};
+    }
+    if (!measured.isEmpty() && measured.size() == textWords.size()) {
+        QVector<TranscriptWord> out = measured;
+        for (int i = 0; i < textWords.size(); ++i) out[i].text = textWords[i];
+        return {out, measuredSource};
+    }
+    if (!measured.isEmpty()) {
+        return {estimateWords(text, measured.first().from, measured.last().to, pauseMs), QStringLiteral("whisper-span")};
+    }
+    return {estimateWords(text, speechFromMs, speechToMs, pauseMs), QStringLiteral("estimate")};
+}
+
+double quietThresholdDb(const QVector<double>& levelsDb)
+{
+    if (levelsDb.isEmpty()) return -40.0;
+    QVector<double> sorted = levelsDb;
+    std::sort(sorted.begin(), sorted.end());
+    const double peakDb = sorted[std::min<qsizetype>(sorted.size() - 1, sorted.size() * 95 / 100)];
+    if (peakDb <= -60.0) return -40.0;
+    const double p10 = sorted[sorted.size() / 10];
+    if (p10 > -48.0 && peakDb >= p10 + 12.0) return std::min(p10 + 6.0, peakDb - 12.0);
+    return std::min(-40.0, peakDb - 25.0);
+}
+
+QPair<qint64, qint64> speechSpan(const QVector<double>& levelsDb, int blockMs, qint64 durationMs)
+{
+    if (levelsDb.isEmpty() || blockMs <= 0) return {0, std::max<qint64>(0, durationMs)};
+    const double threshold = quietThresholdDb(levelsDb);
+    qint64 first = -1, last = -1;
+    for (qsizetype i = 0; i < levelsDb.size(); ++i) {
+        if (levelsDb[i] > threshold) {
+            if (first < 0) first = i;
+            last = i;
+        }
+    }
+    if (first < 0) return {0, std::max<qint64>(0, durationMs)};
+    const qint64 fromMs = first * blockMs;
+    const qint64 toMs = durationMs > 0 ? std::min(durationMs, (last + 1) * blockMs) : (last + 1) * blockMs;
+    return {fromMs, std::max(fromMs, toMs)};
+}
+
 int freeAudioTrack(const Timeline& tl, int from, int to, int preferred)
 {
     const auto isFree = [&](int i) {

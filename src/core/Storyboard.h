@@ -54,6 +54,15 @@ struct SfxInput {
     std::optional<double> db; // optional explicit clip volume in dB
 };
 
+struct VoiceClipPlan {
+    QString media;
+    int startFrame = 0;  // timeline start frame (when in LineInput: offset from line start)
+    int materialIn = 0;  // source frame (inclusive)
+    int materialOut = 0; // source frame (inclusive)
+    int fadeIn = 0;      // frames
+    int fadeOut = 0;     // frames
+};
+
 struct LineInput {
     QString text;                   // empty = silent beat
     int speechFrames = 0;           // probed WAV duration in project frames (spoken lines)
@@ -63,6 +72,7 @@ struct LineInput {
     QVector<ShotInput> shots;       // >= 1 shot
     QVector<SfxInput> sfx;          // optional per-line sound effects
     QVector<WordRef> stress;        // optional words to emphasize in captions
+    QVector<VoiceClipPlan> voiceClips; // optional explicit voice ranges (offset from line start); empty = whole file
 };
 
 struct Options {
@@ -100,6 +110,7 @@ struct LinePlan {
     int speechFrames = 0; // 0 for a silent beat
     QVector<ShotPlan> shots;
     QVector<int> stressedWords; // sorted, deduplicated 0-based word indices into this line's words
+    QVector<VoiceClipPlan> voiceClips; // absolute timeline voice clips when explicit ranges/cuts are used
 };
 
 struct SfxPlan {

@@ -1465,6 +1465,206 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
             }
         }
     }
+
+    // ---- 12. K5 Part 1: lines[].audio (estimate, injected whisper, no text, errors, mixed with Piper, untouched file) ----
+    {
+        std::printf("op: K5 Part 1 - lines[].audio (estimate, injected words, no text, errors, mixed with Piper)\n");
+        const QString rec1 = QDir(dir).filePath("rec_line1.wav");
+        const QString rec2 = QDir(dir).filePath("rec_line2.wav");
+        writeWav(rec1, 22050, 0.2, 1.6); // 2.0 s total, speech 200..1800 ms
+        writeWav(rec2, 22050, 0.2, 1.8); // 2.2 s total, speech 200..2000 ms
+        const QByteArray rec1Before = [&] { QFile f(rec1); f.open(QIODevice::ReadOnly); return f.readAll(); }();
+
+        // A: All lines use lines[].audio -> NO Piper called at all (works even when SCHNEIDI_PIPER is unset!)
+        {
+            const QByteArray savedPiper = qgetenv("SCHNEIDI_PIPER");
+            qunsetenv("SCHNEIDI_PIPER");
+            QFile::remove(log);
+
+            const QString projRec = QDir(dir).filePath("rec_only.schneidi");
+            writeBlankProject(projRec);
+            const QJsonObject opRec{
+                {"op", "storyboard"},
+                {"captions", "karaoke"},
+                {"lines", QJsonArray{
+                    QJsonObject{{"audio", rec1}, {"text", "Wait for the boom!"}, {"media", clips[0]},
+                                {"action", "2.5s"}, {"on", "boom"},
+                                {"sfx", QJsonArray{QJsonObject{{"sound", "hit"}}}},
+                                {"stress", QJsonArray{"boom"}}},
+                    QJsonObject{{"audio", rec2}, {"text", "Now watch this."}, {"media", clips[1]}}
+                }}
+            };
+            const QJsonObject resRec = runCmd("edit", {{"project", projRec}, {"ops", QJsonArray{opRec}}});
+            CHECK_EQ(fakeRuns(log), 0); // Piper never ran!
+
+            // Original recording untouched, no sidecar .words.json created beside it
+            const QByteArray rec1After = [&] { QFile f(rec1); f.open(QIODevice::ReadOnly); return f.readAll(); }();
+            CHECK_EQ(rec1After, rec1Before);
+            CHECK(!QFileInfo::exists(rec1 + ".words.json"));
+
+            ProjectData back;
+            CHECK(ProjectFile::load(projRec, &back, nullptr));
+            if (CHECK(back.timeline.audio.size() >= 1)) {
+                CHECK_EQ(int(back.timeline.audio[0].clips.size()), 2);
+                CHECK_EQ(back.timeline.audio[0].clips[0].mediaPath, rec1);
+                CHECK_EQ(back.timeline.audio[0].clips[1].mediaPath, rec2);
+            }
+            CHECK_EQ(int(back.timeline.video[0].clips.size()), 2);
+            CHECK_EQ(int(back.timeline.subtitles.size()), 1);
+
+            const QJsonObject sbRec = findStoryboardNote(resRec);
+            const QJsonArray nLines = sbRec.value("lines").toArray();
+            if (CHECK_EQ(int(nLines.size()), 2)) {
+                CHECK_EQ(nLines[0].toObject().value("said").toString(), QString("Wait for the boom!"));
+                const QJsonObject sh0 = nLines[0].toObject().value("shots").toArray().first().toObject();
+                CHECK_EQ(sh0.value("word").toString(), QString("boom!"));
+                CHECK(std::abs(sh0.value("off_ms").toInt()) <= 34);
+            }
+
+            // `check` must not report a false audio_hole warning on the pause between recorded lines
+            const QJsonObject chk = runCmd("check", {{"source", projRec}});
+            for (const QJsonValue& iv : chk.value("issues").toArray()) {
+                const QJsonObject io = iv.toObject();
+                if (io.value("severity").toString() == QLatin1String("warning"))
+                    CHECK(io.value("check").toString() != QLatin1String("audio_hole"));
+            }
+
+            qputenv("SCHNEIDI_PIPER", savedPiper);
+        }
+
+        // B: Injected whisper words: with text (uses written spelling + measured times) and without text (transcript IS text)
+        {
+            const QString projInj = QDir(dir).filePath("rec_injected.schneidi");
+            writeBlankProject(projInj);
+            const QJsonObject injected{
+                {rec1, QJsonObject{{"language", "en"},
+                                   {"words", QJsonArray{
+                                       QJsonArray{250, 550, "wait"},
+                                       QJsonArray{600, 850, "for"},
+                                       QJsonArray{900, 1100, "the"},
+                                       QJsonArray{1300, 1750, "boom"}
+                                   }}}},
+                {rec2, QJsonObject{{"language", "en"},
+                                   {"words", QJsonArray{
+                                       QJsonArray{220, 700, "Spoken"},
+                                       QJsonArray{750, 1400, "transcript."}
+                                   }}}}
+            };
+            const QJsonObject opInj{
+                {"op", "storyboard"},
+                {"captions", "karaoke"},
+                {"_transcripts", injected},
+                {"lines", QJsonArray{
+                    QJsonObject{{"audio", rec1}, {"text", "Wait for the BOOM!"}, {"media", clips[0]},
+                                {"action", "2.5s"}, {"on", "boom"}},
+                    QJsonObject{{"audio", rec2}, {"media", clips[1]}} // no `text` -> uses transcript!
+                }}
+            };
+            const QJsonObject resInj = runCmd("edit", {{"project", projInj}, {"ops", QJsonArray{opInj}}});
+            const QJsonArray nLines = findStoryboardNote(resInj).value("lines").toArray();
+            if (CHECK_EQ(int(nLines.size()), 2)) {
+                CHECK_EQ(nLines[0].toObject().value("said").toString(), QString("Wait for the BOOM!"));
+                CHECK_EQ(nLines[1].toObject().value("said").toString(), QString("Spoken transcript."));
+            }
+            ProjectData back;
+            CHECK(ProjectFile::load(projInj, &back, nullptr));
+            if (CHECK_EQ(int(back.timeline.subtitles.size()), 1)) {
+                QString allCaptionText;
+                for (const SubtitleCue& c : back.timeline.subtitles[0].cues) allCaptionText += c.text + " ";
+                CHECK(allCaptionText.contains("BOOM!"));
+                CHECK(allCaptionText.contains("Spoken") && allCaptionText.contains("transcript."));
+            }
+        }
+
+        // C: Mixed lines (line 1 recording, line 2 Piper, line 3 silent beat) + one undo step
+        {
+            QFile::remove(log);
+            const QString projMix = QDir(dir).filePath("rec_mixed.schneidi");
+            writeBlankProject(projMix);
+            const QJsonObject opMix{
+                {"op", "storyboard"},
+                {"voice", voice},
+                {"captions", "word"},
+                {"lines", QJsonArray{
+                    QJsonObject{{"audio", rec1}, {"text", "Recorded opening."}, {"media", clips[0]}},
+                    QJsonObject{{"text", "Piper middle line."}, {"media", clips[1]}},
+                    QJsonObject{{"hold", "1s"}, {"media", stillPath}}
+                }}
+            };
+            runCmd("edit", {{"project", projMix}, {"ops", QJsonArray{opMix}}});
+            CHECK_EQ(fakeRuns(log), 1); // Piper ran ONLY for line 2!
+            ProjectData back;
+            CHECK(ProjectFile::load(projMix, &back, nullptr));
+            CHECK_EQ(int(back.timeline.video[0].clips.size()), 3);
+            if (CHECK_EQ(int(back.timeline.audio.size()), 1)) {
+                CHECK_EQ(int(back.timeline.audio[0].clips.size()), 2);
+                CHECK_EQ(back.timeline.audio[0].clips[0].mediaPath, rec1);
+                CHECK(back.timeline.audio[0].clips[1].mediaPath.contains("speech-"));
+            }
+
+            // One undo step in LiveHost
+            FakeLiveHost host;
+            ProjectData init;
+            init.format = {320, 180, {30, 1}};
+            init.timeline = emptyTimeline();
+            host.project.load(init);
+            host.path = QDir(dir).filePath("live_rec.schneidi");
+            Cli::Live::ScopedHost guard(&host);
+            const int undoBefore = host.project.undoStack()->index();
+            runCmd("edit", {{"project", "@app"}, {"ops", QJsonArray{opMix}}});
+            CHECK_EQ(host.project.undoStack()->index(), undoBefore + 1);
+            host.project.undoStack()->undo();
+            CHECK(host.project.timeline().video[0].clips.isEmpty());
+            for (const Track& a : host.project.timeline().audio) CHECK(a.clips.isEmpty());
+            CHECK(host.project.timeline().subtitles.isEmpty());
+        }
+
+        // D: Validation errors (nothing placed): no text & no whisper, audio + voice, audio + speed, missing file
+        {
+            const QString projErr = QDir(dir).filePath("rec_err.schneidi");
+            writeBlankProject(projErr);
+
+            // Without text and without whisper -> clear error naming the line
+            const QString noTextErr = editError(projErr, {QJsonObject{
+                {"op", "storyboard"},
+                {"lines", QJsonArray{
+                    QJsonObject{{"audio", rec1}, {"text", "Has text."}, {"media", clips[0]}},
+                    QJsonObject{{"audio", rec2}, {"media", clips[1]}}
+                }}
+            }});
+            CHECK(!noTextErr.isEmpty());
+            CHECK(noTextErr.contains("2")); // names line 2
+
+            // audio + voice on the same line -> error
+            const QString voiceConflict = editError(projErr, {QJsonObject{
+                {"op", "storyboard"},
+                {"lines", QJsonArray{QJsonObject{{"audio", rec1}, {"text", "Hi."}, {"voice", voice}, {"media", clips[0]}}}}
+            }});
+            CHECK(voiceConflict.startsWith("BAD_ARGUMENT") && voiceConflict.contains("audio") && voiceConflict.contains("voice"));
+
+            // audio + speed on the same line -> error
+            const QString speedConflict = editError(projErr, {QJsonObject{
+                {"op", "storyboard"},
+                {"lines", QJsonArray{QJsonObject{{"audio", rec1}, {"text", "Hi."}, {"speed", 1.2}, {"media", clips[0]}}}}
+            }});
+            CHECK(speedConflict.startsWith("BAD_ARGUMENT") && speedConflict.contains("audio") && speedConflict.contains("speed"));
+
+            // Non-existent audio file -> NOT_FOUND
+            const QString missingAudio = editError(projErr, {QJsonObject{
+                {"op", "storyboard"},
+                {"lines", QJsonArray{QJsonObject{{"audio", QDir(dir).filePath("does_not_exist.wav")},
+                                                 {"text", "Hi."}, {"media", clips[0]}}}}
+            }});
+            CHECK(missingAudio.startsWith("NOT_FOUND"));
+
+            // Nothing was placed or imported on any error
+            ProjectData stillEmpty;
+            CHECK(ProjectFile::load(projErr, &stillEmpty, nullptr));
+            CHECK(stillEmpty.timeline.video[0].clips.isEmpty());
+            CHECK(stillEmpty.timeline.audio[0].clips.isEmpty());
+            CHECK(stillEmpty.media.isEmpty());
+        }
+    }
 }
 
 } // namespace

@@ -551,7 +551,7 @@ int main(int argc, char** argv)
         CHECK(hasNestedKeys(opHelp("draw"), "follow", {"clip", "node"}));
         CHECK(hasNestedKeys(opHelp("fill"), "value", {"file", "from", "to", "text"}));
         CHECK(hasNestedKeys(opHelp("cut_pauses"), "ranges[]", {"from", "to"}));
-        CHECK(hasNestedKeys(opHelp("storyboard"), "lines[]", {"text", "voice", "media", "shots", "in", "action", "on", "pause", "hold", "sound", "sfx", "stress"}));
+        CHECK(hasNestedKeys(opHelp("storyboard"), "lines[]", {"text", "voice", "audio", "media", "shots", "in", "action", "on", "pause", "hold", "sound", "sfx", "stress"}));
         CHECK(hasNestedKeys(opHelp("storyboard"), "lines[].shots[]", {"media", "from", "in", "action", "on", "sound"}));
         CHECK(hasNestedKeys(opHelp("storyboard"), "lines[].sfx[]", {"sound", "on", "at", "db"}));
         CHECK(hasNestedKeys(opHelp("storyboard"), "music[]", {"from_line", "to_line", "mood", "media", "db", "seed"}));

@@ -2,6 +2,8 @@
 #include "engine/Tts.h"
 
 #include "core/I18n.h"
+#include "engine/AudioAnalysis.h"
+#include "engine/audio/Reader.h"
 #include "engine/Background.h"
 #include "engine/Extensions.h"
 #include "engine/Transcriber.h"
@@ -333,23 +335,19 @@ bool Speaker::startWords()
 
 void Speaker::wordsDone(const QVector<TranscriptWord>& measured, const QString& source)
 {
-    const QStringList textWords = Speech::normalizedText(m_request.text).split(' ', Qt::SkipEmptyParts);
     const qint64 pauseMs = qint64(std::lround(m_request.options.pause * 1000));
-    if (!measured.isEmpty() && measured.size() == textWords.size()) {
-        // Whisper heard as many words as were written: its times, the words as written (names, spelling)
-        m_result.words = measured;
-        for (int i = 0; i < textWords.size(); ++i) m_result.words[i].text = textWords[i];
-        m_result.wordSource = source;
-    } else if (!measured.isEmpty()) {
-        // Other words heard (numbers, names): its start and end of speech, the words spread between
-        m_result.words = Speech::estimateWords(m_request.text, measured.first().from, measured.last().to, pauseMs);
-        m_result.wordSource = "whisper-span";
-    } else {
-        const std::optional<WavInfo> info = readWav(m_result.path);
-        m_result.words = Speech::estimateWords(m_request.text, info ? info->speechFromMs : 0,
-                                               info ? info->speechToMs : m_result.durationMs, pauseMs);
-        m_result.wordSource = "estimate";
+    qint64 speechFromMs = 0, speechToMs = m_result.durationMs;
+    if (measured.isEmpty()) {
+        if (const std::optional<WavInfo> info = readWav(m_result.path)) {
+            speechFromMs = info->speechFromMs;
+            speechToMs = info->speechToMs;
+        }
     }
+    const Speech::MappedWords mapped =
+        Speech::mapWordsToText(m_request.text, measured, speechFromMs, speechToMs, pauseMs,
+                               source.isEmpty() ? QStringLiteral("whisper") : source);
+    m_result.words = mapped.words;
+    m_result.wordSource = mapped.source;
     saveWords(m_result.path, m_result);
     done(true, {});
 }
@@ -388,6 +386,115 @@ bool speak(const Request& request, Result* out, QString* error, const std::funct
     }
     if (out) *out = speaker.result();
     return true;
+}
+
+QVector<double> audioLevels(const QString& path, qint64* durationMs, int blockMs)
+{
+    const int stepMs = std::max(1, blockMs);
+    qint64 dur = durationMs ? *durationMs : 0;
+    if (dur <= 0) {
+        if (const auto reader = Audio::Reader::open(path, 0)) {
+            if (reader->rate() > 0 && reader->info().end > 0)
+                dur = qint64(std::llround(double(reader->info().end) * 1000.0 / double(reader->rate())));
+        }
+        if (dur <= 0)
+            if (const std::optional<WavInfo> wi = readWav(path)) dur = wi->durationMs;
+        if (durationMs) *durationMs = dur;
+    }
+    if (dur <= 0) return {};
+    const auto levels = AudioAnalysis::fileBlockLevels(path, 0, 0.0, double(dur) / 1000.0, double(stepMs) / 1000.0);
+    if (!levels) return {};
+    QVector<double> out;
+    out.reserve(qsizetype(levels->size()));
+    for (double v : *levels) out << v;
+    return out;
+}
+
+bool canTranscribe()
+{
+    if (qEnvironmentVariable("SCHNEIDI_TTS_WORDS") == QLatin1String("estimate")) return false;
+    return !Extensions::whisperProgram().isEmpty() && !Extensions::whisperModelPath().isEmpty();
+}
+
+bool transcribeAudio(const QString& path, const QString& language, QVector<TranscriptWord>* words,
+                     QString* detectedLanguage, QString* error, const std::function<void(double)>& progress)
+{
+    if (!canTranscribe()) {
+        if (error) *error = T("Whisper ist nicht installiert (Arbeitsbereich → Erweiterungen).");
+        return false;
+    }
+    TranscribeRequest req;
+    req.media = path;
+    req.model = Extensions::whisperModelPath();
+    req.language = language.trimmed().isEmpty() ? QStringLiteral("auto") : language.trimmed();
+    Transcriber transcriber;
+    QEventLoop loop;
+    bool ok = false;
+    QString msg;
+    QObject::connect(&transcriber, &Transcriber::progress, &loop, [&](double p) {
+        if (progress) progress(p);
+    });
+    QObject::connect(&transcriber, &Transcriber::finished, &loop, [&](bool success, const QString& err) {
+        ok = success;
+        msg = err;
+        loop.quit();
+    });
+    if (!transcriber.start(req, &msg)) {
+        if (error) *error = msg;
+        return false;
+    }
+    loop.exec();
+    if (!ok) {
+        if (error) *error = msg;
+        return false;
+    }
+    if (words) *words = transcriber.result().words;
+    if (detectedLanguage) *detectedLanguage = transcriber.result().language;
+    return true;
+}
+
+WordTimingResult measureWords(const WordTimingRequest& request, const std::function<void(double)>& progress)
+{
+    WordTimingResult out;
+    out.blockMs = 10;
+    out.durationMs = request.durationMs;
+    out.language = request.language;
+
+    const bool hasText = !Speech::normalizedText(request.text).isEmpty();
+    QVector<TranscriptWord> measured = request.injectedWords;
+    if (measured.isEmpty() && request.allowWhisper && canTranscribe()) {
+        QString detected;
+        QString err;
+        const QString hint = !request.language.isEmpty() ? request.language : Speech::textLanguage(request.text);
+        if (transcribeAudio(request.path, hint, &measured, &detected, &err, progress)) {
+            if (!detected.isEmpty()) out.language = detected;
+        }
+    } else if (measured.isEmpty() && (!request.allowWhisper || !canTranscribe())) {
+        out.whisperMissing = true;
+    }
+
+    if (request.needLevels || measured.isEmpty() || out.durationMs <= 0) {
+        out.blockLevelsDb = audioLevels(request.path, &out.durationMs, out.blockMs);
+    }
+    const auto [spFrom, spTo] = Speech::speechSpan(out.blockLevelsDb, out.blockMs, out.durationMs);
+    out.speechFromMs = spFrom;
+    out.speechToMs = spTo;
+
+    if (!hasText && measured.isEmpty()) {
+        out.ok = false;
+        out.error = out.whisperMissing
+                        ? QStringLiteral("no transcript available (whisper is not installed)")
+                        : QStringLiteral("no spoken words heard in the recording");
+        return out;
+    }
+
+    const Speech::MappedWords mapped =
+        Speech::mapWordsToText(request.text, measured, out.speechFromMs, out.speechToMs, request.pauseMs);
+    out.words = mapped.words;
+    out.wordSource = mapped.source;
+    out.ok = !out.words.isEmpty();
+    if (!out.ok) out.error = QStringLiteral("no spoken words available");
+    return out;
 }
 
 } // namespace Tts
