@@ -232,10 +232,19 @@ bool isMusicTrackName(const QString& name)
 bool isMusicClip(const Track& t, const Clip& c)
 {
     if (c.kind != ClipKind::Media || c.mediaPath.isEmpty()) return false;
-    if (isMusicTrackName(t.name)) return true;
-    const QFileInfo fi(c.mediaPath);
-    return fi.fileName().startsWith(QLatin1String("music-bed-"))
-           || fi.dir().dirName().endsWith(QLatin1String("-music"));
+    return isMusicTrackName(t.name) || QFileInfo(c.mediaPath).fileName().startsWith(QLatin1String("music-bed-"));
+}
+
+// A heard music clip plays both frames from - 1 and from (a loop seam or an overlap: the music does not stop there)
+bool musicGoesOn(const Timeline& tl, int from)
+{
+    const bool solo = std::any_of(tl.audio.begin(), tl.audio.end(), [](const Track& t) { return t.solo; });
+    for (const Track& t : tl.audio) {
+        if (t.muted || (solo && !t.solo)) continue;
+        for (const Clip& c : t.clips)
+            if (c.enabled && c.start <= from - 1 && c.end() > from && isMusicClip(t, c)) return true;
+    }
+    return false;
 }
 
 bool isSpeechClip(const Clip& c, const QVector<MediaInfo>& media)
@@ -945,6 +954,8 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
         const QVector<QPair<int, int>> pic = pictureCoverage(tl, a, b);
         const bool pictureContinuous = pic.size() == 1 && pic[0].first <= a && pic[0].second >= b;
         const bool speechPause = leftClips > 0 && rightClips > 0 && leftAllSpeech && rightAllSpeech && pictureContinuous;
+        musicEndsAtA = musicEndsAtA && !musicGoesOn(tl, a + 1);
+        musicStartsAtB = musicStartsAtB && !musicGoesOn(tl, b - 1);
         const bool musicStop = pictureContinuous && (b - a <= maxMusicStop)
                                && ((musicEndsAtA && leftAllSpeechOrMusic)
                                    || (musicStartsAtB && leftClips > 0 && leftAllSpeechOrMusic && rightAllSpeechOrMusic));
@@ -1003,7 +1014,7 @@ void downgradeMusicStops(QVector<Issue>& issues, const Timeline& tl, const Proje
                 }
             }
         }
-        if (musicEndsAtStart && leftAllSpeechOrMusic) is.severity = Severity::Info;
+        if (musicEndsAtStart && leftAllSpeechOrMusic && !musicGoesOn(tl, is.from + 1)) is.severity = Severity::Info;
     }
 }
 
