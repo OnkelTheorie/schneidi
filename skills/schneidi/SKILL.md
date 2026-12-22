@@ -109,7 +109,8 @@ Details: [references/compositing.md](references/compositing.md); every value: `e
    (`ffmpeg`, Python) into a new file and place that file as a clip.
 4. **Check before rendering**: `check` on the project (gaps, missing media, subtitles, sound, game sound or
    speech buried under the music, stutter in recordings, too long without a cut, zoom or text (`pace`), a late
-   hook and story sections; 9:16: text the apps cover, a slow start), `info` (length,
+   hook and story sections; 9:16: text the apps cover, a slow start; its `hints` are optional ideas with ops: framing
+   all alike, hits without a sound, too much text), `info` (length,
    tracks) and a `frames` sheet of the timeline. With music or kills, a **review render** shows what you would
    otherwise guess: `render` with `review` `"sheet"` (one PNG: a tile per shot, beat grid, cuts, hits, sections,
    waveforms) or `"video"` (small, fast, the marks burned in), and its answer has `offsets` (each hit next to its

@@ -1960,6 +1960,9 @@ const QVector<Command>& commands()
           {"chapters", T::Boolean, "project: chapters from named markers are rendered (default true, like render): "
                                    "chapters_youtube says when YouTube would not show them (fewer than 3, one under "
                                    "10 s); false = no such check"},
+          {"hints", T::Boolean, "project: 'hints' = up to 3 ideas with ready ops (framing_same: every shot framed alike; "
+                                "action_silent: strong movement without a sound; text_much: more titles than needed), "
+                                "not findings, never in 'fix' (default true)"},
           {"retention", T::Path, "audience retention CSV of the published video (YouTube Studio / TikTok export): "
                                  "adds retention_drop"}},
          cmdCheck},
