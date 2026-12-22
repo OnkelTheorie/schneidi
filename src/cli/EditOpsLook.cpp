@@ -82,7 +82,14 @@ void clampToRange(AnimParam p, double* v)
 void setBase(Clip& c, AnimParam p, double v)
 {
     const bool animated = Keys::animated(c, p);
-    const double old = animated ? Keys::valueAt(c, p, 0) : 0;
+    double old = animated ? Keys::valueAt(c, p, 0) : 0;
+    // An accent on the first frame peaks there: its base is the value it lands on again (an Ease In keyframe with
+    // the value without keyframes, Accents::apply), not the peak
+    if (animated) {
+        const double rest = Keys::staticValue(c, p);
+        for (const Keyframe& k : std::as_const(c.keys[p]))
+            if (k.ease == KeyEase::EaseIn && std::abs(k.value - rest) < 1e-6) old = rest;
+    }
     Keys::setStaticValue(c, p, v); // also with keyframes: the value without them, what `info` shows as transform
     if (!animated) return;
     const bool scale = (p == AnimParam::ZoomX || p == AnimParam::ZoomY) && std::abs(old) > 1e-9;
