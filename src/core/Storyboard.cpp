@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/Storyboard.h"
 #include "core/Retime.h"
+#include "core/ScriptAlign.h"
+#include "core/Speech.h"
+#include "core/Transcript.h"
 
 #include <QFileInfo>
 #include <QStringList>
@@ -130,6 +133,417 @@ DuckGain computeMusicGain(double voiceLufs, double musicLufs)
     return {base, duck};
 }
 
+VoiceEditResult editVoiceRange(const QString& media, int mediaLengthFrames, const QVector<double>& levelsDb,
+                               int blockMs, qint64 rangeFromMs, qint64 rangeToMs, double fps,
+                               bool trimEdges, qint64 maxGapMs,
+                               const QString& text, const QVector<TranscriptWord>& sourceWords,
+                               bool wordsAreMeasured, qint64 pauseMs)
+{
+    VoiceEditResult out;
+    if (mediaLengthFrames <= 0 || fps <= 0.0 || !std::isfinite(fps)) return out;
+    const qint64 fileDurationMs = qint64(std::llround(double(mediaLengthFrames) * 1000.0 / fps));
+    const qint64 loMs = std::clamp<qint64>(rangeFromMs, 0, fileDurationMs);
+    const qint64 hiMs = std::clamp<qint64>(rangeToMs > loMs ? rangeToMs : fileDurationMs, loMs, fileDurationMs);
+    if (hiMs <= loMs) return out;
+
+    const int stepMs = std::max(1, blockMs);
+    const double threshold = Speech::quietThresholdDb(levelsDb);
+    const int nBlocks = int(levelsDb.size());
+    const int bLo = std::clamp(int(loMs / stepMs), 0, nBlocks);
+    const int bHi = std::clamp(int((hiMs + stepMs - 1) / stepMs), bLo, nBlocks);
+
+    int firstAudible = -1, lastAudible = -1;
+    for (int b = bLo; b < bHi; ++b) {
+        if (levelsDb[b] > threshold) {
+            if (firstAudible < 0) firstAudible = b;
+            lastAudible = b;
+        }
+    }
+
+    qint64 audFromMs = loMs;
+    qint64 audToMs = hiMs;
+    qint64 activeFromMs = loMs;
+    qint64 activeToMs = hiMs;
+    if (firstAudible >= 0) {
+        audFromMs = std::max(loMs, qint64(firstAudible) * stepMs);
+        audToMs = std::min(hiMs, qint64(lastAudible + 1) * stepMs);
+        if (trimEdges) {
+            activeFromMs = std::max(loMs, audFromMs - kTrimSilencePadMs);
+            activeToMs = std::min(hiMs, audToMs + kTrimSilencePadMs);
+        }
+    }
+
+    // Build source ms segments by shortening internal quiet stretches longer than maxGapMs
+    QVector<QPair<qint64, qint64>> segs;
+    if (maxGapMs > 0 && firstAudible >= 0 && lastAudible > firstAudible) {
+        qint64 segStart = activeFromMs;
+        int b = firstAudible + 1;
+        while (b < lastAudible) {
+            if (levelsDb[b] > threshold) {
+                ++b;
+                continue;
+            }
+            const int qLo = b;
+            while (b < lastAudible && levelsDb[b] <= threshold) ++b;
+            const int qHi = b;
+            const qint64 qFromMs = std::max(activeFromMs, qint64(qLo) * stepMs);
+            const qint64 qToMs = std::min(activeToMs, qint64(qHi) * stepMs);
+            const qint64 gapLen = qToMs - qFromMs;
+            if (gapLen <= maxGapMs) continue;
+
+            const qint64 keepLeft = maxGapMs / 2;
+            const qint64 keepRight = maxGapMs - keepLeft;
+            const qint64 cutA = qFromMs + keepLeft;
+            const qint64 cutB = qToMs - keepRight;
+            if (cutB <= cutA || cutA <= segStart || cutB >= activeToMs) continue;
+
+            // Never cut through the spoken body of a measured word
+            bool crossesWord = false;
+            if (wordsAreMeasured) {
+                for (const TranscriptWord& w : sourceWords) {
+                    const qint64 wEnd = Transcript::spokenEnd(w);
+                    if (w.from < cutB && wEnd > cutA) {
+                        crossesWord = true;
+                        break;
+                    }
+                }
+            }
+            if (crossesWord) continue;
+
+            segs << qMakePair(segStart, cutA);
+            segStart = cutB;
+        }
+        if (activeToMs > segStart) segs << qMakePair(segStart, activeToMs);
+    }
+    if (segs.isEmpty()) segs << qMakePair(activeFromMs, activeToMs);
+
+    // Convert source ms segments to gapless timeline VoiceClipPlans with short fades at internal cuts
+    const int fadeFrames = std::max(1, int(std::lround(0.015 * fps)));
+    struct SegMap {
+        double srcFromMs = 0, srcToMs = 0;
+        double dstFromMs = 0, dstToMs = 0;
+    };
+    QVector<SegMap> maps;
+    maps.reserve(segs.size());
+    out.clips.reserve(segs.size());
+    int cursorFrames = 0;
+    for (int j = 0; j < segs.size(); ++j) {
+        const int inF = std::clamp(int(std::lround(double(segs[j].first) * fps / 1000.0)), 0, mediaLengthFrames - 1);
+        const int outF = std::clamp(int(std::lround(double(segs[j].second) * fps / 1000.0)) - 1, inF, mediaLengthFrames - 1);
+        const int lenF = outF - inF + 1;
+        VoiceClipPlan vc;
+        vc.media = media;
+        vc.startFrame = cursorFrames;
+        vc.materialIn = inF;
+        vc.materialOut = outF;
+        if (j > 0) vc.fadeIn = std::min(fadeFrames, std::max(1, lenF / 2));
+        if (j + 1 < segs.size()) vc.fadeOut = std::min(fadeFrames, std::max(1, lenF / 2));
+        if (vc.fadeIn + vc.fadeOut > lenF) {
+            vc.fadeIn = lenF / 2;
+            vc.fadeOut = lenF - vc.fadeIn;
+        }
+        out.clips << vc;
+        maps << SegMap{double(inF) * 1000.0 / fps, double(outF + 1) * 1000.0 / fps,
+                       double(cursorFrames) * 1000.0 / fps, double(cursorFrames + lenF) * 1000.0 / fps};
+        cursorFrames += lenF;
+    }
+
+    out.totalFrames = cursorFrames;
+    out.totalMs = qint64(std::llround(double(cursorFrames) * 1000.0 / fps));
+
+    const auto mapTime = [&](double srcMs, bool isEnd) -> qint64 {
+        if (maps.isEmpty() || srcMs <= maps.first().srcFromMs) return 0;
+        for (int j = 0; j < maps.size(); ++j) {
+            if (srcMs <= maps[j].srcToMs)
+                return std::clamp<qint64>(qint64(std::llround(maps[j].dstFromMs + (srcMs - maps[j].srcFromMs))), 0,
+                                          out.totalMs);
+            if (j + 1 < maps.size() && srcMs < maps[j + 1].srcFromMs)
+                return std::clamp<qint64>(qint64(std::llround(isEnd ? maps[j].dstToMs : maps[j + 1].dstFromMs)), 0,
+                                          out.totalMs);
+        }
+        return out.totalMs;
+    };
+
+    out.speechFromMs = firstAudible >= 0 ? mapTime(double(audFromMs), false) : 0;
+    out.speechToMs = firstAudible >= 0 ? mapTime(double(audToMs), true) : out.totalMs;
+    if (out.speechToMs <= out.speechFromMs) {
+        out.speechFromMs = 0;
+        out.speechToMs = out.totalMs;
+    }
+
+    if (wordsAreMeasured && !sourceWords.isEmpty()) {
+        QVector<TranscriptWord> remapped;
+        remapped.reserve(sourceWords.size());
+        for (const TranscriptWord& sw : sourceWords) {
+            TranscriptWord nw = sw;
+            nw.from = mapTime(double(sw.from), false);
+            nw.to = std::max(nw.from + 1, mapTime(double(sw.to), true));
+            nw.to = std::min(nw.to, out.totalMs);
+            nw.from = std::min(nw.from, nw.to);
+            remapped << nw;
+        }
+        out.words = Speech::mapWordsToText(text, remapped, out.speechFromMs, out.speechToMs, pauseMs).words;
+    } else {
+        out.words = Speech::mapWordsToText(text, {}, out.speechFromMs, out.speechToMs, pauseMs).words;
+    }
+    return out;
+}
+
+AudioSplitResult splitAudioByScript(const QVector<SpokenLineRef>& spokenLines,
+                                    const QVector<TranscriptWord>& measuredWords,
+                                    const QVector<double>& levelsDb, int blockMs, qint64 durationMs)
+{
+    AudioSplitResult out;
+    const auto fail = [&](const QString& msg) {
+        out.ok = false;
+        out.error = msg;
+        return out;
+    };
+    if (spokenLines.isEmpty()) return fail(QStringLiteral("no spoken lines to split"));
+    if (measuredWords.isEmpty())
+        return fail(QStringLiteral("line %1: text \"%2\" not found in the recording (heard nothing)")
+                        .arg(spokenLines.first().lineNumber)
+                        .arg(spokenLines.first().text));
+
+    QVector<ScriptAlign::Word> alignWords;
+    alignWords.reserve(measuredWords.size());
+    for (const TranscriptWord& w : measuredWords)
+        alignWords << ScriptAlign::Word{w.text, double(w.from) / 1000.0, double(Transcript::spokenEnd(w)) / 1000.0};
+
+    const auto heardSnippet = [&](int fromIdx) -> QString {
+        if (fromIdx >= measuredWords.size()) return QStringLiteral("<end of recording>");
+        QStringList parts;
+        const int endIdx = std::min(int(measuredWords.size()), fromIdx + 12);
+        for (int i = fromIdx; i < endIdx; ++i) parts << measuredWords[i].text.trimmed();
+        return parts.join(QLatin1Char(' '));
+    };
+
+    const auto lineNormWords = [](const QString& text) {
+        QStringList norm;
+        const QStringList raw = Speech::normalizedText(text).split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        for (const QString& w : raw) {
+            const QString n = ScriptAlign::normalize(w);
+            if (!n.isEmpty() && !ScriptAlign::isFiller(n)) norm << n;
+        }
+        if (norm.isEmpty()) {
+            for (const QString& w : raw) {
+                const QString n = ScriptAlign::normalize(w);
+                if (!n.isEmpty()) norm << n;
+            }
+        }
+        return norm;
+    };
+
+    QVector<QStringList> allSentWords;
+    allSentWords.reserve(spokenLines.size());
+    for (const SpokenLineRef& sl : spokenLines) allSentWords << lineNormWords(sl.text);
+
+    QVector<int> firstIdx(spokenLines.size(), -1);
+    QVector<int> lastIdx(spokenLines.size(), -1);
+    int cursor = 0;
+
+    for (int k = 0; k < spokenLines.size(); ++k) {
+        const QStringList& sent = allSentWords[k];
+        if (sent.isEmpty())
+            return fail(QStringLiteral("line %1: text has no spoken words").arg(spokenLines[k].lineNumber));
+        if (cursor >= alignWords.size())
+            return fail(QStringLiteral("line %1: text \"%2\" not found in the recording (heard there: \"%3\")")
+                            .arg(spokenLines[k].lineNumber)
+                            .arg(spokenLines[k].text, heardSnippet(cursor)));
+
+        const QVector<ScriptAlign::Word> suffix = alignWords.mid(cursor);
+        const double minCov = (sent.size() == 1) ? 1.0 : (sent.size() <= 3 ? 0.6 : 0.65);
+        const QVector<ScriptAlign::Take> takes = ScriptAlign::findTakes(sent, suffix, 0, minCov);
+        if (takes.isEmpty())
+            return fail(QStringLiteral("line %1: text \"%2\" not found in the recording (heard there: \"%3\")")
+                            .arg(spokenLines[k].lineNumber)
+                            .arg(spokenLines[k].text, heardSnippet(cursor)));
+
+        // Keep lines in order: prefer the earliest take unless a later take has strictly higher coverage
+        // (e.g., after a partial false start) and still leaves enough words for all remaining lines.
+        int remainingWords = 0;
+        for (int r = k + 1; r < spokenLines.size(); ++r) remainingWords += int(allSentWords[r].size());
+        int pick = 0;
+        if (takes.size() > 1 && !takes[0].good) {
+            for (int t = 1; t < takes.size(); ++t) {
+                const int leftAfter = int(suffix.size()) - (takes[t].last + 1);
+                if (takes[t].coverage > takes[pick].coverage + 0.05 && leftAfter >= remainingWords) pick = t;
+            }
+        }
+        firstIdx[k] = cursor + takes[pick].first;
+        lastIdx[k] = cursor + takes[pick].last;
+        cursor = lastIdx[k] + 1;
+    }
+
+    // Cut in the middle of the quiet stretch between adjacent lines, never inside a word
+    const int stepMs = std::max(1, blockMs);
+    const double threshold = Speech::quietThresholdDb(levelsDb);
+    const int nBlocks = int(levelsDb.size());
+    QVector<qint64> cuts;
+    cuts.reserve(std::max(0, int(spokenLines.size()) - 1));
+    for (int k = 0; k + 1 < spokenLines.size(); ++k) {
+        const TranscriptWord& wPrev = measuredWords[lastIdx[k]];
+        const TranscriptWord& wNext = measuredWords[firstIdx[k + 1]];
+        const qint64 safeToMs = std::clamp<qint64>(wNext.from, 0, durationMs);
+        qint64 safeFromMs = wPrev.to < wNext.from ? wPrev.to : std::min(wNext.from, Transcript::spokenEnd(wPrev));
+        safeFromMs = std::clamp<qint64>(safeFromMs, std::min(wPrev.from, safeToMs), safeToMs);
+
+        qint64 cutMs = (safeFromMs + safeToMs) / 2;
+        if (safeToMs > safeFromMs && nBlocks > 0) {
+            const int bLo = std::clamp(int(safeFromMs / stepMs), 0, nBlocks);
+            const int bHi = std::clamp(int((safeToMs + stepMs - 1) / stepMs), bLo, nBlocks);
+            int bestLo = -1, bestHi = -1;
+            int b = bLo;
+            while (b < bHi) {
+                if (levelsDb[b] > threshold) {
+                    ++b;
+                    continue;
+                }
+                const int qLo = b;
+                while (b < bHi && levelsDb[b] <= threshold) ++b;
+                if (b - qLo > bestHi - bestLo) {
+                    bestLo = qLo;
+                    bestHi = b;
+                }
+            }
+            if (bestHi > bestLo) {
+                const qint64 qFrom = std::max(safeFromMs, qint64(bestLo) * stepMs);
+                const qint64 qTo = std::min(safeToMs, qint64(bestHi) * stepMs);
+                cutMs = (qFrom + qTo) / 2;
+            } else if (bHi > bLo) {
+                int quietest = bLo;
+                for (int i = bLo + 1; i < bHi; ++i)
+                    if (levelsDb[i] < levelsDb[quietest]) quietest = i;
+                cutMs = std::clamp<qint64>(qint64(quietest) * stepMs + stepMs / 2, safeFromMs, safeToMs);
+            }
+        }
+        cuts << std::clamp<qint64>(cutMs, safeFromMs, safeToMs);
+    }
+
+    out.lines.reserve(spokenLines.size());
+    for (int k = 0; k < spokenLines.size(); ++k) {
+        SplitLineRange lr;
+        lr.fromMs = (k == 0) ? 0 : cuts[k - 1];
+        lr.toMs = (k + 1 == spokenLines.size()) ? durationMs : cuts[k];
+        // A first or last word heard as something else is not part of the match: when the line has fewer words than
+        // its text, take the unmatched neighbours inside its range too (else captions start a word late)
+        int first = firstIdx[k], last = lastIdx[k];
+        int missing = int(Speech::normalizedText(spokenLines[k].text).split(QLatin1Char(' '), Qt::SkipEmptyParts).size())
+                      - (last - first + 1);
+        const int lowest = k == 0 ? 0 : lastIdx[k - 1] + 1;
+        const int highest = k + 1 == spokenLines.size() ? int(measuredWords.size()) - 1 : firstIdx[k + 1] - 1;
+        for (; missing > 0 && first > lowest && measuredWords[first - 1].from >= lr.fromMs; --missing) --first;
+        for (; missing > 0 && last < highest && measuredWords[last + 1].from < lr.toMs; --missing) ++last;
+        lr.words = measuredWords.mid(first, last - first + 1);
+        out.lines << lr;
+    }
+    out.ok = true;
+    return out;
+}
+
+AudioSplitResult splitAudioByPauses(const QVector<double>& levelsDb, int blockMs, qint64 durationMs,
+                                    int spokenLineCount)
+{
+    AudioSplitResult out;
+    const auto fail = [&](const QString& msg) {
+        out.ok = false;
+        out.error = msg;
+        return out;
+    };
+    if (spokenLineCount <= 0) return fail(QStringLiteral("no spoken lines to split"));
+    if (spokenLineCount == 1) {
+        out.lines << SplitLineRange{0, std::max<qint64>(0, durationMs), {}};
+        out.ok = true;
+        return out;
+    }
+
+    const int need = spokenLineCount - 1;
+    const int stepMs = std::max(1, blockMs);
+    const double threshold = Speech::quietThresholdDb(levelsDb);
+    const int nBlocks = int(levelsDb.size());
+    int firstAudible = -1, lastAudible = -1;
+    for (int b = 0; b < nBlocks; ++b) {
+        if (levelsDb[b] > threshold) {
+            if (firstAudible < 0) firstAudible = b;
+            lastAudible = b;
+        }
+    }
+    if (firstAudible < 0 || lastAudible <= firstAudible)
+        return fail(QStringLiteral("cannot split 'audio' into %1 spoken lines without whisper (no audible speech "
+                                   "detected): install whisper (`extensions` install:'whisper,small') or pass "
+                                   "lines[].audio per line")
+                        .arg(spokenLineCount));
+
+    struct PauseSpan {
+        qint64 fromMs = 0;
+        qint64 toMs = 0;
+        qint64 lenMs() const { return toMs - fromMs; }
+    };
+    QVector<PauseSpan> pauses;
+    int b = firstAudible + 1;
+    while (b < lastAudible) {
+        if (levelsDb[b] > threshold) {
+            ++b;
+            continue;
+        }
+        const int qLo = b;
+        while (b < lastAudible && levelsDb[b] <= threshold) ++b;
+        const qint64 qFrom = qint64(qLo) * stepMs;
+        const qint64 qTo = std::min(durationMs, qint64(b) * stepMs);
+        if (qTo - qFrom >= 80) pauses << PauseSpan{qFrom, qTo};
+    }
+
+    if (pauses.size() < need)
+        return fail(QStringLiteral("cannot split 'audio' into %1 spoken lines without whisper (found only %2 pause(s), "
+                                   "need %3): install whisper (`extensions` install:'whisper,small') or pass "
+                                   "lines[].audio per line")
+                        .arg(spokenLineCount)
+                        .arg(pauses.size())
+                        .arg(need));
+
+    QVector<int> order(pauses.size());
+    for (int i = 0; i < pauses.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(),
+                     [&](int a, int bIdx) { return pauses[a].lenMs() > pauses[bIdx].lenMs(); });
+
+    const qint64 minLinePause = pauses[order[need - 1]].lenMs();
+    if (minLinePause < 150)
+        return fail(QStringLiteral("cannot split 'audio' into %1 spoken lines without whisper (longest pauses are too "
+                                   "short: %2 ms): install whisper (`extensions` install:'whisper,small') or pass "
+                                   "lines[].audio per line")
+                        .arg(spokenLineCount)
+                        .arg(minLinePause));
+
+    if (pauses.size() > need) {
+        const qint64 maxOtherPause = pauses[order[need]].lenMs();
+        if (double(minLinePause) < double(maxOtherPause) * 1.5 || (minLinePause - maxOtherPause) < 150)
+            return fail(QStringLiteral("cannot split 'audio' into %1 spoken lines without whisper (the %2 longest "
+                                       "pauses are not clearly longer than the rest: %3 ms vs %4 ms): install whisper "
+                                       "(`extensions` install:'whisper,small') or pass lines[].audio per line")
+                            .arg(spokenLineCount)
+                            .arg(need)
+                            .arg(minLinePause)
+                            .arg(maxOtherPause));
+    }
+
+    QVector<PauseSpan> chosen;
+    chosen.reserve(need);
+    for (int i = 0; i < need; ++i) chosen << pauses[order[i]];
+    std::sort(chosen.begin(), chosen.end(),
+              [](const PauseSpan& a, const PauseSpan& bSpan) { return a.fromMs < bSpan.fromMs; });
+
+    out.lines.reserve(spokenLineCount);
+    qint64 prev = 0;
+    for (int i = 0; i < need; ++i) {
+        const qint64 cutMs = (chosen[i].fromMs + chosen[i].toMs) / 2;
+        out.lines << SplitLineRange{prev, cutMs, {}};
+        prev = cutMs;
+    }
+    out.lines << SplitLineRange{prev, std::max(prev, durationMs), {}};
+    out.ok = true;
+    return out;
+}
+
 Plan plan(const QVector<LineInput>& lines, const Options& options, const QVector<MusicInput>& music)
 {
     Plan out;
@@ -230,7 +644,20 @@ Plan plan(const QVector<LineInput>& lines, const Options& options, const QVector
         lp.fromFrame = slotStart;
         lp.toFrame = slotEnd;
         lp.speechFrames = spoken ? line.speechFrames : 0;
+        if (spoken) {
+            const int syl = Speech::countSyllables(said);
+            double durS = 0.0;
+            if (!line.words.isEmpty() && line.words.last().to > line.words.first().from)
+                durS = double(line.words.last().to - line.words.first().from) / 1000.0;
+            if (durS < 0.05) durS = double(line.speechFrames) / fps;
+            if (syl > 0 && durS > 0.0) lp.speechRate = double(syl) / durS;
+        }
         lp.shots.reserve(line.shots.size());
+        lp.voiceClips.reserve(line.voiceClips.size());
+        for (VoiceClipPlan vc : line.voiceClips) {
+            vc.startFrame += slotStart;
+            lp.voiceClips << vc;
+        }
 
         for (int k = 0; k < line.shots.size(); ++k) {
             const ShotInput& sh = line.shots[k];

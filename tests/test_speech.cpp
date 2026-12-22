@@ -274,6 +274,78 @@ void testEstimate()
     CHECK(lenDrei > 2 * lenEins);
     CHECK(Speech::estimateWords("", 0, 1000, 0).isEmpty());
     CHECK(Speech::estimateWords("x", 500, 500, 0).isEmpty());
+
+    // Shared word-to-text mapping (moved from Tts::Speaker): exact whisper count, whisper-span, estimate, no-text
+    {
+        const QVector<TranscriptWord> measured{{120, 400, "hallo"}, {450, 900, "welt"}};
+        const Speech::MappedWords exact = Speech::mapWordsToText("Hallo, Welt!", measured, 0, 1000, 200);
+        CHECK_EQ(exact.source, QString("whisper"));
+        if (CHECK_EQ(exact.words.size(), 2)) {
+            CHECK_EQ(exact.words[0].from, qint64(120));
+            CHECK_EQ(exact.words[0].text, QString("Hallo,"));
+            CHECK_EQ(exact.words[1].from, qint64(450));
+            CHECK_EQ(exact.words[1].text, QString("Welt!"));
+        }
+        const Speech::MappedWords span = Speech::mapWordsToText("Eins zwei drei", measured, 0, 1000, 200);
+        CHECK_EQ(span.source, QString("whisper-span"));
+        if (CHECK_EQ(span.words.size(), 3)) {
+            CHECK_EQ(span.words.first().from, qint64(120));
+            CHECK_EQ(span.words.last().to, qint64(900));
+        }
+        const Speech::MappedWords est = Speech::mapWordsToText("Eins zwei", {}, 200, 1200, 200);
+        CHECK_EQ(est.source, QString("estimate"));
+        if (CHECK_EQ(est.words.size(), 2)) {
+            CHECK_EQ(est.words.first().from, qint64(200));
+            CHECK_EQ(est.words.last().to, qint64(1200));
+        }
+        const Speech::MappedWords noText = Speech::mapWordsToText({}, measured, 0, 1000, 200);
+        CHECK_EQ(noText.source, QString("whisper"));
+        CHECK_EQ(noText.words.size(), 2);
+        CHECK_EQ(noText.words[0].text, QString("hallo"));
+
+        const Speech::MappedWords nothing = Speech::mapWordsToText({}, {}, 0, 1000, 200);
+        CHECK(nothing.words.isEmpty());
+        CHECK(nothing.source.isEmpty());
+    }
+
+    // Speech span from 10 ms dBFS block levels
+    {
+        QVector<double> levels(100, -120.0); // 1000 ms total
+        for (int i = 20; i < 75; ++i) levels[i] = -12.0; // 200..750 ms audible
+        const auto [fromMs, toMs] = Speech::speechSpan(levels, 10, 1000);
+        CHECK_EQ(fromMs, qint64(200));
+        CHECK_EQ(toMs, qint64(750));
+        // All silence falls back to [0, durationMs]
+        const auto [sFrom, sTo] = Speech::speechSpan(QVector<double>(50, -120.0), 10, 500);
+        CHECK_EQ(sFrom, qint64(0));
+        CHECK_EQ(sTo, qint64(500));
+    }
+
+    // Syllable count (simple vowel-group count) for German and English
+    {
+        // German
+        CHECK_EQ(Speech::countSyllables("Hallo Welt"), 3);
+        CHECK_EQ(Speech::countSyllables("Sonne"), 2);
+        CHECK_EQ(Speech::countSyllables("Katze"), 2);
+        CHECK_EQ(Speech::countSyllables("Geschwindigkeit"), 4);
+        CHECK_EQ(Speech::countSyllables("Überraschung für schöne Häuser!"), 9);
+        CHECK_EQ(Speech::countSyllables("Aufnahme"), 3);
+        CHECK_EQ(Speech::countSyllables("schön"), 1);
+        CHECK_EQ(Speech::countSyllables("System"), 2);
+        // English
+        CHECK_EQ(Speech::countSyllables("Hello world"), 3);
+        CHECK_EQ(Speech::countSyllables("Wait for the boom!"), 4);
+        CHECK_EQ(Speech::countSyllables("The quick brown fox jumps over the lazy dog."), 11);
+        CHECK_EQ(Speech::countSyllables("recording"), 3);
+        CHECK_EQ(Speech::countSyllables("beautiful"), 3);
+        CHECK_EQ(Speech::countSyllables("story"), 2);
+        CHECK_EQ(Speech::countSyllables("rhythm"), 1);
+        CHECK_EQ(Speech::countSyllables("yes you year yellow"), 5);
+        // Edge cases
+        CHECK_EQ(Speech::countSyllables(""), 0);
+        CHECK_EQ(Speech::countSyllables("123 ... !!!"), 0);
+        CHECK_EQ(Speech::countSyllables("hm"), 1);
+    }
 }
 
 void testFreeTrack()

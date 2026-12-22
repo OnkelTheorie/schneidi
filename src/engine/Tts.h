@@ -96,4 +96,46 @@ private:
 // Blocking (an event loop until the speaker is done): for schneidi-cli. false + error on failure.
 bool speak(const Request& request, Result* out, QString* error, const std::function<void(double)>& progress = {});
 
+// 10 ms RMS block levels (dBFS) of any audio file (WAV, MP3, FLAC, M4A, MP4 ...) via Audio::Reader.
+// Never modifies or copies the file. Fills *durationMs if provided.
+QVector<double> audioLevels(const QString& path, qint64* durationMs = nullptr, int blockMs = 10);
+
+// Whether whisper can run in this environment (program + model installed, and SCHNEIDI_TTS_WORDS != "estimate").
+bool canTranscribe();
+
+// Blocking whisper transcription of one audio file (no sidecar files written).
+bool transcribeAudio(const QString& path, const QString& language, QVector<TranscriptWord>* words,
+                     QString* detectedLanguage = nullptr, QString* error = nullptr,
+                     const std::function<void(double)>& progress = {});
+
+struct WordTimingRequest {
+    QString path;
+    QString text;                          // optional; empty = use transcript as text (requires whisper/injected)
+    QString language;                      // optional language hint ("de", "en", or empty/"auto")
+    qint64 durationMs = 0;                 // optional; measured from audio if <= 0
+    qint64 pauseMs = 200;                  // sentence pause weight for estimateWords
+    bool allowWhisper = true;              // false skips invoking whisper
+    bool needLevels = false;               // true always measures 10 ms block levels (for trim / max_gap)
+    QVector<TranscriptWord> injectedWords; // optional pre-transcribed words (tests or live _transcripts)
+};
+
+struct WordTimingResult {
+    bool ok = false;
+    QString error;
+    bool whisperMissing = false;
+    QVector<TranscriptWord> words;
+    QVector<TranscriptWord> measured; // as heard (whisper or injected), before mapping onto the text; empty = estimated
+    QString wordSource; // "whisper", "whisper-span", or "estimate"
+    QString language;
+    QVector<double> blockLevelsDb;
+    int blockMs = 10;
+    qint64 durationMs = 0;
+    qint64 speechFromMs = 0;
+    qint64 speechToMs = 0;
+};
+
+// Shared word-time resolver for finished recordings (used by op `storyboard`): whisper when installed (or injected
+// words), mapped onto `text` with Speech::mapWordsToText, else sound-level estimate. Never writes sidecar files.
+WordTimingResult measureWords(const WordTimingRequest& request, const std::function<void(double)>& progress = {});
+
 } // namespace Tts

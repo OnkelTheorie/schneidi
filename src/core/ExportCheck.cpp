@@ -20,6 +20,11 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QDateTime>
+#include <QMutex>
+#include <QHash>
+#include <QImage>
+#include <QImageReader>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QRectF>
@@ -228,6 +233,8 @@ bool isMusicTrackName(const QString& name)
 {
     return nameHas(name, {"music", "musik", "musique", "música", "musica", "muzyk", "музык", "song", "bgm", "soundtrack"});
 }
+
+bool isSfxTrack(const Track& t) { return t.name.startsWith(QLatin1String("SFX"), Qt::CaseInsensitive); } // also "SFX 2" …
 
 bool isMusicClip(const Track& t, const Clip& c)
 {
@@ -513,14 +520,13 @@ QString aspectText(double r)
     return QString("%1:1").arg(num(r, 2));
 }
 
-bool clipLeavesBars(const Clip& c, double aspect, QSizeF frame, int tFrom, int tTo)
+bool clipFillsFrame(const Clip& c, double aspect, QSizeF frame, int tFrom, int tTo)
 {
-    if (aspect <= 0 || frame.isEmpty()) return false;
+    if (frame.isEmpty()) return false;
+    if (c.transform.hasBlurFill()) return true;
+    if (aspect <= 0) return false;
     const double frameArea = frame.width() * frame.height();
     const QSizeF fitted = MediaAspect::fit(aspect, frame);
-    // Ignore shape differences under 2 % of the frame
-    if (1.0 - (fitted.width() * fitted.height()) / frameArea < 0.02) return false;
-    if (c.transform.hasBlurFill()) return false;
 
     QVector<int> times{tFrom, tTo, tFrom + (tTo - tFrom) / 2};
     static const QVector<AnimParam> kParams{AnimParam::ZoomX,    AnimParam::ZoomY,    AnimParam::PosX,
@@ -546,9 +552,132 @@ bool clipLeavesBars(const Clip& c, double aspect, QSizeF frame, int tFrom, int t
         const double top = frame.height() / 2.0 - py + (-fitted.height() / 2.0 + ct) * zy;
         const double bottom = frame.height() / 2.0 - py + (fitted.height() / 2.0 - cb) * zy;
         const QRectF pic = right > left && bottom > top ? QRectF(left, top, right - left, bottom - top) : QRectF();
-        if (1.0 - area(pic.intersected(frameRect)) / frameArea >= 0.02) return true;
+        if (1.0 - area(pic.intersected(frameRect)) / frameArea >= 0.02) return false;
     }
-    return false;
+    return true;
+}
+
+bool clipLeavesBars(const Clip& c, double aspect, QSizeF frame, int tFrom, int tTo)
+{
+    if (aspect <= 0 || frame.isEmpty()) return false;
+    const double frameArea = frame.width() * frame.height();
+    const QSizeF fitted = MediaAspect::fit(aspect, frame);
+    // Ignore shape differences under 2 % of the frame
+    if (1.0 - (fitted.width() * fitted.height()) / frameArea < 0.02) return false;
+    return !clipFillsFrame(c, aspect, frame, tFrom, tTo);
+}
+
+// Whether a media file's picture can let the clips below show through. Video: only containers that carry no alpha in
+// practice count as opaque (ProRes 4444 in .mov, VP9 in .webm/.mkv may); pictures are read and looked at.
+bool fileMayBeSeeThrough(const QString& path)
+{
+    static const QStringList kOpaque{"mp4", "m4v", "mts", "m2ts", "jpg", "jpeg", "bmp"};
+    const QFileInfo fi(path);
+    if (kOpaque.contains(fi.suffix().toLower())) return false;
+    static QMutex mutex;
+    static QHash<QString, bool> cache;
+    const QString key = QString("%1|%2|%3").arg(fi.absoluteFilePath()).arg(fi.size()).arg(fi.lastModified().toMSecsSinceEpoch());
+    {
+        QMutexLocker lock(&mutex);
+        if (const auto it = cache.constFind(key); it != cache.cend()) return *it;
+    }
+    bool seeThrough = true; // no readable picture (a video, a missing file): not known to be opaque
+    QImage img = QImageReader(path).read();
+    if (!img.isNull()) {
+        seeThrough = false;
+        if (img.hasAlphaChannel()) {
+            img = img.convertToFormat(QImage::Format_ARGB32);
+            for (int y = 0; y < img.height() && !seeThrough; ++y) {
+                const auto* line = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+                seeThrough = std::any_of(line, line + img.width(), [](QRgb px) { return qAlpha(px) < 255; });
+            }
+        }
+    }
+    QMutexLocker lock(&mutex);
+    cache.insert(key, seeThrough);
+    return seeThrough;
+}
+
+bool clipIsOpaque(const Clip& b, int tFrom, int tTo)
+{
+    if (!b.isTitle() && fileMayBeSeeThrough(b.mediaPath)) return false;
+    if (b.transform.compositeOn) {
+        if (Keys::animated(b, AnimParam::Opacity)) {
+            QVector<int> times{tFrom, tTo, tFrom + (tTo - tFrom) / 2};
+            for (int t : Keys::keyTimes(b, {AnimParam::Opacity}))
+                if (t >= tFrom && t <= tTo) times << t;
+            for (int t : times)
+                if (Keys::valueAt(b, AnimParam::Opacity, t) < 99.5) return false;
+        } else if (b.transform.opacity < 99.5) {
+            return false;
+        }
+    }
+    for (const EffectInstance& e : b.effects) {
+        if (!e.enabled) continue;
+        if (e.effectId == Comp::kEffectId || e.effectId == Shapes::kClipShapeEffect
+            || e.effectId == QLatin1String("chromakey"))
+            return false;
+        if (const EffectDescriptor* d = EffectRegistry::find(e.effectId);
+            d && d->category == EffectCategory::Keying)
+            return false;
+    }
+    return true;
+}
+
+std::optional<QPair<int, int>> opaqueFullFrameSpan(const Clip& b, const Track& track, int lo, int hi, QSizeF frame,
+                                                   const std::function<double(const Clip&)>& aspectOf)
+{
+    if (!b.enabled || b.isAdjustment() || b.isNested() || b.end() <= lo || b.start >= hi) return std::nullopt;
+    int opA = b.start + std::max(0, b.fadeIn);
+    int opB = b.end() - std::max(0, b.fadeOut);
+    if (b.transIn > 0) {
+        const bool hasLeft = !b.transInAlone
+                             && std::any_of(track.clips.begin(), track.clips.end(),
+                                            [&](const Clip& o) { return o.enabled && o.id != b.id && o.end() == b.start; });
+        if (!hasLeft) opA = std::max(opA, b.start + b.transIn);
+    }
+    if (b.transOut > 0) {
+        const bool hasRight = !b.transOutAlone
+                              && std::any_of(track.clips.begin(), track.clips.end(),
+                                             [&](const Clip& o) { return o.enabled && o.id != b.id && o.start == b.end(); });
+        if (!hasRight) opB = std::min(opB, b.end() - b.transOut);
+    }
+    opA = std::max(lo, opA);
+    opB = std::min(hi, opB);
+    if (opB <= opA) return std::nullopt;
+
+    const int tFrom = std::max(0, opA - b.start);
+    const int tTo = std::max(tFrom, opB - 1 - b.start);
+    if (!clipIsOpaque(b, tFrom, tTo)) return std::nullopt;
+
+    if (b.transform.transformOn) {
+        if (std::abs(Keys::staticValue(b, AnimParam::Rotation)) > 0.01 || Keys::animated(b, AnimParam::Rotation)
+            || b.transform.hasTilt() || Keys::animated(b, AnimParam::TiltX) || Keys::animated(b, AnimParam::TiltY))
+            return std::nullopt;
+    }
+
+    const double W = frame.width(), H = frame.height();
+    const QRectF frameRect(0, 0, W, H);
+    if (b.isTitle()) {
+        if (!b.title.isShape() || b.title.shape.kind != ShapeKind::Rect || b.title.shape.corner > 0.0
+            || b.title.shape.feather > 0.0 || b.title.shape.fill != ShapeFill::Color || b.title.color.alpha() < 255
+            || b.title.shape.readsBelow() || std::abs(Keys::staticValue(b, AnimParam::ShapeRotation)) > 0.01
+            || Keys::animated(b, AnimParam::ShapeRotation))
+            return std::nullopt;
+        QVector<int> times{tFrom, tTo, tFrom + (tTo - tFrom) / 2};
+        static const QVector<AnimParam> kShapeParams{AnimParam::ZoomX, AnimParam::ZoomY, AnimParam::PosX,
+                                                     AnimParam::PosY,  AnimParam::ShapeWidth, AnimParam::ShapeHeight,
+                                                     AnimParam::TitlePosX, AnimParam::TitlePosY};
+        for (int t : Keys::keyTimes(b, kShapeParams))
+            if (t >= tFrom && t <= tTo) times << t;
+        for (int t : times)
+            if (!titleBlock(b, t, W, H).contains(frameRect)) return std::nullopt;
+        return qMakePair(opA, opB);
+    }
+
+    const double bAspect = aspectOf ? aspectOf(b) : MediaAspect::ofClip(b);
+    if (!clipFillsFrame(b, bAspect, frame, tFrom, tTo)) return std::nullopt;
+    return qMakePair(opA, opB);
 }
 
 } // namespace
@@ -562,9 +691,10 @@ QVector<Issue> bars(const Timeline& tl, int from, int to, const ProjectFormat& f
     const double W = f.width, H = f.height;
     const double fps = f.rate.fps();
 
-    // Intervals of [lo, hi) not covered by any visible picture clip on tracks 0..trackIdx-1
+    // Intervals of [lo, hi) not covered by a visible picture below (tracks 0..trackIdx-1)
+    // and not completely hidden by an opaque full-frame clip above (tracks trackIdx+1..end)
     const auto uncovered = [&](int trackIdx, int lo, int hi) {
-        QVector<QPair<int, int>> lower;
+        QVector<QPair<int, int>> covered;
         for (int tj = 0; tj < trackIdx; ++tj) {
             if (tl.video[tj].hidden) continue;
             for (const Clip& b : tl.video[tj].clips) {
@@ -576,12 +706,19 @@ QVector<Issue> bars(const Timeline& tl, int from, int to, const ProjectFormat& f
                         || !titleBlock(b, 0, W, H).contains(QRectF(0, 0, W, H)))
                         continue;
                 }
-                lower.append({std::max(lo, b.start), std::min(hi, b.end())});
+                covered.append({std::max(lo, b.start), std::min(hi, b.end())});
             }
         }
-        std::sort(lower.begin(), lower.end());
+        for (int tj = trackIdx + 1; tj < tl.video.size(); ++tj) {
+            if (tl.video[tj].hidden) continue;
+            for (const Clip& b : tl.video[tj].clips) {
+                if (const auto span = opaqueFullFrameSpan(b, tl.video[tj], lo, hi, frame, aspectOf))
+                    covered.append(*span);
+            }
+        }
+        std::sort(covered.begin(), covered.end());
         QVector<QPair<int, int>> merged;
-        for (const auto& r : lower) {
+        for (const auto& r : covered) {
             if (!merged.isEmpty() && r.first <= merged.last().second)
                 merged.last().second = std::max(merged.last().second, r.second);
             else
@@ -920,7 +1057,7 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
         for (int fr = a; fr < b && !gap; ++fr)
             gap = std::none_of(tl.audio.begin(), tl.audio.end(), [&](const Track& t) { return heard(t) && covers(t, fr); });
         for (const Track& t : tl.audio) {
-            if (!heard(t)) continue;
+            if (!heard(t) || isSfxTrack(t)) continue;
             for (const Clip& c : t.clips)
                 if (c.enabled && !edgeClip && ((c.end() >= a - 1 && c.end() <= b + 1) || (c.start >= a - 1 && c.start <= b + 1)))
                     edgeClip = c.id;
@@ -932,7 +1069,7 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
         bool leftAllSpeechOrMusic = true, rightAllSpeechOrMusic = true;
         bool musicEndsAtA = false, musicStartsAtB = false;
         for (const Track& t : tl.audio) {
-            if (!heard(t)) continue;
+            if (!heard(t) || isSfxTrack(t)) continue;
             for (const Clip& c : t.clips) {
                 if (!c.enabled) continue;
                 const bool speech = isSpeechClip(c, media);

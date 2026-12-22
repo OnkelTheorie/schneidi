@@ -23,6 +23,7 @@ inline constexpr int kActionSuggestMs = 80;
 inline constexpr int kActionSuggestMax = 4;
 inline constexpr double kMusicUnderVoiceLu = 10.0; // midpoint of 8..12 LU under voice while speaking
 inline constexpr double kMusicDuckDb = -6.0;       // gentle swell in pauses without burying short sections
+inline constexpr qint64 kTrimSilencePadMs = 40;    // lead-in and tail silence kept when trimming a recording
 inline constexpr double kMusicUnmeasuredDb = -18.0; // a section whose loudness cannot be measured
 
 struct WordRef {
@@ -55,6 +56,15 @@ struct SfxInput {
     std::optional<double> db; // optional explicit clip volume in dB
 };
 
+struct VoiceClipPlan {
+    QString media;
+    int startFrame = 0;  // timeline start frame (when in LineInput: offset from line start)
+    int materialIn = 0;  // source frame (inclusive)
+    int materialOut = 0; // source frame (inclusive)
+    int fadeIn = 0;      // frames
+    int fadeOut = 0;     // frames
+};
+
 struct LineInput {
     QString text;                   // empty = silent beat
     int speechFrames = 0;           // probed WAV duration in project frames (spoken lines)
@@ -64,6 +74,7 @@ struct LineInput {
     QVector<ShotInput> shots;       // >= 1 shot
     QVector<SfxInput> sfx;          // optional per-line sound effects
     QVector<WordRef> stress;        // optional words to emphasize in captions
+    QVector<VoiceClipPlan> voiceClips; // optional explicit voice ranges (offset from line start); empty = whole file
 };
 
 struct Options {
@@ -99,8 +110,10 @@ struct LinePlan {
     int fromFrame = 0;    // timeline start frame of this line's picture slot
     int toFrame = 0;      // timeline end frame of this line's picture slot (exclusive)
     int speechFrames = 0; // 0 for a silent beat
+    double speechRate = 0.0; // syllables/s for spoken lines (0 for silent beats)
     QVector<ShotPlan> shots;
     QVector<int> stressedWords; // sorted, deduplicated 0-based word indices into this line's words
+    QVector<VoiceClipPlan> voiceClips; // absolute timeline voice clips when explicit ranges/cuts are used
 };
 
 struct SfxPlan {
@@ -164,6 +177,53 @@ QVector<MediaSlice> loopSlices(int fromFrame, int toFrame, int mediaLength);
 
 // Compute base clip volume and duck amount so ducked music sits kMusicUnderVoiceLu (10 LU) under voice while speaking.
 DuckGain computeMusicGain(double voiceLufs, double musicLufs);
+
+struct VoiceEditResult {
+    QVector<VoiceClipPlan> clips;  // relative to line start (startFrame = 0 for first clip), back-to-back
+    QVector<TranscriptWord> words; // remapped to shortened line ms (0 = start of clips[0])
+    int totalFrames = 0;           // total timeline frames across all voice clips
+    qint64 totalMs = 0;            // total duration in ms
+    qint64 speechFromMs = 0;       // first audible sound in shortened line ms
+    qint64 speechToMs = 0;         // last audible sound in shortened line ms
+};
+
+// Trim lead-in/tail silence (keep kTrimSilencePadMs = 40 ms when trimEdges is true) and shorten quiet stretches
+// inside [rangeFromMs, rangeToMs) longer than maxGapMs (> 0) into back-to-back voice clips with short fades at cuts.
+// Remaps measured words to the shortened line time, or re-estimates words over the shortened speech span.
+VoiceEditResult editVoiceRange(const QString& media, int mediaLengthFrames, const QVector<double>& levelsDb,
+                               int blockMs, qint64 rangeFromMs, qint64 rangeToMs, double fps,
+                               bool trimEdges, qint64 maxGapMs,
+                               const QString& text, const QVector<TranscriptWord>& sourceWords,
+                               bool wordsAreMeasured, qint64 pauseMs = 200);
+
+struct SpokenLineRef {
+    int lineNumber = 0; // 1-based line number in lines[] (for error messages)
+    QString text;
+};
+
+struct SplitLineRange {
+    qint64 fromMs = 0; // source file ms (inclusive)
+    qint64 toMs = 0;   // source file ms (exclusive)
+    QVector<TranscriptWord> words; // matched measured words in source file ms (empty for pause split)
+};
+
+struct AudioSplitResult {
+    bool ok = false;
+    QString error;
+    QVector<SplitLineRange> lines; // parallel to spokenLines
+};
+
+// Split one recording across `spokenLines` in order using measured words (ScriptAlign), cutting in the middle of the
+// quiet stretch between two lines and never inside a word. Fails with line number, its text and what was heard there
+// if any line is not found.
+AudioSplitResult splitAudioByScript(const QVector<SpokenLineRef>& spokenLines,
+                                    const QVector<TranscriptWord>& measuredWords,
+                                    const QVector<double>& levelsDb, int blockMs, qint64 durationMs);
+
+// Split one recording across `spokenLineCount` spoken lines without whisper: cuts in the middle of the longest
+// (spokenLineCount - 1) pauses, only if they are clearly longer than all other internal pauses.
+AudioSplitResult splitAudioByPauses(const QVector<double>& levelsDb, int blockMs, qint64 durationMs,
+                                    int spokenLineCount);
 
 // Compute gapless cuts, source in/out points, slow-down speeds, action misses, SFX moments and music sections.
 Plan plan(const QVector<LineInput>& lines, const Options& options, const QVector<MusicInput>& music = {});

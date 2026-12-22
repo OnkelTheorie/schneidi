@@ -41,6 +41,35 @@ namespace {
 
 TranscriptWord w(qint64 fromMs, qint64 toMs, const QString& text) { return {fromMs, toMs, text}; }
 
+void writeSegmentedWav(const QString& path, int rate, const QVector<QPair<double, bool>>& segments)
+{
+    QByteArray pcm;
+    for (const auto& [seconds, sound] : segments) {
+        const int n = int(std::lround(seconds * rate));
+        for (int i = 0; i < n; ++i) {
+            const qint16 v = sound ? qint16(16000 * std::sin(2 * 3.14159265358979323846 * 440 * i / rate)) : 0;
+            pcm.append(char(v & 0xff)).append(char((v >> 8) & 0xff));
+        }
+    }
+    QByteArray h;
+    const auto u32 = [&](quint32 v) { for (int i = 0; i < 4; ++i) h.append(char((v >> (8 * i)) & 0xff)); };
+    const auto u16 = [&](quint16 v) { h.append(char(v & 0xff)).append(char(v >> 8)); };
+    h += "RIFF";
+    u32(quint32(36 + pcm.size()));
+    h += "WAVEfmt ";
+    u32(16);
+    u16(1);
+    u16(1);
+    u32(quint32(rate));
+    u32(quint32(rate * 2));
+    u16(2);
+    u16(16);
+    h += "data";
+    u32(quint32(pcm.size()));
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly)) f.write(h + pcm);
+}
+
 Storyboard::Options makeOpts(FrameRate rate, int startFrame = 0, double pauseSec = 0.2, double tailSec = 0.5)
 {
     Storyboard::Options o;
@@ -683,6 +712,251 @@ void testSilentBeatAndTwoShots()
     const Storyboard::Plan pBad = Storyboard::plan({{"Open the door and jump!", 90, words, std::nullopt, std::nullopt, {s0, bad}}},
                                                    makeOpts(r30));
     CHECK(!pBad.ok);
+}
+
+void testVoiceTrimAndMaxGap()
+{
+    std::printf("pure: recording lead/tail trim (40 ms) and max_gap shortening\n");
+    const double fps = 30.0;
+
+    // Helper: build 10 ms levels vector from alternating (ms, audible) pairs
+    const auto makeLevels = [](const QVector<QPair<int, bool>>& segs) {
+        QVector<double> out;
+        for (const auto& [ms, loud] : segs)
+            for (int k = 0; k < ms / 10; ++k) out << (loud ? -10.0 : -120.0);
+        return out;
+    };
+
+    // 1. Lead-in & tail trim (keep 40 ms), no max_gap
+    {
+        // 500 ms quiet + 1000 ms loud + 500 ms quiet = 2000 ms (60 frames at 30 fps)
+        const QVector<double> lv = makeLevels({{500, false}, {1000, true}, {500, false}});
+        const QVector<TranscriptWord> srcWords{w(550, 950, "Hello"), w(1000, 1450, "world")};
+        const Storyboard::VoiceEditResult res = Storyboard::editVoiceRange(
+            "rec.wav", 60, lv, 10, 0, 2000, fps, true, 0, "Hello world", srcWords, true);
+        if (CHECK_EQ(int(res.clips.size()), 1)) {
+            CHECK_EQ(res.clips[0].startFrame, 0);
+            // 460 ms -> frame 14, 1540 ms -> frame 46 (inclusive out = 45) -> length 32 frames (~1067 ms)
+            CHECK(std::abs(res.clips[0].materialIn - 14) <= 1);
+            CHECK(std::abs(res.clips[0].materialOut - 45) <= 1);
+            CHECK_EQ(res.clips[0].fadeIn, 0);
+            CHECK_EQ(res.clips[0].fadeOut, 0);
+            CHECK_EQ(res.totalFrames, res.clips[0].materialOut - res.clips[0].materialIn + 1);
+        }
+        if (CHECK_EQ(int(res.words.size()), 2)) {
+            // Shifted earlier by ~460 ms (frame-aligned ~467 ms)
+            CHECK(std::abs(res.words[0].from - 83) <= 20);
+            CHECK(std::abs(res.words[1].from - 533) <= 20);
+        }
+    }
+
+    // 2. max_gap = 400 ms shortens a 1500 ms internal pause into 2 clips with short fades
+    {
+        // 300 quiet + 800 loud + 1500 quiet + 700 loud + 300 quiet = 3600 ms (108 frames at 30 fps)
+        const QVector<double> lv = makeLevels({{300, false}, {800, true}, {1500, false}, {700, true}, {300, false}});
+        const QVector<TranscriptWord> srcWords{w(350, 1050, "First"), w(2650, 3250, "second")};
+        const Storyboard::VoiceEditResult res = Storyboard::editVoiceRange(
+            "rec.wav", 108, lv, 10, 0, 3600, fps, true, 400, "First second", srcWords, true);
+        if (CHECK_EQ(int(res.clips.size()), 2)) {
+            CHECK_EQ(res.clips[0].startFrame, 0);
+            const int len0 = res.clips[0].materialOut - res.clips[0].materialIn + 1;
+            const int len1 = res.clips[1].materialOut - res.clips[1].materialIn + 1;
+            CHECK_EQ(res.clips[1].startFrame, len0); // back-to-back, no gap
+            CHECK_EQ(res.totalFrames, len0 + len1);
+            // Cut is in the quiet stretch: clip 0 ends around 1300 ms (frame 39), clip 1 starts around 2400 ms (frame 72)
+            CHECK(res.clips[0].materialOut >= 33 && res.clips[0].materialOut <= 42);
+            CHECK(res.clips[1].materialIn >= 68 && res.clips[1].materialIn <= 78);
+            // Short fades on the internal cut so nothing clicks
+            CHECK(res.clips[0].fadeOut > 0);
+            CHECK(res.clips[1].fadeIn > 0);
+            // Total shortened length: ~40 + 800 + 400 + 700 + 40 = 1980 ms (~59 frames)
+            CHECK(std::abs(res.totalMs - 1980) <= 60);
+        }
+        if (CHECK_EQ(int(res.words.size()), 2)) {
+            // Word 2 moved earlier by ~1100 ms (from 2650 - 260 = 2390 ms down to ~1290 ms)
+            CHECK(std::abs(res.words[0].from - 90) <= 30);
+            CHECK(std::abs(res.words[1].from - 1290) <= 45);
+        }
+    }
+
+    // 3. Internal gap <= max_gap is NOT cut
+    {
+        const QVector<double> lv = makeLevels({{200, false}, {600, true}, {250, false}, {600, true}, {200, false}});
+        const Storyboard::VoiceEditResult res = Storyboard::editVoiceRange(
+            "rec.wav", 56, lv, 10, 0, 1850, fps, true, 400, "One two", {}, false);
+        CHECK_EQ(int(res.clips.size()), 1);
+        CHECK_EQ(res.clips[0].fadeIn, 0);
+        CHECK_EQ(res.clips[0].fadeOut, 0);
+    }
+
+    // 4. Two long internal gaps -> 3 back-to-back clips, each internal cut faded
+    {
+        const QVector<double> lv = makeLevels(
+            {{100, false}, {500, true}, {1000, false}, {500, true}, {1200, false}, {500, true}, {100, false}});
+        const Storyboard::VoiceEditResult res = Storyboard::editVoiceRange(
+            "rec.wav", 117, lv, 10, 0, 3900, fps, true, 300, "One two three", {}, false);
+        if (CHECK_EQ(int(res.clips.size()), 3)) {
+            CHECK(res.clips[0].fadeOut > 0);
+            CHECK(res.clips[1].fadeIn > 0 && res.clips[1].fadeOut > 0);
+            CHECK(res.clips[2].fadeIn > 0);
+            CHECK(res.totalMs < 2400);
+        }
+    }
+}
+
+void testSpeechRate()
+{
+    std::printf("pure: per-line speech_rate (syllables/s, ignores pause, silent beat omitted)\n");
+    const FrameRate r30{30, 1};
+    // Spoken line with words spanning 1.0 s ("Hello world" = 3 syllables) + 2.0 s pause after -> 3.0 syl/s
+    Storyboard::LineInput l1;
+    l1.text = "Hello world";
+    l1.speechFrames = 45; // 1.5 s file with lead/tail
+    l1.words = {w(100, 600, "Hello"), w(600, 1100, "world")}; // 1.0 s spoken span
+    l1.pauseFrames = 60; // 2.0 s pause must not dilute speech_rate
+    l1.shots = {{"a.mp4", 300, false}};
+
+    // Spoken line without words (fallback to speechFrames / fps): "Geschwindigkeit" = 4 syl / 1.0 s = 4.0
+    Storyboard::LineInput l2;
+    l2.text = "Geschwindigkeit";
+    l2.speechFrames = 30;
+    l2.shots = {{"b.mp4", 300, false}};
+
+    // Silent beat -> speechRate == 0
+    Storyboard::LineInput l3;
+    l3.holdFrames = 60;
+    l3.shots = {{"c.png", 150, true}};
+
+    const Storyboard::Plan p = Storyboard::plan({l1, l2, l3}, makeOpts(r30));
+    if (CHECK(p.ok) && CHECK_EQ(int(p.lines.size()), 3)) {
+        CHECK(std::abs(p.lines[0].speechRate - 3.0) < 0.01);
+        CHECK(std::abs(p.lines[1].speechRate - 4.0) < 0.01);
+        CHECK_EQ(p.lines[2].speechRate, 0.0);
+    }
+    // An apostrophe does not split a word
+    CHECK_EQ(Speech::countSyllables("don't"), 1);
+    CHECK_EQ(Speech::countSyllables(QString::fromUtf8("geht\u2019s")), 1);
+}
+
+void testSingleAudioSplit()
+{
+    std::printf("pure: single audio split by script (ScriptAlign) and by pauses (without whisper)\n");
+    const auto makeLevels = [](const QVector<QPair<int, bool>>& segs) {
+        QVector<double> out;
+        for (const auto& [ms, loud] : segs)
+            for (int k = 0; k < ms / 10; ++k) out << (loud ? -10.0 : -120.0);
+        return out;
+    };
+
+    // 1. ScriptAlign split: 3 lines with quiet stretches between them, fuzzy whisper typo, cuts in middle of quiet stretch
+    {
+        // 200 quiet + 900 line1 + 800 quiet + 1000 line2 + 600 quiet + 900 line3 + 200 quiet = 4600 ms
+        const QVector<double> lv = makeLevels(
+            {{200, false}, {900, true}, {800, false}, {1000, true}, {600, false}, {900, true}, {200, false}});
+        const QVector<TranscriptWord> measured{
+            w(220, 480, "First"),  w(500, 750, "line"),  w(780, 1080, "opens."),
+            w(1920, 2250, "second"), w(2280, 2560, "beatt"), w(2600, 2880, "hits"),
+            w(3520, 3800, "Third"), w(3830, 4080, "ends"), w(4100, 4380, "it.")
+        };
+        const QVector<Storyboard::SpokenLineRef> lines{
+            {1, "First line opens."},
+            {3, "Second beat hits!"}, // line 2 could be a silent beat
+            {4, "Third ends it."}
+        };
+        const Storyboard::AudioSplitResult res = Storyboard::splitAudioByScript(lines, measured, lv, 10, 4600);
+        if (CHECK(res.ok) && CHECK_EQ(int(res.lines.size()), 3)) {
+            CHECK_EQ(res.lines[0].fromMs, qint64(0));
+            // Cut 1 in middle of [1100..1900] -> ~1500 ms (never inside any word!)
+            CHECK(res.lines[0].toMs >= 1450 && res.lines[0].toMs <= 1550);
+            CHECK_EQ(res.lines[1].fromMs, res.lines[0].toMs);
+            // Cut 2 in middle of [2900..3500] -> ~3200 ms
+            CHECK(res.lines[1].toMs >= 3150 && res.lines[1].toMs <= 3250);
+            CHECK_EQ(res.lines[2].fromMs, res.lines[1].toMs);
+            CHECK_EQ(res.lines[2].toMs, qint64(4600));
+            // Each line got its exact 3 measured words
+            CHECK_EQ(int(res.lines[0].words.size()), 3);
+            CHECK_EQ(int(res.lines[1].words.size()), 3);
+            CHECK_EQ(int(res.lines[2].words.size()), 3);
+        }
+
+        // A line's first word heard as something else still belongs to that line
+        QVector<TranscriptWord> misheard = measured;
+        misheard[3].text = "banana";
+        const Storyboard::AudioSplitResult mis = Storyboard::splitAudioByScript(
+            {{1, "First line opens."}, {2, "Second beat hits here."}},
+            {measured[0], measured[1], measured[2], misheard[3], measured[4], measured[5], w(2900, 3000, "here")},
+            lv, 10, 4600);
+        if (CHECK(mis.ok)) CHECK_EQ(int(mis.lines[1].words.size()), 4);
+
+        // Stretched whisper word.to == nextWord.from still cuts strictly in quiet stretch, never inside a word
+        QVector<TranscriptWord> stretched = measured;
+        stretched[2].to = stretched[3].from; // 1080 -> 1920
+        stretched[5].to = stretched[6].from; // 2880 -> 3520
+        const Storyboard::AudioSplitResult resSt = Storyboard::splitAudioByScript(lines, stretched, lv, 10, 4600);
+        if (CHECK(resSt.ok) && CHECK_EQ(int(resSt.lines.size()), 3)) {
+            CHECK(resSt.lines[0].toMs >= 1080 && resSt.lines[0].toMs <= 1920);
+            CHECK(resSt.lines[1].toMs >= 2880 && resSt.lines[1].toMs <= 3520);
+        }
+
+        // Missing line text -> error with line number, its text, and what was heard there
+        const QVector<Storyboard::SpokenLineRef> missingLines{
+            {1, "First line opens."},
+            {2, "Completely absent sentence."},
+            {3, "Third ends it."}
+        };
+        const Storyboard::AudioSplitResult miss = Storyboard::splitAudioByScript(missingLines, measured, lv, 10, 4600);
+        CHECK(!miss.ok);
+        CHECK(miss.error.contains("2"));
+        CHECK(miss.error.contains("Completely absent sentence."));
+        CHECK(miss.error.contains("second") || miss.error.contains("beatt"));
+    }
+
+    // 2. Duplicate short lines matched in order
+    {
+        const QVector<TranscriptWord> dupWords{
+            w(100, 400, "Stop."), w(900, 1200, "Middle"), w(1250, 1500, "part."), w(2100, 2400, "Stop.")};
+        const QVector<Storyboard::SpokenLineRef> dupLines{
+            {1, "Stop."}, {2, "Middle part."}, {3, "Stop."}};
+        const Storyboard::AudioSplitResult res = Storyboard::splitAudioByScript(dupLines, dupWords, {}, 10, 2600);
+        if (CHECK(res.ok) && CHECK_EQ(int(res.lines.size()), 3)) {
+            CHECK(res.lines[0].toMs >= 400 && res.lines[0].toMs <= 900);
+            CHECK(res.lines[1].toMs >= 1500 && res.lines[1].toMs <= 2100);
+        }
+    }
+
+    // 3. Pause-based split without whisper: clear longest pauses succeed; ambiguous or too few fail with advice
+    {
+        // 3 lines: two 900 ms inter-line pauses + one 200 ms intra-line pause inside line 2 -> CLEAR!
+        const QVector<double> lvClear = makeLevels(
+            {{200, false}, {800, true}, {900, false}, {400, true}, {200, false}, {400, true}, {850, false}, {800, true}, {200, false}});
+        const Storyboard::AudioSplitResult ok = Storyboard::splitAudioByPauses(lvClear, 10, 4750, 3);
+        if (CHECK(ok.ok) && CHECK_EQ(int(ok.lines.size()), 3)) {
+            // Cut 1 at middle of [1000..1900] = 1450 ms
+            CHECK(std::abs(ok.lines[0].toMs - 1450) <= 20);
+            // Cut 2 at middle of [2900..3750] = 3325 ms
+            CHECK(std::abs(ok.lines[1].toMs - 3325) <= 20);
+            CHECK_EQ(ok.lines[2].toMs, qint64(4750));
+        }
+
+        // Single spoken line -> 0 splits needed -> succeeds
+        const Storyboard::AudioSplitResult one = Storyboard::splitAudioByPauses(lvClear, 10, 4750, 1);
+        CHECK(one.ok && one.lines.size() == 1 && one.lines[0].fromMs == 0 && one.lines[0].toMs == 4750);
+
+        // Ambiguous: 3 equal 600 ms pauses for 3 lines (need 2, not clearly longer than the 3rd) -> ERROR
+        const QVector<double> lvAmb = makeLevels(
+            {{100, false}, {500, true}, {600, false}, {500, true}, {600, false}, {500, true}, {600, false}, {500, true}, {100, false}});
+        const Storyboard::AudioSplitResult amb = Storyboard::splitAudioByPauses(lvAmb, 10, 4000, 3);
+        CHECK(!amb.ok);
+        CHECK(amb.error.contains("whisper", Qt::CaseInsensitive));
+        CHECK(amb.error.contains("audio", Qt::CaseInsensitive));
+
+        // Too few pauses: only 1 pause for 3 lines -> ERROR
+        const QVector<double> lvFew = makeLevels({{100, false}, {800, true}, {800, false}, {800, true}, {100, false}});
+        const Storyboard::AudioSplitResult few = Storyboard::splitAudioByPauses(lvFew, 10, 2600, 3);
+        CHECK(!few.ok);
+        CHECK(few.error.contains("whisper", Qt::CaseInsensitive));
+        CHECK(few.error.contains("audio", Qt::CaseInsensitive));
+    }
 }
 
 void testFrameRates30And2997()
@@ -1535,6 +1809,610 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
             }
         }
     }
+
+    // ---- 12. K5 Part 1: lines[].audio (estimate, injected whisper, no text, errors, mixed with Piper, untouched file) ----
+    {
+        std::printf("op: K5 Part 1 - lines[].audio (estimate, injected words, no text, errors, mixed with Piper)\n");
+        const QString rec1 = QDir(dir).filePath("rec_line1.wav");
+        const QString rec2 = QDir(dir).filePath("rec_line2.wav");
+        writeWav(rec1, 22050, 0.2, 1.6); // 2.0 s total, speech 200..1800 ms
+        writeWav(rec2, 22050, 0.2, 1.8); // 2.2 s total, speech 200..2000 ms
+        const QByteArray rec1Before = [&] { QFile f(rec1); f.open(QIODevice::ReadOnly); return f.readAll(); }();
+
+        // A: All lines use lines[].audio -> NO Piper called at all (works even when SCHNEIDI_PIPER is unset!)
+        {
+            const QByteArray savedPiper = qgetenv("SCHNEIDI_PIPER");
+            qunsetenv("SCHNEIDI_PIPER");
+            QFile::remove(log);
+
+            const QString projRec = QDir(dir).filePath("rec_only.schneidi");
+            writeBlankProject(projRec);
+            const QJsonObject opRec{
+                {"op", "storyboard"},
+                {"captions", "karaoke"},
+                {"lines", QJsonArray{
+                    QJsonObject{{"audio", rec1}, {"text", "Wait for the boom!"}, {"media", clips[0]},
+                                {"action", "2.5s"}, {"on", "boom"},
+                                {"sfx", QJsonArray{QJsonObject{{"sound", "hit"}}}},
+                                {"stress", QJsonArray{"boom"}}},
+                    QJsonObject{{"audio", rec2}, {"text", "Now watch this."}, {"media", clips[1]}}
+                }}
+            };
+            const QJsonObject resRec = runCmd("edit", {{"project", projRec}, {"ops", QJsonArray{opRec}}});
+            CHECK_EQ(fakeRuns(log), 0); // Piper never ran!
+
+            // Original recording untouched, no sidecar .words.json created beside it
+            const QByteArray rec1After = [&] { QFile f(rec1); f.open(QIODevice::ReadOnly); return f.readAll(); }();
+            CHECK_EQ(rec1After, rec1Before);
+            CHECK(!QFileInfo::exists(rec1 + ".words.json"));
+
+            ProjectData back;
+            CHECK(ProjectFile::load(projRec, &back, nullptr));
+            if (CHECK(back.timeline.audio.size() >= 1)) {
+                CHECK_EQ(int(back.timeline.audio[0].clips.size()), 2);
+                CHECK_EQ(back.timeline.audio[0].clips[0].mediaPath, rec1);
+                CHECK_EQ(back.timeline.audio[0].clips[1].mediaPath, rec2);
+            }
+            CHECK_EQ(int(back.timeline.video[0].clips.size()), 2);
+            CHECK_EQ(int(back.timeline.subtitles.size()), 1);
+
+            const QJsonObject sbRec = findStoryboardNote(resRec);
+            const QJsonArray nLines = sbRec.value("lines").toArray();
+            if (CHECK_EQ(int(nLines.size()), 2)) {
+                CHECK_EQ(nLines[0].toObject().value("said").toString(), QString("Wait for the boom!"));
+                const QJsonObject sh0 = nLines[0].toObject().value("shots").toArray().first().toObject();
+                CHECK_EQ(sh0.value("word").toString(), QString("boom!"));
+                CHECK(std::abs(sh0.value("off_ms").toInt()) <= 34);
+            }
+
+            // `check` must not report a false audio_hole warning on the pause between recorded lines
+            const QJsonObject chk = runCmd("check", {{"source", projRec}});
+            for (const QJsonValue& iv : chk.value("issues").toArray()) {
+                const QJsonObject io = iv.toObject();
+                if (io.value("severity").toString() == QLatin1String("warning"))
+                    CHECK(io.value("check").toString() != QLatin1String("audio_hole"));
+            }
+
+            qputenv("SCHNEIDI_PIPER", savedPiper);
+        }
+
+        // B: Injected whisper words: with text (uses written spelling + measured times) and without text (transcript IS text)
+        {
+            const QString projInj = QDir(dir).filePath("rec_injected.schneidi");
+            writeBlankProject(projInj);
+            const QJsonObject injected{
+                {rec1, QJsonObject{{"language", "en"},
+                                   {"words", QJsonArray{
+                                       QJsonArray{250, 550, "wait"},
+                                       QJsonArray{600, 850, "for"},
+                                       QJsonArray{900, 1100, "the"},
+                                       QJsonArray{1300, 1750, "boom"}
+                                   }}}},
+                {rec2, QJsonObject{{"language", "en"},
+                                   {"words", QJsonArray{
+                                       QJsonArray{220, 700, "Spoken"},
+                                       QJsonArray{750, 1400, "transcript."}
+                                   }}}}
+            };
+            const QJsonObject opInj{
+                {"op", "storyboard"},
+                {"captions", "karaoke"},
+                {"_transcripts", injected},
+                {"lines", QJsonArray{
+                    QJsonObject{{"audio", rec1}, {"text", "Wait for the BOOM!"}, {"media", clips[0]},
+                                {"action", "2.5s"}, {"on", "boom"}},
+                    QJsonObject{{"audio", rec2}, {"media", clips[1]}} // no `text` -> uses transcript!
+                }}
+            };
+            const QJsonObject resInj = runCmd("edit", {{"project", projInj}, {"ops", QJsonArray{opInj}}});
+            const QJsonArray nLines = findStoryboardNote(resInj).value("lines").toArray();
+            if (CHECK_EQ(int(nLines.size()), 2)) {
+                CHECK_EQ(nLines[0].toObject().value("said").toString(), QString("Wait for the BOOM!"));
+                CHECK_EQ(nLines[1].toObject().value("said").toString(), QString("Spoken transcript."));
+            }
+            ProjectData back;
+            CHECK(ProjectFile::load(projInj, &back, nullptr));
+            if (CHECK_EQ(int(back.timeline.subtitles.size()), 1)) {
+                QString allCaptionText;
+                for (const SubtitleCue& c : back.timeline.subtitles[0].cues) allCaptionText += c.text + " ";
+                CHECK(allCaptionText.contains("BOOM!"));
+                CHECK(allCaptionText.contains("Spoken") && allCaptionText.contains("transcript."));
+            }
+        }
+
+        // C: Mixed lines (line 1 recording, line 2 Piper, line 3 silent beat) + one undo step
+        {
+            QFile::remove(log);
+            const QString projMix = QDir(dir).filePath("rec_mixed.schneidi");
+            writeBlankProject(projMix);
+            const QJsonObject opMix{
+                {"op", "storyboard"},
+                {"voice", voice},
+                {"captions", "word"},
+                {"lines", QJsonArray{
+                    QJsonObject{{"audio", rec1}, {"text", "Recorded opening."}, {"media", clips[0]}},
+                    QJsonObject{{"text", "Piper middle line."}, {"media", clips[1]}},
+                    QJsonObject{{"hold", "1s"}, {"media", stillPath}}
+                }}
+            };
+            runCmd("edit", {{"project", projMix}, {"ops", QJsonArray{opMix}}});
+            CHECK_EQ(fakeRuns(log), 1); // Piper ran ONLY for line 2!
+            ProjectData back;
+            CHECK(ProjectFile::load(projMix, &back, nullptr));
+            CHECK_EQ(int(back.timeline.video[0].clips.size()), 3);
+            if (CHECK_EQ(int(back.timeline.audio.size()), 1)) {
+                CHECK_EQ(int(back.timeline.audio[0].clips.size()), 2);
+                CHECK_EQ(back.timeline.audio[0].clips[0].mediaPath, rec1);
+                CHECK(back.timeline.audio[0].clips[1].mediaPath.contains("speech-"));
+            }
+
+            // One undo step in LiveHost
+            FakeLiveHost host;
+            ProjectData init;
+            init.format = {320, 180, {30, 1}};
+            init.timeline = emptyTimeline();
+            host.project.load(init);
+            host.path = QDir(dir).filePath("live_rec.schneidi");
+            Cli::Live::ScopedHost guard(&host);
+            const int undoBefore = host.project.undoStack()->index();
+            runCmd("edit", {{"project", "@app"}, {"ops", QJsonArray{opMix}}});
+            CHECK_EQ(host.project.undoStack()->index(), undoBefore + 1);
+            host.project.undoStack()->undo();
+            CHECK(host.project.timeline().video[0].clips.isEmpty());
+            for (const Track& a : host.project.timeline().audio) CHECK(a.clips.isEmpty());
+            CHECK(host.project.timeline().subtitles.isEmpty());
+        }
+
+        // D: Validation errors (nothing placed): no text & no whisper, audio + voice, audio + speed, missing file
+        {
+            const QString projErr = QDir(dir).filePath("rec_err.schneidi");
+            writeBlankProject(projErr);
+
+            // Without text and without whisper -> clear error naming the line
+            const QString noTextErr = editError(projErr, {QJsonObject{
+                {"op", "storyboard"},
+                {"lines", QJsonArray{
+                    QJsonObject{{"audio", rec1}, {"text", "Has text."}, {"media", clips[0]}},
+                    QJsonObject{{"audio", rec2}, {"media", clips[1]}}
+                }}
+            }});
+            CHECK(!noTextErr.isEmpty());
+            CHECK(noTextErr.contains("2")); // names line 2
+
+            // audio + voice on the same line -> error
+            const QString voiceConflict = editError(projErr, {QJsonObject{
+                {"op", "storyboard"},
+                {"lines", QJsonArray{QJsonObject{{"audio", rec1}, {"text", "Hi."}, {"voice", voice}, {"media", clips[0]}}}}
+            }});
+            CHECK(voiceConflict.startsWith("BAD_ARGUMENT") && voiceConflict.contains("audio") && voiceConflict.contains("voice"));
+
+            // audio + speed on the same line -> error
+            const QString speedConflict = editError(projErr, {QJsonObject{
+                {"op", "storyboard"},
+                {"lines", QJsonArray{QJsonObject{{"audio", rec1}, {"text", "Hi."}, {"speed", 1.2}, {"media", clips[0]}}}}
+            }});
+            CHECK(speedConflict.startsWith("BAD_ARGUMENT") && speedConflict.contains("audio") && speedConflict.contains("speed"));
+
+            // Non-existent audio file -> NOT_FOUND
+            const QString missingAudio = editError(projErr, {QJsonObject{
+                {"op", "storyboard"},
+                {"lines", QJsonArray{QJsonObject{{"audio", QDir(dir).filePath("does_not_exist.wav")},
+                                                 {"text", "Hi."}, {"media", clips[0]}}}}
+            }});
+            CHECK(missingAudio.startsWith("NOT_FOUND"));
+
+            // Nothing was placed or imported on any error
+            ProjectData stillEmpty;
+            CHECK(ProjectFile::load(projErr, &stillEmpty, nullptr));
+            CHECK(stillEmpty.timeline.video[0].clips.isEmpty());
+            CHECK(stillEmpty.timeline.audio[0].clips.isEmpty());
+            CHECK(stillEmpty.media.isEmpty());
+        }
+    }
+
+    // ---- 13. K5 Part 3: lead/tail trim (40 ms) + max_gap shortening in CLI op ----
+    {
+        std::printf("op: K5 Part 3 - recording lead/tail trim (40 ms) and max_gap shortening\n");
+        // A: Lead-in/tail silence (0.6s each) always trimmed to ~40 ms even without max_gap
+        const QString padded = QDir(dir).filePath("padded.wav");
+        writeSegmentedWav(padded, 22050, {{0.6, false}, {1.2, true}, {0.6, false}}); // 2.4 s = 72 frames at 30 fps
+        const QString projTrim = QDir(dir).filePath("trim_only.schneidi");
+        writeBlankProject(projTrim);
+        runCmd("edit", {{"project", projTrim},
+                        {"ops", QJsonArray{QJsonObject{
+                            {"op", "storyboard"},
+                            {"lines", QJsonArray{QJsonObject{{"audio", padded}, {"text", "Trimmed cleanly."}, {"media", clips[0]}}}}
+                        }}}});
+        {
+            ProjectData back;
+            CHECK(ProjectFile::load(projTrim, &back, nullptr));
+            if (CHECK_EQ(int(back.timeline.audio[0].clips.size()), 1)) {
+                const Clip& vc = back.timeline.audio[0].clips[0];
+                // Trimmed from 72 frames (~2.4s) to ~38 frames (~1.28s = 1.2s + 2*0.04s)
+                CHECK(vc.in >= 14 && vc.in <= 19);
+                CHECK(vc.length() >= 35 && vc.length() <= 43);
+            }
+        }
+
+        // B: max_gap shortens a 1.5 s internal pause to 0.3 s -> 2 clips with fades; action, sfx, captions follow!
+        const QString gapped = QDir(dir).filePath("gapped.wav");
+        // 0.4s lead + 0.8s speech1 + 1.5s gap + 0.8s speech2 + 0.4s tail = 3.9s (117 frames at 30 fps)
+        writeSegmentedWav(gapped, 22050, {{0.4, false}, {0.8, true}, {1.5, false}, {0.8, true}, {0.4, false}});
+        const QString projGap = QDir(dir).filePath("max_gap.schneidi");
+        writeBlankProject(projGap);
+        const QJsonObject injected{
+            {gapped, QJsonObject{{"language", "en"},
+                                 {"words", QJsonArray{
+                                     QJsonArray{450, 1150, "Before"},
+                                     QJsonArray{2750, 3450, "boom!"}
+                                 }}}}
+        };
+        const QJsonObject opGap{
+            {"op", "storyboard"},
+            {"max_gap", 0.3},
+            {"captions", "karaoke"},
+            {"_transcripts", injected},
+            {"lines", QJsonArray{QJsonObject{
+                {"audio", gapped},
+                {"text", "Before boom!"},
+                {"media", clips[0]},
+                {"action", "2.5s"},
+                {"on", "boom"},
+                {"sfx", QJsonArray{QJsonObject{{"sound", "hit"}, {"on", "boom"}}}}
+            }}}
+        };
+        const QJsonObject resGap = runCmd("edit", {{"project", projGap}, {"ops", QJsonArray{opGap}}});
+        const QJsonObject sbGap = findStoryboardNote(resGap);
+        const QJsonObject line0 = sbGap.value("lines").toArray().first().toObject();
+        const QJsonObject shot0 = line0.value("shots").toArray().first().toObject();
+        // Original "boom!" was at 2.75 s (2.39 s after lead trim); after cutting 1.2 s of the 1.5 s gap, it lands ~1.19 s!
+        const double boomAtS = shot0.value("word_at_s").toDouble();
+        CHECK(boomAtS > 0.9 && boomAtS < 1.5);
+        CHECK(std::abs(shot0.value("off_ms").toInt()) <= 34);
+        // SFX on "boom" follows the exact shortened word time
+        const QJsonObject sfx0 = sbGap.value("sfx").toArray().first().toObject();
+        CHECK(std::abs(sfx0.value("at_s").toDouble() - boomAtS) < 0.05);
+
+        ProjectData backGap;
+        CHECK(ProjectFile::load(projGap, &backGap, nullptr));
+        // Voice track has 2 clips from ONE media pool entry, back-to-back, with short fades on the internal cut
+        int gappedPoolEntries = 0;
+        for (const MediaInfo& m : backGap.media)
+            if (QFileInfo(m.path).fileName() == QLatin1String("gapped.wav")) ++gappedPoolEntries;
+        CHECK_EQ(gappedPoolEntries, 1);
+        if (CHECK_EQ(int(backGap.timeline.audio[0].clips.size()), 2)) {
+            const Clip& c0 = backGap.timeline.audio[0].clips[0];
+            const Clip& c1 = backGap.timeline.audio[0].clips[1];
+            CHECK_EQ(c0.end(), c1.start);
+            CHECK(c0.fadeOut > 0);
+            CHECK(c1.fadeIn > 0);
+            CHECK(c1.end() < 75); // shortened well below original 117 frames!
+        }
+        // Captions follow shortened timing
+        if (CHECK_EQ(int(backGap.timeline.subtitles.size()), 1)) {
+            CHECK(backGap.timeline.subtitles[0].cues.last().end <= backGap.timeline.video[0].clips[0].end() + 1);
+        }
+
+        // Invalid max_gap <= 0 refused with nothing changed
+        const QString projBadGap = QDir(dir).filePath("bad_gap.schneidi");
+        writeBlankProject(projBadGap);
+        CHECK(editError(projBadGap, {QJsonObject{
+            {"op", "storyboard"},
+            {"max_gap", -0.2},
+            {"lines", QJsonArray{QJsonObject{{"audio", padded}, {"text", "Hi."}, {"media", clips[0]}}}}
+        }}).startsWith("BAD_ARGUMENT"));
+    }
+
+    // ---- 14. K5 Part 4: per-line speech_rate in storyboard notes (plain number, no target/warning, omitted on silent beat) ----
+    {
+        std::printf("op: K5 Part 4 - per-line speech_rate in notes\n");
+        const QString projRate = QDir(dir).filePath("speech_rate.schneidi");
+        writeBlankProject(projRate);
+        const QString recRate = QDir(dir).filePath("rec_rate.wav");
+        writeSegmentedWav(recRate, 22050, {{0.1, false}, {2.0, true}, {0.1, false}});
+        const QJsonObject opRate{
+            {"op", "storyboard"},
+            {"lines", QJsonArray{
+                QJsonObject{{"audio", recRate}, {"text", "Überraschung für schöne Häuser!"}, {"media", clips[0]}},
+                QJsonObject{{"hold", "1s"}, {"media", stillPath}}
+            }}
+        };
+        const QJsonObject resRate = runCmd("edit", {{"project", projRate}, {"ops", QJsonArray{opRate}}});
+        const QJsonObject sbRate = findStoryboardNote(resRate);
+        const QJsonArray nLines = sbRate.value("lines").toArray();
+        if (CHECK_EQ(int(nLines.size()), 2)) {
+            const QJsonObject l0 = nLines[0].toObject();
+            CHECK(l0.value("speech_rate").isDouble());
+            // 9 syllables over ~2.0 s -> ~4.5 syllables/s
+            const double sr = l0.value("speech_rate").toDouble();
+            CHECK(sr > 3.5 && sr < 5.5);
+            // Silent beat has no speech_rate
+            CHECK(!nLines[1].toObject().contains("speech_rate"));
+        }
+        // No target or warning about speech rate anywhere in notes
+        for (const QJsonValue& nv : resRate.value("notes").toArray())
+            if (nv.isString()) CHECK(!nv.toString().contains("speech_rate") && !nv.toString().contains("syllable"));
+    }
+
+    // ---- 15. K5 Part 2: op key `audio` (one recording for all spoken lines, ScriptAlign + pause fallback, 1 media entry) ----
+    {
+        std::printf("op: K5 Part 2 - op key audio (script split, pause split, missing line error, 1 media entry, 1 undo)\n");
+        // Single recording with 3 spoken lines separated by clear 1.0 s pauses + 0.2 s intra-line pause in line 2
+        // 0.3 lead + 0.9 L1 + 1.0 pause + (0.45 + 0.2 + 0.45) L2 + 1.0 pause + 0.9 L3 + 0.3 tail = 5.5 s
+        const QString fullRec = QDir(dir).filePath("full_story.wav");
+        writeSegmentedWav(fullRec, 22050, {
+            {0.3, false}, {0.9, true}, {1.0, false},
+            {0.45, true}, {0.2, false}, {0.45, true},
+            {1.0, false}, {0.9, true}, {0.3, false}
+        });
+        const QByteArray fullBefore = [&] { QFile f(fullRec); f.open(QIODevice::ReadOnly); return f.readAll(); }();
+
+        // A: Op `audio` with injected whisper words + silent beat in between + action, captions, sfx, stress, 1 media entry
+        {
+            const QString projFull = QDir(dir).filePath("full_script.schneidi");
+            writeBlankProject(projFull);
+            const QJsonObject injected{
+                {fullRec, QJsonObject{{"language", "en"},
+                                      {"words", QJsonArray{
+                                          QJsonArray{320, 620, "Opening"}, QJsonArray{650, 1150, "line."},
+                                          QJsonArray{2220, 2600, "Wait"}, QJsonArray{2870, 3250, "boom!"},
+                                          QJsonArray{4320, 4700, "Final"}, QJsonArray{4730, 5150, "beat."}
+                                      }}}}
+            };
+            const QJsonObject opFull{
+                {"op", "storyboard"},
+                {"audio", fullRec},
+                {"captions", "karaoke"},
+                {"_transcripts", injected},
+                {"lines", QJsonArray{
+                    QJsonObject{{"text", "Opening line."}, {"media", clips[0]}},
+                    QJsonObject{{"hold", "0.8s"}, {"media", stillPath}},
+                    QJsonObject{{"text", "Wait boom!"}, {"media", clips[1]}, {"action", "2.5s"}, {"on", "boom"},
+                                {"sfx", QJsonArray{QJsonObject{{"sound", "hit"}}}},
+                                {"stress", QJsonArray{"boom"}}},
+                    QJsonObject{{"text", "Final beat."}, {"media", clips[2]}}
+                }}
+            };
+            const QJsonObject resFull = runCmd("edit", {{"project", projFull}, {"ops", QJsonArray{opFull}}});
+            const QJsonObject sbFull = findStoryboardNote(resFull);
+            const QJsonArray nLines = sbFull.value("lines").toArray();
+            if (CHECK_EQ(int(nLines.size()), 4)) {
+                CHECK(nLines[0].toObject().value("speech_rate").toDouble() > 0.0);
+                CHECK(!nLines[1].toObject().contains("speech_rate")); // silent beat
+                const QJsonObject sh2 = nLines[2].toObject().value("shots").toArray().first().toObject();
+                CHECK_EQ(sh2.value("word").toString(), QString("boom!"));
+                CHECK(std::abs(sh2.value("off_ms").toInt()) <= 34);
+            }
+
+            // Original recording untouched, no sidecar .words.json
+            const QByteArray fullAfter = [&] { QFile f(fullRec); f.open(QIODevice::ReadOnly); return f.readAll(); }();
+            CHECK_EQ(fullAfter, fullBefore);
+            CHECK(!QFileInfo::exists(fullRec + ".words.json"));
+
+            ProjectData back;
+            CHECK(ProjectFile::load(projFull, &back, nullptr));
+            // Exactly ONE media pool entry for full_story.wav (no new audio files created)
+            int poolCount = 0;
+            for (const MediaInfo& m : back.media)
+                if (QFileInfo(m.path).fileName() == QLatin1String("full_story.wav")) ++poolCount;
+            CHECK_EQ(poolCount, 1);
+
+            // 3 voice clips on A1, all referencing fullRec with strictly ascending non-overlapping in/out source ranges
+            if (CHECK_EQ(int(back.timeline.audio[0].clips.size()), 3)) {
+                const Clip& v0 = back.timeline.audio[0].clips[0];
+                const Clip& v1 = back.timeline.audio[0].clips[1];
+                const Clip& v2 = back.timeline.audio[0].clips[2];
+                CHECK_EQ(v0.mediaPath, fullRec);
+                CHECK_EQ(v1.mediaPath, fullRec);
+                CHECK_EQ(v2.mediaPath, fullRec);
+                CHECK(v0.out < v1.in && v1.out < v2.in);
+                // Line 2 is a silent beat (24 frames = 0.8s) -> gap between v0 and v1 includes line 2
+                CHECK(v1.start >= back.timeline.video[0].clips[2].start);
+            }
+
+            // `check` must report no false audio_hole warnings
+            const QJsonObject chk = runCmd("check", {{"source", projFull}});
+            for (const QJsonValue& iv : chk.value("issues").toArray()) {
+                const QJsonObject io = iv.toObject();
+                if (io.value("severity").toString() == QLatin1String("warning"))
+                    CHECK(io.value("check").toString() != QLatin1String("audio_hole"));
+            }
+
+            // One undo step restores empty timeline
+            FakeLiveHost host;
+            ProjectData init;
+            init.format = {320, 180, {30, 1}};
+            init.timeline = emptyTimeline();
+            host.project.load(init);
+            host.path = QDir(dir).filePath("live_full.schneidi");
+            Cli::Live::ScopedHost guard(&host);
+            const int undoBefore = host.project.undoStack()->index();
+            runCmd("edit", {{"project", "@app"}, {"ops", QJsonArray{opFull}}});
+            CHECK_EQ(host.project.undoStack()->index(), undoBefore + 1);
+            host.project.undoStack()->undo();
+            CHECK(host.project.timeline().video[0].clips.isEmpty());
+            for (const Track& a : host.project.timeline().audio) CHECK(a.clips.isEmpty());
+        }
+
+        // B: Op `audio` WITHOUT whisper: clear pauses succeed; ambiguous pauses fail with clear instructions
+        {
+            const QString projPause = QDir(dir).filePath("full_pause.schneidi");
+            writeBlankProject(projPause);
+            const QJsonObject opPause{
+                {"op", "storyboard"},
+                {"audio", fullRec},
+                {"captions", "word"},
+                {"lines", QJsonArray{
+                    QJsonObject{{"text", "Opening line."}, {"media", clips[0]}},
+                    QJsonObject{{"text", "Middle line here."}, {"media", clips[1]}},
+                    QJsonObject{{"text", "Final beat."}, {"media", clips[2]}}
+                }}
+            };
+            runCmd("edit", {{"project", projPause}, {"ops", QJsonArray{opPause}}});
+            ProjectData back;
+            CHECK(ProjectFile::load(projPause, &back, nullptr));
+            if (CHECK_EQ(int(back.timeline.audio[0].clips.size()), 3)) {
+                CHECK(back.timeline.audio[0].clips[0].out < back.timeline.audio[0].clips[1].in);
+                CHECK(back.timeline.audio[0].clips[1].out < back.timeline.audio[0].clips[2].in);
+            }
+
+            // Ambiguous pauses (3 equal 0.7 s pauses for 3 lines) -> error saying what to do, nothing placed
+            const QString ambRec = QDir(dir).filePath("amb_story.wav");
+            writeSegmentedWav(ambRec, 22050, {
+                {0.2, false}, {0.6, true}, {0.7, false}, {0.6, true}, {0.7, false}, {0.6, true}, {0.7, false}, {0.6, true}, {0.2, false}
+            });
+            const QString projAmb = QDir(dir).filePath("full_amb.schneidi");
+            writeBlankProject(projAmb);
+            const QString ambErr = editError(projAmb, {QJsonObject{
+                {"op", "storyboard"},
+                {"audio", ambRec},
+                {"lines", QJsonArray{
+                    QJsonObject{{"text", "One."}, {"media", clips[0]}},
+                    QJsonObject{{"text", "Two."}, {"media", clips[1]}},
+                    QJsonObject{{"text", "Three."}, {"media", clips[2]}}
+                }}
+            }});
+            CHECK(!ambErr.isEmpty());
+            CHECK(ambErr.contains("whisper", Qt::CaseInsensitive) && ambErr.contains("audio", Qt::CaseInsensitive));
+            ProjectData ambEmpty;
+            CHECK(ProjectFile::load(projAmb, &ambEmpty, nullptr));
+            CHECK(ambEmpty.timeline.video[0].clips.isEmpty());
+            CHECK(ambEmpty.media.isEmpty());
+        }
+
+        // C: Missing line text with op `audio` + injected words -> error naming line, its text, and what was heard
+        {
+            const QString projMissLine = QDir(dir).filePath("full_miss.schneidi");
+            writeBlankProject(projMissLine);
+            const QJsonObject injected{
+                {fullRec, QJsonObject{{"language", "en"},
+                                      {"words", QJsonArray{
+                                          QJsonArray{320, 620, "Opening"}, QJsonArray{650, 1150, "line."},
+                                          QJsonArray{2220, 2600, "Something"}, QJsonArray{2870, 3250, "else!"}
+                                      }}}}
+            };
+            const QString missErr = editError(projMissLine, {QJsonObject{
+                {"op", "storyboard"},
+                {"audio", fullRec},
+                {"_transcripts", injected},
+                {"lines", QJsonArray{
+                    QJsonObject{{"text", "Opening line."}, {"media", clips[0]}},
+                    QJsonObject{{"text", "Totally missing words."}, {"media", clips[1]}}
+                }}
+            }});
+            CHECK(!missErr.isEmpty());
+            CHECK(missErr.contains("2"));
+            CHECK(missErr.contains("Totally missing words."));
+            CHECK(missErr.contains("Something"));
+        }
+
+        // D: Validation conflicts with op `audio`
+        {
+            const QString projConf = QDir(dir).filePath("full_conf.schneidi");
+            writeBlankProject(projConf);
+            CHECK(editError(projConf, {QJsonObject{
+                {"op", "storyboard"}, {"audio", fullRec}, {"voice", voice},
+                {"lines", QJsonArray{QJsonObject{{"text", "One."}, {"media", clips[0]}}}}
+            }}).startsWith("BAD_ARGUMENT"));
+            CHECK(editError(projConf, {QJsonObject{
+                {"op", "storyboard"}, {"audio", fullRec}, {"speed", 1.2},
+                {"lines", QJsonArray{QJsonObject{{"text", "One."}, {"media", clips[0]}}}}
+            }}).startsWith("BAD_ARGUMENT"));
+            CHECK(editError(projConf, {QJsonObject{
+                {"op", "storyboard"}, {"audio", fullRec},
+                {"lines", QJsonArray{QJsonObject{{"text", "One."}, {"audio", fullRec}, {"media", clips[0]}}}}
+            }}).startsWith("BAD_ARGUMENT"));
+            CHECK(editError(projConf, {QJsonObject{
+                {"op", "storyboard"}, {"audio", fullRec},
+                {"lines", QJsonArray{QJsonObject{{"text", "One."}, {"voice", voice}, {"media", clips[0]}}}}
+            }}).startsWith("BAD_ARGUMENT"));
+            CHECK(editError(projConf, {QJsonObject{
+                {"op", "storyboard"}, {"audio", fullRec},
+                {"lines", QJsonArray{QJsonObject{{"hold", "1s"}, {"media", stillPath}}}}
+            }}).startsWith("BAD_ARGUMENT"));
+            ProjectData confEmpty;
+            CHECK(ProjectFile::load(projConf, &confEmpty, nullptr));
+            CHECK(confEmpty.timeline.video[0].clips.isEmpty());
+            CHECK(confEmpty.media.isEmpty());
+        }
+    }
+    // ---- An existing transcript of a recording is the user's: used, never overwritten ----
+    {
+        std::printf("op: recording with an existing transcript keeps it\n");
+        const QString rec = QDir(dir).filePath("rec_keep.wav");
+        writeSegmentedWav(rec, 22050, {{0.2, false}, {1.0, true}, {0.2, false}});
+        const QString proj = QDir(dir).filePath("rec_keep.schneidi");
+        writeBlankProject(proj);
+        runCmd("import", {{"project", proj}, {"files", QJsonArray{rec}}});
+        ProjectData d;
+        CHECK(ProjectFile::load(proj, &d, nullptr));
+        const MediaTranscript mine{0, "en", {w(250, 600, "Helo"), w(650, 1100, "wrld")}};
+        for (MediaInfo& m : d.media)
+            if (m.path == rec) m.transcripts = {mine};
+        CHECK(ProjectFile::save(d, proj, nullptr));
+        const QJsonObject injected{
+            {rec, QJsonObject{{"language", "en"}, {"words", QJsonArray{QJsonArray{300, 900, "other"}}}}}};
+        runCmd("edit", {{"project", proj},
+                        {"ops", QJsonArray{QJsonObject{
+                             {"op", "storyboard"}, {"_transcripts", injected},
+                             {"lines", QJsonArray{QJsonObject{{"audio", rec}, {"text", "Hello world."},
+                                                              {"media", clips[0]}}}}}}}});
+        ProjectData after;
+        CHECK(ProjectFile::load(proj, &after, nullptr));
+        bool found = false;
+        for (const MediaInfo& m : after.media)
+            if (m.path == rec) found = m.transcript(0) && *m.transcript(0) == mine;
+        CHECK(found);
+    }
+
+    // ---- max_gap with a measured transcript whose word count differs from the script ----
+    {
+        std::printf("op: max_gap with a different word count in the transcript\n");
+        const QString rec = QDir(dir).filePath("rec_count.wav");
+        writeSegmentedWav(rec, 22050, {{0.2, false}, {1.0, true}, {1.3, false}, {0.8, true}, {0.2, false}});
+        const QString proj = QDir(dir).filePath("rec_count.schneidi");
+        writeBlankProject(proj);
+        const QJsonObject injected{
+            {rec, QJsonObject{{"language", "en"},
+                              {"words", QJsonArray{QJsonArray{200, 600, "one"}, QJsonArray{700, 1200, "two"},
+                                                   QJsonArray{2500, 3300, "threefour"}}}}}};
+        runCmd("edit", {{"project", proj},
+                        {"ops", QJsonArray{QJsonObject{
+                             {"op", "storyboard"}, {"_transcripts", injected}, {"max_gap", 0.3},
+                             {"lines", QJsonArray{QJsonObject{{"audio", rec}, {"text", "One two three four."},
+                                                              {"media", clips[0]}}}}}}}});
+        ProjectData after;
+        CHECK(ProjectFile::load(proj, &after, nullptr));
+        if (CHECK(!after.timeline.audio.isEmpty())) CHECK_EQ(int(after.timeline.audio[0].clips.size()), 2);
+    }
+
+    // ---- Pause split + max_gap: the words stored on the recording are in the file's time ----
+    {
+        std::printf("op: stored estimated words stay in source time after max_gap\n");
+        const QString rec = QDir(dir).filePath("rec_src.wav");
+        writeSegmentedWav(rec, 22050, {{0.2, false}, {0.8, true}, {1.5, false}, {0.8, true},
+                                       {2.6, false}, {0.8, true}, {0.2, false}});
+        const QString proj = QDir(dir).filePath("rec_src.schneidi");
+        writeBlankProject(proj);
+        runCmd("edit", {{"project", proj},
+                        {"ops", QJsonArray{QJsonObject{
+                             {"op", "storyboard"}, {"audio", rec}, {"max_gap", 0.3},
+                             {"lines", QJsonArray{
+                                  QJsonObject{{"text", "one two three four"}, {"media", clips[0]}},
+                                  QJsonObject{{"text", "five"}, {"media", clips[1]}}}}}}}});
+        ProjectData after;
+        CHECK(ProjectFile::load(proj, &after, nullptr));
+        bool checked = false;
+        for (const MediaInfo& m : after.media) {
+            if (m.path != rec || !m.transcript(0) || m.transcript(0)->words.size() != 5) continue;
+            checked = true;
+            const QVector<TranscriptWord>& words = m.transcript(0)->words;
+            CHECK(words[3].to >= 3100); // line 1 ends at 3300 ms in the file
+            CHECK(words[4].from >= 5700);
+        }
+        CHECK(checked);
+    }
+
 }
 
 } // namespace
@@ -1560,6 +2438,9 @@ int main(int argc, char** argv)
     testMusicPlanning();
     testSlowDownAndTooShort();
     testSilentBeatAndTwoShots();
+    testVoiceTrimAndMaxGap();
+    testSpeechRate();
+    testSingleAudioSplit();
     testFrameRates30And2997();
 
     QTemporaryDir tmp;

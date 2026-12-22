@@ -190,7 +190,7 @@ int main(int argc, char** argv)
             if (c.mediaPath.endsWith("wide.mp4") || c.mediaPath.endsWith("wide.png")) return 16.0 / 9.0;
             if (c.mediaPath.endsWith("other.mp4")) return 4.0 / 3.0;
             if (c.mediaPath.endsWith("almost.mp4")) return 1080.0 / 1900.0; // ~1.04% diff < 2%
-            if (c.mediaPath.endsWith("vert.mp4")) return 9.0 / 16.0;
+            if (QFileInfo(c.mediaPath).fileName().startsWith("vert")) return 9.0 / 16.0;
             return 0.0;
         };
 
@@ -282,6 +282,126 @@ int main(int argc, char** argv)
                 CHECK_EQ(issues[0].clip, 5);
                 CHECK_EQ(issues[1].clip, 7);
             }
+        }
+
+        // Hidden by an opaque full-frame clip above it (K5 Part 5):
+        // completely hidden -> no warning; partly hidden -> warned ONLY for the visible part(s);
+        // semi-transparent / non-full-frame / keyed / faded / hidden upper clip -> still warned.
+        {
+            // 1. Completely hidden by opaque 9:16 clip on V2 -> no bars warning
+            Timeline tl;
+            tl.video.resize(2);
+            tl.video[0].clips << clip(1, 0, 100, "/x/wide.mp4");
+            tl.video[1].clips << clip(2, 0, 100, "/x/vert.mp4");
+            CHECK(ExportCheck::bars(tl, 0, 100, v, aspectOf).isEmpty());
+
+            // 2. Completely hidden by opaque fit:'blur' or zoomed 16:9 clip or solid full-frame rect on V2 -> no warning
+            tl.video[1].clips[0] = clip(2, 0, 100, "/x/wide.mp4");
+            tl.video[1].clips[0].transform.fill = FitFill::Blur;
+            CHECK(ExportCheck::bars(tl, 0, 100, v, aspectOf).isEmpty());
+
+            tl.video[1].clips[0].transform.fill = FitFill::None;
+            tl.video[1].clips[0].transform.zoomX = tl.video[1].clips[0].transform.zoomY = 1920.0 / (1080.0 * 9.0 / 16.0);
+            CHECK(ExportCheck::bars(tl, 0, 100, v, aspectOf).isEmpty());
+
+            Clip solid = clip(3, 0, 100);
+            solid.title.kind = TitleKind::Shape;
+            solid.title.shape.kind = ShapeKind::Rect;
+            solid.title.shape.fill = ShapeFill::Color;
+            solid.title.shape.width = 1080;
+            solid.title.shape.height = 1920;
+            solid.title.color = Qt::black;
+            tl.video[1].clips = {solid};
+            CHECK(ExportCheck::bars(tl, 0, 100, v, aspectOf).isEmpty());
+
+            // 3. Partly hidden in the middle [25, 75) -> warned ONLY for [0, 25) and [75, 100)
+            tl.video[1].clips = {clip(2, 25, 50, "/x/vert.mp4")};
+            const auto midHidden = ExportCheck::bars(tl, 0, 100, v, aspectOf);
+            if (CHECK_EQ(checks(midHidden), QStringList({"bars", "bars"}))) {
+                CHECK_EQ(midHidden[0].clip, 1);
+                CHECK_EQ(midHidden[0].from, 0);
+                CHECK_EQ(midHidden[0].to, 25);
+                CHECK_EQ(midHidden[1].clip, 1);
+                CHECK_EQ(midHidden[1].from, 75);
+                CHECK_EQ(midHidden[1].to, 100);
+            }
+
+            // 4. Partly hidden at start [0, 60) -> warned ONLY for [60, 100)
+            tl.video[1].clips = {clip(2, 0, 60, "/x/vert.mp4")};
+            const auto startHidden = ExportCheck::bars(tl, 0, 100, v, aspectOf);
+            if (CHECK_EQ(checks(startHidden), QStringList({"bars"}))) {
+                CHECK_EQ(startHidden[0].clip, 1);
+                CHECK_EQ(startHidden[0].from, 60);
+                CHECK_EQ(startHidden[0].to, 100);
+            }
+
+            // 5. Full-frame clip on V2 with fadeIn=15, fadeOut=10 -> visible during fades [0, 15) and [90, 100)
+            Clip faded = clip(2, 0, 100, "/x/vert.mp4");
+            faded.fadeIn = 15;
+            faded.fadeOut = 10;
+            tl.video[1].clips = {faded};
+            const auto fadedRes = ExportCheck::bars(tl, 0, 100, v, aspectOf);
+            if (CHECK_EQ(checks(fadedRes), QStringList({"bars", "bars"}))) {
+                CHECK_EQ(fadedRes[0].from, 0);
+                CHECK_EQ(fadedRes[0].to, 15);
+                CHECK_EQ(fadedRes[1].from, 90);
+                CHECK_EQ(fadedRes[1].to, 100);
+            }
+
+            // 6. NOT hidden: semi-transparent, non-full-frame, PiP, keyed, rotated, text title, hidden track
+            const auto stillFull = [&](const Clip& upper, bool hideTrack = false) {
+                Timeline t;
+                t.video.resize(2);
+                t.video[0].clips << clip(1, 0, 100, "/x/wide.mp4");
+                t.video[1].hidden = hideTrack;
+                t.video[1].clips << upper;
+                const auto res = ExportCheck::bars(t, 0, 100, v, aspectOf);
+                return res.size() == 1 && res[0].check == "bars" && res[0].clip == 1
+                       && res[0].from == 0 && res[0].to == 100;
+            };
+            Clip semi = clip(2, 0, 100, "/x/vert.mp4");
+            semi.transform.opacity = 50;
+            CHECK(stillFull(semi));
+
+            Clip pip = clip(2, 0, 100, "/x/vert.mp4");
+            pip.transform.zoomX = pip.transform.zoomY = 0.5;
+            CHECK(stillFull(pip));
+
+            Clip rotated = clip(2, 0, 100, "/x/vert.mp4");
+            rotated.transform.rotation = 15;
+            CHECK(stillFull(rotated));
+
+            Clip keyed = clip(2, 0, 100, "/x/vert.mp4");
+            keyed.effects << EffectInstance{"chromakey", {}, true};
+            CHECK(stillFull(keyed));
+
+            Clip shaped = clip(2, 0, 100, "/x/vert.mp4");
+            shaped.effects << EffectInstance{"clip_shape", {}, true};
+            CHECK(stillFull(shaped));
+
+            Clip semiSolid = solid;
+            semiSolid.title.color = QColor(0, 0, 0, 128);
+            CHECK(stillFull(semiSolid));
+
+            CHECK(stillFull(title(2, 0, 100, "HELLO", 0, 0)));
+            CHECK(stillFull(clip(2, 0, 100, "/x/vert.mp4"), true)); // hidden track
+            Clip disabled = clip(2, 0, 100, "/x/vert.mp4");
+            disabled.enabled = false;
+            CHECK(stillFull(disabled));
+            // Pictures with see-through pixels (overlays) and video formats that can carry alpha hide nothing
+            QTemporaryDir pics;
+            QImage overlay(108, 192, QImage::Format_ARGB32);
+            overlay.fill(Qt::transparent);
+            const QString see = pics.filePath("vert_overlay.png"), solidPng = pics.filePath("vert_solid.png");
+            CHECK(overlay.save(see));
+            overlay.fill(QColor(10, 20, 30, 255));
+            CHECK(overlay.save(solidPng));
+            CHECK(stillFull(clip(2, 0, 100, see)));
+            CHECK(!stillFull(clip(2, 0, 100, solidPng)));
+            CHECK(stillFull(clip(2, 0, 100, "/x/vert.mov")));
+            CHECK(stillFull(clip(2, 0, 100, "/x/vert.webm")));
+            // A non-full-frame 16:9 clip on V2 does NOT hide V1's bars above/below it
+            CHECK(stillFull(clip(2, 0, 100, "/x/wide.mp4")));
         }
     }
 
@@ -536,6 +656,14 @@ int main(int argc, char** argv)
             m2.transcripts << MediaTranscript{0, "en", {{0, 500, "world"}}};
             const QVector<MediaInfo> media{m1, m2};
             CHECK(ExportCheck::audioHoles(tr, spPeaks, 0, f, media).isEmpty());
+            // SFX hit on an SFX track landing right at the end of a speech pause must not cause a false audio_hole warning
+            Timeline trSfx = tr;
+            Track sfxTr;
+            sfxTr.kind = TrackKind::Audio;
+            sfxTr.name = "SFX";
+            sfxTr.clips << clip(9, 64, 15, "/x/hit.wav");
+            trSfx.audio << sfxTr;
+            CHECK(ExportCheck::audioHoles(trSfx, spPeaks, 0, f, media).isEmpty());
             tr.audio[0].clips[1].start = 85;
             pauseInfo = ExportCheck::audioHoles(tr, p35, 0, f, media);
             CHECK(pauseInfo.size() == 1 && pauseInfo[0].severity == ExportCheck::Severity::Info);
