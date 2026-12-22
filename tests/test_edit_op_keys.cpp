@@ -526,7 +526,7 @@ int main(int argc, char** argv)
         CHECK(hasNestedKeys(opHelp("title"), "shadow", {"on", "x", "y", "soft", "color", "opacity"}));
         CHECK(hasNestedKeys(opHelp("title"), "enter", {"type", "duration"}));
         CHECK(hasNestedKeys(opHelp("title"), "scroll", {"type", "hold"}));
-        CHECK(hasNestedKeys(opHelp("captions"), "words[]", {"from", "to", "text", "speaker"}));
+        CHECK(hasNestedKeys(opHelp("captions"), "words[]", {"from", "to", "text", "speaker", "stress"}));
         CHECK(hasNestedKeys(opHelp("speed_ramp"), "points[]", {"at", "speed", "smooth"}));
         CHECK(hasNestedKeys(opHelp("smart_bin"), "rules", {"match", "words", "kind", "fps", "date"}));
         CHECK(hasNestedKeys(opHelp("smart_bin"), "rules.date", {"from", "to"}));
@@ -547,7 +547,7 @@ int main(int argc, char** argv)
         CHECK(hasNestedKeys(opHelp("draw"), "follow", {"clip", "node"}));
         CHECK(hasNestedKeys(opHelp("fill"), "value", {"file", "from", "to", "text"}));
         CHECK(hasNestedKeys(opHelp("cut_pauses"), "ranges[]", {"from", "to"}));
-        CHECK(hasNestedKeys(opHelp("storyboard"), "lines[]", {"text", "voice", "media", "shots", "in", "action", "on", "pause", "hold", "sound", "sfx"}));
+        CHECK(hasNestedKeys(opHelp("storyboard"), "lines[]", {"text", "voice", "media", "shots", "in", "action", "on", "pause", "hold", "sound", "sfx", "stress"}));
         CHECK(hasNestedKeys(opHelp("storyboard"), "lines[].shots[]", {"media", "from", "in", "action", "on", "sound"}));
         CHECK(hasNestedKeys(opHelp("storyboard"), "lines[].sfx[]", {"sound", "on", "at", "db"}));
         CHECK(hasNestedKeys(opHelp("snap_to_beat"), "events[]", {"clip", "offset", "from_end", "source", "media"}));

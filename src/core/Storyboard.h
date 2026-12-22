@@ -60,6 +60,7 @@ struct LineInput {
     std::optional<int> pauseFrames; // optional line-level pause override (frames, >= 0)
     QVector<ShotInput> shots;       // >= 1 shot
     QVector<SfxInput> sfx;          // optional per-line sound effects
+    QVector<WordRef> stress;        // optional words to emphasize in captions
 };
 
 struct Options {
@@ -96,6 +97,7 @@ struct LinePlan {
     int toFrame = 0;      // timeline end frame of this line's picture slot (exclusive)
     int speechFrames = 0; // 0 for a silent beat
     QVector<ShotPlan> shots;
+    QVector<int> stressedWords; // sorted, deduplicated 0-based word indices into this line's words
 };
 
 struct SfxPlan {

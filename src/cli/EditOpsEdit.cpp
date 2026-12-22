@@ -191,7 +191,7 @@ const QStringList kText3dKeys{"on", "depth", "bevel", "rot_x", "rot_y", "rot_z",
                               "light_angle", "light_height", "side", "shine", "metal"};
 const QStringList kAnimKeys{"type", "duration"};
 const QStringList kScrollKeys{"type", "hold"};
-const QStringList kCaptionWordKeys{"from", "to", "text", "speaker"};
+const QStringList kCaptionWordKeys{"from", "to", "text", "speaker", "stress"};
 const QStringList kSpeedRampPointKeys{"at", "speed", "smooth"};
 const QStringList kMinMaxKeys{"min", "max"};
 const QStringList kDateRangeKeys{"from", "to"};
@@ -830,7 +830,7 @@ void opCaptions(Session& s, const QJsonObject& op)
         const QJsonArray arr = op.value("words").toArray();
         for (int i = 0; i < arr.size(); ++i) {
             const QString where = QString("words[%1]").arg(i);
-            if (!arr[i].isObject()) fail("BAD_ARGUMENT", where + ": must be an object {from, to, text, speaker?}");
+            if (!arr[i].isObject()) fail("BAD_ARGUMENT", where + ": must be an object {from, to, text, speaker?, stress?}");
             const QJsonObject o = arr[i].toObject();
             checkObjectKeys(o, kCaptionWordKeys, where, kRangeExtraKeys);
             if (!o.contains("from")) fail("BAD_ARGUMENT", QString("%1: missing 'from'").arg(where));
@@ -839,6 +839,10 @@ void opCaptions(Session& s, const QJsonObject& op)
             w.to = w.spokenTo = std::max(w.from + 1, o.contains("to") ? timeValue(s, o.value("to"), where + ".to") : w.from + 1);
             w.text = o.value("text").toString().trimmed();
             w.track = o.value("speaker").toInt(0); // (a caption never mixes two speakers' words)
+            if (o.contains("stress") && !o.value("stress").isNull()) {
+                if (!o.value("stress").isBool()) fail("BAD_ARGUMENT", where + ".stress must be true or false");
+                w.stress = o.value("stress").toBool();
+            }
             bySpeaker = bySpeaker || o.contains("speaker");
             if (!w.text.isEmpty()) words << w;
         }
@@ -868,6 +872,17 @@ void opCaptions(Session& s, const QJsonObject& op)
     if (op.contains("from") || op.contains("to")) {
         const int from = timeOf(s, op, "from", 0), to = timeOf(s, op, "to", INT_MAX);
         words.removeIf([&](const TranscriptCut::Word& w) { return w.from < from || w.from >= to; });
+    }
+    if (op.contains("stress") && !op.value("stress").isNull()) {
+        if (!op.value("stress").isArray()) fail("BAD_ARGUMENT", "'stress' must be a list of words to emphasize");
+        QStringList stressWords;
+        const QJsonArray sa = op.value("stress").toArray();
+        for (int i = 0; i < sa.size(); ++i) {
+            if (!sa[i].isString() || sa[i].toString().trimmed().isEmpty())
+                fail("BAD_ARGUMENT", QString("stress[%1] must be a non-empty word string").arg(i));
+            stressWords << sa[i].toString().trimmed();
+        }
+        Captions::applyStressWords(words, stressWords);
     }
     Captions::Options o;
     const double fps = s.project.frameRate();
@@ -1562,13 +1577,15 @@ void addEditOps(QVector<OpDef>& ops)
                  "with 'subtitle').",
                  opAddSubtitleTrack}
         << OpDef{"captions",
-                 "{op:'captions', style?:'karaoke'|'word'|'beat'|'lines', words?:[{from, to, text, speaker?}], speakers?:[names], "
-                 "track?:'A1', from?, to?, max_words?, beats?:[times], bpm?, first_beat?, name?}",
+                 "{op:'captions', style?:'karaoke'|'word'|'beat'|'lines', words?:[{from, to, text, speaker?, stress?}], "
+                 "stress?:[words], speakers?:[names], track?:'A1', from?, to?, max_words?, beats?:[times], bpm?, "
+                 "first_beat?, name?}",
                  "word-by-word captions (shorts/reels style) from the transcript as a new, visible subtitle track",
                  "style: karaoke = the phrase stays, the spoken word lights up (highlight colour, slightly bigger); "
                  "word = one word at a time that pops in; beat = word by word, each word on the next beat (beats: "
                  "the times from `beats` with beats:true, or bpm + first_beat for a regular grid); lines = plain "
-                 "subtitles with word times. Words: the media transcripts (Transcript panel; they follow trims and "
+                 "subtitles with word times. stress:[words] (or words[].stress:true) emphasizes individual words in "
+                 "accent colour and larger size. Words: the media transcripts (Transcript panel; they follow trims and "
                  "speed changes, track = only that audio track's clips) or words = the 'words' list of `transcribe` "
                  "on the project with words:true (timeline frames; speaker: a number per voice - several speakers get a "
                  "visible track each, named by speakers[n], all at their own times: one talking over another is shown "

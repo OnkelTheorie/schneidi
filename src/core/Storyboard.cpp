@@ -427,6 +427,30 @@ Plan plan(const QVector<LineInput>& lines, const Options& options)
             out.sfx << sp;
         }
 
+        // Resolve per-line stressed words (case/punctuation-insensitive text matches all occurrences in the line)
+        if (!line.stress.isEmpty()) {
+            if (!spoken)
+                return fail(QStringLiteral("line %1: 'stress' requires spoken 'text'").arg(lineNum));
+            for (const WordRef& sr : line.stress) {
+                QString err;
+                const int first = resolveWord(line.words, sr, lineNum, QStringLiteral("stress"), &err);
+                if (first < 0) return fail(err);
+                if (sr.kind == WordRef::Kind::Index) {
+                    if (!lp.stressedWords.contains(first)) lp.stressedWords << first;
+                } else {
+                    const QString query = sr.text.trimmed();
+                    const QString cleanQuery = stripPunct(query);
+                    for (int j = 0; j < line.words.size(); ++j) {
+                        const bool hit = line.words[j].text.trimmed().compare(query, Qt::CaseInsensitive) == 0
+                                         || (!cleanQuery.isEmpty()
+                                             && stripPunct(line.words[j].text).compare(cleanQuery, Qt::CaseInsensitive) == 0);
+                        if (hit && !lp.stressedWords.contains(j)) lp.stressedWords << j;
+                    }
+                }
+            }
+            std::sort(lp.stressedWords.begin(), lp.stressedWords.end());
+        }
+
         out.lines << lp;
     }
 

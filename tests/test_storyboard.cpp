@@ -6,6 +6,7 @@
 #include "cli/Commands.h"
 #include "cli/CommandsDetail.h"
 #include "cli/Live.h"
+#include "core/Captions.h"
 #include "core/ExportCheck.h"
 #include "core/LiveHost.h"
 #include "core/Project.h"
@@ -454,6 +455,42 @@ void testSfxPlanning()
     badWord.sfx = {Storyboard::SfxInput{"hit", Storyboard::WordRef::byText("nope"), Storyboard::SfxInput::At::Default, std::nullopt}};
     const Storyboard::Plan pBad = Storyboard::plan({badWord}, makeOpts(r30));
     CHECK(!pBad.ok && pBad.error.contains("boom!"));
+}
+
+void testStressPlanning()
+{
+    std::printf("pure: lines[].stress resolution (text, duplicates, 1-based index, errors)\n");
+    const FrameRate r30{30, 1};
+    const QVector<TranscriptWord> words{
+        w(100, 300, "No,"), w(350, 600, "wait,"), w(650, 900, "no!")};
+    Storyboard::LineInput li;
+    li.text = "No, wait, no!";
+    li.speechFrames = 45;
+    li.words = words;
+    li.shots = {{"a.mp4", 200, false}};
+    li.stress = {Storyboard::WordRef::byText("no")};
+    const Storyboard::Plan p = Storyboard::plan({li}, makeOpts(r30));
+    if (CHECK(p.ok)) {
+        // Both occurrences of "no" matched (case & punctuation insensitive)
+        CHECK_EQ(p.lines[0].stressedWords, (QVector<int>{0, 2}));
+    }
+
+    // By 1-based index
+    li.stress = {Storyboard::WordRef::byIndex(2)};
+    const Storyboard::Plan p2 = Storyboard::plan({li}, makeOpts(r30));
+    if (CHECK(p2.ok)) CHECK_EQ(p2.lines[0].stressedWords, (QVector<int>{1}));
+
+    // Unknown word fails and lists line words
+    li.stress = {Storyboard::WordRef::byText("missing")};
+    const Storyboard::Plan pBad = Storyboard::plan({li}, makeOpts(r30));
+    CHECK(!pBad.ok && pBad.error.contains("wait,"));
+
+    // Stress on silent beat fails
+    Storyboard::LineInput silent;
+    silent.holdFrames = 30;
+    silent.shots = {{"still.png", 150, true}};
+    silent.stress = {Storyboard::WordRef::byText("hi")};
+    CHECK(!Storyboard::plan({silent}, makeOpts(r30)).ok);
 }
 
 void testSlowDownAndTooShort()
@@ -1083,6 +1120,47 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
         CHECK(stillEmpty.timeline.video[0].clips.isEmpty());
         CHECK(stillEmpty.media.isEmpty());
     }
+
+    // ---- 10. Part 3: lines[].stress stands out in captions + errors before placement ----
+    {
+        const QString projStress = QDir(dir).filePath("stress.schneidi");
+        writeBlankProject(projStress);
+        const QJsonObject opStress{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"captions", "karaoke"},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "Drop the hammer now!"}, {"media", clips[0]}, {"stress", QJsonArray{"hammer"}}},
+                QJsonObject{{"text", "Wait for it."}, {"media", clips[1]}, {"stress", QJsonArray{1, 3}}}
+            }}
+        };
+        runCmd("edit", {{"project", projStress}, {"ops", QJsonArray{opStress}}});
+        ProjectData back;
+        CHECK(ProjectFile::load(projStress, &back, nullptr));
+        if (CHECK_EQ(int(back.timeline.subtitles.size()), 1)) {
+            QStringList stressedTexts;
+            for (const SubtitleCue& cue : back.timeline.subtitles[0].cues) {
+                const QStringList ws = Captions::words(cue.text);
+                for (int i = 0; i < ws.size() && i < cue.words.size(); ++i)
+                    if (cue.words[i].stress) stressedTexts << ws[i];
+            }
+            CHECK_EQ(stressedTexts, (QStringList{"hammer", "Wait", "it."}));
+        }
+
+        // Unknown stress word fails before placing anything
+        const QString projStressErr = QDir(dir).filePath("stress_err.schneidi");
+        writeBlankProject(projStressErr);
+        const QString err = editError(projStressErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"captions", "karaoke"},
+            {"lines", QJsonArray{QJsonObject{{"text", "Hello world."}, {"media", clips[0]}, {"stress", QJsonArray{"nope"}}}}}
+        }});
+        CHECK(err.startsWith("BAD_ARGUMENT") && err.contains("Hello"));
+        ProjectData empty;
+        CHECK(ProjectFile::load(projStressErr, &empty, nullptr));
+        CHECK(empty.timeline.video[0].clips.isEmpty());
+    }
 }
 
 } // namespace
@@ -1104,6 +1182,7 @@ int main(int argc, char** argv)
     testActionAlignmentAndMisses();
     testActionMissNotes();
     testSfxPlanning();
+    testStressPlanning();
     testSlowDownAndTooShort();
     testSilentBeatAndTwoShots();
     testFrameRates30And2997();

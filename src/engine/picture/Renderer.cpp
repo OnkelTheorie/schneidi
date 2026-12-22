@@ -3080,7 +3080,9 @@ struct Renderer::Impl {
         if (words.isEmpty()) return;
         if (cs.uppercase)
             for (QString& w : words) w = w.toUpper();
-        const int active = Captions::activeWord(cue, f);
+        const int active = cs.mode == CaptionMode::Lines ? -1 : Captions::activeWord(cue, f);
+        const bool cueHasStress = Captions::hasStress(cue);
+        const auto wordStressed = [&](int idx) { return idx >= 0 && idx < cue.words.size() && cue.words[idx].stress; };
         const double sx = ctx.W / ctx.PW, sy = ctx.H / ctx.PH;
         QFont font(t.fontFamily());
         font.setPixelSize(std::max(1, int(std::lround(std::max(1.0, t.size) * sy))));
@@ -3092,7 +3094,9 @@ struct Renderer::Impl {
             if (active < 0) return;
             const QVector<CueWord> times = Captions::timing(cue);
             const Captions::Pop pop = Captions::popIn((f - cue.start - times[active].from) * 1000.0 / ctx.fps, cs.popMs);
-            p.lines = {{Text::Word{words[active], t.color, pop.scale, pop.opacity}}};
+            const bool stressed = wordStressed(active);
+            p.lines = {{Text::Word{words[active], stressed ? Captions::kStressColor : t.color,
+                                   pop.scale * (stressed ? Captions::kStressScale : 1.0), pop.opacity}}};
         } else {
             // Lines broken with the font at project size against the project's line width, then drawn scaled (as the
             // Lines mode): the preview at another size breaks a cue where the export does (the font measured at
@@ -3101,7 +3105,10 @@ struct Renderer::Impl {
             projectFont.setPixelSize(std::max(1, int(std::lround(std::max(1.0, t.size)))));
             const QFontMetricsF fm(projectFont);
             QVector<double> widths;
-            p.reserve = std::max(1.0, cs.highlightScale);
+            const double stressBase = std::max(cs.highlightScale, Captions::kStressScale);
+            const double stressActive = cs.mode == CaptionMode::Karaoke ? stressBase * 1.06 : stressBase;
+            p.reserve = std::max(1.0, cs.mode == CaptionMode::Lines ? 1.0 : cs.highlightScale);
+            if (cueHasStress) p.reserve = std::max(p.reserve, stressActive);
             double widest = 0;
             for (const QString& w : words) widths << fm.horizontalAdvance(w), widest = std::max(widest, widths.last());
             // Room on every line for the widest word grown (Text::drawWords): the lines do not change as it moves
@@ -3110,7 +3117,10 @@ struct Renderer::Impl {
             for (int i = 0; i < words.size(); ++i) {
                 if (starts.contains(i)) p.lines.append(QVector<Text::Word>());
                 const bool now = i == active;
-                p.lines.last() << Text::Word{words[i], now ? cs.highlight : t.color, now ? cs.highlightScale : 1.0, 1.0};
+                const bool stressed = wordStressed(i);
+                const QColor fg = stressed ? Captions::kStressColor : (now ? cs.highlight : t.color);
+                const double scale = stressed ? (now ? stressActive : stressBase) : (now ? cs.highlightScale : 1.0);
+                p.lines.last() << Text::Word{words[i], fg, scale, 1.0};
             }
         }
         const double bottom = std::clamp(ctx.PH - t.posY, 1.0, ctx.PH);
@@ -3135,7 +3145,7 @@ struct Renderer::Impl {
             if (!st.enabled) continue;
             for (const SubtitleCue& cue : st.cues) {
                 if (f < cue.start || f >= cue.end || cue.text.trimmed().isEmpty()) continue;
-                if (st.captions.mode != CaptionMode::Lines) {
+                if (st.captions.mode != CaptionMode::Lines || Captions::hasStress(cue)) {
                     captionLayer(canvas, st, cue, f, ctx);
                     break;
                 }

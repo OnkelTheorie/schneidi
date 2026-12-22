@@ -1276,9 +1276,13 @@ QByteArray toJson(const ProjectData& data, const QString& projectPath)
             QJsonArray cues;
             for (const SubtitleCue& c : t.cues) {
                 QJsonObject co{{"id", c.id}, {"start", c.start}, {"end", c.end}, {"text", c.text}};
-                if (!c.words.isEmpty()) { // word captions: compact as [from, to] per word
+                if (!c.words.isEmpty()) { // word captions: compact as [from, to] (optional 3rd element: stress)
                     QJsonArray words;
-                    for (const CueWord& w : c.words) words << QJsonArray{w.from, w.to};
+                    for (const CueWord& w : c.words) {
+                        QJsonArray wa{w.from, w.to};
+                        if (w.stress) wa << true;
+                        words << wa;
+                    }
                     co["words"] = words;
                 }
                 if (c.hasStyle()) co["style"] = subtitleStyleOverrideToJson(*c.style);
@@ -1659,7 +1663,8 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
                 for (const QJsonValue& wv : c.value("words").toArray()) {
                     const QJsonArray w = wv.toArray();
                     const int from = std::clamp(intOf(w.at(0)), 0, cue.length() - 1);
-                    cue.words << CueWord{from, std::clamp(intOf(w.at(1)), from + 1, cue.length())};
+                    const bool stress = w.size() >= 3 && w.at(2).toBool();
+                    cue.words << CueWord{from, std::clamp(intOf(w.at(1)), from + 1, cue.length()), stress};
                 }
                 if (c.value("style").isObject()) cue.style = subtitleStyleOverrideFromJson(c.value("style").toObject());
                 t.cues << cue;

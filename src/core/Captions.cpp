@@ -24,7 +24,36 @@ bool ownTimes(const SubtitleCue& cue, const QStringList& list)
     return !cue.words.isEmpty() && cue.words.size() == list.size();
 }
 
+QString stripEdgePunct(const QString& text)
+{
+    const QString t = text.trimmed();
+    qsizetype a = 0, b = t.size();
+    while (a < b && (t[a].isPunct() || t[a].isSymbol())) ++a;
+    while (b > a && (t[b - 1].isPunct() || t[b - 1].isSymbol())) --b;
+    return t.mid(a, b - a);
+}
+
 } // namespace
+
+bool hasStress(const SubtitleCue& cue)
+{
+    return std::any_of(cue.words.begin(), cue.words.end(), [](const CueWord& w) { return w.stress; });
+}
+
+void applyStressWords(QVector<TranscriptCut::Word>& words, const QStringList& stressWords)
+{
+    if (words.isEmpty() || stressWords.isEmpty()) return;
+    for (const QString& raw : stressWords) {
+        const QString query = raw.trimmed();
+        if (query.isEmpty()) continue;
+        const QString cleanQuery = stripEdgePunct(query);
+        for (TranscriptCut::Word& w : words) {
+            if (w.text.trimmed().compare(query, Qt::CaseInsensitive) == 0
+                || (!cleanQuery.isEmpty() && stripEdgePunct(w.text).compare(cleanQuery, Qt::CaseInsensitive) == 0))
+                w.stress = true;
+        }
+    }
+}
 
 bool timed(const SubtitleCue& cue)
 {
@@ -102,7 +131,7 @@ void remap(SubtitleCue& cue, const std::function<int(int)>& pos, int newStart, i
             const int from = pos(cue.start + cue.words[i].from), to = std::min(pos(cue.start + cue.words[i].to), newEnd);
             if (to <= from || from < newStart || from >= newEnd) continue;
             kept << list[i];
-            times << CueWord{from - newStart, to - newStart};
+            times << CueWord{from - newStart, to - newStart, cue.words[i].stress};
         }
         if (kept.size() != list.size()) cue.text = kept.join(' ');
         cue.words = times;
@@ -584,7 +613,7 @@ QVector<SubtitleCue> fromWords(const QVector<TranscriptCut::Word>& input, const 
         for (int k = a; k <= b; ++k) {
             text << list[k].text.trimmed();
             const int from = std::max(0, list[k].from - c.start);
-            c.words << CueWord{from, std::max(from + 1, list[k].spokenTo - c.start)};
+            c.words << CueWord{from, std::max(from + 1, list[k].spokenTo - c.start), list[k].stress};
         }
         c.text = text.join(' ');
         cues << c;
@@ -644,7 +673,7 @@ QVector<SubtitleCue> fromWords(const QVector<TranscriptCut::Word>& input, const 
                                       && cutAfter(prev.start) >= c.end && timed(prev) && timed(c);
                 if (joinable) {
                     for (const CueWord& w : c.words)
-                        prev.words << CueWord{w.from + c.start - prev.start, w.to + c.start - prev.start};
+                        prev.words << CueWord{w.from + c.start - prev.start, w.to + c.start - prev.start, w.stress};
                     prev.text += ' ' + c.text;
                     prev.end = c.end;
                     continue;

@@ -25,7 +25,7 @@ namespace Cli::detail {
 
 namespace {
 
-const QStringList kLineKeys{"text", "media", "shots", "in", "action", "on", "pause", "hold", "sound", "voice", "sfx"};
+const QStringList kLineKeys{"text", "media", "shots", "in", "action", "on", "pause", "hold", "sound", "voice", "sfx", "stress"};
 const QStringList kShotKeys{"media", "from", "in", "action", "on", "sound"};
 const QStringList kSfxKeys{"sound", "on", "at", "db"};
 
@@ -115,6 +115,7 @@ bool lineNeedsWords(const QJsonObject& lineObj, bool wantCaptions)
         for (const QJsonValue& fv : lineObj.value("sfx").toArray())
             if (fv.isObject() && fv.toObject().contains("on") && !fv.toObject().value("on").isNull()) return true;
     }
+    if (lineObj.value("stress").isArray() && !lineObj.value("stress").toArray().isEmpty()) return true;
     return false;
 }
 
@@ -318,6 +319,15 @@ void opStoryboard(Session& s, const QJsonObject& op)
             }
         }
 
+        if (lo.contains("stress") && !lo.value("stress").isNull()) {
+            if (!lo.value("stress").isArray())
+                fail("BAD_ARGUMENT", where + QStringLiteral(".stress must be a list of words (text or 1-based numbers)"));
+            const QJsonArray stressArr = lo.value("stress").toArray();
+            li.stress.reserve(stressArr.size());
+            for (int k = 0; k < stressArr.size(); ++k)
+                li.stress << parseWordRef(stressArr[k], QStringLiteral("%1.stress[%2]").arg(where).arg(k));
+        }
+
         needWordsForLine << lineNeedsWords(lo, wantCaptions);
         lineInputs << std::move(li);
     }
@@ -447,19 +457,28 @@ void opStoryboard(Session& s, const QJsonObject& op)
         }
     }
 
+    bool hasAnyStress = false;
+    for (const Storyboard::LinePlan& lp : plan.lines)
+        if (!lp.stressedWords.isEmpty()) hasAnyStress = true;
+
     if (wantCaptions) {
         QJsonArray allWords;
         for (int i = 0; i < plan.lines.size(); ++i) {
             const int lineStart = plan.lines[i].fromFrame;
-            for (const TranscriptWord& w : speechResults[i].words) {
+            for (int wIdx = 0; wIdx < speechResults[i].words.size(); ++wIdx) {
+                const TranscriptWord& w = speechResults[i].words[wIdx];
                 const int from = lineStart + int(std::lround(double(w.from) * fps / 1000.0));
                 const int to = std::max(from + 1, lineStart + int(std::lround(double(w.to) * fps / 1000.0)));
-                allWords << QJsonObject{{"from", from}, {"to", to}, {"text", w.text}};
+                QJsonObject wo{{"from", from}, {"to", to}, {"text", w.text}};
+                if (plan.lines[i].stressedWords.contains(wIdx)) wo["stress"] = true;
+                allWords << wo;
             }
         }
         QJsonObject c{{"op", "captions"}, {"words", allWords}, {"style", captionStyle}};
         if (op.contains("max_words") && !op.value("max_words").isNull()) c["max_words"] = op.value("max_words");
         captionsOp(s, c);
+    } else if (hasAnyStress) {
+        s.notes << QStringLiteral("stress: add captions:'karaoke' (or 'word'/'lines') to display stressed words");
     }
 
     if (s.project.undoStack()->index() > undoBefore + 1) s.project.combineSteps(undoBefore, T("Storyboard"));
@@ -581,7 +600,8 @@ void addStoryboardOps(QVector<OpDef>& ops)
     ops << OpDef{
         "storyboard",
         "{op:'storyboard', lines:[{text?, voice?, media|shots, in?, action?, on?, pause?, hold?, sound?, "
-        "sfx?:[{sound, on?, at?, db?}]}], voice?, speed?, pause?, at?, captions?, max_words?, tail?, track?, voice_track?}",
+        "sfx?:[{sound, on?, at?, db?}], stress?:[words]}], voice?, speed?, pause?, at?, captions?, max_words?, tail?, "
+        "track?, voice_track?}",
         "script to gapless picture story: Piper voice per line, timed shots with action-on-word alignment, sfx, captions",
         "Each entry in lines is one spoken sentence or beat in order (text spoken via Piper, cached per line like "
         "'speak'; without text it is a silent beat and needs hold, e.g. \"2s\"). pause = silence after a line (seconds "
@@ -599,7 +619,8 @@ void addStoryboardOps(QVector<OpDef>& ops)
         "sound or audio file; on = word text or 1-based number; at:'action' lands on the shot's action - default when "
         "the line has an action - or at:'start' at line start; db = optional clip volume, otherwise loudness-matched to "
         "the mix; repeated files reuse one media entry). "
-        "captions: true, 'karaoke', 'word' or 'lines' adds one shared subtitle track across all lines (max_words). "
+        "captions: true, 'karaoke', 'word' or 'lines' adds one shared subtitle track across all lines (max_words); "
+        "lines[].stress:[words] emphasizes those words (text or 1-based numbers) in accent colour and larger size. "
         "voice (default for all lines; each line may override with lines[].voice using the same voice names/paths), "
         "speed (0.5..2), at (default playhead / 0), track (default V1; must be free in the range, nothing "
         "overwritten), voice_track (default first free audio track, one track for all lines). One undo step; all checks "
