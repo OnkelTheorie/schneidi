@@ -819,6 +819,106 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
         CHECK(plainNote.contains("clip starts too late"));
         CHECK(plainNote.contains("ms"));
     }
+
+    // ---- 8. Part 1: per-line voices (lines[].voice + op voice default, errors, one voice track, prepareSpeech) ----
+    {
+        const QString voiceB = QDir(dir).filePath("de_DE-char-medium.onnx");
+        QFile(voiceB).open(QIODevice::WriteOnly);
+        QFile(voiceB + ".json").open(QIODevice::WriteOnly);
+
+        const QString projV = QDir(dir).filePath("voices.schneidi");
+        writeBlankProject(projV);
+        QFile::remove(log);
+        const QJsonObject opVoices{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"captions", "karaoke"},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "Narrator opens."}, {"media", clips[0]}},
+                QJsonObject{{"text", "Character replies!"}, {"media", clips[1]}, {"voice", voiceB}},
+                QJsonObject{{"text", "Narrator closes."}, {"media", clips[2]}}
+            }}
+        };
+        runCmd("edit", {{"project", projV}, {"ops", QJsonArray{opVoices}}});
+        QFile lf(log);
+        CHECK(lf.open(QIODevice::ReadOnly));
+        const QString logText = QString::fromUtf8(lf.readAll());
+        CHECK(logText.contains(voice));
+        CHECK(logText.contains(voiceB));
+
+        ProjectData back;
+        CHECK(ProjectFile::load(projV, &back, nullptr));
+        // All three spoken lines share ONE voice track
+        if (CHECK_EQ(int(back.timeline.audio.size()), 1)) {
+            CHECK_EQ(int(back.timeline.audio[0].clips.size()), 3);
+            const QString p0 = back.timeline.audio[0].clips[0].mediaPath;
+            const QString p1 = back.timeline.audio[0].clips[1].mediaPath;
+            CHECK(p0 != p1);
+            Project p;
+            p.load(back);
+            const MediaInfo* m0 = p.mediaInfo(p0);
+            const MediaInfo* m1 = p.mediaInfo(p1);
+            if (CHECK(m0 && !m0->transcripts.isEmpty())) CHECK_EQ(m0->transcripts.first().language, QString("en"));
+            if (CHECK(m1 && !m1->transcripts.isEmpty())) CHECK_EQ(m1->transcripts.first().language, QString("de"));
+        }
+
+        // No op-level voice at all: every spoken line provides its own voice
+        const QString projNoDefault = QDir(dir).filePath("voices_nodef.schneidi");
+        writeBlankProject(projNoDefault);
+        const QJsonObject opNoDefault{
+            {"op", "storyboard"},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "Voice A speaks."}, {"media", clips[0]}, {"voice", voice}},
+                QJsonObject{{"text", "Voice B speaks."}, {"media", clips[1]}, {"voice", voiceB}}
+            }}
+        };
+        runCmd("edit", {{"project", projNoDefault}, {"ops", QJsonArray{opNoDefault}}});
+        ProjectData back2;
+        CHECK(ProjectFile::load(projNoDefault, &back2, nullptr));
+        CHECK_EQ(int(back2.timeline.audio.size()), 1);
+        CHECK_EQ(int(back2.timeline.audio[0].clips.size()), 2);
+
+        // prepareSpeech pre-synthesizes per-line voices -> 0 new piper calls when edit runs
+        const QString projPrep = QDir(dir).filePath("voices_prep.schneidi");
+        writeBlankProject(projPrep);
+        QDir(Speech::folder(projPrep)).removeRecursively();
+        QFile::remove(log);
+        Cli::Context prepCtx;
+        const QJsonObject prepared =
+            Cli::detail::prepareSpeech(QJsonObject{{"project", projPrep}, {"ops", QJsonArray{opNoDefault}}}, prepCtx);
+        CHECK_EQ(fakeRuns(log), 2);
+        runCmd("edit", {{"project", projPrep}, {"ops", prepared.value("ops")}});
+        CHECK_EQ(fakeRuns(log), 2);
+
+        // Errors: missing/uninstalled line voice -> NOT_INSTALLED, nothing placed; voice on silent beat -> BAD_ARGUMENT
+        const QString projBad = QDir(dir).filePath("voices_bad.schneidi");
+        writeBlankProject(projBad);
+        const QString missingErr = editError(projBad, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "Fine line."}, {"media", clips[0]}},
+                QJsonObject{{"text", "Bad voice."}, {"media", clips[1]}, {"voice", "nonexistent_voice_xyz"}}
+            }}
+        }});
+        CHECK(missingErr.startsWith("NOT_INSTALLED"));
+        ProjectData stillEmpty;
+        CHECK(ProjectFile::load(projBad, &stillEmpty, nullptr));
+        CHECK(stillEmpty.timeline.video[0].clips.isEmpty());
+        CHECK(stillEmpty.timeline.audio[0].clips.isEmpty());
+
+        const QString silentVoiceErr = editError(projBad, {QJsonObject{
+            {"op", "storyboard"},
+            {"lines", QJsonArray{QJsonObject{{"hold", "1s"}, {"media", stillPath}, {"voice", voice}}}}
+        }});
+        CHECK(silentVoiceErr.startsWith("BAD_ARGUMENT"));
+
+        const QString typeErr = editError(projBad, {QJsonObject{
+            {"op", "storyboard"},
+            {"lines", QJsonArray{QJsonObject{{"text", "Hi."}, {"media", clips[0]}, {"voice", 42}}}}
+        }});
+        CHECK(typeErr.startsWith("BAD_ARGUMENT"));
+    }
 }
 
 } // namespace

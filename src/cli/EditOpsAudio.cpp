@@ -1168,15 +1168,15 @@ void noteForeignVoice(Session& s, const QString& voice, const QString& text)
                    .arg(written, name, spoken, better.isEmpty() ? QString() : QString(" - use or install the voice %1").arg(better));
 }
 
-QString resolveVoice(const QJsonObject& op, const QString& text)
+QString resolveVoiceName(const QString& raw, const QString& text)
 {
-    QString voice = op.value("voice").toString().trimmed();
+    QString voice = raw.trimmed();
     if (voice.contains('/') || voice.contains('\\') || voice.endsWith(".onnx", Qt::CaseInsensitive)) voice = absolute(voice);
     else if (!voice.isEmpty()) { // short names ("ramona", "de_DE-ramona") -> the id
         const QVector<const Extensions::Item*> items = Extensions::parseList(voice);
         if (items.size() == 1 && items.first()->kind == Extensions::Kind::Voice) voice = items.first()->id;
     }
-    voice = voice.isEmpty() ? Tts::defaultVoice(text.isEmpty() ? spokenText(op) : text) : voice;
+    voice = voice.isEmpty() ? Tts::defaultVoice(text) : voice;
     if (const QString why = Tts::notReady(voice); !why.isEmpty()) {
         QStringList voices;
         for (const Extensions::Item& i : Extensions::catalog())
@@ -1185,6 +1185,11 @@ QString resolveVoice(const QJsonObject& op, const QString& text)
                                   + "' (voices: " + voices.join(", ") + ")");
     }
     return voice;
+}
+
+QString resolveVoice(const QJsonObject& op, const QString& text)
+{
+    return resolveVoiceName(op.value("voice").toString(), text.isEmpty() ? spokenText(op) : text);
 }
 
 Tts::Result makeSpeech(const Tts::Request& r)

@@ -542,7 +542,7 @@ int main(int argc, char** argv)
         CHECK(hasNestedKeys(opHelp("draw"), "follow", {"clip", "node"}));
         CHECK(hasNestedKeys(opHelp("fill"), "value", {"file", "from", "to", "text"}));
         CHECK(hasNestedKeys(opHelp("cut_pauses"), "ranges[]", {"from", "to"}));
-        CHECK(hasNestedKeys(opHelp("storyboard"), "lines[]", {"text", "media", "shots", "in", "action", "on", "pause", "hold", "sound"}));
+        CHECK(hasNestedKeys(opHelp("storyboard"), "lines[]", {"text", "voice", "media", "shots", "in", "action", "on", "pause", "hold", "sound"}));
         CHECK(hasNestedKeys(opHelp("storyboard"), "lines[].shots[]", {"media", "from", "in", "action", "on", "sound"}));
         CHECK(hasNestedKeys(opHelp("snap_to_beat"), "events[]", {"clip", "offset", "from_end", "source", "media"}));
     }
