@@ -22,9 +22,17 @@ When you have a script and clips (not a recorded talking head), use `storyboard`
   turn) ducked to ~10 LU under the voice.
   Example with a music stop at line 3:
   `{"op":"storyboard","voice":"de_DE-ramona","captions":"karaoke","lines":[{"text":"Alles lief nach Plan.","media":"/p/a.mp4"},{"text":"Bis der Knopf klemmte.","media":"/p/b.mp4","action":"2.4s","on":"klemmte","sfx":[{"sound":"impact"}]},{"text":"Totenstille.","voice":"de_DE-thorsten","media":"/p/c.mp4","pause":0.8,"stress":["Totenstille"]},{"text":"Und dann ging es erst los!","media":"/p/d.mp4","sfx":[{"sound":"whoosh","at":"start"}]}],"music":[{"from_line":1,"to_line":2,"mood":"lofi"},{"from_line":4,"mood":"hype"}]}`.
-- Run `check` afterwards: mismatched clip shapes warn as `bars` with ready `reframe` / `transform fit:'blur'` ops;
-  wanted pauses between spoken lines and deliberate music stops (up to 4 s) over continuous video stay quiet (no
-  warning; info from 1.2 s on).
+- Finished recordings instead of Piper: pass `lines[].audio` per line (may be mixed with Piper lines; `text` stays
+  recommended for captions and word matching, word times come from whisper or sound levels; without `text`, whisper
+  supplies it) or top-level `audio` for one continuous recording split across all spoken lines in order (aligned to the
+  script at quiet stretches, or without whisper at clearly longest pauses; all clips share one media entry). Lead-in
+  and tail silence of recordings is trimmed to 40 ms; `max_gap` (seconds) shortens longer quiet pauses inside a line
+  with short fades; notes include per-line `speech_rate` (syllables/s).
+  Example with one recording and `max_gap`:
+  `{"op":"storyboard","audio":"/p/story.wav","max_gap":0.4,"captions":"karaoke","lines":[{"text":"Alles lief nach Plan.","media":"/p/a.mp4"},{"text":"Bis der Knopf klemmte.","media":"/p/b.mp4","action":"2.4s","on":"klemmte","sfx":[{"sound":"impact"}]}]}`.
+- Run `check` afterwards: mismatched clip shapes warn as `bars` (suppressed where completely hidden by an opaque
+  full-frame clip above) with ready `reframe` / `transform fit:'blur'` ops; wanted pauses between spoken lines and
+  deliberate music stops (up to 4 s) over continuous video stay quiet (no warning; info from 1.2 s on).
 
 ## Sections: the shape of the timeline
 - `{"op":"sections","auto":true}` marks a first shape from the cuts: hook (the opening up to the first cut after
