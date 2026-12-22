@@ -347,6 +347,95 @@ void commands()
     CHECK(AiMemory::setNotesEnabled(true));
     run("memory", {{"action", "remove"}, {"id", id}});
     CHECK(AiMemory::notes().list.isEmpty());
+
+    // Learned preferences via `memory` and `guide`
+    CHECK(!AiMemory::adaptEnabled());
+    // Guide text carries the short criticism-learning rules
+    {
+        const QString gtext = run("guide", {})["guide"].toString();
+        CHECK(gtext.contains("in future too?") && gtext.contains("only this video") && gtext.contains("something else"));
+        CHECK(gtext.contains("flashes distract") && gtext.contains("beats a preference"));
+    }
+    // Adapt OFF: adding a preference fails with ADAPT_OFF and instructs AI to offer switch once, never flip it itself
+    {
+        QString code;
+        const Cli::Command* cmd = Cli::find("memory");
+        Cli::Context ctx;
+        QString msg;
+        try {
+            Cli::execute(*cmd, Cli::normalize(*cmd, {{"action", "add"}, {"text", "Blitze vermeiden"}, {"kind", "avoid"}, {"scope", "gaming"}}), ctx);
+        } catch (const Cli::Error& e) {
+            code = e.code;
+            msg = e.message;
+        }
+        CHECK_EQ(code, QString("ADAPT_OFF"));
+        CHECK(msg.contains("offer", Qt::CaseInsensitive) && msg.contains("not", Qt::CaseInsensitive));
+    }
+    CHECK_EQ(errorOf("memory", {{"action", "add"}, {"text", "x"}, {"kind", "bogus"}}), QString("BAD_ARGUMENT"));
+    CHECK_EQ(errorOf("memory", {{"action", "adapt"}}), QString("BAD_ARGUMENT")); // no command turns the switch on
+    // Ordinary note still works while adapt is OFF
+    const int plainId = run("memory", {{"action", "add"}, {"text", "Immer 24 fps"}})["id"].toInt();
+    CHECK(plainId > 0);
+    // Turning adapt ON lets `memory` save and change preferences with kind & scope
+    AiMemory::setAdaptEnabled(true);
+    const int prefGen = run("memory", {{"action", "add"}, {"text", "Ruhige Übergänge"}, {"kind", "likes"}})["id"].toInt();
+    const int prefGam = run("memory", {{"action", "add"}, {"text", "Blitze lenken ab; höchstens einer auf dem Peak"}, {"kind", "avoid"}, {"scope", "gaming"}})["id"].toInt();
+    CHECK(prefGen > plainId && prefGam > prefGen);
+    // Change kind and scope via `memory`
+    run("memory", {{"action", "change"}, {"id", prefGam}, {"kind", "avoid"}, {"scope", "portrait 9:16"}});
+    // `memory` and `guide` without scope: ordinary + general preferences + single scopes line (no scoped preference)
+    {
+        const QJsonObject m = run("memory", {});
+        CHECK(m["adapt_enabled"].toBool());
+        CHECK(m["preference_scopes"].toString().contains("portrait 9:16"));
+        const QByteArray mjson = QJsonDocument(m["notes"].toArray()).toJson(QJsonDocument::Compact);
+        CHECK(mjson.contains("Immer 24 fps") && mjson.contains("Ruhige") && !mjson.contains("Blitze lenken ab"));
+        const QJsonObject g = run("guide", {});
+        CHECK(g["preference_scopes"].toString().contains("portrait 9:16"));
+        const QByteArray gjson = QJsonDocument(g["user_notes"].toArray()).toJson(QJsonDocument::Compact);
+        CHECK(gjson.contains("Immer 24 fps") && gjson.contains("Ruhige") && !gjson.contains("Blitze lenken ab"));
+    }
+    // With scope: specific preference before general, no scopes line
+    {
+        const QJsonObject m = run("memory", {{"scope", "PORTRAIT 9:16"}});
+        CHECK(!m.contains("preference_scopes"));
+        const QJsonArray notes = m["notes"].toArray();
+        int idxSpec = -1, idxGen = -1;
+        for (int i = 0; i < notes.size(); ++i) {
+            if (notes[i]["id"].toInt() == prefGam) idxSpec = i;
+            if (notes[i]["id"].toInt() == prefGen) idxGen = i;
+        }
+        CHECK(idxSpec >= 0 && idxGen >= 0 && idxSpec < idxGen);
+        const QJsonObject g = run("guide", {{"scope", "portrait 9:16"}});
+        CHECK(!g.contains("preference_scopes"));
+        const QJsonArray un = g["user_notes"].toArray();
+        int gSpec = -1, gGen = -1;
+        for (int i = 0; i < un.size(); ++i) {
+            if (un[i]["id"].toInt() == prefGam) gSpec = i;
+            if (un[i]["id"].toInt() == prefGen) gGen = i;
+        }
+        CHECK(gSpec >= 0 && gGen >= 0 && gSpec < gGen);
+    }
+    // Switching adapt OFF hides preferences from `memory` and `guide` and blocks AI edits/removals on them
+    AiMemory::setAdaptEnabled(false);
+    {
+        const QJsonObject m = run("memory", {{"scope", "portrait 9:16"}});
+        CHECK(!m["adapt_enabled"].toBool());
+        CHECK(!m.contains("preference_scopes"));
+        CHECK_EQ(m["notes"].toArray().size(), 1);
+        CHECK_EQ(m["notes"][0]["id"].toInt(), plainId);
+        const QJsonObject g = run("guide", {{"scope", "portrait 9:16"}});
+        CHECK(!g.contains("preference_scopes"));
+        CHECK_EQ(g["user_notes"].toArray().size(), 1);
+        CHECK_EQ(g["user_notes"][0]["id"].toInt(), plainId);
+        CHECK_EQ(errorOf("memory", {{"action", "change"}, {"id", prefGam}, {"text", "anders"}}), QString("ADAPT_OFF"));
+        CHECK_EQ(errorOf("memory", {{"action", "change"}, {"id", plainId}, {"text", "anders"}, {"kind", "likes"}}), QString("ADAPT_OFF"));
+        CHECK_EQ(errorOf("memory", {{"action", "remove"}, {"id", prefGam}}), QString("ADAPT_OFF"));
+        CHECK_EQ(AiMemory::notes().list.size(), 3); // preferences stay in storage
+    }
+    // Clean up
+    for (const AiMemory::Note& n : AiMemory::notes().list) CHECK(AiMemory::removeNote(n.id));
+    CHECK(AiMemory::setRules({}));
 }
 
 // Rules of one project: in its file, one undo step, only those written or accepted here reach an AI
