@@ -522,7 +522,7 @@ void opStoryboard(Session& s, const QJsonObject& op)
         }
         for (int k = 0; k < tl.audio.size(); ++k) {
             if (k == voiceTrack || k == sfxTrackIdx) continue;
-            if (!tl.audio[k].locked && isMusicTrackName(tl.audio[k].name)) {
+            if (!tl.audio[k].locked && !tl.audio[k].muted && isMusicTrackName(tl.audio[k].name)) {
                 const bool busy = std::any_of(tl.audio[k].clips.begin(), tl.audio[k].clips.end(),
                                               [&](const Clip& c) { return c.start < plan.endFrame && c.end() > plan.startFrame; });
                 if (!busy) {
@@ -613,6 +613,40 @@ void opStoryboard(Session& s, const QJsonObject& op)
             return meter.integrated();
         };
 
+        // Level of a section too short to be measured (BS.1770 needs 400 ms): its file from the start, repeated up
+        // to at least 1 s, at most 30 s of it
+        const auto measureMusicFile = [&](int clipId, const QString& path, int mediaLength) -> double {
+            Timeline solo = s.project.renderTimeline();
+            solo.masterLimiter = false;
+            solo.masterVolumeDb = 0.0;
+            const int frames = std::clamp(mediaLength, int(std::ceil(fps)), int(std::ceil(30 * fps)));
+            for (int k = 0; k < solo.audio.size(); ++k) {
+                solo.audio[k].muted = (k != musicTrackIdx);
+                solo.audio[k].solo = false;
+                if (k != musicTrackIdx) continue;
+                QVector<Clip> whole;
+                for (const Clip& c : std::as_const(solo.audio[k].clips)) {
+                    if (c.id != clipId || !PathKey::same(c.mediaPath, path)) continue;
+                    for (const Storyboard::MediaSlice& sl : Storyboard::loopSlices(0, frames, mediaLength)) {
+                        Clip part = c;
+                        part.start = sl.timelineStart;
+                        part.in = sl.materialIn;
+                        part.out = sl.materialOut;
+                        part.volumeDb = 0;
+                        whole << part;
+                    }
+                }
+                solo.audio[k].clips = whole;
+            }
+            LoudnessMeter meter;
+            AudioAnalysis::timelineSound(fmt, solo, 0, frames,
+                                         [&](const float* pcm, int samples, int ch, int rate) {
+                                             if (pcm) meter.addPlanar(pcm, samples, ch, rate);
+                                         },
+                                         {}, 0);
+            return meter.integrated();
+        };
+
         // Place all music section clips first (reusing one Media Pool entry per unique file)
         QVector<QVector<int>> sectionClipIds(plan.music.size());
         for (int i = 0; i < plan.music.size(); ++i) {
@@ -656,6 +690,17 @@ void opStoryboard(Session& s, const QJsonObject& op)
                 if (hi > lo) secSpoken << qMakePair(lo, hi);
             }
 
+            // The section's own loudness, else (too short) its file's
+            const auto musicLoudness = [&](const Ducking::Ranges& ranges) {
+                double lufs = measureTrackInRanges(musicTrackIdx, ranges);
+                if (lufs <= -70.0) lufs = measureTrackInRanges(musicTrackIdx, {{mp.fromFrame, mp.toFrame}});
+                if (lufs <= -70.0) {
+                    const MediaInfo& m = s.media(preparedMusic[i].file);
+                    lufs = measureMusicFile(ids.first(), m.path, m.length);
+                }
+                return lufs;
+            };
+
             double baseDb = 0.0;
             double duckDb = 0.0;
             if (mp.db.has_value()) {
@@ -671,8 +716,7 @@ void opStoryboard(Session& s, const QJsonObject& op)
                 double vLufs = measureTrackInRanges(voiceTrack, secSpoken);
                 if (vLufs <= -70.0) vLufs = measureTrackInRanges(voiceTrack, {{mp.fromFrame, mp.toFrame}});
                 if (vLufs <= -70.0) vLufs = overallVoiceLufs;
-                double mLufs = measureTrackInRanges(musicTrackIdx, secSpoken);
-                if (mLufs <= -70.0) mLufs = measureTrackInRanges(musicTrackIdx, {{mp.fromFrame, mp.toFrame}});
+                const double mLufs = musicLoudness(secSpoken);
                 if (vLufs > -70.0 && mLufs > -70.0) {
                     const Storyboard::DuckGain dg = Storyboard::computeMusicGain(vLufs, mLufs);
                     baseDb = dg.baseDb;
@@ -681,14 +725,15 @@ void opStoryboard(Session& s, const QJsonObject& op)
                     Ducking::Params dp = baseDuck;
                     dp.amountDb = duckDb;
                     s.editor.duck(ids, voiceRanges, dp);
-                }
-            } else if (overallVoiceLufs > -70.0) {
-                const double mLufs = measureTrackInRanges(musicTrackIdx, {{mp.fromFrame, mp.toFrame}});
-                if (mLufs > -70.0) {
-                    const Storyboard::DuckGain dg = Storyboard::computeMusicGain(overallVoiceLufs, mLufs);
-                    baseDb = dg.baseDb;
+                } else {
+                    baseDb = Storyboard::kMusicUnmeasuredDb;
                     s.editor.modifyClips(ids, T("Musik"), [baseDb](Clip& c) { c.volumeDb = baseDb; });
                 }
+            } else if (overallVoiceLufs > -70.0) {
+                const double mLufs = musicLoudness({{mp.fromFrame, mp.toFrame}});
+                baseDb = mLufs > -70.0 ? Storyboard::computeMusicGain(overallVoiceLufs, mLufs).baseDb
+                                       : Storyboard::kMusicUnmeasuredDb;
+                s.editor.modifyClips(ids, T("Musik"), [baseDb](Clip& c) { c.volumeDb = baseDb; });
             }
 
             QJsonObject mn{{"from_line", mp.fromLine},
