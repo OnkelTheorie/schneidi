@@ -273,7 +273,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/Zip.h                src/core/Zip.cpp
     src/core/TemplateZip.h        src/core/TemplateZip.cpp
     src/core/Ducking.h            src/core/Ducking.cpp
-    src/core/ExportCheck.h        src/core/ExportCheck.cpp src/core/ExportCheckStory.cpp src/core/ExportCheckComp.cpp
+    src/core/ExportCheck.h        src/core/ExportCheck.cpp src/core/ExportCheckStory.cpp src/core/ExportCheckComp.cpp src/core/ExportCheckHints.cpp
     src/core/Stutter.h            src/core/Stutter.cpp
     src/core/Speech.h             src/core/Speech.cpp
     src/core/ContactSheet.h       src/core/ContactSheet.cpp
@@ -390,6 +390,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/engine/ReframeAnalysis.h  src/engine/ReframeAnalysis.cpp
     src/engine/KillFeedLines.h    src/engine/KillFeedLines.cpp
     src/engine/BarDetect.h        src/engine/BarDetect.cpp
+    src/engine/MotionScan.h       src/engine/MotionScan.cpp
     src/engine/Lumas.h            src/engine/Lumas.cpp
     src/engine/RenderQueue.h      src/engine/RenderQueue.cpp
     src/engine/Snapshot.h         src/engine/Snapshot.cpp

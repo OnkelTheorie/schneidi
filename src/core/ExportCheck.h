@@ -10,6 +10,7 @@
 #include "core/TimelineOps.h"
 #include "core/Types.h"
 
+#include <QJsonObject>
 #include <QRectF>
 #include <QSize>
 #include <cstdint>
@@ -345,6 +346,55 @@ QVector<Issue> comp(const Timeline& tl, int from, int to, const ProjectFormat& f
 // key_edges (info): a key's matte (alpha 0..255, w x h) with many half-transparent pixels inside the subject (its
 // bounding box of solid pixels): more than 8 % of the subject's area between 16 and 239 = a soft or noisy key
 std::optional<Issue> keyEdges(const uint8_t* alpha, int w, int h, int clip, int from, int to);
+
+// ---- Impact hints (core/ExportCheckHints.cpp): weak points of an edit that AI editors repeat whatever their guide
+// says. Ideas for the answer of `check`, never findings and never part of `fix`.
+
+struct Hint {
+    QString check; // "framing_same", "action_silent", "text_much"
+    QString message;
+    QVector<QJsonObject> ops; // ready `edit` ops (text_much: none)
+};
+
+// A shot of the main track and where its main figure (measured: the part that moves) is in the source picture
+struct HintShot {
+    Clip clip;
+    QRectF figure; // fractions of the source picture, null = not known
+    QSize source;  // the source picture in pixels
+};
+// The part of `figure` seen in the frame at clip frame t (fractions of the frame), with zoom, position and their
+// keyframes
+QRectF shownFigure(const HintShot& s, const ProjectFormat& f, int t);
+// kSameShots or more shots in a row (timeline order) whose figure covers less than kSmallFigure of the frame: they
+// look alike, also when two small sizes take turns (shots nothing is known about are passed over). One transform op as a template for a real close-up (kCloseUp,
+// aimed at the upper part of the moving area: a starting value to check with `frames`). A moving area under
+// kMinFigure of the picture is a mouth or a hand, no figure: not known.
+inline constexpr int kSameShots = 4;
+inline constexpr double kSmallFigure = 0.35, kMinFigure = 0.02, kCloseUp = 2.2;
+std::optional<Hint> framingSame(const QVector<HintShot>& shots, const ProjectFormat& f);
+
+// A moment with much movement on screen. peak/typical = part of the picture changing (0..1) at the moment and in the
+// middle of its clip; known = written by a person or AI (action_s); ownSound = the recording is heard there
+struct HintMoment {
+    int frame = 0;
+    double peak = 0, typical = 0;
+    bool known = false, ownSound = false;
+    double area = 0; // part of the picture the moving area covers at the moment
+};
+// The up to 3 strongest moments (kStrongPeak and kBurst times the typical movement, or known; known ones first) with
+// no sound effect starting within 150 ms (soundStarts: timeline frames) and no own sound: named to be looked at, with
+// one sfx op as a template for the first of them. A moving area over kCameraArea is the camera's movement, not an
+// action (unless known). audibleShare = part of the video where recorded sound is heard: above kAudibleShare the video
+// speaks for itself
+inline constexpr double kStrongPeak = 0.02, kBurst = 1.5, kAudibleShare = 0.3, kCameraArea = 0.75;
+std::optional<Hint> actionSilent(const QVector<HintMoment>& moments, const QVector<int>& soundStarts,
+                                 double audibleShare, const ProjectFormat& f);
+
+// Titles (not subtitles) shown more than 45 % of [from, to) or on more than half of the main track's shots. Not
+// counted: texts under 3 characters and titles standing mostly on an empty picture (chapter cards)
+std::optional<Hint> textMuch(const Timeline& tl, int from, int to, const ProjectFormat& f);
+// The main track's video clips (lowest shown track with any) in [from, to), in time order
+QVector<Clip> mainShots(const Timeline& tl, int from, int to);
 
 int errors(const QVector<Issue>& issues);
 int warnings(const QVector<Issue>& issues);

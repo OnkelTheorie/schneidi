@@ -14,6 +14,54 @@ its common parameters and the names of the edit ops; `help` has every parameter 
 and the errors, always for the installed version. A guessed key costs a failed call (the error then names the right
 ones and the `help` call to make).
 
+**Music and sound effects are built in**, don't synthesize your own: edit ops `music_bed` (generated music: moods,
+length, bpm) and `sfx` (built-in sounds). An `adjustment` clip also changes titles on tracks below it: put titles on a
+track above it. `transform` without `at` on a clip with `accent` keyframes moves the whole curve, so the accents stay
+around the new zoom and place.
+
+## Open wish ("make a sick edit", "make it cool", no style given)
+
+Don't ask for a style: look at the material, pick **one** recipe, say which and why. Clean cuts on the beat alone are
+dull; the video needs one idea you can see. All three start with the music
+(`{op:'music_bed', mood:'hype', length:'20s', at:0}`; notes: `bpm`, `beat_s`, `sections`, `final_hit_s`; the user's
+song: `beats`) and `place` with `video_only:true` on beats. 16:9 material in 9:16: `{op:'reframe', clips}`, before any
+`accent` (it replaces zoom and position).
+
+**Ink: one graphic look over mixed material.** Fits: clips that don't belong together (renders, stock, game, photos),
+a clear figure in each. Fails: small or dark figures, colors that matter, no graphics card.
+1. `place`: calm start (several beats a shot), then shorter. Each runs 2-3 frames into the next slot (the next one
+   overwrites them: no black flash), the last ends exactly. Figures big: `reframe`, or in a same-shape frame
+   `{op:'transform', clips, zoom:1.6}`.
+2. `{op:'adjustment', at:0, duration:'<end>', track:'V2'}`, then `{op:'effect', clips:[<its id>], preset:'ink'}`.
+   Orange keeps the accent color.
+3. Strips on the beat: `{op:'effect', clips:[<its id>], effect:'shader', params:{p3:<bpm>}}` (counted from the clip's
+   start: start it on a beat). `params` color1 = accent, color2 = paper, p1 = brighter/darker.
+4. Few big words above it: `{op:'title', text:'GO', at, duration, track:'V3', box:true}`.
+
+**Poses: clear silhouettes held on beats.** Fits: dance, sport, characters against a calm background. Fails: motion
+blur, clutter, moments that only work moving.
+1. `frames` several times around each pose; keep a frame only if its outline reads at a glance.
+2. `place` with `in` exactly there, a beat or two each.
+3. `{op:'speed', clips, freeze:true}` (holds the `in` frame).
+4. Figures big as in ink, then `{op:'accent', at:[<cut times>], preset:'punch'}`.
+
+**Motion montage: the movement carries over the cut.** Fits: continuous actions (run, throw, drive, turn). Fails:
+static shots, random directions.
+1. Note each action's direction (left, right, up, down, toward, away).
+2. Order them so each shot goes on where the last was heading: leave mid-movement, come in mid-movement. A new
+   direction starts a new section.
+3. `place`, then `{op:'snap_to_beat', event:'hit', how:'slip', events:[{media:'/p/a.mp4', source:'2.4s'}]}` (one entry
+   per action, `source` = its peak): the peaks land on beats.
+
+**Working order**, whatever the recipe:
+1. Look at each candidate just before, at and after the action; throw weak ones out.
+2. Write down two picture orders and pick one for a reason: what the start promises, what changes, which picture is
+   saved for the end.
+3. Vary the pace: time to read, quick runs, a held or black beat before the high point.
+4. One high point where picture and sound meet: the best picture on a section start or `final_hit_s`, with
+   `{op:'accent', at:[<it>], preset:'big'}`, and `{op:'sfx', at:[<it>], kind:'impact'}` if something visibly happens.
+5. Render the weakest passage in two versions (`render` `from`/`to`) and keep the better one.
+
 ## Two ways in, same commands
 
 - **MCP tools** (preferred when they are there): `new`, `info`, `edit`, `render`, `probe`, `frames`, … The tool names
@@ -109,7 +157,8 @@ Details: [references/compositing.md](references/compositing.md); every value: `e
    (`ffmpeg`, Python) into a new file and place that file as a clip.
 4. **Check before rendering**: `check` on the project (gaps, missing media, subtitles, sound, game sound or
    speech buried under the music, stutter in recordings, too long without a cut, zoom or text (`pace`), a late
-   hook and story sections; 9:16: text the apps cover, a slow start), `info` (length,
+   hook and story sections; 9:16: text the apps cover, a slow start; its `hints` are optional ideas with ops: framing
+   all alike, hits without a sound, too much text), `info` (length,
    tracks) and a `frames` sheet of the timeline. With music or kills, a **review render** shows what you would
    otherwise guess: `render` with `review` `"sheet"` (one PNG: a tile per shot, beat grid, cuts, hits, sections,
    waveforms) or `"video"` (small, fast, the marks burned in), and its answer has `offsets` (each hit next to its

@@ -642,5 +642,21 @@ int main(int argc, char** argv)
         }
     }
 
+    // Title: `outline` as a number is the width in pixels (it read as false and the outline stayed off)
+    {
+        QTemporaryDir dir;
+        const QString project = dir.filePath("outline.schneidi");
+        run("new", {{"project", project}});
+        const auto title = [&project](const QJsonValue& outline) {
+            return messageOf("edit", {{"project", project},
+                                      {"ops", QJsonArray{QJsonObject{{"op", "title"}, {"text", "x"}, {"at", 0},
+                                                                     {"duration", 25}, {"outline", outline}}}}});
+        };
+        CHECK_EQ(title(8), QString());
+        const QString info = QString::fromUtf8(QJsonDocument(run("info", {{"project", project}})).toJson(QJsonDocument::Compact));
+        CHECK(info.contains("\"outline\":true") && info.contains("\"outline_width\":8"));
+        CHECK(title("thick").contains("outline"));
+    }
+
     return Check::result();
 }

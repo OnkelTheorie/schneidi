@@ -53,17 +53,9 @@ Render each short (`render` with `from`/`to`) or show `frames` sheets, then let 
 `info` lists the notes. Work through the open ones and tick them off with `{"op":"note","done":3}` - the user sees
 which are done in the app.
 
-## Plan first, then edit
-When the user wants to decide before anything changes, send the ops with `plan:true` (each op with a short `why`):
-nothing changes, the answer lists the steps. Show them; then `edit` with `plan_id` and `run` (`[1,3]` or `"all"`,
-one undo step) or `discard:true`. A plan is void once the project changes (`PLAN_STALE`: plan again). `broll` and
+## Plan first, look at your own edit
+`plan:true`, the review render (`render` `review`) and how to read them: main guide, "How to work" 3 and 4. `broll` and
 `rough_cut` are best as a plan.
-
-## Look at your own edit: the review render
-Before the real render, `render` with `review` `"sheet"` (one PNG: a tile per shot with any spoken transcript line
-under it, beat grid, cuts, hits, sections, waveforms) or `"video"` (small and fast, the marks burned in). Its answer
-has `offsets` (each hit to its nearest beat in ms) and `cuts_off_beat`. It changes nothing; check, fix, then render for
-real.
 
 ## Building blocks for the shape
 - Talking: `cut_pauses` (pauses of a conversation), `rough_cut` (script → timeline from the best takes),
@@ -71,5 +63,5 @@ real.
 - Music: `fit_music` (song to the length, whole phrases out, the end kept), then `snap_to_beat` (cuts or hits on
   the beat) - see [highlights.md](highlights.md). No song: `music_bed` (mood `lofi`, `hype`, `epic` or `funk`;
   the exact length, its beats known).
-- Sounds: `sfx` (whoosh on a cut, riser into a drop, hit on a kill) only when the user asks for sounds, mild and
-  sparse: never on every cut. `effects` with kind `sfx` lists them.
+- Sounds: `sfx` (whoosh, riser, hit, impact …; `effects` kind `sfx` lists them) when the user asks, and in an edit a
+  few well placed ones on actions the picture shows (a landing, a hit, a door): mild, never on every cut.
