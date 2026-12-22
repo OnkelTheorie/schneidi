@@ -56,6 +56,11 @@ class TestRunner(unittest.TestCase):
         clean = {'code': 0, 'output': '100% tests passed out of 1\n'}
         self.assertEqual(self.run_runner([clean, EMPTY]).returncode, 0)
 
+    def test_skipped_tests_of_a_clean_run_are_no_failures(self):
+        skipped = {'code': 0, 'output': '100% tests passed, 0 tests failed out of 2\n\n'
+                                       'The following tests did not run:\n\t  2 - test_speed (Skipped)\n'}
+        self.assertEqual(self.run_runner([PASS, skipped]).returncode, 0)
+
     def test_timing_only_selection_is_allowed(self):
         self.assertEqual(self.run_runner([EMPTY, PASS]).returncode, 0)
 

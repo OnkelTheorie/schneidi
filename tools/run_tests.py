@@ -23,7 +23,9 @@ def ctest(build, args):
     sys.stdout.flush()
     # CTest also reports platform-specific statuses such as "Exit code 0xc0000409".
     # Read only its failure section so that skipped tests never join the retries.
-    summary = p.stdout.rpartition('The following tests FAILED:')[2]
+    _, failures, summary = p.stdout.rpartition('The following tests FAILED:')
+    if not failures:
+        summary = ''  # a clean run: its list of skipped tests looks the same
     failed = re.findall(r'^\s*\d+ - (.+?) \(', summary, re.MULTILINE)
     if p.returncode != 0 and not failed:
         raise RuntimeError(f'ctest failed with exit code {p.returncode}; no test-failure summary was produced')

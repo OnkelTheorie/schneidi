@@ -131,6 +131,31 @@ void testBlocks()
 
 } // namespace
 
+// A tempo read 2/3 (or half) of the song's: the cuts say which grid it is
+void testFitToTimes()
+{
+    Beats::Result r;
+    r.found = true;
+    r.bpm = 96;
+    r.period = 0.625;
+    r.phase = 0.419;
+    r.beats = 34;
+    r.downbeat = 1;
+    std::vector<double> cuts; // on the beats of 144 BPM, every second one, as frames at 24 fps
+    for (int k = 2; k <= 24; k += 2) cuts.push_back(std::round(k * (60.0 / 144) * 24) / 24);
+    Beats::Result fitted = r;
+    CHECK(Beats::fitToTimes(fitted, cuts, 0.03));
+    CHECK(std::abs(fitted.bpm - 144) < 0.5);
+    for (double t : cuts) CHECK(std::abs(Beats::snapToGrid({t}, fitted, 0.03)[0] - t) <= 0.03);
+    // Cuts that already sit on the grid, or nowhere in particular, leave it alone
+    Beats::Result same = r;
+    std::vector<double> on;
+    for (int k = 1; k <= 8; ++k) on.push_back(Beats::beatTime(r, k));
+    CHECK(!Beats::fitToTimes(same, on, 0.03));
+    CHECK(!Beats::fitToTimes(same, {0.1, 0.77, 1.9, 2.2, 3.41, 4.83, 5.05, 6.6}, 0.03));
+    CHECK_EQ(same.bpm, 96.0);
+}
+
 int main(int argc, char** argv)
 {
     Check::initEnv();
@@ -140,6 +165,7 @@ int main(int argc, char** argv)
     QTemporaryDir dir;
     qputenv("XDG_DATA_HOME", dir.filePath("data").toUtf8()); // backups of the project edits
     testBlocks();
+    testFitToTimes();
 
     const double bpm = 128, phase = 0.25, beat = 60.0 / bpm, bar = 4 * beat;
     const QString file = dir.filePath("song.wav");

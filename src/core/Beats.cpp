@@ -509,4 +509,41 @@ std::vector<double> snapToGrid(const std::vector<double>& times, const Result& r
     return out;
 }
 
+bool fitToTimes(Result& r, const std::vector<double>& times, double tolerance)
+{
+    if (!r.found || !(r.period > 0) || times.size() < 6) return false;
+    const auto share = [&](double period, double phase) {
+        const auto on = std::count_if(times.begin(), times.end(), [&](double t) {
+            return std::abs(t - phase - std::round((t - phase) / period) * period) <= tolerance;
+        });
+        return double(on) / double(times.size());
+    };
+    const double now = share(r.period, r.phase);
+    double best = now, period = r.period, phase = r.phase;
+    // The slower one first: the finer grid must be clearly better still (it holds more times by chance)
+    for (const double factor : {2.0 / 3, 0.5}) {
+        const double p = r.period * factor;
+        if (60.0 / p > Options{}.maxBpm * 1.001) continue;
+        for (const double start : {r.phase, r.phase + r.period})
+            if (const double s = share(p, start); s > best + 0.05) {
+                best = s;
+                period = p;
+                phase = start;
+            }
+    }
+    if (best < 0.8 || best - now < 0.3) return false;
+    const double one = beatTime(r, r.downbeat), end = beatTime(r, r.beats);
+    phase -= std::floor((phase - r.phase) / period + 1e-6) * period;
+    r.period = period;
+    r.phase = phase;
+    r.bpm = 60.0 / period;
+    r.beats = std::max(0, int(std::floor((end - phase) / period + 1e-6)));
+    r.downbeat = ((int(std::lround((one - phase) / period)) % 4) + 4) % 4;
+    r.barEnergyDb.clear();
+    r.barBassDb.clear();
+    r.breaks.clear();
+    r.drops.clear();
+    return true;
+}
+
 } // namespace Beats

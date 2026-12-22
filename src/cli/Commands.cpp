@@ -1254,7 +1254,8 @@ const QVector<Command>& commands()
           {"plan_id", T::String, "a plan from plan:true (\"p3\"): run its steps (run) or drop it (discard)"},
           {"run", T::Times, "with plan_id: the step numbers to run ([1,2,4]) or \"all\"; in the plan's order, as one edit"},
           {"discard", T::Boolean, "with plan_id: drop the plan without running anything"},
-          {"full", T::Boolean, "answer with the whole timeline (every clip, like `info`) instead of the summary"},
+          {"full", T::Boolean, "answer with the whole timeline (every clip, like `info`) instead of the summary, and long "
+                               "effect parameters in changes"},
           {"trust_custom_code", T::Boolean, "trust the project's custom code (filters, shaders) from someone else; only "
                                             "when the user said so (in the app the user is asked)"}},
          cmdEdit},
@@ -1377,7 +1378,7 @@ const QVector<Command>& commands()
                                             "the user said so, else it is skipped (@app: use edit)"},
           {"out", T::Path, "output file (extension added if missing). The format decides the codecs, the extension "
                            "the container, so it must fit: h264/h265 .mp4, .mov, .mkv; vp9 .webm, .mkv; wav .wav; "
-                           "the error names the ones that fit", true},
+                           "the error names the ones that fit", true, true},
           {"preset", T::String, presetHelp()},
           {"format", T::String,
            "h264 (default; \"mp4\" = h264, \"webm\" = vp9), h265, av1, vp9 (WebM); s264 (experimental: schneidi's H.264 encoder s264, 8-bit 4:2:0, "
@@ -2554,6 +2555,7 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
                 QJsonArray only;
                 QStringList names;
                 for (const QJsonValue& v : ops) names << v["op"].toString();
+                QStringList hints;
                 for (const QJsonValue& v : ops) {
                     // An op told under another one's usage (disable under "{op:'enable'|'disable', …}") finds it
                     const QString usage = v["usage"].toString();
@@ -2561,6 +2563,12 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
                         if (w.trimmed() == v["op"].toString()
                             || (!names.contains(w.trimmed()) && usage.contains("|'" + w.trimmed() + "'"))) {
                             only << v;
+                            // A value asked as an op ('master' of op mixer): say which op it is
+                            if (w.trimmed() != v["op"].toString() && usage.contains("track:")
+                                && w.trimmed() == "master")
+                                hints << QString("'%1' is no op: the overall loudness is op '%2' with track:'master', "
+                                                 "e.g. {op:'%2', track:'master', target_lufs:-14}")
+                                             .arg(w.trimmed(), v["op"].toString());
                             break;
                         }
                 }
@@ -2581,6 +2589,7 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
                 }
                 ops = only;
                 o.remove("params");
+                if (!hints.isEmpty()) o["hint"] = hints.join("; ");
             }
             o["ops"] = ops;
         }

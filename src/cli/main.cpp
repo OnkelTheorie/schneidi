@@ -213,7 +213,11 @@ QJsonObject parseArgs(const Cli::Command& cmd, const QStringList& args)
             arr << a;
             raw[p->name] = arr;
         } else {
-            raw[p->name] = a == "-" ? readStdin() : a;
+            const QString value = a == "-" ? readStdin() : a;
+            // --name before and another value in its place: refused, one of them would be lost
+            if (raw.contains(p->name) && raw[p->name].toString() != value)
+                throw Cli::Error{"USAGE", "--" + p->name + " is given twice: unexpected argument: " + a};
+            raw[p->name] = value;
             ++next;
         }
     }

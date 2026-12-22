@@ -278,6 +278,18 @@ void testCli(const QString& dir)
                                                       .arg(first)}});
     }
 
+    // An accent on the clip's first frame: the new zoom is still the rest value, the punch sits on top of it
+    // (the first frame's value was taken as the base: the clip rested below the zoom set, black borders)
+    run("edit", {{"project", g_path}, {"ops", QString(R"([{"op":"keyframe","clips":[%1],"param":"zoom","clear":true},
+        {"op":"accent","at":0,"clips":[%1]},{"op":"transform","clips":[%1],"zoom":1}])").arg(id)}});
+    {
+        const QJsonObject hit = firstClip();
+        const QJsonArray k = hit["keyframes"]["zoom"].toArray();
+        CHECK_EQ(k.size(), 2);
+        CHECK(near(k[0]["value"].toDouble(), 1.07, 1e-4));
+        CHECK(near(k[1]["value"].toDouble(), 1.0, 1e-4));
+    }
+
     // Markers, strength, length, one part set directly
     run("edit", {{"project", g_path}, {"ops", QString(R"([{"op":"keyframe","clips":[%1],"param":"zoom","clear":true},
         {"op":"accent","markers":true,"clips":[%1],"preset":"punch","strength":2,"length":"0.4s","flash":0}])").arg(id)}});
