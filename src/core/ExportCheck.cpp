@@ -20,6 +20,11 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QDateTime>
+#include <QMutex>
+#include <QHash>
+#include <QImage>
+#include <QImageReader>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QRectF>
@@ -562,8 +567,40 @@ bool clipLeavesBars(const Clip& c, double aspect, QSizeF frame, int tFrom, int t
     return !clipFillsFrame(c, aspect, frame, tFrom, tTo);
 }
 
+// Whether a media file's picture can let the clips below show through. Video: only containers that carry no alpha in
+// practice count as opaque (ProRes 4444 in .mov, VP9 in .webm/.mkv may); pictures are read and looked at.
+bool fileMayBeSeeThrough(const QString& path)
+{
+    static const QStringList kOpaque{"mp4", "m4v", "mts", "m2ts", "jpg", "jpeg", "bmp"};
+    const QFileInfo fi(path);
+    if (kOpaque.contains(fi.suffix().toLower())) return false;
+    static QMutex mutex;
+    static QHash<QString, bool> cache;
+    const QString key = QString("%1|%2|%3").arg(fi.absoluteFilePath()).arg(fi.size()).arg(fi.lastModified().toMSecsSinceEpoch());
+    {
+        QMutexLocker lock(&mutex);
+        if (const auto it = cache.constFind(key); it != cache.cend()) return *it;
+    }
+    bool seeThrough = true; // no readable picture (a video, a missing file): not known to be opaque
+    QImage img = QImageReader(path).read();
+    if (!img.isNull()) {
+        seeThrough = false;
+        if (img.hasAlphaChannel()) {
+            img = img.convertToFormat(QImage::Format_ARGB32);
+            for (int y = 0; y < img.height() && !seeThrough; ++y) {
+                const auto* line = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+                seeThrough = std::any_of(line, line + img.width(), [](QRgb px) { return qAlpha(px) < 255; });
+            }
+        }
+    }
+    QMutexLocker lock(&mutex);
+    cache.insert(key, seeThrough);
+    return seeThrough;
+}
+
 bool clipIsOpaque(const Clip& b, int tFrom, int tTo)
 {
+    if (!b.isTitle() && fileMayBeSeeThrough(b.mediaPath)) return false;
     if (b.transform.compositeOn) {
         if (Keys::animated(b, AnimParam::Opacity)) {
             QVector<int> times{tFrom, tTo, tFrom + (tTo - tFrom) / 2};

@@ -190,7 +190,7 @@ int main(int argc, char** argv)
             if (c.mediaPath.endsWith("wide.mp4") || c.mediaPath.endsWith("wide.png")) return 16.0 / 9.0;
             if (c.mediaPath.endsWith("other.mp4")) return 4.0 / 3.0;
             if (c.mediaPath.endsWith("almost.mp4")) return 1080.0 / 1900.0; // ~1.04% diff < 2%
-            if (c.mediaPath.endsWith("vert.mp4")) return 9.0 / 16.0;
+            if (QFileInfo(c.mediaPath).fileName().startsWith("vert")) return 9.0 / 16.0;
             return 0.0;
         };
 
@@ -388,6 +388,18 @@ int main(int argc, char** argv)
             Clip disabled = clip(2, 0, 100, "/x/vert.mp4");
             disabled.enabled = false;
             CHECK(stillFull(disabled));
+            // Pictures with see-through pixels (overlays) and video formats that can carry alpha hide nothing
+            QTemporaryDir pics;
+            QImage overlay(108, 192, QImage::Format_ARGB32);
+            overlay.fill(Qt::transparent);
+            const QString see = pics.filePath("vert_overlay.png"), solidPng = pics.filePath("vert_solid.png");
+            CHECK(overlay.save(see));
+            overlay.fill(QColor(10, 20, 30, 255));
+            CHECK(overlay.save(solidPng));
+            CHECK(stillFull(clip(2, 0, 100, see)));
+            CHECK(!stillFull(clip(2, 0, 100, solidPng)));
+            CHECK(stillFull(clip(2, 0, 100, "/x/vert.mov")));
+            CHECK(stillFull(clip(2, 0, 100, "/x/vert.webm")));
             // A non-full-frame 16:9 clip on V2 does NOT hide V1's bars above/below it
             CHECK(stillFull(clip(2, 0, 100, "/x/wide.mp4")));
         }
