@@ -332,10 +332,15 @@ void Editor::placeGenerated(Clip c, int frame, int track, int length, const QStr
     if (track < 0) {
         // The magnetic main track holds the pictures; a title goes on a track above it (as in phone editors)
         track = magnetActive() ? 1 : 0;
+        const auto inRange = [&c](const Clip& x) { return x.start < c.end() && x.end() > c.start; };
         for (int i = track; i < cur.video.size(); ++i)
             for (const Clip& x : cur.video[i].clips)
-                if (x.start < c.end() && x.end() > c.start) track = i + 1;
-        while (isTrackLocked({TrackKind::Video, track})) ++track; // skip locked track
+                // An adjustment clip goes above the pictures and, where a free track allows it, below the titles
+                if (inRange(x) && !(c.isAdjustment() && x.isTitle())) track = i + 1;
+        const auto taken = [&](int i) {
+            return i < cur.video.size() && std::any_of(cur.video[i].clips.begin(), cur.video[i].clips.end(), inRange);
+        };
+        while (isTrackLocked({TrackKind::Video, track}) || taken(track)) ++track; // never over a clip
     } else if (isTrackLocked({TrackKind::Video, track})) {
         return;
     } else if (track == 0 && !mainInsert(c.start, c.length(), &room)) {

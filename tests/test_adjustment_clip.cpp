@@ -572,6 +572,35 @@ void testEditor()
     CHECK(trimmed && trimmed->start == 5 && trimmed->length() == 35);
 }
 
+// Without a track: above the pictures, below the titles where a free track allows it; never over a clip
+void testEditorBelowTitles()
+{
+    std::printf("editor: below titles\n");
+    for (const int titleTrack : {1, 2}) {
+        Project p;
+        ProjectData d;
+        d.timeline = emptyTimeline();
+        TimelineOps::ensureTracks(d.timeline, TrackKind::Video, 3);
+        d.format = kFormat;
+        p.load(d);
+        p.edit("setup", [&](Timeline& tl) {
+            tl.video[0].clips << media(p.newClipId(), g_bands, 0, 100);
+            Clip t = media(p.newClipId(), QString(), 10, 20);
+            t.kind = ClipKind::Title;
+            tl.video[titleTrack].clips << t;
+        });
+        Selection sel;
+        Editor editor(&p, &sel);
+        editor.addAdjustment(0, -1, 100);
+        if (!CHECK(sel.ids().size() == 1)) return;
+        TrackRef ref;
+        TimelineOps::findClip(p.timeline(), *sel.ids().begin(), &ref);
+        CHECK_EQ(ref.index, titleTrack == 2 ? 1 : 2);
+        CHECK_EQ(p.timeline().video[titleTrack].clips.size(), 1);
+        CHECK(p.timeline().video[titleTrack].clips[0].isTitle());
+    }
+}
+
 // ---- CLI: op adjustment, then a look on it, info names its kind ----
 QString g_path;
 QJsonObject run(const QString& name, QJsonObject raw)
@@ -636,6 +665,17 @@ void testCli(const QString& dir)
     edit(R"([{"op":"adjustment","at":"1s","duration":"0.2s","track":"V3"}])");
     d = saved();
     CHECK(d.timeline.video.size() >= 3 && d.timeline.video[2].clips.size() == 1 && d.timeline.video[2].clips[0].isAdjustment());
+    // Over a title on the given track: overwritten as documented, and the note names what did it
+    edit(R"([{"op":"title","text":"Gone","at":"1.4s","duration":"0.2s","track":"V3"}])");
+    const QJsonObject over = edit(R"([{"op":"adjustment","at":"1.2s","duration":"0.6s","track":"V3"}])");
+    const QByteArray notes = QJsonDocument(over.value("notes").toArray()).toJson();
+    CHECK(notes.contains("overwrote title \\\"Gone\\\""));
+    CHECK(notes.contains("adjustment clip [30-45) on V3 covers it completely"));
+    // Without a track over titles with no free track below them: above, with a note
+    edit(R"([{"op":"title","text":"Top","at":"0.4s","duration":"0.4s","track":"V3"}])");
+    edit(R"([{"op":"title","text":"Low","at":"0.4s","duration":"0.4s","track":"V2"}])");
+    const QJsonObject above = edit(R"([{"op":"adjustment","at":"0.4s","duration":"0.4s"}])");
+    CHECK(QJsonDocument(above.value("notes").toArray()).toJson().contains("also changes the title"));
     // help
     const QJsonObject help = run("help", {{"command", "edit"}, {"op", "adjustment"}});
     CHECK(QJsonDocument(help).toJson().contains("adjustment layer"));
@@ -677,6 +717,7 @@ int main(int argc, char** argv)
     testTransparent();
     testProjectFile(tmp.path());
     testEditor();
+    testEditorBelowTitles();
     testCli(tmp.path());
     return Check::result();
 }
