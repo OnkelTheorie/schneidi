@@ -18,6 +18,7 @@
 #include "core/Stutter.h"
 #include "core/Subtitles.h"
 #include "engine/FrameGaps.h"
+#include "engine/MotionScan.h"
 
 #include "check.h"
 
@@ -30,6 +31,7 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QTemporaryDir>
 
 #include <cmath>
@@ -65,6 +67,149 @@ float lin(double db) { return float(std::pow(10.0, db / 20)); }
 // Power of a 400 ms loudness block of this many LUFS (LoudnessMeter::blocks)
 double power(double lufs) { return std::pow(10.0, (lufs + 0.691) / 10); }
 
+// Impact hints on synthetic shots: a 1080x1920 frame, clips of 40 frames at 24 fps
+ProjectFormat tall()
+{
+    ProjectFormat f;
+    f.width = 1080;
+    f.height = 1920;
+    f.rate = FrameRate{24, 1};
+    return f;
+}
+ExportCheck::HintShot shot(int id, const QRectF& figure, QSize source = QSize(1080, 1920))
+{
+    return {clip(id, (id - 1) * 40, 40, "/a.mp4"), figure, source};
+}
+
+void impactHints()
+{
+    const ProjectFormat f = tall();
+    const QRectF small(0.3, 0.3, 0.4, 0.35), big(0.05, 0.05, 0.9, 0.9);
+    // framing_same: 4 small figures of the same size in a row
+    {
+        QVector<ExportCheck::HintShot> s{shot(1, small), shot(2, small), shot(3, small)};
+        CHECK(!ExportCheck::framingSame(s, f)); // three are no series
+        s << shot(4, small);
+        const auto h = ExportCheck::framingSame(s, f);
+        if (CHECK(h.has_value())) {
+            CHECK_EQ(h->check, QString("framing_same"));
+            CHECK(!h->message.contains('\n'));
+            for (int i = 1; i <= 4; ++i) CHECK(h->message.contains(QString("%1 (").arg(i))); // ids and times
+            CHECK_EQ(h->ops.size(), 1); // one template, a real close-up to check with frames
+            const QJsonObject op = h->ops.first();
+            CHECK_EQ(op["op"].toString(), QString("transform"));
+            CHECK_EQ(op["zoom"].toDouble(), 2.2);
+            CHECK(op["why"].toString().contains("frames"));
+        }
+        // Aimed at the upper part of the moving area, the picture still covering the frame
+        QVector<ExportCheck::HintShot> off;
+        for (int i = 1; i <= 4; ++i) off << shot(i, QRectF(0.1, 0.2, 0.3, 0.4));
+        const auto o = ExportCheck::framingSame(off, f);
+        if (CHECK(o.has_value())) {
+            // centre (0.25, 0.3) of a 1080x1920 picture zoomed 2.2
+            CHECK_EQ(o->ops.first()["x"].toDouble(), 594.0);
+            CHECK_EQ(o->ops.first()["y"].toDouble(), -845.0);
+        }
+        // Big figures and unknown ones are no series; two sizes taking turns, both small, are one
+        CHECK(!ExportCheck::framingSame({shot(1, big), shot(2, big), shot(3, big), shot(4, big)}, f));
+        // A shot nothing is known about (the figure holds still) neither counts nor ends the series; a big one ends it
+        CHECK(!ExportCheck::framingSame({shot(1, small), shot(2, small), shot(3, {}), shot(4, small)}, f));
+        const auto gap = ExportCheck::framingSame({shot(1, small), shot(2, small), shot(3, {}), shot(4, small), shot(5, small)}, f);
+        CHECK(gap && gap->message.contains("5 (") && !gap->message.contains("3 ("));
+        CHECK(!ExportCheck::framingSame({shot(1, small), shot(2, small), shot(3, big), shot(4, small), shot(5, small)}, f));
+        const QRectF tiny(0.4, 0.4, 0.2, 0.15);
+        CHECK(ExportCheck::framingSame({shot(1, small), shot(2, tiny), shot(3, small), shot(4, tiny)}, f).has_value());
+        const QRectF mouth(0.45, 0.5, 0.12, 0.03); // all that moves in a still talking picture
+        CHECK(!ExportCheck::framingSame({shot(1, mouth), shot(2, mouth), shot(3, mouth), shot(4, mouth)}, f));
+        // A clip zoomed in by hand counts with what it shows; a cropped one is not the one to zoom
+        QVector<ExportCheck::HintShot> zoomed = s;
+        zoomed[1].clip.transform.zoomX = zoomed[1].clip.transform.zoomY = 2.2;
+        CHECK(!ExportCheck::framingSame(zoomed, f));
+        QVector<ExportCheck::HintShot> cropped = s;
+        for (int i = 0; i < 3; ++i) cropped[i].clip.transform.cropLeft = 10;
+        const auto ch = ExportCheck::framingSame(cropped, f);
+        CHECK(ch && ch->ops.size() == 1 && ch->ops.first()["clips"].toArray().first().toInt() == 4);
+    }
+    // action_silent
+    {
+        const ExportCheck::HintMoment hit{48, 0.2, 0.03, false, false};
+        const auto h = ExportCheck::actionSilent({hit}, {}, 0, f);
+        if (CHECK(h.has_value())) {
+            CHECK_EQ(h->ops.size(), 1);
+            CHECK_EQ(h->ops.first()["op"].toString(), QString("sfx"));
+            CHECK_EQ(h->ops.first()["at"].toArray().first().toString(), QString("2.00s"));
+        }
+        CHECK(!ExportCheck::actionSilent({hit}, {51}, 0, f));   // a sound 125 ms later
+        CHECK(ExportCheck::actionSilent({hit}, {53}, 0, f).has_value());
+        CHECK(!ExportCheck::actionSilent({hit}, {}, 0.5, f));   // heard recordings
+        CHECK(!ExportCheck::actionSilent({{48, 0.2, 0.03, false, true}}, {}, 0, f)); // heard right there
+        CHECK(!ExportCheck::actionSilent({{48, 0.012, 0.001, false, false}}, {}, 0, f)); // calm
+        CHECK(!ExportCheck::actionSilent({{48, 0.2, 0.15, false, false}}, {}, 0, f));   // moving all along
+        CHECK(ExportCheck::actionSilent({{48, 0.0, 0.0, true, false}}, {}, 0, f).has_value()); // known action
+        QVector<ExportCheck::HintMoment> many;
+        for (int i = 1; i <= 6; ++i) many << ExportCheck::HintMoment{i * 100, 0.05 + 0.01 * i, 0.01, false, false};
+        const auto m = ExportCheck::actionSilent(many, {}, 0, f);
+        if (CHECK(m.has_value())) {
+            const QJsonArray at = m->ops.first()["at"].toArray();
+            CHECK_EQ(at.size(), 1); // one template, at the strongest moment
+            CHECK_EQ(at.first().toString(), QString("25.00s"));
+            // the three strongest moments are named, in time order
+            CHECK(m->message.contains("16.67s, 20.83s, 25.00s"));
+        }
+        // A known action goes first
+        const auto k = ExportCheck::actionSilent({{100, 0.3, 0.01, false, false}, {200, 0.0, 0.0, true, false}}, {}, 0, f);
+        if (CHECK(k.has_value())) CHECK_EQ(k->ops.first()["at"].toArray().first().toString(), QString("8.33s"));
+        // Most of the frame moving is the camera, unless someone said what happens there
+        ExportCheck::HintMoment pan{48, 0.3, 0.01, false, false};
+        pan.area = 0.9;
+        CHECK(!ExportCheck::actionSilent({pan}, {}, 0, f));
+        pan.known = true;
+        CHECK(ExportCheck::actionSilent({pan}, {}, 0, f).has_value());
+    }
+    // text_much
+    {
+        Timeline tl;
+        tl.video.resize(2);
+        for (int i = 0; i < 4; ++i) tl.video[0].clips << clip(i + 1, i * 100, 100, "/a.mp4");
+        Clip t = clip(10, 0, 100);
+        t.title.text = "ONE";
+        tl.video[1].clips << t;
+        CHECK(!ExportCheck::textMuch(tl, 0, 400, f)); // 25 % of the time, one shot of four
+        t.id = 11;
+        t.start = 200;
+        t.title.text = "TWO\nLINES";
+        tl.video[1].clips << t;
+        const auto h = ExportCheck::textMuch(tl, 0, 400, f);
+        if (CHECK(h.has_value())) { // 50 % of the time
+            CHECK(h->ops.isEmpty());
+            CHECK(h->message.contains("ONE") && h->message.contains("TWO LINES") && !h->message.contains('\n'));
+        }
+        // short titles on three of four shots
+        tl.video[1].clips.clear();
+        for (int i = 0; i < 3; ++i) {
+            Clip c = clip(20 + i, i * 100, 30);
+            c.title.text = QString("Text %1").arg(i);
+            tl.video[1].clips << c;
+        }
+        CHECK(ExportCheck::textMuch(tl, 0, 400, f).has_value());
+        tl.video[1].hidden = true;
+        CHECK(!ExportCheck::textMuch(tl, 0, 400, f));
+        tl.video[1].hidden = false;
+        // "+1" and the like are no text to read
+        for (Clip& c : tl.video[1].clips) c.title.text = "+1", c.out = 99;
+        CHECK(!ExportCheck::textMuch(tl, 0, 400, f));
+        // Chapter titles on an empty picture are not counted
+        tl.video[0].clips = {clip(1, 100, 100, "/a.mp4"), clip(2, 300, 100, "/a.mp4")};
+        tl.video[1].clips.clear();
+        for (int start : {0, 200}) {
+            Clip c = clip(30 + start, start, 100);
+            c.title.text = "Chapter";
+            tl.video[1].clips << c;
+        }
+        CHECK(!ExportCheck::textMuch(tl, 0, 400, f));
+    }
+}
+
 QVector<int> clipsOf(const QVector<ExportCheck::Issue>& issues)
 {
     QVector<int> out;
@@ -98,6 +243,7 @@ int main(int argc, char** argv)
     const ProjectFormat f; // 1920x1080, 25 fps
 
     // --- ExportCheck::silentStretches: threshold, minFrames, offset, empty input
+    impactHints();
     {
         using Stretches = QVector<QPair<int, int>>;
         CHECK(ExportCheck::silentStretches({}, 0, -60, 1).isEmpty());
@@ -1917,6 +2063,79 @@ int main(int argc, char** argv)
                        .contains("failed"));
             CHECK(!checksOf(run("check", {{"source", barsAlt}, {"sound", false}})).contains("bars"));
         }
+
+        // ---- Impact hints on real files: a small figure that moves to and fro, with one burst at 2.4-2.8 s
+        const QString mover = Check::makeMedia(
+            dir.filePath("mover.mp4"),
+            {"-f", "lavfi", "-i", "color=c=0x404040:s=270x480:r=25:d=5", "-f", "lavfi", "-i",
+             "testsrc2=s=80x140:r=25:d=5", "-f", "lavfi", "-i", "testsrc2=s=200x200:r=25:d=5", "-filter_complex",
+             "[0][1]overlay=x='95+12*sin(9*t)':y=170[a];[a][2]overlay=x='35+30*sin(40*t)':y=60:"
+             "enable='between(t,2.4,2.8)'",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p"});
+        const QString still = Check::makeMedia(dir.filePath("still.mp4"), {"-f", "lavfi", "-i",
+                                                                          "color=c=gray:s=270x480:r=25:d=2", "-c:v",
+                                                                          "libx264", "-pix_fmt", "yuv420p"});
+
+        // MotionScan: where and when it moves
+        const auto scan = MotionScan::scan(mover, 0, 5);
+        if (CHECK(scan.has_value())) {
+            CHECK_EQ(scan->source, QSize(270, 480));
+            const QRectF box = scan->figure(0, 2);
+            // the figure is at x 83..187, y 170..310 of 270x480
+            CHECK(std::abs(box.left() - 83.0 / 270) < 0.08 && std::abs(box.right() - 187.0 / 270) < 0.08);
+            CHECK(std::abs(box.top() - 170.0 / 480) < 0.06 && std::abs(box.bottom() - 310.0 / 480) < 0.06);
+            const int peak = int(std::max_element(scan->moving.begin(), scan->moving.end()) - scan->moving.begin());
+            const double at = scan->from + peak * scan->step;
+            CHECK(at >= 2.35 && at <= 2.95);
+            const auto again = MotionScan::scan(mover, 0, 5); // from the cache
+            CHECK(again && again->figure(0, 2) == box && again->moving.size() == scan->moving.size());
+        }
+        // A rotated phone video: the box is in displayed coordinates (turned like the pictures). The figure is off
+        // the middle, so a box left unturned or turned the wrong way is caught
+        const QString corner = Check::makeMedia(
+            dir.filePath("corner.mp4"), {"-f", "lavfi", "-i", "color=c=0x404040:s=270x480:r=25:d=2", "-f", "lavfi", "-i",
+                                         "testsrc2=s=80x100:r=25:d=2", "-filter_complex",
+                                         "overlay=x='30+12*sin(9*t)':y=40", "-c:v", "libx264", "-pix_fmt", "yuv420p"});
+        // the figure is at x 18..122, y 40..140 of 270x480. -display_rotation counts counter-clockwise: 90 takes
+        // (x, y) to (y, 270 - x), 270 to (480 - y, x)
+        for (const auto& [turn, want] : {std::pair{90, QRectF(40.0 / 480, 148.0 / 270, 100.0 / 480, 104.0 / 270)},
+                                         std::pair{270, QRectF(340.0 / 480, 18.0 / 270, 100.0 / 480, 104.0 / 270)}}) {
+            const QString turnedFile =
+                Check::makeMedia(dir.filePath(QString("corner%1.mp4").arg(turn)),
+                                 {"-display_rotation:v:0", QString::number(turn), "-i", corner, "-c", "copy"});
+            const auto t = MotionScan::scan(turnedFile, 0, 2);
+            if (!CHECK(t.has_value())) continue;
+            CHECK_EQ(t->source, QSize(480, 270));
+            const QRectF box = t->figure(0, 2);
+            CHECK(std::abs(box.left() - want.left()) < 0.06 && std::abs(box.right() - want.right()) < 0.06);
+            CHECK(std::abs(box.top() - want.top()) < 0.08 && std::abs(box.bottom() - want.bottom()) < 0.08);
+        }
+        const auto none = MotionScan::scan(still, 0, 2);
+        CHECK(none && none->figure(0, 2).isEmpty());
+        CHECK(!MotionScan::scan(mover, 0, MotionScan::kMaxSeconds + 1));
+        CHECK(!MotionScan::scan(dir.filePath("missing.mp4"), 0, 2));
+
+        // `check` hands the hints out, apart from the findings; hints:false leaves them out
+        const QString hinted = dir.filePath("hinted.schneidi");
+        run("new", {{"project", hinted}, {"width", 270}, {"height", 480}, {"fps", 25}, {"media", QJsonArray{mover}}});
+        QStringList places;
+        for (int i = 0; i < 5; ++i)
+            places << QString(R"({"op":"place","media":"%1","at":"%2s","in":"%2s","out":"%3s"})").arg(mover).arg(i).arg(i + 1);
+        CHECK(!run("edit", {{"project", hinted}, {"ops", "[" + places.join(',') + "]"}}).contains("failed"));
+        const QJsonObject res = run("check", {{"source", hinted}});
+        QStringList named;
+        QJsonArray ops;
+        for (const QJsonValue& v : res["hints"].toArray()) {
+            named << v["check"].toString();
+            CHECK_EQ(v["severity"].toString(), QString("info"));
+            for (const QJsonValue& op : v["ops"].toArray()) ops << op;
+        }
+        CHECK(named.contains("framing_same"));
+        CHECK(named.contains("action_silent"));
+        CHECK(!checksOf(res).contains("framing_same"));
+        CHECK(!run("check", {{"source", hinted}, {"hints", false}}).contains("hints"));
+        CHECK_EQ(ops.size(), 2);
+        CHECK(!run("edit", {{"project", hinted}, {"ops", QString::fromUtf8(QJsonDocument(ops).toJson())}}).contains("failed"));
     }
 
     return Check::result();

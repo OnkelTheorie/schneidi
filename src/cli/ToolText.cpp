@@ -199,11 +199,11 @@ const QHash<QString, Tool>& tools()
              {"tracks", "timeline", "from", "to", "channels", "audio_stream"}},
             {"check",
              "What goes wrong before rendering or handing over: media, gaps, bars, sound, subtitles, phone UI, pace, hook. "
-             "Apply its 'fix' ops with `edit`.",
+             "Apply its 'fix' ops with `edit`; 'hints' are optional ideas.",
              {{"source", "project or rendered file"},
               {"for", "", {"shorts", "reels", "tiktok", "podcast", "youtube", "web", "broadcast"}},
               {"timeline"}},
-             {"target_lufs", "from", "to", "keep_empty_start", "channels", "sound", "max_still_s", "chapters", "retention"}},
+             {"target_lufs", "from", "to", "keep_empty_start", "channels", "sound", "max_still_s", "chapters", "hints", "retention"}},
             {"scopes",
              "Waveform, parade, vectorscope, histogram of one frame, with exposure and color cast numbers.",
              {{"source"}, {"at"}},

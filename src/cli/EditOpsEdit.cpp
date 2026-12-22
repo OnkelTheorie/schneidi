@@ -31,7 +31,7 @@ namespace {
 
 // ---------- styles (titles, subtitle tracks) ----------
 
-const QString kStyleFields = "font, size, color, bold, italic, align (left|center|right), x, y, outline, outline_color, "
+const QString kStyleFields = "font, size, color, bold, italic, align (left|center|right), x, y, outline (true/false or width px), outline_color, "
                              "outline_width, box, box_color, box_padding. x/y move the CENTRE of the text block"
                              "; align only lines up the lines inside the block, it does not move the "
                              "block to an edge. For text at the left edge: align left and x = -(width/2) + margin + "
@@ -50,6 +50,16 @@ int brandRef(const QJsonValue& v, int max)
     if (!ok || n < 1 || n > max)
         fail("BAD_ARGUMENT", QString("brand references go from brand1 to brand%1, got '%2'").arg(max).arg(v.toString()));
     return n;
+}
+
+// outline: true/false, or the outline's width in pixels (0 = none). Anything else is an error, not "off"
+std::pair<bool, std::optional<double>> outlineOf(const QJsonObject& op)
+{
+    const QJsonValue v = op.value("outline");
+    if (v.isBool()) return {v.toBool(), std::nullopt};
+    if (!v.isDouble()) fail("BAD_ARGUMENT", "outline must be true, false or a width in pixels (colour: outline_color)");
+    const double width = numberOf(op, "outline", 0, 200);
+    return {width > 0, width > 0 ? std::optional<double>(width) : std::nullopt};
 }
 
 bool applyStyle(TitleStyle& t, const QJsonObject& op, const BrandKit& kit)
@@ -89,7 +99,12 @@ bool applyStyle(TitleStyle& t, const QJsonObject& op, const BrandKit& kit)
     }
     num("x", &t.posX, -10000, 10000);
     num("y", &t.posY, -10000, 10000);
-    flag("outline", &t.outlineOn);
+    if (op.contains("outline")) {
+        const auto [on, width] = outlineOf(op);
+        t.outlineOn = on;
+        if (width) t.outlineWidth = *width; // an outline_width beside it wins
+        any = true;
+    }
     color("outline_color", &t.outlineColor, &t.outlineRef);
     num("outline_width", &t.outlineWidth, 0, 200);
     flag("box", &t.boxOn);
@@ -155,7 +170,13 @@ void applySubtitleStyleOverride(SubtitleStyleOverride& ov, const QJsonObject& so
     }
     optNum("x", ov.posX, -10000, 10000);
     optNum("y", ov.posY, -10000, 10000);
-    optFlag("outline", ov.outlineOn);
+    if (so.contains("outline") && !so.value("outline").isNull()) {
+        const auto [on, width] = outlineOf(so);
+        ov.outlineOn = on;
+        if (width) ov.outlineWidth = *width;
+    } else {
+        optFlag("outline", ov.outlineOn);
+    }
     optColor("outline_color", ov.outlineColor);
     optNum("outline_width", ov.outlineWidth, 0, 200);
     optFlag("box", ov.boxOn);

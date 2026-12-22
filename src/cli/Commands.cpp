@@ -1961,6 +1961,9 @@ const QVector<Command>& commands()
           {"chapters", T::Boolean, "project: chapters from named markers are rendered (default true, like render): "
                                    "chapters_youtube says when YouTube would not show them (fewer than 3, one under "
                                    "10 s); false = no such check"},
+          {"hints", T::Boolean, "project: 'hints' = up to 3 ideas with ready ops (framing_same: every shot framed alike; "
+                                "action_silent: strong movement without a sound; text_much: more titles than needed), "
+                                "not findings, never in 'fix' (default true)"},
           {"retention", T::Path, "audience retention CSV of the published video (YouTube Studio / TikTok export): "
                                  "adds retention_drop"}},
          cmdCheck},
@@ -2487,6 +2490,16 @@ QString firstSentence(const QString& text)
 // Ops one `help` call with an op list answers (op:'all' gives every op)
 constexpr int kHelpOps = 10;
 
+// Someone looking for music or sound effects by another word: the ops that make them
+QString soundHint(const QString& word)
+{
+    const QString w = word.trimmed().toLower();
+    if (w == "music" || w == "song") return "background music: help {command:'edit', op:'music_bed'}";
+    if (w == "sound" || w == "effect")
+        return "sound effects: help {command:'edit', op:'sfx'}, background music: op 'music_bed'";
+    return {};
+}
+
 QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
 {
     // An op without a command is an edit op (a local model asked help {op:'effect'} and got the list of commands)
@@ -2569,9 +2582,12 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
                             break;
                         }
                 }
+                for (const QString& w : wanted)
+                    if (const QString hint = soundHint(w); !hint.isEmpty()) hints << hint;
                 if (only.isEmpty()) {
                     const QStringList close = ToolText::nearest(a["op"].toString().trimmed(), names);
                     fail("NOT_FOUND", "no op " + a["op"].toString()
+                                          + (hints.isEmpty() ? QString() : " - " + hints.join("; "))
                                           + (close.isEmpty() ? QString() : " - did you mean " + close.join(", ") + "?")
                                           + " (ops: " + names.join(", ") + ")");
                 }
@@ -2599,7 +2615,9 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
         // An edit op asked as a command (help {command:'title'}): its details are under edit
         const bool op = std::any_of(editOps().begin(), editOps().end(),
                                     [&a](const OpDef& d) { return d.name == a["command"].toString(); });
+        const QString hint = soundHint(a["command"].toString());
         fail("NOT_FOUND", "no command " + a["command"].toString()
+                              + (hint.isEmpty() ? QString() : " - " + hint)
                               + (op ? QString(" - it is an edit op: help {command:'edit', op:'%1'}").arg(a["command"].toString())
                                  : close.isEmpty() ? QString()
                                                    : " - did you mean " + close.join(" or ") + "?")

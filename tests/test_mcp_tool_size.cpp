@@ -259,6 +259,14 @@ int main(int argc, char** argv)
         CHECK(key.contains("use 'color'") && key.contains("help {command:'edit', op:'title'}"));
         const QString tool = messageOf("probes", {});
         CHECK(tool.contains("did you mean probe"));
+        // Looking for music or sound effects leads to the ops that make them (AIs believed there are none)
+        for (const QString& word : {"music", "song", "sound", "effect"}) {
+            const QString wantOp = word == "music" || word == "song" ? "music_bed" : "sfx";
+            const QJsonObject r = Cli::Mcp::callTool({{"name", "help"}, {"arguments", QJsonObject{{"op", word}}}}, {}, {});
+            const QString asOp = r["content"][0]["text"].toString();
+            CHECK(asOp.contains(wantOp));
+            CHECK(messageOf("help", {{"command", word}}).contains(wantOp));
+        }
         for (const QString& m : {unknown, missing, wrong, op, key, tool}) std::printf("       %s\n", qPrintable(m));
     }
     return Check::result();
