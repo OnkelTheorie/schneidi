@@ -1948,7 +1948,7 @@ void testMemory()
         CHECK(waitFor([&] { return !chat->busy(); }));
         const QString sysOff = fake.requests.first().body["system"][0]["text"].toString();
         CHECK(!sysOff.contains("PREF-ALLGEMEIN") && !sysOff.contains("PREF-GAMING"));
-        CHECK(sysOff.contains("Adapt the AI to me") && !sysOff.contains("flashes distract")); // Finding A: short offer-once sentence
+        CHECK(sysOff.contains("`memory`") && sysOff.contains("kind") && !sysOff.contains("Adapt the AI to me") && !sysOff.contains("flashes distract")); // Finding A: call memory once, ADAPT_OFF carries the offer
         CHECK_EQ(count(chat, AiChat::Entry::Kind::Change), linesBeforeOff); // refused -> no "Gemerkt:" line
         CHECK(QJsonDocument(fake.requests.last().body).toJson().contains("ADAPT_OFF"));
 

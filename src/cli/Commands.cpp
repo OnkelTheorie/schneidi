@@ -1377,7 +1377,7 @@ const QVector<Command>& commands()
           {"text", T::String, "add/change: the note; suggest: the rules"},
           {"id", T::Integer, "change/remove: the note's id"},
           {"kind", T::String, "add/change: 'likes' or 'avoid' for a learned preference (omit or empty = ordinary note)"},
-          {"scope", T::String, "show: filter preferences for this scope (e.g. \"gaming\", \"portrait 9:16\"); add/change: short scope for a preference only (requires kind; omit or empty = everywhere)"}},
+          {"scope", T::String, "show: filter preferences for this scope (e.g. \"gaming\", \"portrait 9:16\"); add/change: short scope for a preference only (add requires kind, change requires the note to be or become a preference; omit or empty = everywhere)"}},
          cmdMemory},
         {"render", "Render the project timeline to a video, animated GIF, image sequence or audio file. Effects "
                    "this version does not have are left out and listed in the answer's skipped_effects (clip, "

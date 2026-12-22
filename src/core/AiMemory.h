@@ -110,21 +110,27 @@ bool removeNote(int id, QString* err = nullptr, QString* code = nullptr, Caller 
 bool setNotesEnabled(bool on, QString* err = nullptr);
 
 // Atomic batch update for the user's dialog: validates every edit before writing, merges only changed fields onto the
-// current notes under the lock, and removes only notes that are still preferences when `onlyIfPreference` is set.
+// current notes under the lock, removes only notes that are still preferences when `onlyIfPreference` is set, and
+// skips any text/scope edit whose note's kind changed on disk since the dialog opened (`expectedKind`, reported in
+// `skippedIds`).
 struct NoteEdit {
     int id = 0;
     bool remove = false;
     bool onlyIfPreference = false;
+    std::optional<Kind> expectedKind;
     std::optional<QString> text;
     std::optional<Kind> kind;
     std::optional<QString> scope;
 };
 bool applyEdits(std::optional<bool> enabled, const QVector<NoteEdit>& edits,
-                QString* err = nullptr, QString* code = nullptr);
+                QString* err = nullptr, QString* code = nullptr, QVector<int>* skippedIds = nullptr);
+
+// Single recency sort key per note: `updated` as UTC msecs if valid, else end of local day of `date`, else 0.
+qint64 recencyKey(const Note& note);
 
 // What an AI reads of learned preferences (chat, `guide`, `memory`): at most kMaxSelectedPreferences, together at most
-// kMaxPreferenceChars characters (never cut in the middle of one). Specific scope before general, newer (last change)
-// before older. Without `scope` (or when `scope` matches no preference), availableScopes lists existing scopes.
+// kMaxPreferenceChars characters (never cut in the middle of one). Specific scope before general, newer (recencyKey,
+// then id) before older. Without `scope` (or when `scope` matches no preference), availableScopes lists existing scopes.
 struct PreferenceSelection {
     QVector<Note> preferences;
     QStringList availableScopes;
@@ -138,7 +144,10 @@ PreferenceSelection selectPreferences(const QString& scope = {});
 
 // Rules and notes as a part of an AI's instructions (English frame, the user's words as they are), with how to keep
 // a note and how to learn from criticism. maxChars > 0 (small models): the rules (two thirds when there are
-// notes), then notes from the newest; what does not fit is named
-QString prompt(qsizetype maxChars = 0, const QString& scope = {});
+// notes), then notes from the newest; what does not fit is named. Callers that cache the switch state pass
+// adaptOverride/offeredOverride so the prompt and cached state come from the same read.
+QString prompt(qsizetype maxChars = 0, const QString& scope = {},
+               std::optional<bool> adaptOverride = std::nullopt,
+               std::optional<bool> offeredOverride = std::nullopt);
 
 } // namespace AiMemory

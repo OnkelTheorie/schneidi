@@ -397,7 +397,7 @@ void AiChat::prepare()
     requestModel();
 }
 
-QString AiChat::systemPrompt() const
+QString AiChat::systemPrompt(bool adaptOn, bool offered) const
 {
     QStringList parts;
     if (!m_mcp->instructions().isEmpty())
@@ -432,8 +432,9 @@ QString AiChat::systemPrompt() const
                "(absolute paths) and its clips with their ids. Make tool calls; do not write them as text.\n";
     app += modeNote(m_mode, false);
     parts << app;
-    // The user's rules and notes (core/AiMemory.h), as they are when the chat starts
-    if (const QString memory = AiMemory::prompt(m_compact ? kCompactMemory : 0); !memory.isEmpty()) parts << memory;
+    // The user's rules and notes (core/AiMemory.h), built from the exact adapt/offered values the caller cached
+    if (const QString memory = AiMemory::prompt(m_compact ? kCompactMemory : 0, {}, adaptOn, offered); !memory.isEmpty())
+        parts << memory;
     return parts.join("\n\n");
 }
 
@@ -504,7 +505,7 @@ void AiChat::requestModel()
     const bool offeredNow = AiMemory::adaptOffered();
     if (m_system.isEmpty()) { // fixed for the chat: the full request or the short one
         m_compact = Ai::useCompact(m_compactMode, m_endpoint, context);
-        m_system = systemPrompt();
+        m_system = systemPrompt(adaptNow, offeredNow);
         m_systemAdapt = adaptNow;
         m_systemOffered = offeredNow;
         m_chatTools = m_compact ? Ai::compactTools(m_mcp->tools(), m_editOps) : m_mcp->tools();
@@ -512,7 +513,7 @@ void AiChat::requestModel()
         m_trimmed = false;
     } else if (m_systemAdapt != adaptNow || m_systemOffered != offeredNow) {
         // Switch changed (also between two tool rounds or from another instance): rebuild the prompt right away
-        m_system = systemPrompt();
+        m_system = systemPrompt(adaptNow, offeredNow);
         m_systemAdapt = adaptNow;
         m_systemOffered = offeredNow;
     }
@@ -927,9 +928,11 @@ void AiChat::stop()
 void AiChat::refreshSystemPrompt()
 {
     if (m_system.isEmpty()) return;
-    m_system = systemPrompt();
-    m_systemAdapt = AiMemory::adaptEnabled();
-    m_systemOffered = AiMemory::adaptOffered();
+    const bool adaptNow = AiMemory::adaptEnabled();
+    const bool offeredNow = AiMemory::adaptOffered();
+    m_system = systemPrompt(adaptNow, offeredNow);
+    m_systemAdapt = adaptNow;
+    m_systemOffered = offeredNow;
 }
 
 void AiChat::clear()

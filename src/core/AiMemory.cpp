@@ -223,20 +223,6 @@ bool validScope(const QString& scope, QString* out, QString* err, QString* code)
     return true;
 }
 
-bool newerFirst(const Note& a, const Note& b)
-{
-    if (a.updated.isValid() && b.updated.isValid() && a.updated != b.updated) return a.updated > b.updated;
-    const QDate da = a.date.isValid() ? a.date : a.updated.date();
-    const QDate db = b.date.isValid() ? b.date : b.updated.date();
-    if (da != db) {
-        if (!da.isValid()) return false;
-        if (!db.isValid()) return true;
-        return da > db;
-    }
-    if (a.updated.isValid() != b.updated.isValid()) return a.updated.isValid();
-    return a.id > b.id;
-}
-
 // Record that ADAPT_OFF has been answered once, returning the right message for this call
 QString failAdaptOff(QString* err, QString* code)
 {
@@ -249,6 +235,13 @@ QString failAdaptOff(QString* err, QString* code)
 }
 
 } // namespace
+
+qint64 recencyKey(const Note& note)
+{
+    if (note.updated.isValid()) return note.updated.toUTC().toMSecsSinceEpoch();
+    if (note.date.isValid()) return QDateTime(note.date, QTime(23, 59, 59, 999)).toUTC().toMSecsSinceEpoch();
+    return 0;
+}
 
 QString kindName(Kind kind)
 {
@@ -287,11 +280,12 @@ QString adaptOffMessage(bool alreadyOffered)
 {
     if (alreadyOffered)
         return QStringLiteral(
-            "the user has 'Adapt the AI to me' switched off: learned preferences are not saved. It was already "
-            "offered, do not mention it again and do not try to turn it on yourself.");
+            "the user has 'Adapt the AI to me' switched off: nothing was saved. It was already offered, do not "
+            "mention it again and do not try to turn it on yourself.");
     return QStringLiteral(
-        "the user has 'Adapt the AI to me' switched off: learned preferences are not saved. Offer the switch to the "
-        "user once (AI panel › ⋯ › Adapt the AI to me, or Settings › AI) and do not try to turn it on yourself.");
+        "the user has 'Adapt the AI to me' switched off: nothing was saved. Offer the switch once — tell the user "
+        "that 'Adapt the AI to me' exists (AI panel › ⋯ › Adapt the AI to me, or Settings › AI) — and do not try to "
+        "turn it on yourself.");
 }
 
 QString preferenceGuidance(bool adaptOn, bool offered)
@@ -304,8 +298,8 @@ QString preferenceGuidance(bool adaptOn, bool offered)
             "quotes. Current request always beats a preference; after the cut check the result against the preferences.");
     if (!offered)
         return QStringLiteral(
-            "After criticism of a cut: fix it first; instead of asking \"in future too?\", offer the switch "
-            "\"Adapt the AI to me\" (AI panel › ⋯ or Settings › AI) once and never turn it on yourself.");
+            "After criticism of a cut that sounds like lasting taste: fix the cut first, then call `memory` action "
+            "'add' with a kind ('likes' or 'avoid') once and do what the answer says.");
     return {};
 }
 
@@ -555,14 +549,22 @@ bool setNotesEnabled(bool on, QString* err)
     }, err, nullptr);
 }
 
-bool applyEdits(std::optional<bool> enabled, const QVector<NoteEdit>& edits, QString* err, QString* code)
+bool applyEdits(std::optional<bool> enabled, const QVector<NoteEdit>& edits, QString* err, QString* code,
+                QVector<int>* skippedIds)
 {
+    if (skippedIds) skippedIds->clear();
     if (!enabled && edits.isEmpty()) return true;
-    return change([&](Notes& n) {
+    QVector<int> skipped;
+    bool ran = false;
+    bool hadError = false;
+    bool anyWritten = false;
+    const bool ok = change([&](Notes& n) {
+        ran = true;
         // Validate every edit before changing anything, so a failure leaves the file untouched
         for (const NoteEdit& e : edits) {
             auto it = std::find_if(n.list.begin(), n.list.end(), [&e](const Note& m) { return m.id == e.id; });
             if (it == n.list.end() || e.remove) continue;
+            if (e.expectedKind && it->kind != *e.expectedKind) continue; // kind changed elsewhere: will be skipped
             if (e.text) {
                 const QString s = e.text->simplified();
                 if (!s.isEmpty() && s != it->text && s.size() > kMaxNote) {
@@ -570,6 +572,7 @@ bool applyEdits(std::optional<bool> enabled, const QVector<NoteEdit>& edits, QSt
                                  .arg(kMaxNote)
                                  .arg(s.size()));
                     set(code, "TOO_LONG");
+                    hadError = true;
                     return false;
                 }
             }
@@ -578,17 +581,26 @@ bool applyEdits(std::optional<bool> enabled, const QVector<NoteEdit>& edits, QSt
                 if (sc != it->scope && sc.size() > kMaxScope) {
                     set(err, QString("a scope has at most %1 characters (this one: %2)").arg(kMaxScope).arg(sc.size()));
                     set(code, "TOO_LONG");
+                    hadError = true;
                     return false;
                 }
             }
         }
-        if (enabled) n.enabled = *enabled;
+        if (enabled && *enabled != n.enabled) {
+            n.enabled = *enabled;
+            anyWritten = true;
+        }
         for (const NoteEdit& e : edits) {
             auto it = std::find_if(n.list.begin(), n.list.end(), [&e](const Note& m) { return m.id == e.id; });
             if (it == n.list.end()) continue;
             if (e.remove || (e.text && e.text->simplified().isEmpty())) {
                 if (e.onlyIfPreference && !it->isPreference()) continue;
                 n.list.erase(it);
+                anyWritten = true;
+                continue;
+            }
+            if (e.expectedKind && it->kind != *e.expectedKind) {
+                skipped << it->id; // kind changed on disk since dialog opened: keep disk version
                 continue;
             }
             bool touched = false;
@@ -613,10 +625,13 @@ bool applyEdits(std::optional<bool> enabled, const QVector<NoteEdit>& edits, QSt
             if (touched) {
                 it->date = QDate::currentDate();
                 it->updated = nextUpdated(n);
+                anyWritten = true;
             }
         }
-        return true;
+        return anyWritten;
     }, err, code);
+    if (skippedIds) *skippedIds = skipped;
+    return ok || (ran && !hadError && !anyWritten);
 }
 
 QString formatPreference(const Note& note)
@@ -641,7 +656,11 @@ PreferenceSelection selectPreferences(const Notes& notes, bool adaptOn, const QS
     PreferenceSelection out;
     if (!notes.enabled || !adaptOn) return out;
     const QString wanted = scope.simplified();
-    QVector<Note> specific, general;
+    struct Ranked {
+        Note note;
+        qint64 key = 0;
+    };
+    QVector<Ranked> specific, general;
     for (const Note& note : notes.list) {
         if (!note.isPreference()) continue;
         const QString sc = note.scope.simplified();
@@ -651,21 +670,25 @@ PreferenceSelection selectPreferences(const Notes& notes, bool adaptOn, const QS
             if (!seen) out.availableScopes << sc;
         }
         if (sc.isEmpty()) {
-            general << note;
+            general << Ranked{note, recencyKey(note)};
         } else if (!wanted.isEmpty() && sc.compare(wanted, Qt::CaseInsensitive) == 0) {
-            specific << note;
+            specific << Ranked{note, recencyKey(note)};
             out.scopeMatched = true;
         }
     }
     std::sort(out.availableScopes.begin(), out.availableScopes.end(),
               [](const QString& a, const QString& b) { return a.compare(b, Qt::CaseInsensitive) < 0; });
-    std::sort(specific.begin(), specific.end(), newerFirst);
-    std::sort(general.begin(), general.end(), newerFirst);
+    const auto byKey = [](const Ranked& a, const Ranked& b) {
+        return a.key != b.key ? a.key > b.key : a.note.id > b.note.id;
+    };
+    std::sort(specific.begin(), specific.end(), byKey);
+    std::sort(general.begin(), general.end(), byKey);
 
-    QVector<Note> candidates = specific;
+    QVector<Ranked> candidates = specific;
     candidates += general;
     qsizetype chars = 0;
-    for (const Note& note : candidates) {
+    for (const Ranked& entry : candidates) {
+        const Note& note = entry.note;
         if (out.preferences.size() >= kMaxSelectedPreferences) {
             out.cut = true;
             break;
@@ -686,14 +709,15 @@ PreferenceSelection selectPreferences(const QString& scope)
     return selectPreferences(notes(), adaptEnabled(), scope);
 }
 
-QString prompt(qsizetype maxChars, const QString& scope)
+QString prompt(qsizetype maxChars, const QString& scope, std::optional<bool> adaptOverride,
+               std::optional<bool> offeredOverride)
 {
     QStringList parts;
     qsizetype room = maxChars > 0 ? maxChars : kMaxRules + kMaxNotes * (kMaxNote + 10);
     bool cut = rulesCut();
     const Notes n = notes();
-    const bool adaptOn = adaptEnabled();
-    const bool offered = adaptOffered();
+    const bool adaptOn = adaptOverride.value_or(adaptEnabled());
+    const bool offered = offeredOverride.value_or(adaptOffered());
     const PreferenceSelection prefs = selectPreferences(n, adaptOn, scope);
     const QString wanted = scope.simplified();
     const QString scopesNote =

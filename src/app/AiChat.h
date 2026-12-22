@@ -180,7 +180,7 @@ private:
     void nextTool();
     void toolDone(int entry, const Ai::ToolCall& call, const QString& text, const QVector<Ai::Image>& images, bool error);
     void finishTurn();
-    QString systemPrompt() const;
+    QString systemPrompt(bool adaptOn, bool offered) const;
     void appendUser(const QString& text, const QVector<Ai::ToolResult>& results = {});
 
     AiClient* m_client;

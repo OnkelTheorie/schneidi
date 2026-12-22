@@ -273,10 +273,21 @@ void prompt()
     AiMemory::setAdaptEnabled(false);
     AiMemory::setAdaptOffered(false);
     {
-        // Off + not offered: short offer-switch sentence instead of full criticism paragraph
+        // Off + not offered: tell AI to call `memory` add with a kind once and follow the answer (flag set by program)
         const QString offFresh = AiMemory::prompt();
-        CHECK(offFresh.contains("Adapt the AI to me") && offFresh.contains("once"));
-        CHECK(!offFresh.contains("only this video") && !offFresh.contains("flashes distract"));
+        CHECK(offFresh.contains("`memory`") && offFresh.contains("kind") && offFresh.contains("once"));
+        CHECK(!offFresh.contains("Adapt the AI to me") && !offFresh.contains("only this video") && !offFresh.contains("flashes distract"));
+    }
+    // Regression 3: explicit adapt/offered values passed into prompt() win over QSettings
+    {
+        AiMemory::setAdaptEnabled(true);
+        CHECK(AiMemory::addNote("Override-Vorliebe", nullptr, nullptr, nullptr, AiMemory::Kind::Likes, "") > 0);
+        const QString forcedOff = AiMemory::prompt(0, {}, false, true);
+        CHECK(!forcedOff.contains("Override-Vorliebe") && !forcedOff.contains("flashes distract"));
+        AiMemory::setAdaptEnabled(false);
+        const QString forcedOn = AiMemory::prompt(0, {}, true, true);
+        CHECK(forcedOn.contains("Override-Vorliebe") && forcedOn.contains("flashes distract"));
+        for (const AiMemory::Note& n : AiMemory::notes().list) CHECK(AiMemory::removeNote(n.id));
     }
     AiMemory::setAdaptEnabled(true);
     CHECK(AiMemory::adaptOffered()); // touching the switch marks it offered
@@ -371,13 +382,13 @@ void commands()
     AiMemory::setAdaptEnabled(false);
     AiMemory::setAdaptOffered(false);
     CHECK(!AiMemory::adaptEnabled() && !AiMemory::adaptOffered());
-    // Finding A: off & not offered -> guide gives short offer-switch sentence, NOT full criticism paragraph
+    // Finding A: off & not offered -> guide tells AI to call `memory` add with a kind once (ADAPT_OFF carries the offer)
     {
         const QJsonObject g = run("guide", {});
         const QByteArray gbytes = QJsonDocument(g).toJson(QJsonDocument::Compact);
-        CHECK(gbytes.contains("Adapt the AI to me") && !gbytes.contains("flashes distract"));
+        CHECK(gbytes.contains("memory") && gbytes.contains("kind") && !gbytes.contains("Adapt the AI to me") && !gbytes.contains("flashes distract"));
     }
-    // Adapt OFF (first time): adding a preference fails with ADAPT_OFF, offers switch once, and marks offered=true
+    // Adapt OFF (first time): adding a preference fails with ADAPT_OFF, carries the offer text, and marks offered=true
     {
         QString code, msg;
         const Cli::Command* cmd = Cli::find("memory");
@@ -389,7 +400,7 @@ void commands()
             msg = e.message;
         }
         CHECK_EQ(code, QString("ADAPT_OFF"));
-        CHECK(msg.contains("offer", Qt::CaseInsensitive) && msg.contains("not", Qt::CaseInsensitive));
+        CHECK(msg.contains("Adapt the AI to me") && msg.contains("once") && msg.contains("not", Qt::CaseInsensitive));
         CHECK(AiMemory::adaptOffered());
     }
     // Finding A: off & already offered -> guide says nothing about preferences; second ADAPT_OFF says "already offered"
@@ -426,8 +437,16 @@ void commands()
     const int prefGen = run("memory", {{"action", "add"}, {"text", "Ruhige Übergänge"}, {"kind", "likes"}})["id"].toInt();
     const int prefGam = run("memory", {{"action", "add"}, {"text", "Blitze lenken ab; höchstens einer auf dem Peak"}, {"kind", "avoid"}, {"scope", "gaming"}})["id"].toInt();
     CHECK(prefGen > plainId && prefGam > prefGen);
-    // Change kind and scope via `memory`
-    run("memory", {{"action", "change"}, {"id", prefGam}, {"kind", "avoid"}, {"scope", "portrait 9:16"}});
+    // Change kind and scope via `memory`, and Finding 8: scope-only change on an existing preference without `kind` works
+    run("memory", {{"action", "change"}, {"id", prefGam}, {"scope", "portrait 9:16"}});
+    CHECK_EQ(AiMemory::notes().list[2].scope, QString("portrait 9:16"));
+    {
+        const Cli::Command* memCmd = Cli::find("memory");
+        QString scopeHelp;
+        for (const Cli::Param& p : memCmd->params)
+            if (p.name == "scope") scopeHelp = p.help;
+        CHECK(scopeHelp.contains("add requires kind") && scopeHelp.contains("change"));
+    }
     // `memory` and `guide` without scope: ordinary + general preferences + single scopes line (no scoped preference)
     {
         const QJsonObject m = run("memory", {});
@@ -585,6 +604,48 @@ void testReviewCoreAndCli()
         AiMemory::setAdaptEnabled(false);
         AiMemory::setAdaptOffered(false);
         QFile::remove(AiMemory::notesPath());
+    }
+
+    // Regression 5: strict weak ordering for mixed legacy + timestamped notes (all 6 permutations of A/B/C agree)
+    {
+        const AiMemory::Note a{1, "A", QDate(2026, 1, 1), AiMemory::Kind::Likes, {},
+                               QDateTime::fromString("2026-01-02T00:10:00.000Z", Qt::ISODateWithMs), {}, {}};
+        const AiMemory::Note b{2, "B", QDate(2026, 1, 2), AiMemory::Kind::Likes, {},
+                               QDateTime::fromString("2026-01-02T00:05:00.000Z", Qt::ISODateWithMs), {}, {}};
+        const AiMemory::Note c{3, "C", QDate(2026, 1, 2), AiMemory::Kind::Likes, {}, QDateTime(), {}, {}};
+        const AiMemory::Note d{4, "D", QDate(), AiMemory::Kind::Likes, {}, QDateTime(), {}, {}};
+        const AiMemory::Note e{5, "E", QDate(2026, 1, 2), AiMemory::Kind::Likes, {},
+                               QDateTime::fromString("2026-01-02T00:05:00.000Z", Qt::ISODateWithMs), {}, {}};
+        const QVector<AiMemory::Note> pool{a, b, c, d, e};
+        const auto cmp = [](const AiMemory::Note& x, const AiMemory::Note& y) {
+            const qint64 kx = AiMemory::recencyKey(x), ky = AiMemory::recencyKey(y);
+            return kx != ky ? kx > ky : x.id > y.id;
+        };
+        for (const AiMemory::Note& x : pool) {
+            CHECK(!cmp(x, x)); // irreflexive
+            for (const AiMemory::Note& y : pool) {
+                if (cmp(x, y)) CHECK(!cmp(y, x)); // asymmetric
+                for (const AiMemory::Note& z : pool)
+                    if (cmp(x, y) && cmp(y, z)) CHECK(cmp(x, z)); // transitive
+            }
+        }
+        // All 6 permutations of {a, b, c} yield the exact same selected id order
+        QVector<AiMemory::Note> perm{a, b, c};
+        std::sort(perm.begin(), perm.end(), [](const AiMemory::Note& x, const AiMemory::Note& y) { return x.id < y.id; });
+        QVector<int> expected;
+        do {
+            AiMemory::Notes ns;
+            ns.enabled = true;
+            ns.list = perm;
+            const AiMemory::PreferenceSelection sel = AiMemory::selectPreferences(ns, true);
+            QVector<int> ids;
+            for (const AiMemory::Note& p : sel.preferences) ids << p.id;
+            if (expected.isEmpty()) expected = ids;
+            else CHECK_EQ(ids, expected);
+        } while (std::next_permutation(perm.begin(), perm.end(),
+                                       [](const AiMemory::Note& x, const AiMemory::Note& y) { return x.id < y.id; }));
+        CHECK(AiMemory::recencyKey(a) > AiMemory::recencyKey(b));
+        CHECK_EQ(AiMemory::recencyKey(d), qint64(0));
     }
 }
 

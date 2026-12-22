@@ -172,6 +172,8 @@ void AiClient::onFinished()
         if (m_attempt >= m_retryDelays.size()) return false;
         ++m_attempt;
         emit retrying(std::max(1, (delayMs + 999) / 1000), why);
+        // Transport-level retry resends the already-built m_request as is; a mid-flight switch-off of
+        // "Adapt the AI to me" takes effect on the next tool round or turn in AiChat::requestModel().
         m_retry.start(delayMs);
         return true;
     };
