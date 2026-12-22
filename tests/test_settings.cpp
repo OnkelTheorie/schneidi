@@ -73,6 +73,7 @@ void testSettings()
 {
     QSettings().remove("ai");
     CHECK(AiSettings::load() == AiSettings{});
+    CHECK(!AiSettings{}.adaptToMe); // OFF by default
     AiSettings s;
     s.liveAllowed = false;
     s.highlight = false;
@@ -82,8 +83,10 @@ void testSettings()
     s.logLength = 50;
     s.indicator = AiSettings::Indicator::Always;
     s.releaseMinutes = 0;
+    s.adaptToMe = true;
     s.save();
     CHECK(AiSettings::load() == s);
+    CHECK(AiSettings::load().adaptToMe);
     QSettings().setValue("ai/highlightMs", 999999); // out of range from a hand-edited file
     CHECK_EQ(AiSettings::load().highlightMs, AiSettings::kMaxHighlightMs);
     QSettings().setValue("ai/releaseMinutes", -5);
@@ -114,8 +117,12 @@ void testDialog()
     indicator->setCurrentIndex(indicator->findData(int(AiSettings::Indicator::Always)));
     page->setColor(QColor("#ff8800"));
     QCheckBox* distinguish = checkBox(page, T("Neue und bearbeitete Clips unterscheiden"));
+    auto* adapt = page->findChild<QCheckBox*>("ai_adapt_to_me");
     auto* logLength = page->findChild<QSpinBox*>("ai_log_length");
-    if (CHECK(distinguish && logLength)) {
+    if (CHECK(distinguish && adapt && logLength)) {
+        CHECK_EQ(adapt->text(), T("KI an mich anpassen"));
+        CHECK(!adapt->isChecked());
+        adapt->setChecked(true);
         distinguish->setChecked(false);
         logLength->setValue(0);
         CHECK_EQ(logLength->text(), T("Aus"));
@@ -138,6 +145,7 @@ void testDialog()
     CHECK(chosen.indicator == AiSettings::Indicator::Always);
     CHECK_EQ(chosen.color, QColor("#ff8800"));
     CHECK(!chosen.distinguish);
+    CHECK(chosen.adaptToMe);
     CHECK_EQ(chosen.logLength, 0);
     CHECK_EQ(chosen.releaseMinutes, 0);
 

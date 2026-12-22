@@ -1903,6 +1903,74 @@ void testMemory()
         CHECK(chat->compact());
         const QString small = fake.requests.last().body["system"][0]["text"].toString();
         CHECK(small.contains("REGEL-EINS") && small.contains("NOTIZ-ALT"));
+
+        // ---- "Adapt the AI to me" switch (panel menu, settings, no command turns it on, chat prompt & memory) ----
+        CHECK_EQ(I18n::translate("en", "KI an mich anpassen"), QString("Adapt the AI to me"));
+        auto* adaptAction = panel->findChild<QAction*>("ai_adapt_to_me");
+        if (CHECK(adaptAction)) {
+            CHECK(adaptAction->isCheckable() && !adaptAction->isChecked());
+            CHECK_EQ(adaptAction->text(), T("KI an mich anpassen"));
+        }
+        // No command may turn the switch on
+        {
+            QJsonObject r;
+            QString cmdCode, cmdErr;
+            CHECK(!w.liveSetCommand("ai_adapt_to_me", "on", &r, &cmdCode, &cmdErr));
+            CHECK_EQ(cmdCode, QString("NOT_ALLOWED"));
+            CHECK(!w.aiSettings().adaptToMe);
+        }
+        // Pre-existing preference while adapt is OFF: hidden from chat prompt, adding preference fails with ADAPT_OFF
+        AiMemory::setAdaptEnabled(true);
+        const int prefGen = AiMemory::addNote("PREF-ALLGEMEIN ruhiges Tempo", nullptr, nullptr, nullptr, AiMemory::Kind::Likes, "");
+        const int prefGam = AiMemory::addNote("PREF-GAMING Blitze sparsam", nullptr, nullptr, nullptr, AiMemory::Kind::Avoid, "gaming");
+        CHECK(prefGen > 0 && prefGam > 0);
+        AiMemory::setAdaptEnabled(false);
+        chat->clear();
+        s.compact = Ai::Compact::Off;
+        s.adaptToMe = false;
+        w.setAiSettings(s);
+        const int linesBeforeOff = count(chat, AiChat::Entry::Kind::Change);
+        fake.requests.clear();
+        fake.script = {anthropicTool("toolu_a1", "memory",
+                                     {{"action", "add"}, {"text", "keine Blitze"}, {"kind", "avoid"}, {"scope", "gaming"}}),
+                       anthropicText("Schalter anbieten.")};
+        panel->sendText("Zu viele Blitze");
+        CHECK(waitFor([&] { return !chat->busy(); }));
+        const QString sysOff = fake.requests.first().body["system"][0]["text"].toString();
+        CHECK(!sysOff.contains("PREF-ALLGEMEIN") && !sysOff.contains("PREF-GAMING"));
+        CHECK(sysOff.contains("in future too?"));
+        CHECK_EQ(count(chat, AiChat::Entry::Kind::Change), linesBeforeOff); // refused -> no "Gemerkt:" line
+        CHECK(QJsonDocument(fake.requests.last().body).toJson().contains("ADAPT_OFF"));
+
+        // Switching ON via panel menu syncs AiSettings; chat gets general preferences + scopes line and can save new ones
+        if (adaptAction) {
+            adaptAction->setChecked(true);
+            CHECK(w.aiSettings().adaptToMe);
+        }
+        AiMemory::setAdaptEnabled(true);
+        chat->clear();
+        fake.requests.clear();
+        fake.script = {anthropicTool("toolu_a2", "memory",
+                                     {{"action", "add"},
+                                      {"text", "Blitze lenken ab; höchstens einer auf dem Peak"},
+                                      {"kind", "avoid"},
+                                      {"scope", "gaming"}}),
+                       anthropicText("Gemerkt.")};
+        panel->sendText("Ja, auch künftig");
+        CHECK(waitFor([&] { return !chat->busy(); }));
+        const QString sysOn = fake.requests.first().body["system"][0]["text"].toString();
+        CHECK(sysOn.contains("PREF-ALLGEMEIN") && !sysOn.contains("PREF-GAMING") && sysOn.contains("gaming"));
+        const AiChat::Entry* prefLine = lastOf(chat, AiChat::Entry::Kind::Change);
+        if (CHECK(prefLine)) CHECK(prefLine->text.contains("Blitze lenken ab"));
+        if (adaptAction) {
+            adaptAction->setChecked(false);
+            CHECK(!w.aiSettings().adaptToMe);
+        }
+        AiMemory::setAdaptEnabled(false);
+        // Existing preferences remain stored after turning off
+        CHECK(AiMemory::notes().list.size() >= 3);
+        for (const AiMemory::Note& n : AiMemory::notes().list)
+            if (n.id != old) CHECK(AiMemory::removeNote(n.id));
     }
     CHECK(AiMemory::setRules({}));
     CHECK(AiMemory::removeNote(old));

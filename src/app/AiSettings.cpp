@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "app/AiSettings.h"
 
+#include "core/AiMemory.h"
+
 #include <QSettings>
 
 #include <algorithm>
@@ -44,6 +46,7 @@ AiSettings AiSettings::load()
     a.approval = approval == "review" ? Approval::Review : approval == "plan" ? Approval::Plan : Approval::Auto;
     const QString compact = s.value("ai/chat/compact").toString();
     a.compact = compact == "on" ? Ai::Compact::On : compact == "off" ? Ai::Compact::Off : Ai::Compact::Auto;
+    a.adaptToMe = AiMemory::adaptEnabled();
     return a;
 }
 
@@ -65,4 +68,5 @@ void AiSettings::save() const
     s.setValue("ai/chat/models", models);
     s.setValue("ai/chat/approval", approval == Approval::Review ? "review" : approval == Approval::Plan ? "plan" : "auto");
     s.setValue("ai/chat/compact", compact == Ai::Compact::On ? "on" : compact == Ai::Compact::Off ? "off" : "auto");
+    AiMemory::setAdaptEnabled(adaptToMe);
 }

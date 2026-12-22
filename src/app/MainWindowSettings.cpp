@@ -8,6 +8,7 @@
 #include "app/AiKeys.h"
 #include "app/AiLog.h"
 #include "app/AiSettingsPage.h"
+#include "core/AiMemory.h"
 #include "app/DesignDialog.h"
 #include "app/KeyBindingsDialog.h"
 #include "app/SettingsDialog.h"
@@ -250,7 +251,15 @@ void MainWindow::setAiSettings(const AiSettings& s)
     if (!m_autosaveDisabled && s != before) s.save(); // test runs leave the user's settings alone
     applyAiMarkStyle();
     m_aiLog->setLimit(s.logLength);
-    if (m_chat) m_chat->setCompact(s.compact);
+    if (m_chat) {
+        m_chat->setCompact(s.compact);
+        if (s.adaptToMe != before.adaptToMe && !m_chat->history().isEmpty()) {
+            const QString now = AiMemory::prompt(m_chat->compact() ? AiChat::kCompactMemory : 0);
+            m_chat->addNote("the user changed 'Adapt the AI to me'; this replaces what you were told about rules and "
+                            "notes before:\n"
+                            + (now.isEmpty() ? QString("(none)") : now));
+        }
+    }
     if (m_liveIdleLimit && s.releaseMinutes != before.releaseMinutes) m_liveIdleLimit(s.releaseMinutes * 60 * 1000);
     // AI connections switched off/on in the settings ("Disconnect" in the indicator is only for this session)
     if (s.liveAllowed != before.liveAllowed) {

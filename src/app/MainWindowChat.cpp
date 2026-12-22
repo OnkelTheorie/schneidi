@@ -172,6 +172,12 @@ void MainWindow::setupChat()
                                                     : AiChat::ProjectRules{{}, rules};
     });
     connect(m_chatPanel, &AiChatPanel::memoryRequested, this, &MainWindow::editAiMemory);
+    connect(m_chatPanel, &AiChatPanel::adaptToggled, this, [this](bool on) {
+        if (m_aiSettings.adaptToMe == on) return;
+        AiSettings s = m_aiSettings;
+        s.adaptToMe = on;
+        setAiSettings(s);
+    });
     connect(m_chatPanel, &AiChatPanel::extensionsRequested, this, [this] {
         ExtensionsDialog ext(this);
         ext.exec();
@@ -342,6 +348,7 @@ void MainWindow::updateChatPanel()
     const Ai::Preset* p = Ai::preset(c.provider);
     m_chatPanel->setProviderText(p ? c.model : QString(),
                                  p ? QString("%1 · %2\n%3").arg(Ai::presetName(c.provider), c.model, c.address) : QString());
+    m_chatPanel->setAdaptEnabled(m_aiSettings.adaptToMe);
     QString message;
     const bool setup = chatSetupNeeded(nullptr, &message);
     m_chatPanel->showSetup(setup, c.provider.isEmpty() ? QString("claude") : c.provider, message);

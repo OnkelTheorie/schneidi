@@ -68,6 +68,7 @@ private:
     QColor m_color;
     QDoubleSpinBox* m_duration = nullptr;
     QCheckBox* m_distinguish = nullptr;
+    QCheckBox* m_adaptToMe = nullptr;
     QComboBox* m_indicator = nullptr;
     QSpinBox* m_logLength = nullptr;
     ClaudeSetup m_claudeSetup;
