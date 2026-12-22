@@ -8,6 +8,8 @@
 // whisper itself is not needed: this program copies itself as "whisper-cli" and writes one word in the middle of the
 // sound it got ("Servus" with a "small" model, else "Hallo"), logging the model and the sound's length.
 #include "cli/Commands.h"
+#include "cli/Live.h"
+#include "core/Project.h"
 #include "cli/DirectDetail.h"
 #include "engine/AnalysisCache.h"
 #include "engine/Extensions.h"
@@ -139,6 +141,25 @@ int main(int argc, char** argv)
     CHECK(Cli::detail::cheapCheck(false, 0) && !Cli::detail::cheapCheck(false, 10));
     CHECK(Cli::detail::cheapCheck(true, 59) && !Cli::detail::cheapCheck(true, 61));
     CHECK_EQ(QFileInfo(Cli::detail::checkModelFor(Extensions::whisperModelPath())).fileName(), QString("ggml-small-q5_1.bin"));
+
+    {
+        std::printf("live storyboard dry run transcribes a recording\n");
+        const QString wav = Check::makeMedia(dir.filePath("speech.wav"), {"-f", "lavfi", "-i", "sine=d=2"});
+        const QString still = dir.filePath("still.png");
+        QImage image(320, 180, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        CHECK(image.save(still));
+        auto data = std::make_shared<ProjectData>();
+        data->timeline = emptyTimeline();
+        const Cli::Live::AppCopy copy{dir.filePath("live.schneidi"), data, {}};
+        Cli::Live::AppCopyScope scope(&copy);
+        const QJsonObject line{{"audio", wav}, {"media", still}};
+        const QJsonObject op{{"op", "storyboard"}, {"lines", QJsonArray{line}}};
+        const auto dry = run("edit", {{"project", "@app"}, {"dry_run", true}, {"ops", QJsonArray{op}}});
+        CHECK(!dry.contains("error"));
+        CHECK(!takeLog(log).isEmpty());
+        CHECK(data->timeline.video.first().clips.isEmpty());
+    }
 
     // A 70 s game recording: the game sound and a microphone that talks all the time (noise, loud enough)
     const auto recording = [&](const QString& name) {

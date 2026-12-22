@@ -195,6 +195,35 @@ int main(int argc, char** argv)
             CHECK(ProjectFile::save(d, project, &error));
         }
     }
+    {
+        std::printf("review skips disabled bed tempo\n");
+        const QString beds = dir.filePath("beds.schneidi");
+        const QString slow = dir.filePath("music-bed-lofi-84bpm-test.wav");
+        const QString active = dir.filePath("music-bed-pop-100bpm-test.wav");
+        CHECK(QFile::copy(song, slow));
+        CHECK(QFile::copy(song, active));
+        ProjectData d;
+        CHECK(ProjectFile::load(project, &d, nullptr));
+        for (MediaInfo& m : d.media)
+            if (m.path == song) m.path = active;
+        MediaInfo disabled{slow, QFileInfo(slow).fileName(), 200, false, true, false};
+        d.media << disabled;
+        auto& clips = d.timeline.audio[1].clips;
+        clips.first().mediaPath = active;
+        clips.first().start = 25;
+        clips.first().out = 174;
+        Clip intro;
+        intro.id = 100;
+        intro.mediaPath = slow;
+        intro.enabled = false;
+        intro.out = 24;
+        clips.prepend(intro);
+        CHECK(ProjectFile::save(d, beds, nullptr));
+        const auto sheet = run("render", {{"project", beds}, {"out", dir.filePath("beds.png")}, {"review", "sheet"},
+                                          {"beats_track", "A2"}, {"review_hits", false}});
+        CHECK(std::abs(sheet["beats"]["bpm"].toDouble() - 100) < 1);
+    }
+
     const QByteArray before = fileHash(project);
     const QDateTime beforeTime = QFileInfo(project).lastModified();
     const QStringList filesBefore = QDir(dir.path()).entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot);

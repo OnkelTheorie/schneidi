@@ -540,8 +540,25 @@ void opStoryboard(Session& s, const QJsonObject& op)
     QVector<QVector<TranscriptWord>> mediaTranscriptWords(lineInputs.size());
     QVector<QString> voicePaths(lineInputs.size());
     QVector<QString> voiceLanguages(lineInputs.size());
-    QVector<bool> lineFromRecording(lineInputs.size(), false);
     QString wordSourceUsed;
+
+    // Store estimates in file time, keeping each word within one retained segment.
+    // Otherwise a later edit may protect a word in the middle of a removed pause.
+    const auto sourceEstimates = [fps](const Storyboard::VoiceEditResult& edited) {
+        QVector<TranscriptWord> words = edited.words;
+        const auto ms = [fps](int frame) { return qint64(std::llround(double(frame) * 1000.0 / fps)); };
+        int i = 0;
+        for (const Storyboard::VoiceClipPlan& vc : edited.clips) {
+            const qint64 end = ms(vc.startFrame + vc.materialOut - vc.materialIn + 1);
+            const qint64 offset = ms(vc.materialIn) - ms(vc.startFrame);
+            while (i < words.size() && words[i].from < end) {
+                TranscriptWord& word = words[i++];
+                word.from += offset;
+                word.to = std::max(word.from + 1, std::min(ms(vc.materialOut + 1), word.to + offset));
+            }
+        }
+        return words;
+    };
 
     if (hasOpAudio) {
         QVector<int> spokenIndices;
@@ -569,7 +586,7 @@ void opStoryboard(Session& s, const QJsonObject& op)
             }
         }
         if (!hasMeasured) hasMeasured = findInjectedTranscript(preparedTranscripts, opAudioPath, &fullMeasured, &opLang);
-        if (!hasMeasured && !s.live && Tts::canTranscribe()) {
+        if (!hasMeasured && !s.inApp() && Tts::canTranscribe()) {
             QString detected;
             const QString hint = Speech::textLanguage(combinedText);
             if (Tts::transcribeAudio(opAudioPath, hint, &fullMeasured, &detected) && !fullMeasured.isEmpty()) {
@@ -597,8 +614,10 @@ void opStoryboard(Session& s, const QJsonObject& op)
             const Storyboard::VoiceEditResult edited = Storyboard::editVoiceRange(
                 opAudioPath, opAudioInfo.length, opLevels, 10, lr.fromMs, lr.toMs, fps,
                 true, maxGapMs, lineInputs[idx].text, lr.words, hasMeasured);
+            if (edited.clips.isEmpty())
+                fail("FAILED", T("Zeile %1 liegt außerhalb der Aufnahme.").arg(idx + 1));
             lineInputs[idx].voiceClips = edited.clips;
-            lineInputs[idx].speechFrames = edited.totalFrames > 0 ? edited.totalFrames : 1;
+            lineInputs[idx].speechFrames = edited.totalFrames;
             lineInputs[idx].words = edited.words;
             voicePaths[idx] = opAudioPath;
             speechResults[idx].path = opAudioPath;
@@ -606,26 +625,8 @@ void opStoryboard(Session& s, const QJsonObject& op)
             speechResults[idx].words = edited.words;
             speechResults[idx].wordSource = wordSourceUsed;
             voiceLanguages[idx] = opLang;
-            lineFromRecording[idx] = true;
 
-            if (!hasMeasured) {
-                // Build source-file-time transcript words so ExportCheck::audioHoles recognizes the recording as speech
-                const auto sourceMs = [&](qint64 lineMs) {
-                    qint64 at = lr.fromMs + lineMs;
-                    for (const Storyboard::VoiceClipPlan& vc : edited.clips) {
-                        const qint64 startMs = qint64(std::llround(double(vc.startFrame) * 1000.0 / fps));
-                        if (lineMs < startMs) break;
-                        at = qint64(std::llround(double(vc.materialIn) * 1000.0 / fps)) + lineMs - startMs;
-                    }
-                    return at;
-                };
-                for (TranscriptWord tw : edited.words) {
-                    const qint64 from = sourceMs(tw.from);
-                    tw.to = std::max(from + 1, sourceMs(std::max(tw.from, tw.to - 1)) + 1);
-                    tw.from = from;
-                    fullEstimatedForPool << tw;
-                }
-            }
+            if (!hasMeasured) fullEstimatedForPool += sourceEstimates(edited);
         }
         if (!spokenIndices.isEmpty())
             mediaTranscriptWords[spokenIndices.first()] = hasMeasured ? fullMeasured : fullEstimatedForPool;
@@ -639,7 +640,7 @@ void opStoryboard(Session& s, const QJsonObject& op)
             wreq.path = audioPath;
             wreq.text = lineInputs[i].text;
             wreq.durationMs = qint64(std::llround(double(am.length) * 1000.0 / fps));
-            wreq.allowWhisper = !s.live;
+            wreq.allowWhisper = !s.inApp();
             wreq.needLevels = true; // always measure 10 ms levels for lead/tail trim and max_gap
             const MediaInfo* existing = s.project.mediaInfo(audioPath);
             if (const MediaTranscript* tr = existing ? existing->transcript(0) : nullptr; tr && !tr->words.isEmpty()) {
@@ -680,9 +681,9 @@ void opStoryboard(Session& s, const QJsonObject& op)
             speechResults[i].words = lineInputs[i].words;
             speechResults[i].wordSource = wres.wordSource;
             // What was heard when the count differs: words spread over pauses would block max_gap on the next run
-            mediaTranscriptWords[i] = wres.wordSource == QLatin1String("whisper-span") ? wres.measured : wres.words;
+            mediaTranscriptWords[i] = !wordsMeasured && edited.clips.size() > 1 ? sourceEstimates(edited)
+                                      : wres.wordSource == QLatin1String("whisper-span") ? wres.measured : wres.words;
             voiceLanguages[i] = wres.language.isEmpty() ? Speech::textLanguage(lineInputs[i].text) : wres.language;
-            lineFromRecording[i] = true;
             if (wordSourceUsed.isEmpty() && !wres.wordSource.isEmpty()) wordSourceUsed = wres.wordSource;
             continue;
         }
@@ -764,7 +765,6 @@ void opStoryboard(Session& s, const QJsonObject& op)
         std::optional<MusicBedFile> bed;
     };
     QVector<PreparedMusic> preparedMusic;
-    int musicTrackIdx = -1;
     if (!plan.music.isEmpty()) {
         const double halfFrame = 0.5 / fps;
         preparedMusic.reserve(plan.music.size());
@@ -790,17 +790,6 @@ void opStoryboard(Session& s, const QJsonObject& op)
                 preparedMusic << PreparedMusic{mp.media, std::nullopt};
             }
         }
-        for (int k = 0; k < tl.audio.size(); ++k) {
-            if (k == voiceTrack || k == sfxTrackIdx) continue;
-            if (!tl.audio[k].locked && !tl.audio[k].muted && isMusicTrackName(tl.audio[k].name)) {
-                const bool busy = std::any_of(tl.audio[k].clips.begin(), tl.audio[k].clips.end(),
-                                              [&](const Clip& c) { return c.start < plan.endFrame && c.end() > plan.startFrame; });
-                if (!busy) {
-                    musicTrackIdx = k;
-                    break;
-                }
-            }
-        }
     }
 
     // ---- 4. Commit all media, clips, SFX, music and captions in ONE undo step ----
@@ -816,9 +805,8 @@ void opStoryboard(Session& s, const QJsonObject& op)
         }
         if (!mediaTranscriptWords[i].isEmpty()) {
             const MediaInfo* mi = s.project.mediaInfo(voicePaths[i]);
-            const bool alreadyHasTranscript = mi && mi->transcript(0) && !mi->transcript(0)->words.isEmpty();
-            // A recording's transcript may carry the user's corrections: only a missing one is filled in
-            if (!lineFromRecording[i] || (firstImport && !alreadyHasTranscript))
+            // Cached speech can carry user corrections just like a recording.
+            if (mi && !mi->transcript(0))
                 s.project.setTranscript(voicePaths[i], MediaTranscript{0, voiceLanguages[i], mediaTranscriptWords[i]});
         }
     }
@@ -864,6 +852,20 @@ void opStoryboard(Session& s, const QJsonObject& op)
     // Place music sections on dedicated music track, ducked to sit 8..12 LU under voice while speaking
     QJsonArray musicNotesJson;
     if (!plan.music.isEmpty()) {
+        // Shot sound may have taken a previously empty music track.
+        const auto& audio = s.project.timeline().audio;
+        int musicTrackIdx = -1;
+        for (int k = 0; k < audio.size(); ++k) {
+            if (k == voiceTrack || k == sfxTrackIdx) continue;
+            if (!audio[k].locked && !audio[k].muted && isMusicTrackName(audio[k].name)) {
+                const bool busy = std::any_of(audio[k].clips.begin(), audio[k].clips.end(),
+                                              [&](const Clip& c) { return c.start < plan.endFrame && c.end() > plan.startFrame; });
+                if (!busy) {
+                    musicTrackIdx = k;
+                    break;
+                }
+            }
+        }
         if (musicTrackIdx < 0) {
             musicTrackIdx = int(s.project.timeline().audio.size());
             s.editor.addTrack(TrackKind::Audio, musicTrackIdx);

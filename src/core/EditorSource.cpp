@@ -258,7 +258,7 @@ void Editor::placeSource(Timeline& tl, const MediaInfo& m, int sIn, int len, int
     // Targets: picture, then one track per placed audio stream (import presets, streamTracks)
     struct Target { TrackKind kind; int idx; StreamPlacement stream; };
     QVector<Target> targets;
-    if (m.hasVideo) targets << Target{TrackKind::Video, vTrack, {}};
+    if (m.hasVideo && vTrack >= 0) targets << Target{TrackKind::Video, vTrack, {}};
     if (m.hasAudio) {
         const QVector<StreamPlacement> placed = m_streamPresets.placements(m);
         const QVector<int> tracks = given ? *given : streamTracks(tl, m, aTrack, start, len, m.hasVideo ? vTrack : -1);

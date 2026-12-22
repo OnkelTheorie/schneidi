@@ -50,9 +50,11 @@ const Clip* topClip(const Timeline& tl, int f)
 double bedTempo(const Track& t)
 {
     static const QRegularExpression bed("^music-bed-[a-z]+-([0-9.]+)bpm-");
-    for (const Clip& c : t.clips)
+    for (const Clip& c : t.clips) {
+        if (!c.enabled) continue;
         if (const auto m = bed.match(QFileInfo(c.mediaPath).fileName()); m.hasMatch())
             return m.captured(1).toDouble() * c.speed;
+    }
     return 0;
 }
 
