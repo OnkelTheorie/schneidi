@@ -1477,6 +1477,18 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK_EQ(errorOf("edit", {{"project", g_path}, {"ops", QString(R"([{"op":"color","clips":[%1],"lut":"nope"}])").arg(id)}}),
                  QString("NOT_FOUND"));
         const QString srt = dir.filePath("subs.srt");
+        // A long effect parameter (filter chain, shader code) is not repeated per changed clip, unless full is asked
+        {
+            const QString chain = "eq=contrast=1.0," + QString("eq=contrast=1.0,").repeated(30) + "null";
+            const QString ops = QString(R"([{"op":"effect","clips":[%1],"effect":"ffmpeg_filter","params":{"chain":"%2"}}])")
+                                    .arg(id).arg(chain);
+            const auto changed = [&](bool full) {
+                return QString::fromUtf8(QJsonDocument(run("edit", {{"project", g_path}, {"ops", ops}, {"full", full},
+                                                                     {"dry_run", true}})["changes"].toObject()).toJson());
+            };
+            CHECK(!changed(false).contains(chain) && changed(false).contains("characters; full:true shows it"));
+            CHECK(changed(true).contains(chain));
+        }
         CHECK(run("render", {{"project", g_path}, {"out", srt}, {"format", "srt"}})["cues"].toInt() >= 1); // visible track
         // At the command line the output file may stand behind the project (no --out); not both
         {

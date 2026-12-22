@@ -1254,7 +1254,8 @@ const QVector<Command>& commands()
           {"plan_id", T::String, "a plan from plan:true (\"p3\"): run its steps (run) or drop it (discard)"},
           {"run", T::Times, "with plan_id: the step numbers to run ([1,2,4]) or \"all\"; in the plan's order, as one edit"},
           {"discard", T::Boolean, "with plan_id: drop the plan without running anything"},
-          {"full", T::Boolean, "answer with the whole timeline (every clip, like `info`) instead of the summary"},
+          {"full", T::Boolean, "answer with the whole timeline (every clip, like `info`) instead of the summary, and long "
+                               "effect parameters in changes"},
           {"trust_custom_code", T::Boolean, "trust the project's custom code (filters, shaders) from someone else; only "
                                             "when the user said so (in the app the user is asked)"}},
          cmdEdit},
