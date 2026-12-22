@@ -105,4 +105,10 @@ inline double beatTime(const Result& r, double k) { return r.phase + k * r.perio
 // the grid is not found or has no period) stay. Pure, same order and count as `times`.
 std::vector<double> snapToGrid(const std::vector<double>& times, const Result& r, double maxShift);
 
+// A tempo read as 2/3 or half of the song's puts good cuts beside the beat: when `times` (seconds, at least six of
+// them) mostly miss the grid of `r` but clearly fit the grid at 3/2 or twice its tempo, `r` takes that grid (period,
+// phase, beats, bar ones; the per-bar levels, breaks and drops are dropped). True = changed. (A grid of half the tempo
+// holds no time the grid itself does not, so there is nothing to try there.)
+bool fitToTimes(Result& r, const std::vector<double>& times, double tolerance);
+
 } // namespace Beats
