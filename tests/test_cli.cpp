@@ -1273,6 +1273,11 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK(text.contains("x = -zoom * (crop_left - crop_right) / 2"));
         // An op asked without a command is an edit op (a local model asked help {op:'effect'}, 30.11.)
         CHECK_EQ(run("help", {{"op", "transform"}})["commands"][0]["ops"][0]["op"].toString(), QString("transform"));
+        // A value of an op asked as an op: its op, and a hint that says so
+        const QJsonObject master = run("help", {{"op", "master"}})["commands"][0].toObject();
+        CHECK_EQ(master["ops"][0]["op"].toString(), QString("mixer"));
+        CHECK(master["hint"].toString().contains("'master' is no op") && master["hint"].toString().contains("mixer"));
+        CHECK(!run("help", {{"op", "mixer"}})["commands"][0].toObject().contains("hint"));
         // An unknown effect names the close ones, and a blur the background fill
         const QString blur = messageOf("edit", {{"project", g_path}, {"dry_run", true},
                                                 {"ops", R"([{"op":"effect","clips":[1],"effect":"Gaussian Blur"}])"}});

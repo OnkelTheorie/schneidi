@@ -2551,6 +2551,7 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
                 QJsonArray only;
                 QStringList names;
                 for (const QJsonValue& v : ops) names << v["op"].toString();
+                QStringList hints;
                 for (const QJsonValue& v : ops) {
                     // An op told under another one's usage (disable under "{op:'enable'|'disable', …}") finds it
                     const QString usage = v["usage"].toString();
@@ -2558,6 +2559,12 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
                         if (w.trimmed() == v["op"].toString()
                             || (!names.contains(w.trimmed()) && usage.contains("|'" + w.trimmed() + "'"))) {
                             only << v;
+                            // A value asked as an op ('master' of op mixer): say which op it is
+                            if (w.trimmed() != v["op"].toString() && usage.contains("track:")
+                                && w.trimmed() == "master")
+                                hints << QString("'%1' is no op: the overall loudness is op '%2' with track:'master', "
+                                                 "e.g. {op:'%2', track:'master', target_lufs:-14}")
+                                             .arg(w.trimmed(), v["op"].toString());
                             break;
                         }
                 }
@@ -2578,6 +2585,7 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
                 }
                 ops = only;
                 o.remove("params");
+                if (!hints.isEmpty()) o["hint"] = hints.join("; ");
             }
             o["ops"] = ops;
         }
