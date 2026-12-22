@@ -383,6 +383,7 @@ void checkReferences(const QString& refDir, const QString& dir)
         j.path = QString("%1/%2.wav").arg(dir, name);
         j.settings.format = "wav";
         j.settings.audioBits = 24;
+        j.settings.keepEmptyStart = true; // compared with the mix from frame 0
         ExportSettings s = RenderQueue::exportSettings(j, project);
         qint64 exportMs = 0, mixMs = 0;
         if (!run(tl, s, &exportMs)) continue;
