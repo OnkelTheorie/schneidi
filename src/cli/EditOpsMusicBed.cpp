@@ -125,17 +125,10 @@ QStringList duckUnder(Session& s, int bedTrack)
     return names;
 }
 
-struct Bed {
-    QString path;
-    MusicBed::Result info; // without samples when it was made before
-    bool made = false;
-    double ms = 0; // time to make it
-};
-
 // The bed's file, made unless it is there with its grid in the cache
-Bed ensureBed(const QString& projectPath, const MusicBed::Options& o)
+MusicBedFile ensureBed(const QString& projectPath, const MusicBed::Options& o)
 {
-    Bed b;
+    MusicBedFile b;
     const QString dir = bedFolder(projectPath);
     if (!QDir().mkpath(dir)) fail("FAILED", "cannot create the folder " + QDir::toNativeSeparators(dir));
     b.path = QDir(dir).absoluteFilePath(MusicBed::fileName(o));
@@ -203,7 +196,7 @@ void opMusicBed(Session& s, const QJsonObject& op)
                                 trackName({TrackKind::Audio, track}));
         }
     }
-    const Bed bed = ensureBed(s.path, o);
+    const MusicBedFile bed = ensureBed(s.path, o);
     const MediaInfo& m = s.media(bed.path);
     if (m.length <= 0 || !m.hasAudio) fail("FAILED", "cannot read the bed " + QDir::toNativeSeparators(bed.path));
     // The file's length in frames is the asked one (within the rounding of its samples to frames)
@@ -295,6 +288,11 @@ void opMusicBed(Session& s, const QJsonObject& op)
 }
 
 } // namespace
+
+MusicBedFile ensureMusicBed(const QString& projectPath, const MusicBed::Options& o)
+{
+    return ensureBed(projectPath, o);
+}
 
 QJsonArray musicBedMoods()
 {

@@ -380,6 +380,53 @@ Plan plan(const QVector<LineInput>& lines, const Options& options)
             }
             lp.shots << sp;
         }
+
+        // Plan per-line SFX moments (after shots so actionAtSeconds is known)
+        const ShotPlan* actionShot = nullptr;
+        for (const ShotPlan& sp : lp.shots) {
+            if (sp.hasAction) {
+                actionShot = &sp;
+                break;
+            }
+        }
+        for (const SfxInput& si : line.sfx) {
+            if (si.sound.trimmed().isEmpty())
+                return fail(QStringLiteral("line %1: sfx missing 'sound'").arg(lineNum));
+            if (si.onWord.isSet() && si.at != SfxInput::At::Default)
+                return fail(QStringLiteral("line %1: sfx 'on' and 'at' cannot be used together").arg(lineNum));
+
+            SfxPlan sp;
+            sp.lineNumber = lineNum;
+            sp.sound = si.sound;
+            sp.db = si.db;
+            if (si.onWord.isSet()) {
+                if (!spoken)
+                    return fail(QStringLiteral("line %1: sfx 'on' requires spoken 'text'").arg(lineNum));
+                QString err;
+                const int wIdx = resolveWord(line.words, si.onWord, lineNum, QStringLiteral("sfx.on"), &err);
+                if (wIdx < 0) return fail(err);
+                const double wordTimelinePos = double(slotStart) + double(line.words[wIdx].from) * fps / 1000.0;
+                sp.atSeconds = wordTimelinePos / fps;
+                sp.atFrame = int(std::lround(wordTimelinePos));
+                sp.target = line.words[wIdx].text;
+            } else if (si.at == SfxInput::At::Action) {
+                if (!actionShot)
+                    return fail(QStringLiteral("line %1: sfx at:'action' requires a shot with 'action'").arg(lineNum));
+                sp.atSeconds = actionShot->actionAtSeconds;
+                sp.atFrame = int(std::lround(actionShot->actionAtSeconds * fps));
+                sp.target = QStringLiteral("action");
+            } else if (si.at == SfxInput::At::Start || !actionShot) {
+                sp.atSeconds = double(slotStart) / fps;
+                sp.atFrame = slotStart;
+                sp.target = QStringLiteral("start");
+            } else {
+                sp.atSeconds = actionShot->actionAtSeconds;
+                sp.atFrame = int(std::lround(actionShot->actionAtSeconds * fps));
+                sp.target = QStringLiteral("action");
+            }
+            out.sfx << sp;
+        }
+
         out.lines << lp;
     }
 

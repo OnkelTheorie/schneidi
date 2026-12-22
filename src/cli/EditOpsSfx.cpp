@@ -113,34 +113,6 @@ QVector<Moment> momentsOf(Session& s, const QJsonObject& op, const QString& on)
     return out;
 }
 
-// A sound: a built-in kind or the user's file
-struct Source {
-    std::optional<SfxSynth::Kind> kind;
-    QString file; // the user's file (built-in: made per seed)
-};
-
-Source sourceOf(const QString& name)
-{
-    Source src;
-    if ((src.kind = SfxSynth::kindFrom(name))) return src;
-    for (const QJsonValue& v : sfxSounds()) {
-        const QString file = v["file"].toString();
-        if (!file.isEmpty()
-            && (v["name"].toString().compare(name, Qt::CaseInsensitive) == 0
-                || QFileInfo(file).fileName().compare(name, Qt::CaseInsensitive) == 0)) {
-            src.file = file;
-            return src;
-        }
-    }
-    const QString path = absolute(name);
-    if (QFileInfo(path).isFile()) {
-        src.file = path;
-        return src;
-    }
-    fail("NOT_FOUND", QString("no sound '%1': %2, a sound of `effects` kind:'sfx' or a file")
-                          .arg(name, SfxSynth::kindNames().join(", ")));
-}
-
 // The SFX track (by name); -1 = none yet
 int sfxTrack(const Timeline& tl)
 {
@@ -151,7 +123,7 @@ int sfxTrack(const Timeline& tl)
 
 // A sound on the track already: its moment (a built-in sound from its cache name, else its start) and whether it is
 // of the kind being placed (its own cap per minute)
-SfxPlace::Existing existingOf(const Clip& c, double fps, const Source& src)
+SfxPlace::Existing existingOf(const Clip& c, double fps, const SfxSource& src)
 {
     SfxPlace::Existing e{c.start / fps, false, !src.kind && PathKey::same(c.mediaPath, src.file)};
     if (const auto n = SfxSynth::parseCachedFile(c.mediaPath)) {
@@ -208,6 +180,44 @@ Timeline withoutSounds(const Timeline& tl)
     return out;
 }
 
+// Shared loudness matching for a placed SFX clip against the surrounding mix (reused by opSfx and placeSfxSound)
+double matchSfxVolumeDb(const Session& s, int track, int clipId, int start, int lengthFrames, const QString& mediaPath,
+                        const SfxSource& src, double baseClipDb, double underMix,
+                        const std::optional<AudioAnalysis::Loudness>& mix,
+                        QHash<QString, std::optional<AudioAnalysis::Loudness>>& aloneCache)
+{
+    if (!mix || mix->maxMomentary <= -50) return baseClipDb;
+    const ProjectFormat& f = s.format();
+    const double fps = f.rate.fps();
+    std::optional<AudioAnalysis::Loudness> sound = aloneCache.value(mediaPath);
+    if (!aloneCache.contains(mediaPath)) {
+        Timeline alone = s.project.timeline();
+        alone.masterLimiter = false;
+        for (int k = 0; k < alone.audio.size(); ++k) {
+            alone.audio[k].muted = k != track;
+            alone.audio[k].solo = false;
+            if (k == track) {
+                QVector<Clip> keep;
+                for (Clip c : alone.audio[k].clips)
+                    if (c.id == clipId) {
+                        c.volumeDb = 0;
+                        keep << c;
+                    }
+                alone.audio[k].clips = keep;
+            }
+        }
+        sound = AudioAnalysis::timelineLoudness(f, alone, start, start + lengthFrames + int(std::lround(0.4 * fps)));
+        aloneCache.insert(mediaPath, sound);
+    }
+    if (!sound || sound->maxMomentary <= -100) return baseClipDb;
+    const double seconds = double(lengthFrames) / fps;
+    const double shortBack = 10.0 * std::log10(0.4 / std::clamp(seconds, 0.2, 0.4));
+    const double riserLess = src.kind == SfxSynth::Kind::Riser ? 3.0 : 0.0;
+    double clipDb = mix->maxMomentary - underMix - sound->maxMomentary + shortBack - riserLess;
+    if (sound->peakDb > -100 && mix->peakDb > -100) clipDb = std::min(clipDb, mix->peakDb + 3.0 - sound->peakDb);
+    return std::clamp(clipDb, -40.0, 12.0);
+}
+
 void opSfx(Session& s, const QJsonObject& op)
 {
     const QString on = op.value("on").toString();
@@ -215,7 +225,7 @@ void opSfx(Session& s, const QJsonObject& op)
     static const QHash<QString, QString> kindFor{{"cuts", "whoosh"}, {"drops", "riser"}, {"kills", "hit"}, {"markers", "hit"}};
     const QString kindName = op.contains("kind") ? op.value("kind").toString() : kindFor.value(on);
     if (kindName.isEmpty()) fail("BAD_ARGUMENT", "missing 'kind' (" + SfxSynth::kindNames().join(", ") + " or a file)");
-    const Source src = sourceOf(kindName);
+    const SfxSource src = resolveSfxSource(kindName);
     if (!src.kind && !s.media(src.file).hasAudio) fail("NO_AUDIO", "the sound file has no audio: " + src.file);
     const QString level = op.value("level").toString("mild");
     if (level != "mild" && level != "normal") fail("BAD_ARGUMENT", "level: 'mild' or 'normal'");
@@ -352,42 +362,7 @@ void opSfx(Session& s, const QJsonObject& op)
         int clipId = -1;
         for (const Clip& c : s.project.timeline().audio[track].clips)
             if (c.start == start && PathKey::same(c.mediaPath, m.path)) clipId = c.id;
-        if (mix && mix->maxMomentary > -50) {
-            // The sound alone at 0 dB, measured the same way (the master's gain is in both; its limiter is not: it
-            // would squash a hot file and let the clip come out too loud). Once per file and op (many cuts, one sound)
-            std::optional<AudioAnalysis::Loudness> sound = aloneCache.value(m.path);
-            if (!aloneCache.contains(m.path)) {
-                Timeline alone = s.project.timeline();
-                alone.masterLimiter = false;
-                for (int k = 0; k < alone.audio.size(); ++k) {
-                    alone.audio[k].muted = k != track;
-                    alone.audio[k].solo = false;
-                    if (k == track) {
-                        QVector<Clip> keep;
-                        for (Clip c : alone.audio[k].clips)
-                            if (c.id == clipId) {
-                                c.volumeDb = 0;
-                                keep << c;
-                            }
-                        alone.audio[k].clips = keep;
-                    }
-                }
-                sound = AudioAnalysis::timelineLoudness(f, alone, start, start + m.length + int(std::lround(0.4 * fps)));
-                aloneCache.insert(m.path, sound);
-            }
-            if (sound && sound->maxMomentary > -100) {
-                // The meter's 400 ms window thins a short sound out more than the ear does (it hears ~200 ms as one):
-                // a 0.1 s click gets up to 3 dB back. A riser builds for seconds and is heard as louder than its
-                // momentary loudness: 3 dB less (the user heard it far above the others at the same loudness).
-                const double seconds = double(m.length) / fps;
-                const double shortBack = 10.0 * std::log10(0.4 / std::clamp(seconds, 0.2, 0.4));
-                const double riserLess = src.kind == SfxSynth::Kind::Riser ? 3.0 : 0.0;
-                clipDb = mix->maxMomentary - underMix - sound->maxMomentary + shortBack - riserLess;
-                // ... but its peak not far over the mix's (a click made as loud as gunfire must not crack)
-                if (sound->peakDb > -100 && mix->peakDb > -100) clipDb = std::min(clipDb, mix->peakDb + 3.0 - sound->peakDb);
-                clipDb = std::clamp(clipDb, -40.0, 12.0);
-            }
-        }
+        clipDb = matchSfxVolumeDb(s, track, clipId, start, m.length, m.path, src, clipDb, underMix, mix, aloneCache);
         if (clipId >= 0) s.editor.setClipVolume(clipId, clipDb);
         placed << QJsonObject{{"at_s", rounded(p.moment)}, {"start", tc(start, f)}, {"clip_db", rounded(clipDb)}};
         ++i;
@@ -403,6 +378,124 @@ void opSfx(Session& s, const QJsonObject& op)
 }
 
 } // namespace
+
+SfxSource resolveSfxSource(const QString& name)
+{
+    SfxSource src;
+    if ((src.kind = SfxSynth::kindFrom(name))) return src;
+    for (const QJsonValue& v : sfxSounds()) {
+        const QString file = v["file"].toString();
+        if (!file.isEmpty()
+            && (v["name"].toString().compare(name, Qt::CaseInsensitive) == 0
+                || QFileInfo(file).fileName().compare(name, Qt::CaseInsensitive) == 0)) {
+            src.file = file;
+            return src;
+        }
+    }
+    const QString path = absolute(name);
+    if (QFileInfo(path).isFile()) {
+        src.file = path;
+        return src;
+    }
+    fail("NOT_FOUND", QString("no sound '%1': %2, a sound of `effects` kind:'sfx' or a file")
+                          .arg(name, SfxSynth::kindNames().join(", ")));
+}
+
+PlacedSfx placeSfxSound(Session& s, const SfxSource& src, double atSeconds, std::optional<double> db,
+                        int& targetTrack, int maxEndFrame, unsigned seed,
+                        QHash<QString, std::optional<AudioAnalysis::Loudness>>& aloneCache)
+{
+    const ProjectFormat& f = s.format();
+    const double fps = f.rate.fps();
+    const double length = src.kind == SfxSynth::Kind::Whoosh ? SfxSynth::defaultLength(*src.kind) : 0.0;
+    const double anchor = src.kind ? SfxSynth::anchorOf(*src.kind, seed, length) : 0.0;
+    const QString file = src.kind ? SfxSynth::cachedFile(*src.kind, seed, length) : src.file;
+    if (file.isEmpty()) fail("FAILED", "could not write the sound into the cache folder");
+    const MediaInfo& m = s.media(file);
+    if (!m.hasAudio || m.length <= 0) fail("NO_AUDIO", "the sound file has no audio: " + file);
+
+    if (targetTrack < 0) {
+        const int existing = sfxTrack(s.project.timeline());
+        if (existing >= 0 && !s.project.timeline().audio[existing].locked) {
+            targetTrack = existing;
+        } else {
+            targetTrack = int(s.project.timeline().audio.size());
+            s.editor.addTrack(TrackKind::Audio, targetTrack);
+            s.editor.renameTrack(TrackRef{TrackKind::Audio, targetTrack}, kSfxTrackName);
+        }
+    }
+
+    int start = int(std::lround((atSeconds - anchor) * fps));
+    int matIn = 0;
+    if (start < 0) {
+        matIn = -start;
+        start = 0;
+    }
+    const int avail = m.length - matIn;
+    const int maxLen = maxEndFrame > 0 ? std::max(0, maxEndFrame - start) : avail;
+    const int len = std::min(avail, maxLen);
+    if (len <= 0) return {};
+
+    // Start landing sounds right after a riser ending at the same moment (same rule as opSfx)
+    const bool landing = src.kind == SfxSynth::Kind::Hit || src.kind == SfxSynth::Kind::Impact;
+    if (landing && targetTrack < s.project.timeline().audio.size()) {
+        for (const Clip& c : s.project.timeline().audio[targetTrack].clips) {
+            if (const auto n = SfxSynth::parseCachedFile(c.mediaPath);
+                n && n->kind == SfxSynth::Kind::Riser && c.start < start && start < c.end()
+                && c.end() - start <= std::lround(0.1 * fps)) {
+                start = c.end();
+                break;
+            }
+        }
+    }
+    const int finalLen = maxEndFrame > 0 ? std::min(avail, std::max(0, maxEndFrame - start)) : avail;
+    if (finalLen <= 0) return {};
+
+    // Pick `targetTrack` if free in [start, start + finalLen); otherwise place on a free overflow SFX track
+    int useTrack = targetTrack;
+    const auto isBusy = [&](int tr) {
+        if (tr < 0 || tr >= s.project.timeline().audio.size()) return false;
+        const Track& t = s.project.timeline().audio[tr];
+        if (t.locked) return true;
+        return std::any_of(t.clips.begin(), t.clips.end(),
+                           [&](const Clip& c) { return c.start < start + finalLen && start < c.end(); });
+    };
+    if (isBusy(useTrack)) {
+        int alt = -1;
+        for (int k = 0; k < s.project.timeline().audio.size(); ++k) {
+            if (s.project.timeline().audio[k].name.startsWith(kSfxTrackName) && !isBusy(k)) {
+                alt = k;
+                break;
+            }
+        }
+        if (alt < 0) {
+            alt = int(s.project.timeline().audio.size());
+            s.editor.addTrack(TrackKind::Audio, alt);
+            s.editor.renameTrack(TrackRef{TrackKind::Audio, alt}, kSfxTrackName + QStringLiteral(" 2"));
+        }
+        useTrack = alt;
+    }
+
+    const double evening = src.kind ? SfxSynth::levelGainDb(*src.kind, seed, length) : 0.0;
+    double clipDb = db.has_value() ? std::clamp(*db + evening, -60.0, 12.0) : (SfxPlace::levelDb("mild") + evening);
+    std::optional<AudioAnalysis::Loudness> mix;
+    if (!db.has_value()) {
+        const int around = int(std::lround(0.3 * fps));
+        mix = AudioAnalysis::timelineLoudness(f, withoutSounds(s.project.timeline()), std::max(0, start - around),
+                                              start + finalLen + around);
+    }
+
+    if (s.editor.placeSourceRange(m.path, matIn, matIn + finalLen - 1, start, useTrack, 1.0, Editor::PlaceParts::Sound) <= 0)
+        fail("FAILED", QString("could not place the sound on A%1 (locked?)").arg(useTrack + 1));
+
+    int clipId = -1;
+    for (const Clip& c : s.project.timeline().audio[useTrack].clips)
+        if (c.start == start && PathKey::same(c.mediaPath, m.path)) clipId = c.id;
+    if (!db.has_value())
+        clipDb = matchSfxVolumeDb(s, useTrack, clipId, start, finalLen, m.path, src, clipDb, 0.0, mix, aloneCache);
+    if (clipId >= 0) s.editor.setClipVolume(clipId, clipDb);
+    return PlacedSfx{clipId, useTrack, start, clipDb, m.path};
+}
 
 QJsonArray sfxSounds()
 {

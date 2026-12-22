@@ -387,6 +387,75 @@ void testActionMissNotes()
     }
 }
 
+void testSfxPlanning()
+{
+    std::printf("pure: sfx timing (default action, explicit at:action/start, on word, errors)\n");
+    const FrameRate r30{30, 1};
+    const QVector<TranscriptWord> words{
+        w(200, 600, "Wait"), w(600, 900, "for"), w(900, 1500, "the"), w(1500, 2200, "boom!")};
+
+    // Line 1 has action on "boom!" (1.5s) -> default sfx lands on action (1.5s), explicit at:"start" lands at 0.0s,
+    // explicit on:"for" lands at 0.6s.
+    // Line 2 has no action (starts at 96 frames = 3.2s) -> default sfx lands at line start (3.2s).
+    Storyboard::LineInput l1;
+    l1.text = "Wait for the boom!";
+    l1.speechFrames = 90;
+    l1.words = words;
+    Storyboard::ShotInput sh1;
+    sh1.media = "hit.mp4";
+    sh1.mediaLength = 300;
+    sh1.actionFrame = 90;
+    l1.shots = {sh1};
+    l1.sfx << Storyboard::SfxInput{"impact", {}, Storyboard::SfxInput::At::Default, std::nullopt}
+           << Storyboard::SfxInput{"whoosh", {}, Storyboard::SfxInput::At::Start, -6.0}
+           << Storyboard::SfxInput{"click", Storyboard::WordRef::byText("for"), Storyboard::SfxInput::At::Default, std::nullopt};
+
+    Storyboard::LineInput l2;
+    l2.holdFrames = 60;
+    l2.shots = {{"still.png", 150, true}};
+    l2.sfx << Storyboard::SfxInput{"hit", {}, Storyboard::SfxInput::At::Default, std::nullopt};
+
+    const Storyboard::Plan p = Storyboard::plan({l1, l2}, makeOpts(r30));
+    if (!CHECK(p.ok)) {
+        std::printf("       error: %s\n", qPrintable(p.error));
+        return;
+    }
+    if (CHECK_EQ(int(p.sfx.size()), 4)) {
+        CHECK_EQ(p.sfx[0].lineNumber, 1);
+        CHECK_EQ(p.sfx[0].target, QString("action"));
+        CHECK(std::abs(p.sfx[0].atSeconds - p.lines[0].shots[0].actionAtSeconds) < 1e-6);
+
+        CHECK_EQ(p.sfx[1].lineNumber, 1);
+        CHECK_EQ(p.sfx[1].target, QString("start"));
+        CHECK(std::abs(p.sfx[1].atSeconds - 0.0) < 1e-6);
+        CHECK(p.sfx[1].db.has_value() && std::abs(*p.sfx[1].db - (-6.0)) < 1e-6);
+
+        CHECK_EQ(p.sfx[2].lineNumber, 1);
+        CHECK_EQ(p.sfx[2].target, QString("for"));
+        CHECK(std::abs(p.sfx[2].atSeconds - 0.6) < 0.001);
+
+        CHECK_EQ(p.sfx[3].lineNumber, 2);
+        CHECK_EQ(p.sfx[3].target, QString("start"));
+        CHECK(std::abs(p.sfx[3].atSeconds - double(p.lines[1].fromFrame) / 30.0) < 1e-6);
+    }
+
+    // Error: at:"action" on a line with no action
+    Storyboard::LineInput badAction = l2;
+    badAction.sfx = {Storyboard::SfxInput{"hit", {}, Storyboard::SfxInput::At::Action, std::nullopt}};
+    CHECK(!Storyboard::plan({badAction}, makeOpts(r30)).ok);
+
+    // Error: both on and at
+    Storyboard::LineInput badBoth = l1;
+    badBoth.sfx = {Storyboard::SfxInput{"hit", Storyboard::WordRef::byText("for"), Storyboard::SfxInput::At::Start, std::nullopt}};
+    CHECK(!Storyboard::plan({badBoth}, makeOpts(r30)).ok);
+
+    // Error: missing word in sfx.on lists the line's words
+    Storyboard::LineInput badWord = l1;
+    badWord.sfx = {Storyboard::SfxInput{"hit", Storyboard::WordRef::byText("nope"), Storyboard::SfxInput::At::Default, std::nullopt}};
+    const Storyboard::Plan pBad = Storyboard::plan({badWord}, makeOpts(r30));
+    CHECK(!pBad.ok && pBad.error.contains("boom!"));
+}
+
 void testSlowDownAndTooShort()
 {
     std::printf("pure: slow down only as needed, never below 0.7, too short error, images\n");
@@ -919,6 +988,101 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
         }});
         CHECK(typeErr.startsWith("BAD_ARGUMENT"));
     }
+
+    // ---- 9. Part 2 + 5: lines[].sfx (built-in + jingle file reused across lines -> 1 media entry, own SFX track, notes, 1 undo) ----
+    {
+        const QString jingle = Check::makeMedia(
+            QDir(dir).filePath("jingle.wav"),
+            {"-f", "lavfi", "-i", "sine=frequency=880:duration=0.4", "-c:a", "pcm_s16le"});
+        if (!CHECK(!jingle.isEmpty())) return;
+
+        const QString projSfx = QDir(dir).filePath("sfx.schneidi");
+        writeBlankProject(projSfx);
+        const QJsonObject opSfx{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "Wait for the impact!"}, {"media", clips[0]}, {"action", "2.5s"}, {"on", "impact"},
+                            {"sfx", QJsonArray{QJsonObject{{"sound", "hit"}, {"db", -6}}}}},
+                QJsonObject{{"text", "Recurring jingle number one."}, {"media", clips[1]},
+                            {"sfx", QJsonArray{QJsonObject{{"sound", jingle}, {"on", "jingle"}}}}},
+                QJsonObject{{"text", "Recurring jingle number two."}, {"media", clips[2]},
+                            {"sfx", QJsonArray{QJsonObject{{"sound", jingle}, {"at", "start"}}}}},
+                QJsonObject{{"hold", "1.5s"}, {"media", stillPath},
+                            {"sfx", QJsonArray{QJsonObject{{"sound", jingle}}}}}
+            }}
+        };
+        const QJsonObject resSfx = runCmd("edit", {{"project", projSfx}, {"ops", QJsonArray{opSfx}}});
+        const QJsonObject sbSfx = findStoryboardNote(resSfx);
+        const QJsonArray sfxNotes = sbSfx.value("sfx").toArray();
+        if (CHECK_EQ(int(sfxNotes.size()), 4)) {
+            CHECK_EQ(sfxNotes[0].toObject().value("line").toInt(), 1);
+            CHECK_EQ(sfxNotes[0].toObject().value("target").toString(), QString("action"));
+            CHECK_EQ(sfxNotes[1].toObject().value("line").toInt(), 2);
+            CHECK_EQ(sfxNotes[1].toObject().value("target").toString(), QString("jingle"));
+            CHECK_EQ(sfxNotes[2].toObject().value("line").toInt(), 3);
+            CHECK_EQ(sfxNotes[2].toObject().value("target").toString(), QString("start"));
+            CHECK_EQ(sfxNotes[3].toObject().value("line").toInt(), 4);
+        }
+
+        ProjectData back;
+        CHECK(ProjectFile::load(projSfx, &back, nullptr));
+        // Own SFX track named "SFX" with all 4 SFX clips
+        int sfxTrackIdx = -1;
+        for (int i = 0; i < back.timeline.audio.size(); ++i)
+            if (back.timeline.audio[i].name == QLatin1String("SFX")) sfxTrackIdx = i;
+        if (CHECK(sfxTrackIdx >= 0)) {
+            CHECK_EQ(int(back.timeline.audio[sfxTrackIdx].clips.size()), 4);
+        }
+        // Requirement 5: jingle placed 3 times MUST reuse ONE media entry in Media Pool
+        int jinglePoolEntries = 0;
+        for (const MediaInfo& m : back.media)
+            if (QFileInfo(m.path).fileName() == QLatin1String("jingle.wav")) ++jinglePoolEntries;
+        CHECK_EQ(jinglePoolEntries, 1);
+
+        // Zero black frames (no SFX extends past picture end)
+        const int vEnd = back.timeline.video[0].clips.last().end();
+        CHECK_EQ(TimelineOps::endFrame(back.timeline), vEnd);
+
+        // One undo step removes SFX track and clips too
+        {
+            FakeLiveHost host;
+            ProjectData init;
+            init.format = {320, 180, {30, 1}};
+            init.timeline = emptyTimeline();
+            host.project.load(init);
+            host.path = QDir(dir).filePath("live_sfx.schneidi");
+            Cli::Live::ScopedHost guard(&host);
+            const int undoBefore = host.project.undoStack()->index();
+            runCmd("edit", {{"project", "@app"}, {"ops", QJsonArray{opSfx}}});
+            CHECK_EQ(host.project.undoStack()->index(), undoBefore + 1);
+            host.project.undoStack()->undo();
+            CHECK(host.project.timeline().video[0].clips.isEmpty());
+            for (const Track& a : host.project.timeline().audio) CHECK(a.clips.isEmpty());
+        }
+
+        // Validation errors leave project completely untouched
+        const QString projSfxErr = QDir(dir).filePath("sfx_err.schneidi");
+        writeBlankProject(projSfxErr);
+        const QString badSound = editError(projSfxErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{QJsonObject{{"text", "Hi."}, {"media", clips[0]},
+                                             {"sfx", QJsonArray{QJsonObject{{"sound", "no_such_sfx_xyz"}}}}}}}
+        }});
+        CHECK(badSound.startsWith("NOT_FOUND"));
+        const QString badKey = editError(projSfxErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{QJsonObject{{"text", "Hi."}, {"media", clips[0]},
+                                             {"sfx", QJsonArray{QJsonObject{{"sound", "hit"}, {"bogus", 1}}}}}}}
+        }});
+        CHECK(badKey.startsWith("BAD_ARGUMENT") && badKey.contains("lines[0].sfx[0]: unknown key 'bogus'"));
+        ProjectData stillEmpty;
+        CHECK(ProjectFile::load(projSfxErr, &stillEmpty, nullptr));
+        CHECK(stillEmpty.timeline.video[0].clips.isEmpty());
+        CHECK(stillEmpty.media.isEmpty());
+    }
 }
 
 } // namespace
@@ -939,6 +1103,7 @@ int main(int argc, char** argv)
     testGaplessSlotsAndTail();
     testActionAlignmentAndMisses();
     testActionMissNotes();
+    testSfxPlanning();
     testSlowDownAndTooShort();
     testSilentBeatAndTwoShots();
     testFrameRates30And2997();

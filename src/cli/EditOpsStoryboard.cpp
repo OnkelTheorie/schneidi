@@ -5,9 +5,11 @@
 #include "cli/CommandsDetail.h"
 
 #include "core/I18n.h"
+#include "core/PathKey.h"
 #include "core/Speech.h"
 #include "core/Storyboard.h"
 #include "core/TimelineOps.h"
+#include "engine/AudioAnalysis.h"
 #include "engine/Engine.h"
 #include "engine/Extensions.h"
 #include "engine/Tts.h"
@@ -23,8 +25,9 @@ namespace Cli::detail {
 
 namespace {
 
-const QStringList kLineKeys{"text", "media", "shots", "in", "action", "on", "pause", "hold", "sound", "voice"};
+const QStringList kLineKeys{"text", "media", "shots", "in", "action", "on", "pause", "hold", "sound", "voice", "sfx"};
 const QStringList kShotKeys{"media", "from", "in", "action", "on", "sound"};
+const QStringList kSfxKeys{"sound", "on", "at", "db"};
 
 double round3(double v) { return std::round(v * 1000.0) / 1000.0; }
 
@@ -108,6 +111,10 @@ bool lineNeedsWords(const QJsonObject& lineObj, bool wantCaptions)
         for (const QJsonValue& sv : shots)
             if (sv.isObject() && sv.toObject().contains("action") && !sv.toObject().value("action").isNull()) return true;
     }
+    if (lineObj.value("sfx").isArray()) {
+        for (const QJsonValue& fv : lineObj.value("sfx").toArray())
+            if (fv.isObject() && fv.toObject().contains("on") && !fv.toObject().value("on").isNull()) return true;
+    }
     return false;
 }
 
@@ -172,6 +179,7 @@ void opStoryboard(Session& s, const QJsonObject& op)
     needWordsForLine.reserve(linesArr.size());
     QVector<QString> rawLineVoices;
     rawLineVoices.reserve(linesArr.size());
+    QVector<SfxSource> resolvedSfxSources; // parallel to plan.sfx
     QStringList silentMediaSoundNotes;
     QStringList picturePathsToImport;
     bool hasAnySpoken = false;
@@ -269,6 +277,47 @@ void opStoryboard(Session& s, const QJsonObject& op)
             }
         }
 
+        if (lo.contains("sfx") && !lo.value("sfx").isNull()) {
+            if (!lo.value("sfx").isArray())
+                fail("BAD_ARGUMENT", where + QStringLiteral(".sfx must be a list of {sound, on?, at?, db?}"));
+            const QJsonArray sfxArr = lo.value("sfx").toArray();
+            li.sfx.reserve(sfxArr.size());
+            for (int k = 0; k < sfxArr.size(); ++k) {
+                const QString fw = QStringLiteral("%1.sfx[%2]").arg(where).arg(k);
+                if (!sfxArr[k].isObject()) fail("BAD_ARGUMENT", fw + QStringLiteral(": must be an object"));
+                const QJsonObject fo = sfxArr[k].toObject();
+                checkObjectKeys(fo, kSfxKeys, fw);
+                if (!fo.value("sound").isString() || fo.value("sound").toString().trimmed().isEmpty())
+                    fail("BAD_ARGUMENT", fw + QStringLiteral(": missing 'sound' (built-in sfx name or audio file)"));
+                const QString soundName = fo.value("sound").toString().trimmed();
+                const SfxSource src = resolveSfxSource(soundName);
+                if (!src.kind) {
+                    const MediaInfo sm = probeWithoutImport(s, src.file, fw);
+                    if (!sm.hasAudio || sm.length <= 0)
+                        fail("NO_AUDIO", QString("%1: sound file has no audio: %2").arg(fw, src.file));
+                }
+                Storyboard::SfxInput si;
+                si.sound = src.kind ? SfxSynth::kindName(*src.kind) : QFileInfo(src.file).fileName();
+                const bool hasOn = fo.contains("on") && !fo.value("on").isNull();
+                const bool hasAt = fo.contains("at") && !fo.value("at").isNull();
+                if (hasOn && hasAt)
+                    fail("BAD_ARGUMENT", fw + QStringLiteral(": 'on' and 'at' cannot be used together"));
+                if (hasOn) si.onWord = parseWordRef(fo.value("on"), fw + QStringLiteral(".on"));
+                if (hasAt) {
+                    if (!fo.value("at").isString())
+                        fail("BAD_ARGUMENT", fw + QStringLiteral(".at must be 'action' or 'start'"));
+                    const QString atStr = fo.value("at").toString().trimmed().toLower();
+                    if (atStr == QLatin1String("action")) si.at = Storyboard::SfxInput::At::Action;
+                    else if (atStr == QLatin1String("start")) si.at = Storyboard::SfxInput::At::Start;
+                    else fail("BAD_ARGUMENT", fw + QStringLiteral(".at must be 'action' or 'start'"));
+                }
+                if (fo.contains("db") && !fo.value("db").isNull())
+                    si.db = numberOf(fo, "db", -60.0, 12.0);
+                li.sfx << si;
+                resolvedSfxSources << src;
+            }
+        }
+
         needWordsForLine << lineNeedsWords(lo, wantCaptions);
         lineInputs << std::move(li);
     }
@@ -342,7 +391,20 @@ void opStoryboard(Session& s, const QJsonObject& op)
     const int voiceTrack =
         hasAnySpoken ? Speech::freeAudioTrack(tl, plan.startFrame, plan.endFrame, preferredVoiceTrack) : -1;
 
-    // ---- 4. Commit all media, clips and captions in ONE undo step ----
+    // Pre-check SFX track lock before any project mutation
+    int sfxTrackIdx = -1;
+    if (!plan.sfx.isEmpty()) {
+        for (int k = 0; k < tl.audio.size(); ++k) {
+            if (tl.audio[k].name == kSfxTrackName) {
+                if (tl.audio[k].locked)
+                    fail("FAILED", QString("%1 (%2) is locked").arg(trackName({TrackKind::Audio, k}), kSfxTrackName));
+                if (k != voiceTrack) sfxTrackIdx = k;
+                break;
+            }
+        }
+    }
+
+    // ---- 4. Commit all media, clips, SFX and captions in ONE undo step ----
     for (const QString& p : picturePathsToImport) s.media(p);
     for (int i = 0; i < voicePaths.size(); ++i) {
         if (voicePaths[i].isEmpty()) continue;
@@ -357,6 +419,33 @@ void opStoryboard(Session& s, const QJsonObject& op)
     const QVector<int> placedVideo = s.editor.placeStoryboard(plan, voicePaths, videoTrack, voiceTrack);
     if (placedVideo.isEmpty())
         fail("FAILED", QString("could not place storyboard on %1 (locked?)").arg(trackName({TrackKind::Video, videoTrack})));
+
+    // Place per-line SFX on dedicated SFX track (reusing op 'sfx' synthesis/cache and loudness matching)
+    QJsonArray sfxNotesJson;
+    if (!plan.sfx.isEmpty()) {
+        QHash<QString, std::optional<AudioAnalysis::Loudness>> aloneCache;
+        QHash<int, unsigned> kindCount;
+        for (int i = 0; i < plan.sfx.size() && i < resolvedSfxSources.size(); ++i) {
+            const Storyboard::SfxPlan& sp = plan.sfx[i];
+            const SfxSource& src = resolvedSfxSources[i];
+            unsigned seed = 1;
+            if (src.kind) {
+                const int key = int(*src.kind);
+                seed = 1u + (kindCount[key]++ % 3u);
+            }
+            const PlacedSfx placed =
+                placeSfxSound(s, src, sp.atSeconds, sp.db, sfxTrackIdx, plan.endFrame, seed, aloneCache);
+            if (placed.clipId > 0) {
+                sfxNotesJson << QJsonObject{{"line", sp.lineNumber},
+                                            {"sound", sp.sound},
+                                            {"at_s", round3(sp.atSeconds)},
+                                            {"start_s", round3(double(placed.startFrame) / fps)},
+                                            {"target", sp.target},
+                                            {"clip_db", round3(placed.clipDb)},
+                                            {"track", trackName({TrackKind::Audio, placed.track})}};
+            }
+        }
+    }
 
     if (wantCaptions) {
         QJsonArray allWords;
@@ -412,8 +501,9 @@ void opStoryboard(Session& s, const QJsonObject& op)
                                  {"to_s", seconds(lp.toFrame, fmt)},
                                  {"shots", shotsJson}};
     }
-    s.notes << QJsonObject{{"storyboard", QJsonObject{{"length_s", seconds(plan.endFrame - plan.startFrame, fmt)},
-                                                      {"lines", linesJson}}}};
+    QJsonObject sbNote{{"length_s", seconds(plan.endFrame - plan.startFrame, fmt)}, {"lines", linesJson}};
+    if (!sfxNotesJson.isEmpty()) sbNote["sfx"] = sfxNotesJson;
+    s.notes << QJsonObject{{"storyboard", sbNote}};
 }
 
 } // namespace
@@ -490,9 +580,9 @@ void addStoryboardOps(QVector<OpDef>& ops)
 {
     ops << OpDef{
         "storyboard",
-        "{op:'storyboard', lines:[{text?, voice?, media|shots, in?, action?, on?, pause?, hold?, sound?}], voice?, speed?, "
-        "pause?, at?, captions?, max_words?, tail?, track?, voice_track?}",
-        "script to gapless picture story: Piper voice per line, timed shots with action-on-word alignment, optional captions",
+        "{op:'storyboard', lines:[{text?, voice?, media|shots, in?, action?, on?, pause?, hold?, sound?, "
+        "sfx?:[{sound, on?, at?, db?}]}], voice?, speed?, pause?, at?, captions?, max_words?, tail?, track?, voice_track?}",
+        "script to gapless picture story: Piper voice per line, timed shots with action-on-word alignment, sfx, captions",
         "Each entry in lines is one spoken sentence or beat in order (text spoken via Piper, cached per line like "
         "'speak'; without text it is a silent beat and needs hold, e.g. \"2s\"). pause = silence after a line (seconds "
         "like 0.8 or time string \"0.8s\"; line value, else op pause, default 0.2 s). Picture: media (video or still "
@@ -505,15 +595,19 @@ void addStoryboardOps(QVector<OpDef>& ops)
         "reason and up to 4 ready-to-use 'on' words landing within 80 ms). in and action exclude each other. A video shorter than its slot slows down only as "
         "needed, never below 0.7x (still too short = error naming the line, seconds needed and seconds available; stills "
         "take any length). sound:true keeps the clip's own audio on a free track under the line (default: picture only). "
+        "sfx:[{sound, on?, at?, db?}] places sound effects on an own 'SFX' track (sound = built-in sfx name, pack/user "
+        "sound or audio file; on = word text or 1-based number; at:'action' lands on the shot's action - default when "
+        "the line has an action - or at:'start' at line start; db = optional clip volume, otherwise loudness-matched to "
+        "the mix; repeated files reuse one media entry). "
         "captions: true, 'karaoke', 'word' or 'lines' adds one shared subtitle track across all lines (max_words). "
         "voice (default for all lines; each line may override with lines[].voice using the same voice names/paths), "
         "speed (0.5..2), at (default playhead / 0), track (default V1; must be free in the range, nothing "
         "overwritten), voice_track (default first free audio track, one track for all lines). One undo step; all checks "
         "run before anything is placed. Notes: storyboard {length_s, lines:[{n, said, from_s, to_s, shots:[{media, in_s, "
-        "out_s, speed, action_at_s, word, word_at_s, off_ms}]}]}.",
+        "out_s, speed, action_at_s, word, word_at_s, off_ms}]}], sfx?:[{line, sound, at_s, start_s, target, clip_db, track}]}.",
         opStoryboard,
         {},
-        {{"lines[]", kLineKeys}, {"lines[].shots[]", kShotKeys}}};
+        {{"lines[]", kLineKeys}, {"lines[].shots[]", kShotKeys}, {"lines[].sfx[]", kSfxKeys}}};
 }
 
 } // namespace Cli::detail

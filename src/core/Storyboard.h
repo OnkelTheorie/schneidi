@@ -44,6 +44,14 @@ struct ShotInput {
     WordRef fromWord;               // required for shot index >= 1 (word where this shot cuts in)
 };
 
+struct SfxInput {
+    enum class At { Default, Action, Start };
+    QString sound;            // built-in sfx name, pack/user sound, or media path
+    WordRef onWord;           // optional word ref (mutually exclusive with explicit At::Action / At::Start)
+    At at = At::Default;      // Default = action moment if the line has an action, else line start
+    std::optional<double> db; // optional explicit clip volume in dB
+};
+
 struct LineInput {
     QString text;                   // empty = silent beat
     int speechFrames = 0;           // probed WAV duration in project frames (spoken lines)
@@ -51,6 +59,7 @@ struct LineInput {
     std::optional<int> holdFrames;  // required for silent beat (frames, > 0)
     std::optional<int> pauseFrames; // optional line-level pause override (frames, >= 0)
     QVector<ShotInput> shots;       // >= 1 shot
+    QVector<SfxInput> sfx;          // optional per-line sound effects
 };
 
 struct Options {
@@ -89,12 +98,22 @@ struct LinePlan {
     QVector<ShotPlan> shots;
 };
 
+struct SfxPlan {
+    int lineNumber = 0;       // 1-based
+    QString sound;
+    double atSeconds = 0.0;   // timeline seconds where the SFX anchor lands
+    int atFrame = 0;          // rounded timeline frame
+    QString target;           // "action", "start", or matched word text
+    std::optional<double> db;
+};
+
 struct Plan {
     bool ok = false;
     QString error;
     int startFrame = 0;
     int endFrame = 0;
     QVector<LinePlan> lines;
+    QVector<SfxPlan> sfx;
 };
 
 // Resolve `ref` (1-based index or text) against `words`, preferring matches in [preferFrom, preferTo).
