@@ -425,7 +425,16 @@ AudioSplitResult splitAudioByScript(const QVector<SpokenLineRef>& spokenLines,
         SplitLineRange lr;
         lr.fromMs = (k == 0) ? 0 : cuts[k - 1];
         lr.toMs = (k + 1 == spokenLines.size()) ? durationMs : cuts[k];
-        lr.words = measuredWords.mid(firstIdx[k], lastIdx[k] - firstIdx[k] + 1);
+        // A first or last word heard as something else is not part of the match: when the line has fewer words than
+        // its text, take the unmatched neighbours inside its range too (else captions start a word late)
+        int first = firstIdx[k], last = lastIdx[k];
+        int missing = int(Speech::normalizedText(spokenLines[k].text).split(QLatin1Char(' '), Qt::SkipEmptyParts).size())
+                      - (last - first + 1);
+        const int lowest = k == 0 ? 0 : lastIdx[k - 1] + 1;
+        const int highest = k + 1 == spokenLines.size() ? int(measuredWords.size()) - 1 : firstIdx[k + 1] - 1;
+        for (; missing > 0 && first > lowest && measuredWords[first - 1].from >= lr.fromMs; --missing) --first;
+        for (; missing > 0 && last < highest && measuredWords[last + 1].from < lr.toMs; --missing) ++last;
+        lr.words = measuredWords.mid(first, last - first + 1);
         out.lines << lr;
     }
     out.ok = true;

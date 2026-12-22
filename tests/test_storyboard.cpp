@@ -876,6 +876,15 @@ void testSingleAudioSplit()
             CHECK_EQ(int(res.lines[2].words.size()), 3);
         }
 
+        // A line's first word heard as something else still belongs to that line
+        QVector<TranscriptWord> misheard = measured;
+        misheard[3].text = "banana";
+        const Storyboard::AudioSplitResult mis = Storyboard::splitAudioByScript(
+            {{1, "First line opens."}, {2, "Second beat hits here."}},
+            {measured[0], measured[1], measured[2], misheard[3], measured[4], measured[5], w(2900, 3000, "here")},
+            lv, 10, 4600);
+        if (CHECK(mis.ok)) CHECK_EQ(int(mis.lines[1].words.size()), 4);
+
         // Stretched whisper word.to == nextWord.from still cuts strictly in quiet stretch, never inside a word
         QVector<TranscriptWord> stretched = measured;
         stretched[2].to = stretched[3].from; // 1080 -> 1920
