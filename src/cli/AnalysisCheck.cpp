@@ -795,6 +795,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
             wideRange(loud->range);
             QVector<ExportCheck::Issue> heard =
                 ExportCheck::sound(measured.peaks, from, loud->integrated, loud->truePeakDb, f, opt, render.masterLimiter);
+            ExportCheck::downgradeMusicStops(heard, render, f, s.project.media());
             // Silence in the brand kit's intro or outro (a logo sting without sound) is intended, not a forgotten
             // tail (09: "3 s of silence at the end" on every video of a series)
             const BrandKit kit = Brand::effective(s.project.data());

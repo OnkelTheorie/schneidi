@@ -116,10 +116,15 @@ QVector<Issue> sound(const std::vector<float>& framePeaks, int offset, double in
 // an edit does. "audio_hole" (warning), one per hole, `clip` = the clip with the edge (0 = a gap).
 inline constexpr double kMaxHoleS = 1.0;
 inline constexpr double kSpeechPauseInfoS = 1.2;
+inline constexpr double kMusicStopMaxS = 4.0;
 inline constexpr double kHoleDb = -80;
 inline constexpr double kHoleEdgeDb = -40;
 QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePeaks, int offset, const ProjectFormat& f,
                           const QVector<MediaInfo>& media = {});
+// Deliberate music stop at the end of the video (a music clip ends while the picture continues for up to kMusicStopMaxS):
+// downgrades `silence_end` warnings on such stretches to plain info (real non-music tails stay warnings).
+void downgradeMusicStops(QVector<Issue>& issues, const Timeline& tl, const ProjectFormat& f,
+                         const QVector<MediaInfo>& media = {});
 
 // What the master needs so the sound issues of sound() go away (the Deliver page's Fix button, `check`'s "fix"): the
 // limiter at the true-peak ceiling (peaks, or the fader goes up) and the master fader by the difference to the

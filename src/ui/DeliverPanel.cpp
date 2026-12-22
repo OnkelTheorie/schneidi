@@ -1475,8 +1475,9 @@ bool DeliverPanel::runCheck()
         if (loud && !progress.wasCanceled()) {
             measured = true;
             integratedLufs = loud->integrated;
-            const QVector<ExportCheck::Issue> heard =
+            QVector<ExportCheck::Issue> heard =
                 ExportCheck::sound(peaks, from, loud->integrated, loud->truePeakDb, f, {}, render.masterLimiter);
+            ExportCheck::downgradeMusicStops(heard, render, f, m_project->media());
             issues += heard;
             issues += ExportCheck::audioHoles(render, peaks, from, f, m_project->media());
             if (loud->integrated > -200)

@@ -224,6 +224,37 @@ bool nameHas(const QString& name, std::initializer_list<const char*> words)
     return std::any_of(words.begin(), words.end(), [&n](const char* w) { return n.contains(QString::fromUtf8(w)); });
 }
 
+bool isMusicTrackName(const QString& name)
+{
+    return nameHas(name, {"music", "musik", "musique", "música", "musica", "muzyk", "музык", "song", "bgm", "soundtrack"});
+}
+
+bool isMusicClip(const Track& t, const Clip& c)
+{
+    if (c.kind != ClipKind::Media || c.mediaPath.isEmpty()) return false;
+    if (isMusicTrackName(t.name)) return true;
+    const QFileInfo fi(c.mediaPath);
+    return fi.fileName().startsWith(QLatin1String("music-bed-"))
+           || fi.dir().dirName().endsWith(QLatin1String("-music"));
+}
+
+bool isSpeechClip(const Clip& c, const QVector<MediaInfo>& media)
+{
+    if (c.kind != ClipKind::Media || c.mediaPath.isEmpty()) return false;
+    const QFileInfo fi(c.mediaPath);
+    const QString dir = fi.dir().dirName();
+    if (fi.fileName().startsWith(QLatin1String("speech-")) && (dir.endsWith(QLatin1String("-tts")) || dir == QLatin1String("tts")))
+        return true;
+    for (const MediaInfo& m : media) {
+        if (!PathKey::same(m.path, c.mediaPath)) continue;
+        if (const MediaTranscript* tr = m.transcript(c.audioStream))
+            return std::any_of(tr->words.begin(), tr->words.end(),
+                               [](const TranscriptWord& w) { return !w.text.trimmed().isEmpty(); });
+        break;
+    }
+    return false;
+}
+
 // Merged [from, to) ranges covered by visible picture inside [lo, hi)
 QVector<QPair<int, int>> pictureCoverage(const Timeline& tl, int lo, int hi)
 {
@@ -854,24 +885,10 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
     // At least 25 ms (a frame at 25 fps, two at 60: a partly silent frame at a fade is no hole)
     const int n = int(framePeaks.size()), maxLen = int(std::lround(kMaxHoleS * fps)),
               minLen = std::max(1, int(std::lround(0.025 * fps))),
-              minSpeechPause = std::max(1, int(std::lround(kSpeechPauseInfoS * fps)));
+              minSpeechPause = std::max(1, int(std::lround(kSpeechPauseInfoS * fps))),
+              maxMusicStop = int(std::lround(kMusicStopMaxS * fps));
     const bool solo = std::any_of(tl.audio.begin(), tl.audio.end(), [](const Track& t) { return t.solo; });
     const auto heard = [&](const Track& t) { return !t.muted && (!solo || t.solo); };
-    const auto isSpeechClip = [&](const Clip& c) {
-        if (c.kind != ClipKind::Media || c.mediaPath.isEmpty()) return false;
-        const QFileInfo fi(c.mediaPath);
-        const QString dir = fi.dir().dirName();
-        if (fi.fileName().startsWith(QLatin1String("speech-")) && (dir.endsWith(QLatin1String("-tts")) || dir == QLatin1String("tts")))
-            return true;
-        for (const MediaInfo& m : media) {
-            if (!PathKey::same(m.path, c.mediaPath)) continue;
-            if (const MediaTranscript* tr = m.transcript(c.audioStream))
-                return std::any_of(tr->words.begin(), tr->words.end(),
-                                   [](const TranscriptWord& w) { return !w.text.trimmed().isEmpty(); });
-            break;
-        }
-        return false;
-    };
     for (int i = 1; i < n;) {
         if (framePeaks[size_t(i)] >= hole) {
             ++i;
@@ -900,30 +917,46 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
                     edgeClip = c.id;
         }
         if (!gap && !edgeClip) continue;
-        // Wanted pause between two spoken lines with continuous picture: no warning, info only from 1.2 s on
+        // Wanted pause between two spoken lines, or deliberate music stop/entry while picture goes on
         int leftClips = 0, rightClips = 0;
         bool leftAllSpeech = true, rightAllSpeech = true;
+        bool leftAllSpeechOrMusic = true, rightAllSpeechOrMusic = true;
+        bool musicEndsAtA = false, musicStartsAtB = false;
         for (const Track& t : tl.audio) {
             if (!heard(t)) continue;
             for (const Clip& c : t.clips) {
                 if (!c.enabled) continue;
+                const bool speech = isSpeechClip(c, media);
+                const bool music = isMusicClip(t, c);
                 if (c.start < a && c.end() > a - near) {
                     ++leftClips;
-                    leftAllSpeech = leftAllSpeech && isSpeechClip(c);
+                    leftAllSpeech = leftAllSpeech && speech;
+                    leftAllSpeechOrMusic = leftAllSpeechOrMusic && (speech || music);
+                    if (music && std::abs(c.end() - a) <= 1) musicEndsAtA = true;
                 }
                 if (c.start < b + near && c.end() > b) {
                     ++rightClips;
-                    rightAllSpeech = rightAllSpeech && isSpeechClip(c);
+                    rightAllSpeech = rightAllSpeech && speech;
+                    rightAllSpeechOrMusic = rightAllSpeechOrMusic && (speech || music);
+                    if (music && std::abs(c.start - b) <= 1) musicStartsAtB = true;
                 }
             }
         }
         const QVector<QPair<int, int>> pic = pictureCoverage(tl, a, b);
         const bool pictureContinuous = pic.size() == 1 && pic[0].first <= a && pic[0].second >= b;
         const bool speechPause = leftClips > 0 && rightClips > 0 && leftAllSpeech && rightAllSpeech && pictureContinuous;
+        const bool musicStop = pictureContinuous && (b - a <= maxMusicStop)
+                               && ((musicEndsAtA && leftAllSpeechOrMusic)
+                                   || (musicStartsAtB && leftClips > 0 && leftAllSpeechOrMusic && rightAllSpeechOrMusic));
         const QString s = num((b - a) / fps, 2);
         if (speechPause) {
             if (b - a < minSpeechPause) continue;
             out << issue(Severity::Info, "audio_hole", T("Pause in der Sprache (%1 s)").arg(s), a, b, gap ? 0 : edgeClip);
+            continue;
+        }
+        if (musicStop) {
+            if (b - a < minSpeechPause) continue;
+            out << issue(Severity::Info, "audio_hole", T("Musikpause (%1 s)").arg(s), a, b, gap ? 0 : edgeClip);
             continue;
         }
         if (b - a > maxLen) continue;
@@ -941,6 +974,37 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
                      a, b, gap ? 0 : edgeClip);
     }
     return out;
+}
+
+void downgradeMusicStops(QVector<Issue>& issues, const Timeline& tl, const ProjectFormat& f, const QVector<MediaInfo>& media)
+{
+    const double fps = f.rate.fps();
+    const int maxMusicStop = int(std::lround(kMusicStopMaxS * fps));
+    const int near = std::max(1, int(std::lround(0.05 * fps)));
+    const bool solo = std::any_of(tl.audio.begin(), tl.audio.end(), [](const Track& t) { return t.solo; });
+    const auto heard = [&](const Track& t) { return !t.muted && (!solo || t.solo); };
+    for (Issue& is : issues) {
+        if (is.severity != Severity::Warning || is.check != QLatin1String("silence_end")) continue;
+        if (is.from < 0 || is.to <= is.from || is.to - is.from > maxMusicStop) continue;
+        const QVector<QPair<int, int>> pic = pictureCoverage(tl, is.from, is.to);
+        const bool pictureContinuous = pic.size() == 1 && pic[0].first <= is.from && pic[0].second >= is.to;
+        if (!pictureContinuous) continue;
+        bool musicEndsAtStart = false;
+        bool leftAllSpeechOrMusic = true;
+        for (const Track& t : tl.audio) {
+            if (!heard(t)) continue;
+            for (const Clip& c : t.clips) {
+                if (!c.enabled) continue;
+                if (c.start < is.from && c.end() > is.from - near) {
+                    const bool speech = isSpeechClip(c, media);
+                    const bool music = isMusicClip(t, c);
+                    leftAllSpeechOrMusic = leftAllSpeechOrMusic && (speech || music);
+                    if (music && std::abs(c.end() - is.from) <= 1) musicEndsAtStart = true;
+                }
+            }
+        }
+        if (musicEndsAtStart && leftAllSpeechOrMusic) is.severity = Severity::Info;
+    }
 }
 
 bool isVertical(const ProjectFormat& f) { return f.width > 0 && f.height > 0 && double(f.width) / f.height <= 0.63; }
@@ -1115,7 +1179,7 @@ SoundRole soundRole(const Timeline& tl, int track, const std::function<bool(cons
     const Track& t = tl.audio[track];
     const bool anySolo = std::any_of(tl.audio.begin(), tl.audio.end(), [](const Track& x) { return x.solo; });
     if (t.muted || (anySolo && !t.solo)) return SoundRole::Other;
-    if (nameHas(t.name, {"music", "musik", "musique", "música", "musica", "muzyk", "музык", "song", "bgm", "soundtrack"}))
+    if (isMusicTrackName(t.name))
         return SoundRole::Music;
     if (nameHas(t.name, {"voice", "voz", "voix", "stimme", "sprache", "speech", "głos", "голос", "mic", "mikro",
                          "narrat", "kommentar", "comment", "dialog", "game", "spiel", "jeu", "juego", "gra", "игр", "sfx"}))

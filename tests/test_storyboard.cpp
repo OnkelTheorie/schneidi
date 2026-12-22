@@ -1435,6 +1435,35 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
         CHECK(ProjectFile::load(projMusErr, &stillEmpty, nullptr));
         CHECK(stillEmpty.timeline.video[0].clips.isEmpty());
         CHECK(stillEmpty.media.isEmpty());
+
+        // E: End-to-end `check` on storyboard with deliberate music stop (silent beat at turn + music stop):
+        // must NOT warn about audio_hole or silence_end
+        {
+            const QString projCheck = QDir(dir).filePath("music_check.schneidi");
+            writeBlankProject(projCheck);
+            const QJsonObject opCheck{
+                {"op", "storyboard"},
+                {"voice", voice},
+                {"lines", QJsonArray{
+                    QJsonObject{{"text", "Build up the suspense."}, {"media", clips[0]}},
+                    QJsonObject{{"hold", "0.8s"}, {"media", stillPath}},
+                    QJsonObject{{"text", "And back with energy!"}, {"media", clips[1]}}
+                }},
+                {"music", QJsonArray{
+                    QJsonObject{{"from_line", 1}, {"to_line", 1}, {"mood", "lofi"}},
+                    QJsonObject{{"from_line", 3}, {"to_line", 3}, {"mood", "hype"}}
+                }}
+            };
+            runCmd("edit", {{"project", projCheck}, {"ops", QJsonArray{opCheck}}});
+            const QJsonObject chk = runCmd("check", {{"source", projCheck}});
+            for (const QJsonValue& iv : chk.value("issues").toArray()) {
+                const QJsonObject io = iv.toObject();
+                const QString id = io.value("check").toString();
+                const QString sev = io.value("severity").toString();
+                if (sev == QLatin1String("warning"))
+                    CHECK(id != QLatin1String("audio_hole") && id != QLatin1String("silence_end"));
+            }
+        }
     }
 }
 
