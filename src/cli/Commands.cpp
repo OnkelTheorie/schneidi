@@ -1377,7 +1377,7 @@ const QVector<Command>& commands()
                                             "the user said so, else it is skipped (@app: use edit)"},
           {"out", T::Path, "output file (extension added if missing). The format decides the codecs, the extension "
                            "the container, so it must fit: h264/h265 .mp4, .mov, .mkv; vp9 .webm, .mkv; wav .wav; "
-                           "the error names the ones that fit", true},
+                           "the error names the ones that fit", true, true},
           {"preset", T::String, presetHelp()},
           {"format", T::String,
            "h264 (default; \"mp4\" = h264, \"webm\" = vp9), h265, av1, vp9 (WebM); s264 (experimental: schneidi's H.264 encoder s264, 8-bit 4:2:0, "

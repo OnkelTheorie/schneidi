@@ -1478,6 +1478,19 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
                  QString("NOT_FOUND"));
         const QString srt = dir.filePath("subs.srt");
         CHECK(run("render", {{"project", g_path}, {"out", srt}, {"format", "srt"}})["cues"].toInt() >= 1); // visible track
+        // At the command line the output file may stand behind the project (no --out); not both
+        {
+            const auto render = [&](const QStringList& args) {
+                QProcess p;
+                p.start(Check::cliPath(), QStringList{"render", g_path} + args);
+                p.waitForFinished(60000);
+                return QJsonDocument::fromJson(p.readAllStandardOutput()).object();
+            };
+            const QString second = dir.filePath("positional.srt");
+            const QJsonObject r = render({second, "--format", "srt"});
+            CHECK(r["cues"].toInt() >= 1 && QFileInfo::exists(second));
+            CHECK_EQ(render({"--out", second, dir.filePath("other.srt")})["error"].toObject().value("code").toString(), QString("USAGE"));
+        }
         QFile f(srt);
         CHECK(f.open(QIODevice::ReadOnly) && f.readAll().contains("Hi"));
         CHECK_EQ(errorOf("render", {{"project", g_path}, {"out", dir.filePath("x.mp4")}, {"preset", "Nope"}}), QString("NOT_FOUND"));
