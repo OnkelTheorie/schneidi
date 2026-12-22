@@ -14,6 +14,7 @@
 #include "core/SfxSynth.h"
 #include "core/TimelineOps.h"
 #include "engine/AudioAnalysis.h"
+#include "engine/Engine.h"
 #include "engine/Extensions.h"
 
 #include <QDirIterator>
@@ -411,18 +412,15 @@ PlacedSfx placeSfxSound(Session& s, const SfxSource& src, double atSeconds, std:
     const double anchor = src.kind ? SfxSynth::anchorOf(*src.kind, seed, length) : 0.0;
     const QString file = src.kind ? SfxSynth::cachedFile(*src.kind, seed, length) : src.file;
     if (file.isEmpty()) fail("FAILED", "could not write the sound into the cache folder");
-    const MediaInfo& m = s.media(file);
-    if (!m.hasAudio || m.length <= 0) fail("NO_AUDIO", "the sound file has no audio: " + file);
+    // Probed only: a sound of which nothing fits leaves no media entry and no track behind
+    const MediaInfo* known = s.project.mediaInfo(file);
+    const MediaInfo probed = known ? *known : Engine::probe(f, file);
+    if (!probed.hasAudio || probed.length <= 0) fail("NO_AUDIO", "the sound file has no audio: " + file);
 
-    if (targetTrack < 0) {
+    int onTrack = targetTrack; // -1: the SFX track is not made yet
+    if (onTrack < 0) {
         const int existing = sfxTrack(s.project.timeline());
-        if (existing >= 0 && !s.project.timeline().audio[existing].locked) {
-            targetTrack = existing;
-        } else {
-            targetTrack = int(s.project.timeline().audio.size());
-            s.editor.addTrack(TrackKind::Audio, targetTrack);
-            s.editor.renameTrack(TrackRef{TrackKind::Audio, targetTrack}, kSfxTrackName);
-        }
+        if (existing >= 0 && !s.project.timeline().audio[existing].locked) onTrack = existing;
     }
 
     int start = int(std::lround((atSeconds - anchor) * fps));
@@ -431,15 +429,14 @@ PlacedSfx placeSfxSound(Session& s, const SfxSource& src, double atSeconds, std:
         matIn = -start;
         start = 0;
     }
-    const int avail = m.length - matIn;
-    const int maxLen = maxEndFrame > 0 ? std::max(0, maxEndFrame - start) : avail;
-    const int len = std::min(avail, maxLen);
-    if (len <= 0) return {};
+    const int avail = probed.length - matIn;
+    // A sound cut at its start whose rest after the anchor is under 50 ms is not heard
+    if (avail <= 0 || (matIn > 0 && avail < std::lround(0.05 * fps))) return {};
 
     // Start landing sounds right after a riser ending at the same moment (same rule as opSfx)
     const bool landing = src.kind == SfxSynth::Kind::Hit || src.kind == SfxSynth::Kind::Impact;
-    if (landing && targetTrack < s.project.timeline().audio.size()) {
-        for (const Clip& c : s.project.timeline().audio[targetTrack].clips) {
+    if (landing && onTrack >= 0 && onTrack < s.project.timeline().audio.size()) {
+        for (const Clip& c : s.project.timeline().audio[onTrack].clips) {
             if (const auto n = SfxSynth::parseCachedFile(c.mediaPath);
                 n && n->kind == SfxSynth::Kind::Riser && c.start < start && start < c.end()
                 && c.end() - start <= std::lround(0.1 * fps)) {
@@ -450,6 +447,14 @@ PlacedSfx placeSfxSound(Session& s, const SfxSource& src, double atSeconds, std:
     }
     const int finalLen = maxEndFrame > 0 ? std::min(avail, std::max(0, maxEndFrame - start)) : avail;
     if (finalLen <= 0) return {};
+
+    const MediaInfo& m = s.media(file);
+    if (onTrack < 0) {
+        onTrack = int(s.project.timeline().audio.size());
+        s.editor.addTrack(TrackKind::Audio, onTrack);
+        s.editor.renameTrack(TrackRef{TrackKind::Audio, onTrack}, kSfxTrackName);
+    }
+    targetTrack = onTrack;
 
     // Pick `targetTrack` if free in [start, start + finalLen); otherwise place on a free overflow SFX track
     int useTrack = targetTrack;
@@ -471,7 +476,13 @@ PlacedSfx placeSfxSound(Session& s, const SfxSource& src, double atSeconds, std:
         if (alt < 0) {
             alt = int(s.project.timeline().audio.size());
             s.editor.addTrack(TrackKind::Audio, alt);
-            s.editor.renameTrack(TrackRef{TrackKind::Audio, alt}, kSfxTrackName + QStringLiteral(" 2"));
+            const auto taken = [&](const QString& name) {
+                const QVector<Track>& audio = s.project.timeline().audio;
+                return std::any_of(audio.begin(), audio.end(), [&](const Track& t) { return t.name == name; });
+            };
+            int n = 2;
+            while (taken(QStringLiteral("%1 %2").arg(kSfxTrackName).arg(n))) ++n;
+            s.editor.renameTrack(TrackRef{TrackKind::Audio, alt}, QStringLiteral("%1 %2").arg(kSfxTrackName).arg(n));
         }
         useTrack = alt;
     }

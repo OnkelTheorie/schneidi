@@ -572,6 +572,12 @@ void opStoryboard(Session& s, const QJsonObject& op)
                                             {"target", sp.target},
                                             {"clip_db", round3(placed.clipDb)},
                                             {"track", trackName({TrackKind::Audio, placed.track})}};
+            } else {
+                s.notes << QString("line %1: sfx '%2' not placed: nothing of it would be heard at %3 s (before the "
+                                   "start or after the end)")
+                               .arg(sp.lineNumber)
+                               .arg(sp.sound)
+                               .arg(sp.atSeconds, 0, 'f', 2);
             }
         }
     }

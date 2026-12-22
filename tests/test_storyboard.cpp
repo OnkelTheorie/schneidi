@@ -1102,6 +1102,38 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
         CHECK(typeErr.startsWith("BAD_ARGUMENT"));
     }
 
+    // ---- sfx that cannot be heard, a third overflow track, muted music track, very short music section ----
+    {
+        const auto trackNames = [](const ProjectData& d) {
+            QStringList names;
+            for (const Track& t : d.timeline.audio) names << t.name;
+            return names;
+        };
+        const auto op = [&](const QJsonObject& line) {
+            return QJsonObject{{"op", "storyboard"}, {"voice", voice}, {"lines", QJsonArray{line}}};
+        };
+
+        const QString projRiser = QDir(dir).filePath("riser.schneidi");
+        writeBlankProject(projRiser);
+        const QJsonObject resRiser = runCmd("edit", {{"project", projRiser},
+            {"ops", QJsonArray{op({{"text", "Right away."}, {"media", clips[0]},
+                                   {"sfx", QJsonArray{QJsonObject{{"sound", "riser"}}}}})}}});
+        ProjectData backRiser;
+        CHECK(ProjectFile::load(projRiser, &backRiser, nullptr));
+        CHECK(!trackNames(backRiser).contains("SFX"));
+        CHECK(QJsonDocument(resRiser.value("notes").toArray()).toJson().contains("line 1: sfx 'riser'"));
+
+        const QString projThree = QDir(dir).filePath("three.schneidi");
+        writeBlankProject(projThree);
+        const QJsonObject hit{{"sound", "hit"}};
+        runCmd("edit", {{"project", projThree},
+            {"ops", QJsonArray{op({{"text", "Three at once."}, {"media", clips[0]}, {"sfx", QJsonArray{hit, hit, hit}}})}}});
+        ProjectData backThree;
+        CHECK(ProjectFile::load(projThree, &backThree, nullptr));
+        CHECK(trackNames(backThree).contains("SFX 2"));
+        CHECK(trackNames(backThree).contains("SFX 3"));
+    }
+
     // ---- 9. Part 2 + 5: lines[].sfx (built-in + jingle file reused across lines -> 1 media entry, own SFX track, notes, 1 undo) ----
     {
         const QString jingle = Check::makeMedia(
