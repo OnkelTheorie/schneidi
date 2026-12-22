@@ -269,11 +269,22 @@ void prompt()
     CHECK(AiMemory::setNotesEnabled(true));
     for (const AiMemory::Note& n : AiMemory::notes().list) CHECK(AiMemory::removeNote(n.id));
 
-    // Criticism-learning instructions in prompt + preferences only when adapt is ON
-    const QString base = AiMemory::prompt();
-    CHECK(base.contains("in future too?") && base.contains("only this video") && base.contains("something else"));
-    CHECK(base.contains("flashes distract") && base.contains("beats a preference"));
+    // Criticism-learning instructions in prompt + preferences only when adapt is ON (Finding A)
+    AiMemory::setAdaptEnabled(false);
+    AiMemory::setAdaptOffered(false);
+    {
+        // Off + not offered: short offer-switch sentence instead of full criticism paragraph
+        const QString offFresh = AiMemory::prompt();
+        CHECK(offFresh.contains("Adapt the AI to me") && offFresh.contains("once"));
+        CHECK(!offFresh.contains("only this video") && !offFresh.contains("flashes distract"));
+    }
     AiMemory::setAdaptEnabled(true);
+    CHECK(AiMemory::adaptOffered()); // touching the switch marks it offered
+    {
+        const QString onFull = AiMemory::prompt();
+        CHECK(onFull.contains("in future too?") && onFull.contains("only this video") && onFull.contains("something else"));
+        CHECK(onFull.contains("flashes distract") && onFull.contains("beats a preference"));
+    }
     CHECK(AiMemory::addNote("Warmes Licht bevorzugen", nullptr, nullptr, nullptr, AiMemory::Kind::Likes, "") > 0);
     CHECK(AiMemory::addNote("Blitze lenken ab; höchstens einer auf dem Peak", nullptr, nullptr, nullptr,
                             AiMemory::Kind::Avoid, "gaming") > 0);
@@ -286,7 +297,10 @@ void prompt()
     AiMemory::setAdaptEnabled(false);
     const QString adaptOff = AiMemory::prompt(0, "gaming");
     CHECK(!adaptOff.contains("Warmes Licht bevorzugen") && !adaptOff.contains("Blitze lenken ab") && !adaptOff.contains("gaming"));
+    // Off + already offered: prompt says nothing about preferences
+    CHECK(!adaptOff.contains("in future too?") && !adaptOff.contains("Adapt the AI to me") && !adaptOff.contains("flashes distract"));
     for (const AiMemory::Note& n : AiMemory::notes().list) CHECK(AiMemory::removeNote(n.id));
+    AiMemory::setAdaptOffered(false);
 }
 
 void commands()
@@ -354,19 +368,20 @@ void commands()
     CHECK(AiMemory::notes().list.isEmpty());
 
     // Learned preferences via `memory` and `guide`
-    CHECK(!AiMemory::adaptEnabled());
-    // Guide text carries the short criticism-learning rules
+    AiMemory::setAdaptEnabled(false);
+    AiMemory::setAdaptOffered(false);
+    CHECK(!AiMemory::adaptEnabled() && !AiMemory::adaptOffered());
+    // Finding A: off & not offered -> guide gives short offer-switch sentence, NOT full criticism paragraph
     {
-        const QString gtext = run("guide", {})["guide"].toString();
-        CHECK(gtext.contains("in future too?") && gtext.contains("only this video") && gtext.contains("something else"));
-        CHECK(gtext.contains("flashes distract") && gtext.contains("beats a preference"));
+        const QJsonObject g = run("guide", {});
+        const QByteArray gbytes = QJsonDocument(g).toJson(QJsonDocument::Compact);
+        CHECK(gbytes.contains("Adapt the AI to me") && !gbytes.contains("flashes distract"));
     }
-    // Adapt OFF: adding a preference fails with ADAPT_OFF and instructs AI to offer switch once, never flip it itself
+    // Adapt OFF (first time): adding a preference fails with ADAPT_OFF, offers switch once, and marks offered=true
     {
-        QString code;
+        QString code, msg;
         const Cli::Command* cmd = Cli::find("memory");
         Cli::Context ctx;
-        QString msg;
         try {
             Cli::execute(*cmd, Cli::normalize(*cmd, {{"action", "add"}, {"text", "Blitze vermeiden"}, {"kind", "avoid"}, {"scope", "gaming"}}), ctx);
         } catch (const Cli::Error& e) {
@@ -375,14 +390,39 @@ void commands()
         }
         CHECK_EQ(code, QString("ADAPT_OFF"));
         CHECK(msg.contains("offer", Qt::CaseInsensitive) && msg.contains("not", Qt::CaseInsensitive));
+        CHECK(AiMemory::adaptOffered());
+    }
+    // Finding A: off & already offered -> guide says nothing about preferences; second ADAPT_OFF says "already offered"
+    {
+        const QByteArray gbytes = QJsonDocument(run("guide", {})).toJson(QJsonDocument::Compact);
+        CHECK(!gbytes.contains("in future too?") && !gbytes.contains("Adapt the AI to me") && !gbytes.contains("flashes distract"));
+        QString code, msg;
+        const Cli::Command* cmd = Cli::find("memory");
+        Cli::Context ctx;
+        try {
+            Cli::execute(*cmd, Cli::normalize(*cmd, {{"action", "add"}, {"text", "Blitze vermeiden"}, {"kind", "avoid"}}), ctx);
+        } catch (const Cli::Error& e) {
+            code = e.code;
+            msg = e.message;
+        }
+        CHECK_EQ(code, QString("ADAPT_OFF"));
+        CHECK(msg.contains("already offered", Qt::CaseInsensitive) && msg.contains("do not mention", Qt::CaseInsensitive));
     }
     CHECK_EQ(errorOf("memory", {{"action", "add"}, {"text", "x"}, {"kind", "bogus"}}), QString("BAD_ARGUMENT"));
     CHECK_EQ(errorOf("memory", {{"action", "adapt"}}), QString("BAD_ARGUMENT")); // no command turns the switch on
+    // Finding 8: scope without a kind is rejected with BAD_ARGUMENT
+    CHECK_EQ(errorOf("memory", {{"action", "add"}, {"text", "normale Notiz"}, {"scope", "gaming"}}), QString("BAD_ARGUMENT"));
     // Ordinary note still works while adapt is OFF
     const int plainId = run("memory", {{"action", "add"}, {"text", "Immer 24 fps"}})["id"].toInt();
     CHECK(plainId > 0);
-    // Turning adapt ON lets `memory` save and change preferences with kind & scope
+    CHECK_EQ(errorOf("memory", {{"action", "change"}, {"id", plainId}, {"scope", "gaming"}}), QString("BAD_ARGUMENT"));
+    // Turning adapt ON lets `memory` save and change preferences with kind & scope, and `guide` carries full criticism text
     AiMemory::setAdaptEnabled(true);
+    {
+        const QByteArray gbytes = QJsonDocument(run("guide", {})).toJson(QJsonDocument::Compact);
+        CHECK(gbytes.contains("in future too?") && gbytes.contains("only this video") && gbytes.contains("something else"));
+        CHECK(gbytes.contains("flashes distract") && gbytes.contains("beats a preference"));
+    }
     const int prefGen = run("memory", {{"action", "add"}, {"text", "Ruhige Übergänge"}, {"kind", "likes"}})["id"].toInt();
     const int prefGam = run("memory", {{"action", "add"}, {"text", "Blitze lenken ab; höchstens einer auf dem Peak"}, {"kind", "avoid"}, {"scope", "gaming"}})["id"].toInt();
     CHECK(prefGen > plainId && prefGam > prefGen);
@@ -441,6 +481,111 @@ void commands()
     // Clean up
     for (const AiMemory::Note& n : AiMemory::notes().list) CHECK(AiMemory::removeNote(n.id));
     CHECK(AiMemory::setRules({}));
+}
+
+// Findings 2, 4, 7, 8 (core/CLI), 10, B, C
+void testReviewCoreAndCli()
+{
+    // Findings 4 + C + 7: unknown top-level/per-note fields, unrecognized date, and unknown kind survive rewrites;
+    // unknown kind never reaches any AI
+    {
+        const QByteArray futureJson = R"({"version":2,"enabled":true,"lastId":5,"notes":[
+            {"id":1,"text":"alte Notiz","date":"circa 2024","source":"manual"},
+            {"id":2,"text":"geheime Zukunfts-Vorliebe","date":"2026-12-01","kind":"dislike","scope":"gaming","confidence":0.9},
+            {"id":3,"text":"normale mit Bereich","date":"2026-12-02","scope":"interview"}
+        ]})";
+        write(AiMemory::notesPath(), futureJson);
+        const AiMemory::Notes loaded = AiMemory::notes();
+        if (CHECK_EQ(loaded.list.size(), 3)) {
+            CHECK(loaded.list[1].kind == AiMemory::Kind::Unknown);
+            CHECK_EQ(loaded.list[1].rawKind, QString("dislike"));
+        }
+        // Adapt OFF and ON: unknown kind never goes to prompt, guide, memory, or selectPreferences
+        for (const bool adaptOn : {false, true}) {
+            AiMemory::setAdaptEnabled(adaptOn);
+            CHECK(!AiMemory::prompt(0, "gaming").contains("Zukunfts-Vorliebe"));
+            CHECK(!QJsonDocument(run("memory", {{"scope", "gaming"}})).toJson().contains("Zukunfts-Vorliebe"));
+            CHECK(!QJsonDocument(run("guide", {{"scope", "gaming"}})).toJson().contains("Zukunfts-Vorliebe"));
+            CHECK(AiMemory::selectPreferences("gaming").preferences.isEmpty());
+            // AI cannot edit or delete unknown-kind note
+            CHECK_EQ(errorOf("memory", {{"action", "change"}, {"id", 2}, {"text", "überschrieben"}}), QString("NOT_FOUND"));
+            CHECK_EQ(errorOf("memory", {{"action", "remove"}, {"id", 2}}), QString("NOT_FOUND"));
+        }
+        // Finding 8: ordinary note that already has a scope in the file is shown WITH its scope in prompt/memory/guide
+        CHECK(AiMemory::prompt().contains("interview") && AiMemory::prompt().contains("normale mit Bereich"));
+        CHECK(QJsonDocument(run("memory", {})).toJson().contains("interview"));
+        // Adding an unrelated note preserves version, source, unrecognized date, confidence, and unknown kind
+        CHECK(AiMemory::addNote("noch eine Notiz") > 5);
+        QFile rf(AiMemory::notesPath());
+        CHECK(rf.open(QIODevice::ReadOnly));
+        const QJsonObject root = QJsonDocument::fromJson(rf.readAll()).object();
+        CHECK_EQ(root["version"].toInt(), 2);
+        const QJsonArray arr = root["notes"].toArray();
+        if (CHECK_EQ(arr.size(), 4)) {
+            CHECK_EQ(arr[0].toObject()["date"].toString(), QString("circa 2024"));
+            CHECK_EQ(arr[0].toObject()["source"].toString(), QString("manual"));
+            CHECK_EQ(arr[1].toObject()["kind"].toString(), QString("dislike"));
+            CHECK_EQ(arr[1].toObject()["confidence"].toDouble(), 0.9);
+        }
+        QFile::remove(AiMemory::notesPath());
+    }
+
+    // Finding 2: lock-time AI check refuses updating/removing a preference while adapt is OFF (no TOCTOU window)
+    {
+        AiMemory::setAdaptEnabled(true);
+        const int p = AiMemory::addNote("keine hektischen Schnitte", nullptr, nullptr, nullptr, AiMemory::Kind::Avoid, "gaming");
+        CHECK(p > 0);
+        AiMemory::setAdaptEnabled(false);
+        QString err, code;
+        CHECK(!AiMemory::updateNote(p, QString("umgeschrieben"), AiMemory::Kind::Note, QString(), &err, &code, AiMemory::Caller::Ai));
+        CHECK_EQ(code, QString("ADAPT_OFF"));
+        CHECK(!AiMemory::removeNote(p, &err, &code, AiMemory::Caller::Ai));
+        CHECK_EQ(code, QString("ADAPT_OFF"));
+        // User caller may still edit and delete while adapt is OFF
+        CHECK(AiMemory::updateNote(p, QString("vom Nutzer geändert"), std::nullopt, std::nullopt, &err, &code, AiMemory::Caller::User));
+        CHECK(AiMemory::removeNote(p, &err, &code, AiMemory::Caller::User));
+        QFile::remove(AiMemory::notesPath());
+    }
+
+    // Finding 10: newer = last change (`updated` timestamp), even on the same day with lower id
+    {
+        AiMemory::setAdaptEnabled(true);
+        const int first = AiMemory::addNote("erst normale Notiz");
+        QVector<int> others;
+        for (int i = 0; i < 5; ++i)
+            others << AiMemory::addNote(QString("Vorliebe %1").arg(i), nullptr, nullptr, nullptr, AiMemory::Kind::Likes, "");
+        // Convert first (lowest id) into a preference last on the same day -> must rank FIRST, not 6th!
+        CHECK(AiMemory::updateNote(first, std::nullopt, AiMemory::Kind::Avoid, QString()));
+        const AiMemory::PreferenceSelection sel = AiMemory::selectPreferences();
+        if (CHECK_EQ(sel.preferences.size(), 5)) CHECK_EQ(sel.preferences[0].id, first);
+        // Editing an older preference moves it to the top too
+        CHECK(AiMemory::updateNote(others[0], QString("Vorliebe 0 bearbeitet"), std::nullopt, std::nullopt));
+        const AiMemory::PreferenceSelection sel2 = AiMemory::selectPreferences();
+        if (CHECK_EQ(sel2.preferences.size(), 5)) CHECK_EQ(sel2.preferences[0].id, others[0]);
+        QFile::remove(AiMemory::notesPath());
+    }
+
+    // Finding B: unmatched scope (typo) still returns the scopes line in selectPreferences, prompt, memory and guide
+    {
+        AiMemory::setAdaptEnabled(true);
+        CHECK(AiMemory::addNote("Blitze sparsam", nullptr, nullptr, nullptr, AiMemory::Kind::Avoid, "gaming") > 0);
+        CHECK(AiMemory::addNote("Große Schrift", nullptr, nullptr, nullptr, AiMemory::Kind::Likes, "portrait 9:16") > 0);
+        const AiMemory::PreferenceSelection miss = AiMemory::selectPreferences("Gaming video");
+        CHECK(miss.preferences.isEmpty());
+        CHECK(!miss.scopeMatched);
+        CHECK_EQ(miss.availableScopes, QStringList({"gaming", "portrait 9:16"}));
+        const QString pMiss = AiMemory::prompt(0, "Gaming video");
+        CHECK(pMiss.contains("gaming") && pMiss.contains("portrait 9:16"));
+        const QJsonObject mMiss = run("memory", {{"scope", "Gaming video"}});
+        CHECK(mMiss["preference_scopes"].toString().contains("gaming")
+              && mMiss["preference_scopes"].toString().contains("portrait 9:16"));
+        const QJsonObject gMiss = run("guide", {{"scope", "Gaming video"}});
+        CHECK(gMiss["preference_scopes"].toString().contains("gaming")
+              && gMiss["preference_scopes"].toString().contains("portrait 9:16"));
+        AiMemory::setAdaptEnabled(false);
+        AiMemory::setAdaptOffered(false);
+        QFile::remove(AiMemory::notesPath());
+    }
 }
 
 // Rules of one project: in its file, one undo step, only those written or accepted here reach an AI
@@ -856,6 +1001,7 @@ int main(int argc, char** argv)
     preferencesSelection();
     prompt();
     commands();
+    testReviewCoreAndCli();
     projectRules();
     suggestion();
     dialog();

@@ -42,8 +42,8 @@ const QHash<QString, Tool>& tools()
              {"all"}},
             {"guide",
              "How to edit well: the workflow and how-tos per task. Read it first.",
-             {{"topic", "e.g. highlights, talking, social, subtitles, audio, color"}},
-             {"scope"}},
+             {{"topic", "e.g. highlights, talking, social, subtitles, audio, color"}, {"scope", "preference scope"}},
+             {}},
             {"new",
              "Create a project (.schneidi), optionally with media; size and frame rate from the first video. template: "
              "neutral, game, podcast, vertical (9:16) or one of `templates`.",

@@ -25,25 +25,20 @@ QJsonObject noteJson(const AiMemory::Note& note)
     return o;
 }
 
-// Ordinary notes plus the selected learned preferences (same selection function as chat and guide)
+// Ordinary notes plus the selected learned preferences (same selection function as chat and guide);
+// notes with an unknown future kind are never handed to any AI
 QJsonArray visibleNotesJson(const AiMemory::Notes& n, bool adaptOn, const QString& scope, QString* scopesOut = nullptr)
 {
     QJsonArray list;
     if (!n.enabled) return list;
     for (const AiMemory::Note& note : n.list)
-        if (!note.isPreference()) list << noteJson(note);
+        if (note.isOrdinary()) list << noteJson(note);
     const AiMemory::PreferenceSelection sel = AiMemory::selectPreferences(n, adaptOn, scope);
     for (const AiMemory::Note& pref : sel.preferences) list << noteJson(pref);
-    if (scopesOut && scope.simplified().isEmpty() && !sel.availableScopes.isEmpty())
-        *scopesOut = AiMemory::scopesLine(sel.availableScopes);
+    const QString wanted = scope.simplified();
+    if (scopesOut && !sel.availableScopes.isEmpty() && (wanted.isEmpty() || !sel.scopeMatched))
+        *scopesOut = AiMemory::scopesLine(sel.availableScopes, wanted);
     return list;
-}
-
-bool isExistingPreference(const AiMemory::Notes& n, int id)
-{
-    for (const AiMemory::Note& note : n.list)
-        if (note.id == id) return note.isPreference();
-    return false;
 }
 
 } // namespace
@@ -52,13 +47,19 @@ void addUserMemory(QJsonObject& guide, const QString& scope)
 {
     if (hiddenHere()) return;
     if (const QString r = AiMemory::rules(); !r.isEmpty()) guide["user_rules"] = r;
+    const AiMemory::Notes all = AiMemory::notes();
+    const bool adaptOn = AiMemory::adaptEnabled();
     QString scopes;
-    if (const QJsonArray n = visibleNotesJson(AiMemory::notes(), AiMemory::adaptEnabled(), scope, &scopes); !n.isEmpty())
+    if (const QJsonArray n = visibleNotesJson(all, adaptOn, scope, &scopes); !n.isEmpty())
         guide["user_notes"] = n;
     if (!scopes.isEmpty()) guide["preference_scopes"] = scopes;
+    if (all.enabled) {
+        if (const QString pg = AiMemory::preferenceGuidance(adaptOn, AiMemory::adaptOffered()); !pg.isEmpty())
+            guide["preference_guide"] = pg;
+    }
     if (guide.contains("user_rules") || guide.contains("user_notes") || guide.contains("preference_scopes"))
-        guide["user_note"] = "user_rules (written by the user) and user_notes (kept in earlier chats, including learned "
-                             "preferences) hold for every edit; what the user asks for right now goes before them";
+        guide["user_note"] = "user_rules (written by the user) and user_notes (kept in earlier chats) hold for every "
+                             "edit; what the user asks for right now goes before them";
 }
 
 QJsonObject cmdMemory(const QJsonObject& a, Context&)
@@ -93,10 +94,6 @@ QJsonObject cmdMemory(const QJsonObject& a, Context&)
                 {"note", "waits for the user and does not hold yet: they take it or discard it in the app, AI panel › "
                          "Rules and Notes (tell them)"}};
     }
-    // Switched off: an AI does not see the notes, so it does not change them either (the user can, in the app)
-    const AiMemory::Notes before = AiMemory::notes();
-    if (action != "show" && !before.enabled) fail("NOTES_OFF", "the user switched notes off: nothing is kept or changed");
-    const bool adaptOn = AiMemory::adaptEnabled();
 
     QJsonObject out;
     QString err, code;
@@ -109,18 +106,20 @@ QJsonObject cmdMemory(const QJsonObject& a, Context&)
         if (known) out["known"] = true;
     } else if (needsId) {
         const int id = a["id"].toInt();
-        if (!adaptOn && (isExistingPreference(before, id) || (kind && *kind != AiMemory::Kind::Note)))
-            fail("ADAPT_OFF", AiMemory::adaptOffMessage());
         const bool ok = action == "change"
                             ? AiMemory::updateNote(id,
                                                    a.contains("text") ? std::optional<QString>(a["text"].toString())
                                                                       : std::nullopt,
-                                                   kind, scopeArg, &err, &code)
-                            : AiMemory::removeNote(id, &err, &code);
-        if (!ok) fail(code == "NOT_FOUND" || code == "SAVE_FAILED" ? code : "BAD_ARGUMENT", err);
+                                                   kind, scopeArg, &err, &code, AiMemory::Caller::Ai)
+                            : AiMemory::removeNote(id, &err, &code, AiMemory::Caller::Ai);
+        if (!ok)
+            fail(code == "OFF" ? "NOTES_OFF"
+                               : (code == "ADAPT_OFF" || code == "NOT_FOUND" || code == "SAVE_FAILED") ? code : "BAD_ARGUMENT",
+                 err);
         out["id"] = id;
     }
     const AiMemory::Notes n = AiMemory::notes();
+    const bool adaptOn = AiMemory::adaptEnabled();
     const QString viewScope = a["scope"].toString();
     QString scopes;
     out["notes"] = visibleNotesJson(n, adaptOn, viewScope, &scopes);
