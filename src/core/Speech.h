@@ -75,6 +75,10 @@ double quietThresholdDb(const QVector<double>& levelsDb);
 // when the recording is silent.
 QPair<qint64, qint64> speechSpan(const QVector<double>& levelsDb, int blockMs, qint64 durationMs);
 
+// Simple vowel-group syllable count (German and English): contiguous vowel runs (a, e, i, o, u, y, umlauts/accents)
+// per word, at least 1 per letter-word; 0 for empty or punctuation/digits only.
+int countSyllables(const QString& text);
+
 // Audio track for a clip in [from, to): `preferred` if it is free there (>= 0), else the first free one, else a new
 // one (= audio.size()). Locked tracks are never free.
 int freeAudioTrack(const Timeline& timeline, int from, int to, int preferred = -1);

@@ -388,6 +388,14 @@ Plan plan(const QVector<LineInput>& lines, const Options& options, const QVector
         lp.fromFrame = slotStart;
         lp.toFrame = slotEnd;
         lp.speechFrames = spoken ? line.speechFrames : 0;
+        if (spoken) {
+            const int syl = Speech::countSyllables(said);
+            double durS = 0.0;
+            if (!line.words.isEmpty() && line.words.last().to > line.words.first().from)
+                durS = double(line.words.last().to - line.words.first().from) / 1000.0;
+            if (durS < 0.05) durS = double(line.speechFrames) / fps;
+            if (syl > 0 && durS > 0.0) lp.speechRate = double(syl) / durS;
+        }
         lp.shots.reserve(line.shots.size());
         lp.voiceClips.reserve(line.voiceClips.size());
         for (VoiceClipPlan vc : line.voiceClips) {

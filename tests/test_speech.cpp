@@ -320,6 +320,32 @@ void testEstimate()
         CHECK_EQ(sFrom, qint64(0));
         CHECK_EQ(sTo, qint64(500));
     }
+
+    // Syllable count (simple vowel-group count) for German and English
+    {
+        // German
+        CHECK_EQ(Speech::countSyllables("Hallo Welt"), 3);
+        CHECK_EQ(Speech::countSyllables("Sonne"), 2);
+        CHECK_EQ(Speech::countSyllables("Katze"), 2);
+        CHECK_EQ(Speech::countSyllables("Geschwindigkeit"), 4);
+        CHECK_EQ(Speech::countSyllables("Überraschung für schöne Häuser!"), 9);
+        CHECK_EQ(Speech::countSyllables("Aufnahme"), 3);
+        CHECK_EQ(Speech::countSyllables("schön"), 1);
+        CHECK_EQ(Speech::countSyllables("System"), 2);
+        // English
+        CHECK_EQ(Speech::countSyllables("Hello world"), 3);
+        CHECK_EQ(Speech::countSyllables("Wait for the boom!"), 4);
+        CHECK_EQ(Speech::countSyllables("The quick brown fox jumps over the lazy dog."), 11);
+        CHECK_EQ(Speech::countSyllables("recording"), 3);
+        CHECK_EQ(Speech::countSyllables("beautiful"), 3);
+        CHECK_EQ(Speech::countSyllables("story"), 2);
+        CHECK_EQ(Speech::countSyllables("rhythm"), 1);
+        CHECK_EQ(Speech::countSyllables("yes you year yellow"), 5);
+        // Edge cases
+        CHECK_EQ(Speech::countSyllables(""), 0);
+        CHECK_EQ(Speech::countSyllables("123 ... !!!"), 0);
+        CHECK_EQ(Speech::countSyllables("hm"), 1);
+    }
 }
 
 void testFreeTrack()

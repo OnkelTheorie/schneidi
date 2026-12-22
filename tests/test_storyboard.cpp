@@ -804,6 +804,37 @@ void testVoiceTrimAndMaxGap()
     }
 }
 
+void testSpeechRate()
+{
+    std::printf("pure: per-line speech_rate (syllables/s, ignores pause, silent beat omitted)\n");
+    const FrameRate r30{30, 1};
+    // Spoken line with words spanning 1.0 s ("Hello world" = 3 syllables) + 2.0 s pause after -> 3.0 syl/s
+    Storyboard::LineInput l1;
+    l1.text = "Hello world";
+    l1.speechFrames = 45; // 1.5 s file with lead/tail
+    l1.words = {w(100, 600, "Hello"), w(600, 1100, "world")}; // 1.0 s spoken span
+    l1.pauseFrames = 60; // 2.0 s pause must not dilute speech_rate
+    l1.shots = {{"a.mp4", 300, false}};
+
+    // Spoken line without words (fallback to speechFrames / fps): "Geschwindigkeit" = 4 syl / 1.0 s = 4.0
+    Storyboard::LineInput l2;
+    l2.text = "Geschwindigkeit";
+    l2.speechFrames = 30;
+    l2.shots = {{"b.mp4", 300, false}};
+
+    // Silent beat -> speechRate == 0
+    Storyboard::LineInput l3;
+    l3.holdFrames = 60;
+    l3.shots = {{"c.png", 150, true}};
+
+    const Storyboard::Plan p = Storyboard::plan({l1, l2, l3}, makeOpts(r30));
+    if (CHECK(p.ok) && CHECK_EQ(int(p.lines.size()), 3)) {
+        CHECK(std::abs(p.lines[0].speechRate - 3.0) < 0.01);
+        CHECK(std::abs(p.lines[1].speechRate - 4.0) < 0.01);
+        CHECK_EQ(p.lines[2].speechRate, 0.0);
+    }
+}
+
 void testFrameRates30And2997()
 {
     std::printf("pure: frame rates 30 and 29.97\n");
@@ -1877,6 +1908,37 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
             {"lines", QJsonArray{QJsonObject{{"audio", padded}, {"text", "Hi."}, {"media", clips[0]}}}}
         }}).startsWith("BAD_ARGUMENT"));
     }
+
+    // ---- 14. K5 Part 4: per-line speech_rate in storyboard notes (plain number, no target/warning, omitted on silent beat) ----
+    {
+        std::printf("op: K5 Part 4 - per-line speech_rate in notes\n");
+        const QString projRate = QDir(dir).filePath("speech_rate.schneidi");
+        writeBlankProject(projRate);
+        const QString recRate = QDir(dir).filePath("rec_rate.wav");
+        writeSegmentedWav(recRate, 22050, {{0.1, false}, {2.0, true}, {0.1, false}});
+        const QJsonObject opRate{
+            {"op", "storyboard"},
+            {"lines", QJsonArray{
+                QJsonObject{{"audio", recRate}, {"text", "Überraschung für schöne Häuser!"}, {"media", clips[0]}},
+                QJsonObject{{"hold", "1s"}, {"media", stillPath}}
+            }}
+        };
+        const QJsonObject resRate = runCmd("edit", {{"project", projRate}, {"ops", QJsonArray{opRate}}});
+        const QJsonObject sbRate = findStoryboardNote(resRate);
+        const QJsonArray nLines = sbRate.value("lines").toArray();
+        if (CHECK_EQ(int(nLines.size()), 2)) {
+            const QJsonObject l0 = nLines[0].toObject();
+            CHECK(l0.value("speech_rate").isDouble());
+            // 9 syllables over ~2.0 s -> ~4.5 syllables/s
+            const double sr = l0.value("speech_rate").toDouble();
+            CHECK(sr > 3.5 && sr < 5.5);
+            // Silent beat has no speech_rate
+            CHECK(!nLines[1].toObject().contains("speech_rate"));
+        }
+        // No target or warning about speech rate anywhere in notes
+        for (const QJsonValue& nv : resRate.value("notes").toArray())
+            if (nv.isString()) CHECK(!nv.toString().contains("speech_rate") && !nv.toString().contains("syllable"));
+    }
 }
 
 } // namespace
@@ -1903,6 +1965,7 @@ int main(int argc, char** argv)
     testSlowDownAndTooShort();
     testSilentBeatAndTwoShots();
     testVoiceTrimAndMaxGap();
+    testSpeechRate();
     testFrameRates30And2997();
 
     QTemporaryDir tmp;

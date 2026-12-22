@@ -109,6 +109,7 @@ struct LinePlan {
     int fromFrame = 0;    // timeline start frame of this line's picture slot
     int toFrame = 0;      // timeline end frame of this line's picture slot (exclusive)
     int speechFrames = 0; // 0 for a silent beat
+    double speechRate = 0.0; // syllables/s for spoken lines (0 for silent beats)
     QVector<ShotPlan> shots;
     QVector<int> stressedWords; // sorted, deduplicated 0-based word indices into this line's words
     QVector<VoiceClipPlan> voiceClips; // absolute timeline voice clips when explicit ranges/cuts are used

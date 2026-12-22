@@ -232,6 +232,44 @@ QPair<qint64, qint64> speechSpan(const QVector<double>& levelsDb, int blockMs, q
     return {fromMs, std::max(fromMs, toMs)};
 }
 
+int countSyllables(const QString& text)
+{
+    const auto isVowel = [](QChar c) {
+        const ushort u = c.unicode();
+        return u == 'a' || u == 'e' || u == 'i' || u == 'o' || u == 'u' || u == 'y';
+    };
+    const QString norm = text.toLower().normalized(QString::NormalizationForm_KD);
+    int total = 0;
+    bool inWord = false;
+    bool inVowel = false;
+    int wordGroups = 0;
+    const auto flushWord = [&] {
+        if (!inWord) return;
+        total += std::max(1, wordGroups);
+        inWord = false;
+        inVowel = false;
+        wordGroups = 0;
+    };
+    for (const QChar c : norm) {
+        if (c.category() == QChar::Mark_NonSpacing) continue;
+        if (c.isLetter()) {
+            inWord = true;
+            if (isVowel(c)) {
+                if (!inVowel) {
+                    ++wordGroups;
+                    inVowel = true;
+                }
+            } else {
+                inVowel = false;
+            }
+        } else {
+            flushWord();
+        }
+    }
+    flushWord();
+    return total;
+}
+
 int freeAudioTrack(const Timeline& tl, int from, int to, int preferred)
 {
     const auto isFree = [&](int i) {

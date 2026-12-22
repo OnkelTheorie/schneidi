@@ -930,11 +930,13 @@ void opStoryboard(Session& s, const QJsonObject& op)
             }
             shotsJson << so;
         }
-        linesJson << QJsonObject{{"n", lp.lineNumber},
-                                 {"said", lp.said},
-                                 {"from_s", seconds(lp.fromFrame, fmt)},
-                                 {"to_s", seconds(lp.toFrame, fmt)},
-                                 {"shots", shotsJson}};
+        QJsonObject lineJson{{"n", lp.lineNumber},
+                             {"said", lp.said},
+                             {"from_s", seconds(lp.fromFrame, fmt)},
+                             {"to_s", seconds(lp.toFrame, fmt)},
+                             {"shots", shotsJson}};
+        if (lp.speechRate > 0.0) lineJson["speech_rate"] = std::round(lp.speechRate * 100.0) / 100.0;
+        linesJson << lineJson;
     }
     QJsonObject sbNote{{"length_s", seconds(plan.endFrame - plan.startFrame, fmt)}, {"lines", linesJson}};
     if (!sfxNotesJson.isEmpty()) sbNote["sfx"] = sfxNotesJson;
@@ -1082,7 +1084,8 @@ void addStoryboardOps(QVector<OpDef>& ops)
         "voice (default for all lines; each line may override with lines[].voice using the same voice names/paths), "
         "speed (0.5..2), at (default playhead / 0), track (default V1; must be free in the range, nothing "
         "overwritten), voice_track (default first free audio track, one track for all lines). One undo step; all checks "
-        "run before anything is placed. Notes: storyboard {length_s, lines:[{n, said, from_s, to_s, shots:[{media, in_s, "
+        "run before anything is placed. Notes: storyboard {length_s, lines:[{n, said, from_s, to_s, speech_rate?, "
+        "shots:[{media, in_s, "
         "out_s, speed, action_at_s, word, word_at_s, off_ms}]}], sfx?:[{line, sound, at_s, start_s, target, clip_db, "
         "track}], music?:[{from_line, to_line, from_s, to_s, mood|media, track, gain_db, duck_db?}]}.",
         opStoryboard,
