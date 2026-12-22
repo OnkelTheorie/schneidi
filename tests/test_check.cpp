@@ -30,6 +30,7 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QTemporaryDir>
 
 #include <cmath>
@@ -65,6 +66,127 @@ float lin(double db) { return float(std::pow(10.0, db / 20)); }
 // Power of a 400 ms loudness block of this many LUFS (LoudnessMeter::blocks)
 double power(double lufs) { return std::pow(10.0, (lufs + 0.691) / 10); }
 
+// Impact hints on synthetic shots: a 1080x1920 frame, clips of 40 frames at 24 fps
+ProjectFormat tall()
+{
+    ProjectFormat f;
+    f.width = 1080;
+    f.height = 1920;
+    f.rate = FrameRate{24, 1};
+    return f;
+}
+ExportCheck::HintShot shot(int id, const QRectF& figure, QSize source = QSize(1080, 1920))
+{
+    return {clip(id, (id - 1) * 40, 40, "/a.mp4"), figure, source};
+}
+
+void impactHints()
+{
+    const ProjectFormat f = tall();
+    const QRectF small(0.3, 0.3, 0.4, 0.35), big(0.05, 0.05, 0.9, 0.9);
+    // framing_same: 4 small figures of the same size in a row
+    {
+        QVector<ExportCheck::HintShot> s{shot(1, small), shot(2, small), shot(3, small)};
+        CHECK(!ExportCheck::framingSame(s, f)); // three are no series
+        s << shot(4, small);
+        const auto h = ExportCheck::framingSame(s, f);
+        if (CHECK(h.has_value())) {
+            CHECK_EQ(h->check, QString("framing_same"));
+            CHECK(!h->message.contains('\n'));
+            CHECK(h->ops.size() >= 1 && h->ops.size() <= 2);
+            const QJsonObject op = h->ops.first();
+            CHECK_EQ(op["op"].toString(), QString("transform"));
+            const double zoom = op["zoom"].toDouble();
+            CHECK(zoom >= 1.15 && zoom <= 1.5 + 1e-9); // source as large as the frame: at most 1.5 x upscaled
+            // the figure stays in the frame at that zoom
+            ExportCheck::HintShot z = s.first();
+            z.clip.transform.zoomX = z.clip.transform.zoomY = zoom;
+            z.clip.transform.posX = op["x"].toDouble();
+            z.clip.transform.posY = op["y"].toDouble();
+            const QRectF seen = ExportCheck::shownFigure(z, f, 0);
+            CHECK(std::abs(seen.width() - small.width() * zoom) < 1e-6);
+            CHECK(std::abs(seen.height() - small.height() * zoom) < 1e-6);
+        }
+        // A figure off centre: moved towards it, the picture still covers the frame
+        QVector<ExportCheck::HintShot> off;
+        for (int i = 1; i <= 4; ++i) off << shot(i, QRectF(0.0, 0.0, 0.3, 0.3));
+        const auto o = ExportCheck::framingSame(off, f);
+        if (CHECK(o.has_value())) {
+            const double zoom = o->ops.first()["zoom"].toDouble();
+            CHECK(o->ops.first()["x"].toDouble() > 0 && o->ops.first()["x"].toDouble() <= 1080 * (zoom - 1) / 2 + 0.5);
+            CHECK(o->ops.first()["y"].toDouble() < 0 && o->ops.first()["y"].toDouble() >= -1920 * (zoom - 1) / 2 - 0.5);
+        }
+        // Big figures, unknown ones and very different sizes are no series
+        CHECK(!ExportCheck::framingSame({shot(1, big), shot(2, big), shot(3, big), shot(4, big)}, f));
+        CHECK(!ExportCheck::framingSame({shot(1, small), shot(2, small), shot(3, {}), shot(4, small), shot(5, small)}, f));
+        CHECK(!ExportCheck::framingSame({shot(1, small), shot(2, QRectF(0.4, 0.4, 0.1, 0.1)), shot(3, small),
+                                         shot(4, QRectF(0.4, 0.4, 0.1, 0.1))},
+                                        f));
+        // A clip zoomed in by hand counts with what it shows; a keyframed one is never touched
+        QVector<ExportCheck::HintShot> zoomed = s;
+        zoomed[1].clip.transform.zoomX = zoomed[1].clip.transform.zoomY = 2.2;
+        CHECK(!ExportCheck::framingSame(zoomed, f));
+        QVector<ExportCheck::HintShot> keyed = s;
+        for (auto& k : keyed) Keys::setKey(k.clip, AnimParam::ZoomX, 0, 1.0);
+        const auto kh = ExportCheck::framingSame(keyed, f);
+        CHECK(kh && kh->ops.isEmpty());
+    }
+    // action_silent
+    {
+        const ExportCheck::HintMoment hit{48, 0.2, 0.03, false, false};
+        const auto h = ExportCheck::actionSilent({hit}, {}, 0, f);
+        if (CHECK(h.has_value())) {
+            CHECK_EQ(h->ops.size(), 1);
+            CHECK_EQ(h->ops.first()["op"].toString(), QString("sfx"));
+            CHECK_EQ(h->ops.first()["at"].toArray().first().toString(), QString("2.00s"));
+        }
+        CHECK(!ExportCheck::actionSilent({hit}, {51}, 0, f));   // a sound 125 ms later
+        CHECK(ExportCheck::actionSilent({hit}, {53}, 0, f).has_value());
+        CHECK(!ExportCheck::actionSilent({hit}, {}, 0.5, f));   // heard recordings
+        CHECK(!ExportCheck::actionSilent({{48, 0.2, 0.03, false, true}}, {}, 0, f)); // heard right there
+        CHECK(!ExportCheck::actionSilent({{48, 0.02, 0.001, false, false}}, {}, 0, f)); // calm
+        CHECK(!ExportCheck::actionSilent({{48, 0.2, 0.15, false, false}}, {}, 0, f));   // moving all along
+        CHECK(ExportCheck::actionSilent({{48, 0.0, 0.0, true, false}}, {}, 0, f).has_value()); // known action
+        QVector<ExportCheck::HintMoment> many;
+        for (int i = 1; i <= 6; ++i) many << ExportCheck::HintMoment{i * 100, 0.05 + 0.01 * i, 0.01, false, false};
+        const auto m = ExportCheck::actionSilent(many, {}, 0, f);
+        if (CHECK(m.has_value())) {
+            const QJsonArray at = m->ops.first()["at"].toArray();
+            CHECK_EQ(at.size(), 3);
+            CHECK_EQ(at.first().toString(), QString("16.67s")); // the three strongest, in time order
+        }
+    }
+    // text_much
+    {
+        Timeline tl;
+        tl.video.resize(2);
+        for (int i = 0; i < 4; ++i) tl.video[0].clips << clip(i + 1, i * 100, 100, "/a.mp4");
+        Clip t = clip(10, 0, 100);
+        t.title.text = "ONE";
+        tl.video[1].clips << t;
+        CHECK(!ExportCheck::textMuch(tl, 0, 400, f)); // 25 % of the time, one shot of four
+        t.id = 11;
+        t.start = 200;
+        t.title.text = "TWO\nLINES";
+        tl.video[1].clips << t;
+        const auto h = ExportCheck::textMuch(tl, 0, 400, f);
+        if (CHECK(h.has_value())) { // 50 % of the time
+            CHECK(h->ops.isEmpty());
+            CHECK(h->message.contains("ONE") && h->message.contains("TWO LINES") && !h->message.contains('\n'));
+        }
+        // short titles on three of four shots
+        tl.video[1].clips.clear();
+        for (int i = 0; i < 3; ++i) {
+            Clip c = clip(20 + i, i * 100, 30);
+            c.title.text = QString("T%1").arg(i);
+            tl.video[1].clips << c;
+        }
+        CHECK(ExportCheck::textMuch(tl, 0, 400, f).has_value());
+        tl.video[1].hidden = true;
+        CHECK(!ExportCheck::textMuch(tl, 0, 400, f));
+    }
+}
+
 QVector<int> clipsOf(const QVector<ExportCheck::Issue>& issues)
 {
     QVector<int> out;
@@ -98,6 +220,7 @@ int main(int argc, char** argv)
     const ProjectFormat f; // 1920x1080, 25 fps
 
     // --- ExportCheck::silentStretches: threshold, minFrames, offset, empty input
+    impactHints();
     {
         using Stretches = QVector<QPair<int, int>>;
         CHECK(ExportCheck::silentStretches({}, 0, -60, 1).isEmpty());
