@@ -833,6 +833,9 @@ void testSpeechRate()
         CHECK(std::abs(p.lines[1].speechRate - 4.0) < 0.01);
         CHECK_EQ(p.lines[2].speechRate, 0.0);
     }
+    // An apostrophe does not split a word
+    CHECK_EQ(Speech::countSyllables("don't"), 1);
+    CHECK_EQ(Speech::countSyllables(QString::fromUtf8("geht\u2019s")), 1);
 }
 
 void testSingleAudioSplit()

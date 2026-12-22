@@ -262,7 +262,7 @@ int countSyllables(const QString& text)
             } else {
                 inVowel = false;
             }
-        } else {
+        } else if (c != QLatin1Char('\'') && c != QChar(0x2019)) { // "don't" is one word
             flushWord();
         }
     }
