@@ -56,6 +56,7 @@
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -1437,7 +1438,7 @@ void test(const QString& dir)
         if (CHECK_EQ(int(fake.requests.size()), sent + 2)) {
             const QString answer = fake.last().body["messages"].toArray().last()["content"].toString();
             CHECK(answer.contains("no valid JSON"));
-            CHECK(answer.contains("{\"topic\": …}") && answer.contains("guide takes: topic"));
+            CHECK(answer.contains("{\"scope\": …}") && answer.contains("guide takes: scope, topic"));
         }
     }
 
@@ -1903,6 +1904,142 @@ void testMemory()
         CHECK(chat->compact());
         const QString small = fake.requests.last().body["system"][0]["text"].toString();
         CHECK(small.contains("REGEL-EINS") && small.contains("NOTIZ-ALT"));
+
+        // ---- "Adapt the AI to me" switch (panel menu, settings, no command turns it on, chat prompt & memory) ----
+        CHECK_EQ(I18n::translate("en", "KI an mich anpassen"), QString("Adapt the AI to me"));
+        auto* adaptAction = panel->findChild<QAction*>("ai_adapt_to_me");
+        if (CHECK(adaptAction)) {
+            CHECK(adaptAction->isCheckable() && !adaptAction->isChecked());
+            CHECK_EQ(adaptAction->text(), T("KI an mich anpassen"));
+        }
+        // Finding 3: panel menu refreshes adapt switch from QSettings when opened
+        if (auto* menu = adaptAction ? qobject_cast<QMenu*>(adaptAction->parent()) : nullptr; CHECK(menu)) {
+            AiMemory::setAdaptEnabled(true);
+            emit menu->aboutToShow();
+            CHECK(adaptAction->isChecked());
+            AiMemory::setAdaptEnabled(false);
+            emit menu->aboutToShow();
+            CHECK(!adaptAction->isChecked());
+        }
+        // No command may turn the switch on
+        {
+            QJsonObject r;
+            QString cmdCode, cmdErr;
+            CHECK(!w.liveSetCommand("ai_adapt_to_me", "on", &r, &cmdCode, &cmdErr));
+            CHECK_EQ(cmdCode, QString("NOT_ALLOWED"));
+            CHECK(!AiMemory::adaptEnabled());
+        }
+        // Pre-existing preference while adapt is OFF: hidden from chat prompt, adding preference fails with ADAPT_OFF
+        AiMemory::setAdaptEnabled(true);
+        const int prefGen = AiMemory::addNote("PREF-ALLGEMEIN ruhiges Tempo", nullptr, nullptr, nullptr, AiMemory::Kind::Likes, "");
+        const int prefGam = AiMemory::addNote("PREF-GAMING Blitze sparsam", nullptr, nullptr, nullptr, AiMemory::Kind::Avoid, "gaming");
+        CHECK(prefGen > 0 && prefGam > 0);
+        AiMemory::setAdaptEnabled(false);
+        AiMemory::setAdaptOffered(false);
+        chat->clear();
+        s.compact = Ai::Compact::Off;
+        w.setAiSettings(s);
+        const int linesBeforeOff = count(chat, AiChat::Entry::Kind::Change);
+        fake.requests.clear();
+        fake.script = {anthropicTool("toolu_a1", "memory",
+                                     {{"action", "add"}, {"text", "keine Blitze"}, {"kind", "avoid"}, {"scope", "gaming"}}),
+                       anthropicText("Schalter anbieten.")};
+        panel->sendText("Zu viele Blitze");
+        CHECK(waitFor([&] { return !chat->busy(); }));
+        const QString sysOff = fake.requests.first().body["system"][0]["text"].toString();
+        CHECK(!sysOff.contains("PREF-ALLGEMEIN") && !sysOff.contains("PREF-GAMING"));
+        CHECK(sysOff.contains("`memory`") && sysOff.contains("kind") && !sysOff.contains("Adapt the AI to me") && !sysOff.contains("flashes distract")); // Finding A: call memory once, ADAPT_OFF carries the offer
+        CHECK_EQ(count(chat, AiChat::Entry::Kind::Change), linesBeforeOff); // refused -> no "Gemerkt:" line
+        CHECK(QJsonDocument(fake.requests.last().body).toJson().contains("ADAPT_OFF"));
+
+        // Switching ON: chat gets general preferences + scopes line and can save new ones
+        AiMemory::setAdaptEnabled(true);
+        if (adaptAction) {
+            adaptAction->setChecked(true);
+            CHECK(adaptAction->isChecked());
+        }
+        chat->clear();
+        fake.requests.clear();
+        fake.script = {anthropicTool("toolu_a2", "memory",
+                                     {{"action", "add"},
+                                      {"text", "Blitze lenken ab; höchstens einer auf dem Peak"},
+                                      {"kind", "avoid"},
+                                      {"scope", "gaming"}}),
+                       anthropicText("Gemerkt.")};
+        panel->sendText("Ja, auch künftig");
+        CHECK(waitFor([&] { return !chat->busy(); }));
+        const QString sysOn = fake.requests.first().body["system"][0]["text"].toString();
+        CHECK(sysOn.contains("PREF-ALLGEMEIN") && !sysOn.contains("PREF-GAMING") && sysOn.contains("gaming"));
+        const AiChat::Entry* prefLine = lastOf(chat, AiChat::Entry::Kind::Change);
+        if (CHECK(prefLine)) CHECK(prefLine->text.contains("Blitze lenken ab"));
+
+        // Finding 1: turning adapt OFF mid-turn rebuilds system prompt immediately for the next tool round AND next turn
+        {
+            fake.requests.clear();
+            bool flippedMidTurn = false;
+            QMetaObject::Connection conn = QObject::connect(chat, &AiChat::entryAdded, chat, [&](int idx) {
+                if (!flippedMidTurn && chat->entries()[idx].kind == AiChat::Entry::Kind::Tool) {
+                    flippedMidTurn = true;
+                    AiMemory::setAdaptEnabled(false);
+                }
+            });
+            fake.script = {anthropicTool("toolu_f1", "memory", {{"action", "show"}}), anthropicText("Fertig.")};
+            panel->sendText("Zeig mal");
+            CHECK(waitFor([&] { return !chat->busy(); }));
+            QObject::disconnect(conn);
+            CHECK(flippedMidTurn);
+            if (CHECK_EQ(fake.requests.size(), 2)) {
+                CHECK(fake.requests[0].body["system"][0]["text"].toString().contains("PREF-ALLGEMEIN"));
+                const QString round2Sys = fake.requests[1].body["system"][0]["text"].toString();
+                CHECK(!round2Sys.contains("PREF-ALLGEMEIN") && !round2Sys.contains("PREF-GAMING"));
+            }
+            // Next user turn after switching off also sends the rebuilt prompt without preferences
+            fake.requests.clear();
+            fake.script = {anthropicText("Ok.")};
+            panel->sendText("Weiter ohne Vorlieben");
+            CHECK(waitFor([&] { return !chat->busy(); }));
+            const QString nextSys = fake.requests.last().body["system"][0]["text"].toString();
+            CHECK(!nextSys.contains("PREF-ALLGEMEIN") && !nextSys.contains("PREF-GAMING"));
+        }
+
+        // Finding 9: OpenAI-compatible chat calling `guide` with `scope` gets scoped preferences (and unmatched hint)
+        {
+            AiMemory::setAdaptEnabled(true);
+            chat->clear();
+            AiSettings os = w.aiSettings();
+            os.chatProvider = "openai";
+            os.chatAddress = fake.address();
+            os.compact = Ai::Compact::Off;
+            w.setAiSettings(os);
+            fake.requests.clear();
+            fake.script = {openAiTool("call_gs1", "guide", {{"scope", "gaming"}}),
+                           openAiTool("call_gs2", "guide", {{"scope", "Gaming video"}}),
+                           openAiText("Verstanden.")};
+            panel->sendText("Gaming-Schnitt");
+            CHECK(waitFor([&] { return !chat->busy(); }));
+            if (CHECK_EQ(fake.requests.size(), 3)) {
+                // MCP guide schema advertises scope
+                bool guideHasScope = false;
+                for (const QJsonValue& t : fake.requests[0].body["tools"].toArray())
+                    if (t["function"]["name"].toString() == "guide")
+                        guideHasScope = t["function"]["parameters"]["properties"].toObject().contains("scope");
+                CHECK(guideHasScope);
+                // First tool result includes gaming preference
+                const QByteArray r2 = QJsonDocument(fake.requests[1].body).toJson(QJsonDocument::Compact);
+                CHECK(r2.contains("PREF-GAMING Blitze sparsam"));
+                // Second tool result (unmatched scope typo) includes available scopes hint
+                const QByteArray r3 = QJsonDocument(fake.requests[2].body).toJson(QJsonDocument::Compact);
+                CHECK(r3.contains("preference_scopes") && r3.contains("gaming"));
+            }
+            w.setAiSettings(s);
+        }
+
+        AiMemory::setAdaptEnabled(false);
+        AiMemory::setAdaptOffered(false);
+        // Existing preferences remain stored after turning off
+        CHECK(AiMemory::notes().list.size() >= 3);
+        for (const AiMemory::Note& n : AiMemory::notes().list)
+            if (n.id != old) CHECK(AiMemory::removeNote(n.id));
     }
     CHECK(AiMemory::setRules({}));
     CHECK(AiMemory::removeNote(old));

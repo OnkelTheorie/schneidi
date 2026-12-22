@@ -446,7 +446,7 @@ QJsonObject cmdShort(const QJsonObject& a, Context& ctx); // CommandsShort.cpp
 QStringList wholeRecordings(const QJsonObject& info); // CommandsShort.cpp
 QJsonObject cmdBrand(const QJsonObject& a, Context& ctx); // CommandsBrand.cpp
 QJsonObject cmdMemory(const QJsonObject& a, Context& ctx); // CommandsMemory.cpp
-void addUserMemory(QJsonObject& guide); // CommandsMemory.cpp: the user's rules and notes into the answer of `guide`
+void addUserMemory(QJsonObject& guide, const QString& scope = {}); // CommandsMemory.cpp: the user's rules and notes into the answer of `guide`
 // `direct` (CommandsDirect.cpp, 0.25): suggestions of a recipe (short, highlights …) and applying them as one edit
 QJsonObject cmdDirect(const QJsonObject& a, Context& ctx);
 // Edit op _direction {session} (hidden, CommandsDirect.cpp): the project's last Direct session, no undo step

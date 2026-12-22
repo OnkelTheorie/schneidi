@@ -308,6 +308,7 @@ public:
     void setLiveWaiting(const std::function<void(const QString& message)>& waiting) { m_liveWaiting = waiting; }
     const AiSettings& aiSettings() const { return m_aiSettings; }
     void setAiSettings(const AiSettings& s);
+    void setAdaptToMe(bool on);
     // Settings › Proxy quality: stores it, offers to make the project's existing proxies again at the new size
     void setProxyQuality(ProxyManager::Quality quality);
     // AI chat (the "AI" panel, MainWindowChat.cpp): main.cpp hands in its tool server (`schneidi-cli mcp`; the app

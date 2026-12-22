@@ -3,6 +3,7 @@
 
 #include "app/AiClient.h"
 #include "app/Theme.h"
+#include "core/AiMemory.h"
 #include "core/I18n.h"
 
 #include <QCheckBox>
@@ -75,6 +76,17 @@ AiSettingsPage::AiSettingsPage(const AiSettings& s, QWidget* parent) : QWidget(p
                      "holt sie sich mit ihrer nächsten Anfrage zurück, wenn sie frei ist. Laufende Arbeit (ein Render) "
                      "zählt nicht als Pause. Nie = sie behält die App, bis sie sich trennt.")));
     connect(m_liveAllowed, &QCheckBox::toggled, this, &AiSettingsPage::updateEnabled);
+
+    // Learned preferences from confirmed criticism (core/AiMemory.h, OFF by default; read fresh on open)
+    f = formOf(addSection(T("Vorlieben")));
+    m_initialAdapt = AiMemory::adaptEnabled();
+    m_adaptToMe = new QCheckBox(T("KI an mich anpassen"));
+    m_adaptToMe->setObjectName("ai_adapt_to_me");
+    m_adaptToMe->setChecked(m_initialAdapt);
+    f->addRow(m_adaptToMe);
+    f->addRow(hint(T("Merkt sich nach deiner Rückmeldung und Rückfrage, was du magst oder meiden willst. Aus: nichts "
+                     "davon wird gespeichert oder an eine KI weitergegeben; vorhandene Einträge bleiben in „Regeln "
+                     "und Notizen“.")));
 
     // What an AI changes lights up in the timeline (never scrolls there)
     f = formOf(addSection(T("Änderungen in der Timeline")));
@@ -420,6 +432,10 @@ QString AiSettingsPage::chatProvider() const
 {
     return m_chatProvider ? m_chatProvider->currentData().toString() : m_initial.chatProvider;
 }
+
+bool AiSettingsPage::adaptToMe() const { return m_adaptToMe && m_adaptToMe->isChecked(); }
+
+bool AiSettingsPage::adaptChanged() const { return m_adaptToMe && m_adaptToMe->isChecked() != m_initialAdapt; }
 
 void AiSettingsPage::chatProviderChanged()
 {

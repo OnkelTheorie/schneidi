@@ -5,9 +5,11 @@
 #include <QSettings>
 
 #include "app/AiChat.h"
+#include "app/AiChatPanel.h"
 #include "app/AiKeys.h"
 #include "app/AiLog.h"
 #include "app/AiSettingsPage.h"
+#include "core/AiMemory.h"
 #include "app/DesignDialog.h"
 #include "app/KeyBindingsDialog.h"
 #include "app/SettingsDialog.h"
@@ -106,6 +108,7 @@ void MainWindow::applySettingsDialog(SettingsDialog& dlg)
     if (QString error; !dlg.aiPage()->applyChatKey(&error))
         QMessageBox::warning(this, T("Einstellungen"), T("Schlüssel nicht gespeichert: %1").arg(error));
     setAiSettings(dlg.aiSettings());
+    if (dlg.aiPage()->adaptChanged()) setAdaptToMe(dlg.aiPage()->adaptToMe());
     if (dlg.updateHint() != UpdateCheck::enabled() && !m_autosaveDisabled) UpdateCheck::setEnabled(dlg.updateHint());
     if (!m_autosaveDisabled
         && (dlg.ownProjectFolder() != SettingsDialog::storedOwnFolder()
@@ -263,6 +266,19 @@ void MainWindow::setAiSettings(const AiSettings& s)
     }
     updateLiveIndicator();
     updateChatPanel();
+}
+
+void MainWindow::setAdaptToMe(bool on)
+{
+    if (!m_autosaveDisabled) AiMemory::setAdaptEnabled(on);
+    if (m_chatPanel) m_chatPanel->setAdaptEnabled(on);
+    if (m_chat && !m_chat->history().isEmpty()) {
+        m_chat->refreshSystemPrompt();
+        const QString now = AiMemory::prompt(m_chat->compact() ? AiChat::kCompactMemory : 0);
+        m_chat->addNote("the user changed 'Adapt the AI to me'; this replaces what you were told about rules and "
+                        "notes before:\n"
+                        + (now.isEmpty() ? QString("(none)") : now));
+    }
 }
 
 void MainWindow::applyAiMarkStyle()

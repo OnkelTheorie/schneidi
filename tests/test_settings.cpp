@@ -17,6 +17,7 @@
 #include "app/TimelineSettingsPage.h"
 #include "core/EditDefaults.h"
 #include "app/Theme.h"
+#include "core/AiMemory.h"
 #include "core/I18n.h"
 #include "engine/Background.h"
 #include "engine/Engine.h"
@@ -73,6 +74,7 @@ void testSettings()
 {
     QSettings().remove("ai");
     CHECK(AiSettings::load() == AiSettings{});
+    CHECK(!AiMemory::adaptEnabled()); // OFF by default
     AiSettings s;
     s.liveAllowed = false;
     s.highlight = false;
@@ -84,6 +86,15 @@ void testSettings()
     s.releaseMinutes = 0;
     s.save();
     CHECK(AiSettings::load() == s);
+    // Finding 3: saving unrelated AiSettings never overwrites ai/adaptToMe
+    AiMemory::setAdaptEnabled(true);
+    s.logLength = 75;
+    s.save();
+    CHECK(AiMemory::adaptEnabled());
+    AiMemory::setAdaptEnabled(false);
+    s.logLength = 80;
+    s.save();
+    CHECK(!AiMemory::adaptEnabled());
     QSettings().setValue("ai/highlightMs", 999999); // out of range from a hand-edited file
     CHECK_EQ(AiSettings::load().highlightMs, AiSettings::kMaxHighlightMs);
     QSettings().setValue("ai/releaseMinutes", -5);
@@ -96,6 +107,7 @@ void testDialog()
     AiSettings s;
     s.highlightMs = 1500;
     s.indicator = AiSettings::Indicator::Never;
+    AiMemory::setAdaptEnabled(false);
     SettingsDialog dlg(s);
     CHECK(dlg.aiSettings() == s); // what goes in comes out unchanged
     CHECK_EQ(dlg.language(), I18n::language());
@@ -114,8 +126,14 @@ void testDialog()
     indicator->setCurrentIndex(indicator->findData(int(AiSettings::Indicator::Always)));
     page->setColor(QColor("#ff8800"));
     QCheckBox* distinguish = checkBox(page, T("Neue und bearbeitete Clips unterscheiden"));
+    auto* adapt = page->findChild<QCheckBox*>("ai_adapt_to_me");
     auto* logLength = page->findChild<QSpinBox*>("ai_log_length");
-    if (CHECK(distinguish && logLength)) {
+    if (CHECK(distinguish && adapt && logLength)) {
+        CHECK_EQ(adapt->text(), T("KI an mich anpassen"));
+        CHECK(!adapt->isChecked());
+        CHECK(!page->adaptChanged());
+        adapt->setChecked(true);
+        CHECK(page->adaptChanged() && page->adaptToMe());
         distinguish->setChecked(false);
         logLength->setValue(0);
         CHECK_EQ(logLength->text(), T("Aus"));
@@ -139,6 +157,20 @@ void testDialog()
     CHECK_EQ(chosen.color, QColor("#ff8800"));
     CHECK(!chosen.distinguish);
     CHECK_EQ(chosen.logLength, 0);
+    // Finding 3: dialog opened while adapt is ON, another instance turns it OFF -> untouched dialog reports adaptChanged()==false
+    // and newly opened dialog reads fresh OFF state
+    {
+        AiMemory::setAdaptEnabled(true);
+        SettingsDialog dlgOther(s);
+        CHECK(dlgOther.aiPage()->adaptToMe() && !dlgOther.aiPage()->adaptChanged());
+        AiMemory::setAdaptEnabled(false);
+        dlgOther.aiPage()->findChild<QSpinBox*>("ai_log_length")->setValue(123);
+        CHECK(!dlgOther.aiPage()->adaptChanged());
+        dlgOther.aiSettings().save();
+        CHECK(!AiMemory::adaptEnabled());
+        SettingsDialog dlgFresh(s);
+        CHECK(!dlgFresh.aiPage()->adaptToMe());
+    }
     CHECK_EQ(chosen.releaseMinutes, 0);
 
     // "Connect with Claude": only with a setup handed in; answer per target, translated around the details

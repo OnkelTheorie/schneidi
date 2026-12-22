@@ -3,6 +3,7 @@
 
 #include "app/AiChatVoice.h"
 #include "app/Theme.h"
+#include "core/AiMemory.h"
 #include "core/I18n.h"
 
 #include <QAction>
@@ -542,6 +543,12 @@ AiChatPanel::AiChatPanel(AiChat* chat, QWidget* parent) : QWidget(parent), m_cha
     m_right->setCheckable(true);
     m_right->setChecked(true);
     menu->addSeparator();
+    m_adapt = menu->addAction(T("KI an mich anpassen"));
+    m_adapt->setObjectName("ai_adapt_to_me");
+    m_adapt->setCheckable(true);
+    m_adapt->setChecked(AiMemory::adaptEnabled());
+    connect(m_adapt, &QAction::toggled, this, &AiChatPanel::adaptToggled);
+    connect(menu, &QMenu::aboutToShow, this, [this] { setAdaptEnabled(AiMemory::adaptEnabled()); });
     menu->addAction(T("Regeln und Notizen…"), this, &AiChatPanel::memoryRequested);
     menu->addAction(T("Einstellungen…"), this, &AiChatPanel::settingsRequested);
     menu->addAction(T("Ausblenden"), this, &AiChatPanel::hideRequested);
@@ -1272,6 +1279,13 @@ void AiChatPanel::setDockedLeft(bool left)
 {
     m_left->setChecked(left);
     m_right->setChecked(!left);
+}
+
+void AiChatPanel::setAdaptEnabled(bool on)
+{
+    if (!m_adapt) return;
+    const QSignalBlocker blocker(m_adapt);
+    m_adapt->setChecked(on);
 }
 
 void AiChatPanel::showApproval(const QString& text)

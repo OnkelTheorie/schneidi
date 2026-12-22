@@ -83,6 +83,7 @@ public:
     void setKeyHint(const std::function<QString(const QString& provider)>& hint) { m_keyHint = hint; }
     void setProviderText(const QString& text, const QString& tip); // the model; provider and address as tooltip
     void setDockedLeft(bool left);
+    void setAdaptEnabled(bool on);
     // Phone sheet: no title of its own (the sheet has one), no docking, and the setup starts with what the AI does and
     // a button instead of an empty key field; without encrypted connections (an Android build without OpenSSL) it says
     // that the chat cannot work here yet
@@ -98,6 +99,7 @@ signals:
     void setupDone(const SetupChoice& choice);
     void settingsRequested();
     void memoryRequested(); // the rules and notes for AIs (AiMemoryDialog)
+    void adaptToggled(bool on); // "Adapt the AI to me" in the ⋯ menu
     void sideRequested(bool left);
     void hideRequested();
     void approved();
@@ -147,6 +149,7 @@ private:
     QToolButton* m_menuButton = nullptr;
     class QAction* m_left = nullptr;
     class QAction* m_right = nullptr;
+    class QAction* m_adapt = nullptr;
     QScrollArea* m_scroll = nullptr;
     QWidget* m_list = nullptr;
     QVBoxLayout* m_listLayout = nullptr;

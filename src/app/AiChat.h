@@ -22,6 +22,7 @@
 #include <QVector>
 
 #include <functional>
+#include <optional>
 
 class AiClient;
 class McpClient;
@@ -79,6 +80,8 @@ public:
     void clear(); // a new chat
     // Goes to the model with the next request ("the user discarded your changes")
     void addNote(const QString& text) { m_notes << text; }
+    // Rebuild the cached system prompt when the user flips "Adapt the AI to me"
+    void refreshSystemPrompt();
     // The open project's own rules for AIs (asked with every request): the model hears them with the first request and
     // again when they changed or another project is open. foreign = those the user has not accepted (instead of
     // text): never sent, only used to tell the user once
@@ -177,7 +180,7 @@ private:
     void nextTool();
     void toolDone(int entry, const Ai::ToolCall& call, const QString& text, const QVector<Ai::Image>& images, bool error);
     void finishTurn();
-    QString systemPrompt() const;
+    QString systemPrompt(bool adaptOn, bool offered) const;
     void appendUser(const QString& text, const QVector<Ai::ToolResult>& results = {});
 
     AiClient* m_client;
@@ -195,7 +198,9 @@ private:
     QString m_request;
     Ai::Endpoint m_endpoint;
     Mode m_mode = Mode::Auto;
-    QString m_system; // fixed for the chat (providers cache it with the tools)
+    QString m_system; // fixed for the chat unless the adapt switch changes (providers cache it with the tools)
+    std::optional<bool> m_systemAdapt;
+    std::optional<bool> m_systemOffered;
     QString m_guideText; // the editing guide (the `guide` tool), read once
     QString m_guideTopicList; // its task guides, one "- social: Short, Reel …" line each
     QStringList m_guideTopics; // their names ("social" …)
