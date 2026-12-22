@@ -18,6 +18,7 @@
 #include "core/Stutter.h"
 #include "core/Subtitles.h"
 #include "engine/FrameGaps.h"
+#include "engine/MotionScan.h"
 
 #include "check.h"
 
@@ -2058,6 +2059,59 @@ int main(int argc, char** argv)
                        .contains("failed"));
             CHECK(!checksOf(run("check", {{"source", barsAlt}, {"sound", false}})).contains("bars"));
         }
+
+        // ---- Impact hints on real files: a small figure that moves to and fro, with one burst at 2.4-2.8 s
+        const QString mover = Check::makeMedia(
+            dir.filePath("mover.mp4"),
+            {"-f", "lavfi", "-i", "color=c=0x404040:s=270x480:r=25:d=5", "-f", "lavfi", "-i",
+             "testsrc2=s=80x140:r=25:d=5", "-f", "lavfi", "-i", "testsrc2=s=200x200:r=25:d=5", "-filter_complex",
+             "[0][1]overlay=x='95+12*sin(9*t)':y=170[a];[a][2]overlay=x='35+30*sin(40*t)':y=60:"
+             "enable='between(t,2.4,2.8)'",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p"});
+        const QString still = Check::makeMedia(dir.filePath("still.mp4"), {"-f", "lavfi", "-i",
+                                                                          "color=c=gray:s=270x480:r=25:d=2", "-c:v",
+                                                                          "libx264", "-pix_fmt", "yuv420p"});
+
+        // MotionScan: where and when it moves
+        const auto scan = MotionScan::scan(mover, 0, 5);
+        if (CHECK(scan.has_value())) {
+            CHECK_EQ(scan->source, QSize(270, 480));
+            const QRectF box = scan->figure(0, 2);
+            // the figure is at x 83..187, y 170..310 of 270x480
+            CHECK(std::abs(box.left() - 83.0 / 270) < 0.08 && std::abs(box.right() - 187.0 / 270) < 0.08);
+            CHECK(std::abs(box.top() - 170.0 / 480) < 0.06 && std::abs(box.bottom() - 310.0 / 480) < 0.06);
+            const int peak = int(std::max_element(scan->moving.begin(), scan->moving.end()) - scan->moving.begin());
+            const double at = scan->from + peak * scan->step;
+            CHECK(at >= 2.35 && at <= 2.95);
+            const auto again = MotionScan::scan(mover, 0, 5); // from the cache
+            CHECK(again && again->figure(0, 2) == box && again->moving.size() == scan->moving.size());
+        }
+        const auto none = MotionScan::scan(still, 0, 2);
+        CHECK(none && none->figure(0, 2).isEmpty());
+        CHECK(!MotionScan::scan(mover, 0, MotionScan::kMaxSeconds + 1));
+        CHECK(!MotionScan::scan(dir.filePath("missing.mp4"), 0, 2));
+
+        // `check` hands the hints out, apart from the findings; hints:false leaves them out
+        const QString hinted = dir.filePath("hinted.schneidi");
+        run("new", {{"project", hinted}, {"width", 270}, {"height", 480}, {"fps", 25}, {"media", QJsonArray{mover}}});
+        QStringList places;
+        for (int i = 0; i < 5; ++i)
+            places << QString(R"({"op":"place","media":"%1","at":"%2s","in":"%2s","out":"%3s"})").arg(mover).arg(i).arg(i + 1);
+        CHECK(!run("edit", {{"project", hinted}, {"ops", "[" + places.join(',') + "]"}}).contains("failed"));
+        const QJsonObject res = run("check", {{"source", hinted}});
+        QStringList named;
+        QJsonArray ops;
+        for (const QJsonValue& v : res["hints"].toArray()) {
+            named << v["check"].toString();
+            CHECK_EQ(v["severity"].toString(), QString("info"));
+            for (const QJsonValue& op : v["ops"].toArray()) ops << op;
+        }
+        CHECK(named.contains("framing_same"));
+        CHECK(named.contains("action_silent"));
+        CHECK(!checksOf(res).contains("framing_same"));
+        CHECK(!run("check", {{"source", hinted}, {"hints", false}}).contains("hints"));
+        CHECK_EQ(ops.size(), 2);
+        CHECK(!run("edit", {{"project", hinted}, {"ops", QString::fromUtf8(QJsonDocument(ops).toJson())}}).contains("failed"));
     }
 
     return Check::result();

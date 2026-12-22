@@ -39,6 +39,7 @@
 #include <atomic>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <cmath>
 #include <mutex>
 #include <thread>
@@ -613,15 +614,22 @@ constexpr double kShortSound = 5.0;   // s: an audio clip no longer than this co
 constexpr double kFigureWindow = 1.5; // s of movement that show where the figure is
 constexpr float kHeardPeak = 0.01f;   // -40 dBFS
 
-// The answer's `hints`: every shot framed the same, strong moments without a sound, too much text. Ideas with ready
-// ops, never findings and never part of `fix`. withSound false: no sound is measured, so no hint about sounds.
-QJsonArray impactHints(Session& s, const Timeline& tl, int from, int to, const ProjectFormat& f, bool withSound)
+// The movement of each shot's source range, for impactHints. Measured in the background while check does the rest
+// (decoding and mixing are its long waits), several files at once
+struct Movement {
+    QVector<Clip> shots;
+    QVector<std::optional<ReframeAnalysis::Need>> seen; // what each clip itself shows
+    std::future<QVector<std::optional<MotionScan::Result>>> scans;
+};
+
+Movement measureMovement(Session& s, const Timeline& tl, int from, int to, const ProjectFormat& f)
 {
+    Movement out;
+    out.shots = ExportCheck::mainShots(tl, from, to);
+    const QVector<Clip>& shots = out.shots;
+    QVector<std::optional<ReframeAnalysis::Need>>& seen = out.seen;
+    QVector<std::optional<ReframeAnalysis::Need>> needs;
     const double fps = f.rate.fps();
-    const QVector<Clip> shots = ExportCheck::mainShots(tl, from, to);
-    // The movement of each shot's source range, several files at once
-    QVector<std::optional<ReframeAnalysis::Need>> needs, seen; // seen: what the clip itself shows
-    QVector<std::optional<MotionScan::Result>> scans(shots.size());
     double budget = kMaxScanned;
     for (const Clip& c : shots) {
         const MediaInfo* m = s.project.mediaInfo(c.mediaPath);
@@ -638,7 +646,8 @@ QJsonArray impactHints(Session& s, const Timeline& tl, int from, int to, const P
         if (n && !again && (budget -= n->to - n->from) < 0) n.reset();
         needs << n;
     }
-    {
+    out.scans = std::async(std::launch::async, [needs] {
+        QVector<std::optional<MotionScan::Result>> scans(needs.size());
         std::atomic<int> next{0};
         // The first clip of each range measures it; the others take it from the cache afterwards
         QVector<int> first;
@@ -653,7 +662,7 @@ QJsonArray impactHints(Session& s, const Timeline& tl, int from, int to, const P
                 scans[first[k]] = MotionScan::scan(needs[first[k]]->file, needs[first[k]]->from, needs[first[k]]->to);
         };
         std::vector<std::thread> pool;
-        for (int k = 1; k < std::min(4, int(std::thread::hardware_concurrency())); ++k) pool.emplace_back(work);
+        for (int k = 1; k < std::min(8, int(std::thread::hardware_concurrency())); ++k) pool.emplace_back(work);
         work();
         for (std::thread& t : pool) t.join();
         for (int i = 0; i < needs.size(); ++i)
@@ -661,7 +670,20 @@ QJsonArray impactHints(Session& s, const Timeline& tl, int from, int to, const P
                 if (k != i && needs[i] && needs[k]->file == needs[i]->file && needs[k]->from == needs[i]->from
                     && needs[k]->to == needs[i]->to)
                     scans[i] = scans[k];
-    }
+        return scans;
+    });
+    return out;
+}
+
+// The answer's `hints`: every shot framed the same, strong moments without a sound, too much text. Ideas with ready
+// ops, never findings and never part of `fix`. withSound false: no sound is measured, so no hint about sounds.
+QJsonArray impactHints(Session& s, const Timeline& tl, int from, int to, const ProjectFormat& f, bool withSound,
+                       Movement movement)
+{
+    const double fps = f.rate.fps();
+    const QVector<Clip>& shots = movement.shots;
+    const auto& seen = movement.seen;
+    const QVector<std::optional<MotionScan::Result>> scans = movement.scans.get();
 
     // The recordings' own sound (with its peaks) and the sound effects
     const bool solo = std::any_of(tl.audio.begin(), tl.audio.end(), [](const Track& t) { return t.solo; });
@@ -723,7 +745,7 @@ QJsonArray impactHints(Session& s, const Timeline& tl, int from, int to, const P
             const auto onScreen = [&](int frame) {
                 return frame >= std::max(from, c.start) && frame < std::min(to, c.end());
             };
-            // The strongest moment of what is shown (5-picture mean)
+            // The strongest moment of what is shown (mean of 3 pairs)
             double best = 0;
             int at = -1;
             for (int k = 0; k < r.moving.size(); ++k) {
@@ -731,7 +753,7 @@ QJsonArray impactHints(Session& s, const Timeline& tl, int from, int to, const P
                 if (!onScreen(frame)) continue;
                 double sum = 0;
                 int n = 0;
-                for (int j = std::max(0, k - 2); j <= std::min(int(r.moving.size()) - 1, k + 2); ++j)
+                for (int j = std::max(0, k - 1); j <= std::min(int(r.moving.size()) - 1, k + 1); ++j)
                     sum += r.moving[j], ++n;
                 if (sum / n > best) best = sum / n, at = frame;
             }
@@ -846,6 +868,8 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
         const int to = a.contains("to") ? std::min(end, parseTime(a["to"], f, "to")) : end;
         if (to <= from) fail("BAD_ARGUMENT", "'to' must be after 'from'");
         result["range"] = range(from, to, f);
+        std::optional<Movement> movement;
+        if (!a.contains("hints") || a["hints"].toBool()) movement = measureMovement(s, tl, from, to, f);
         if (skipped > 0) {
             result["skipped_start_s"] = std::round(skipped / f.rate.fps() * 1000) / 1000;
             opt.rangeIsVideo = true; // the video starts at `from`: its opening is checked there
@@ -1024,8 +1048,8 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
                             "story_resolution_late, story_no_cta, story_gap";
         result["story"] = story;
         suggest = suggestJson(pace, tl, words, f, opt, a["timeline"]);
-        if (!a.contains("hints") || a["hints"].toBool()) {
-            const QJsonArray hints = impactHints(s, tl, from, to, f, withSound);
+        if (movement) {
+            const QJsonArray hints = impactHints(s, tl, from, to, f, withSound, std::move(*movement));
             if (!hints.isEmpty()) result["hints"] = hints;
         }
         length = seconds(to - from, f);

@@ -22,7 +22,6 @@ extern "C" {
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
-#include <deque>
 #include <memory>
 #include <vector>
 
@@ -30,9 +29,10 @@ namespace MotionScan {
 
 namespace {
 
-constexpr int kVersion = 3;         // bump when the measurement changes
-constexpr int kSide = 384;          // longer side of the analysis picture
+constexpr int kVersion = 4;         // bump when the measurement changes
+constexpr int kSide = 256;          // longer side of the analysis picture
 constexpr int kCell = 8;
+constexpr double kPairsPerSecond = 6; // decoding is needed for every picture, the comparing is not
 constexpr int kChange = 18;         // a pixel changed: more than this in brightness
 constexpr double kCellShare = 0.02; // a cell moves: at least this part of its pixels, over all pictures
 constexpr double kSideArea = 0.3;   // areas at least this part of the largest one belong to the box
@@ -168,6 +168,7 @@ std::optional<Result> scan(const QString& file, double from, double to)
     if (auto c = load(cache)) return c;
     Video::Reader::Options ro;
     ro.hardware = false;
+    ro.threads = 2;
     const std::unique_ptr<Video::Reader> reader = Video::Reader::open(file, ro);
     if (!reader) return std::nullopt;
     const Video::Info& info = reader->info();
@@ -184,19 +185,25 @@ std::optional<Result> scan(const QString& file, double from, double to)
     const int ch = std::max(2, int(std::lround((dar >= 1 ? kSide / dar : kSide) / kCell)));
     const int w = cw * kCell, h = ch * kCell;
     const int back = std::max(1, int(std::lround(fps / 12)));
-    r.from = std::floor(from * fps) / fps;
-    r.step = 1 / fps;
+    // Only the two pictures of a pair are scaled and compared: the one `back` before every `every`-th one
+    const int every = std::max(back + 1, int(std::lround(fps / kPairsPerSecond)));
+    const int64_t start = int64_t(std::floor(from * fps)), stop = int64_t(std::ceil(to * fps));
+    r.from = double(start + back) / fps;
+    r.step = every / fps;
 
     std::unique_ptr<SwsContext, void (*)(SwsContext*)> sws(nullptr, sws_freeContext);
-    std::deque<std::vector<uint8_t>> before;
+    std::vector<uint8_t> old;
+    int64_t oldAt = -1;
     std::vector<uint8_t> gray(size_t(w) * h);
     std::vector<int> now(size_t(cw) * ch);
     r.cells = {cw, ch};
-    for (int64_t pos = int64_t(std::floor(from * fps)); pos <= int64_t(std::ceil(to * fps)); ++pos) {
+    for (int64_t pos = start; pos <= stop; ++pos) {
         const auto pic = reader->picture(pos);
         if (!pic || !pic->frame) break; // the end of the file
         if (pic->position < pos) continue; // the picture before again: a gap in the time stamps, or past the end
         pos = pic->position;
+        const int64_t phase = (pos - start) % every;
+        if (phase != 0 && phase != back) continue;
         const AVFrame* f = pic->frame;
         sws.reset(sws_getCachedContext(sws.release(), f->width, f->height, AVPixelFormat(f->format), w, h,
                                        AV_PIX_FMT_GRAY8, SWS_AREA, nullptr, nullptr, nullptr));
@@ -213,29 +220,28 @@ std::optional<Result> scan(const QString& file, double from, double to)
                                                    + p[w - 1] + p[w + 1])
                                                   / 16);
             }
-        float share = 0;
-        const int bin = std::max(0, int((double(pos) / fps - r.from) / kBin));
-        while (r.bins.size() <= bin) r.bins << QVector<int>(qint64(cw) * ch, 0), r.pairs << 0;
-        if (int(before.size()) == back) {
-            std::fill(now.begin(), now.end(), 0);
-            long changed = 0;
-            const std::vector<uint8_t>& old = before.front();
-            for (int y = 0; y < h; ++y)
-                for (int x = 0; x < w; ++x) {
-                    const size_t i = size_t(y) * w + x;
-                    if (std::abs(int(soft[i]) - int(old[i])) > kChange) ++changed, ++now[size_t(y / kCell) * cw + x / kCell];
-                }
-            share = float(double(changed) / (double(w) * h));
-            if (share > kCut) {
-                share = 0;
-                before.clear();
-            } else {
-                for (size_t i = 0; i < now.size(); ++i) r.bins[bin][qsizetype(i)] += now[i];
-                ++r.pairs[bin];
-                before.pop_front();
-            }
+        if (phase == 0) {
+            old = std::move(soft);
+            oldAt = pos;
+            continue;
         }
-        before.push_back(std::move(soft));
+        if (oldAt != pos - back) continue; // the first one of the pair was not there (a gap)
+        const int bin = int((double(pos) / fps - r.from) / kBin);
+        while (r.bins.size() <= bin) r.bins << QVector<int>(qint64(cw) * ch, 0), r.pairs << 0;
+        std::fill(now.begin(), now.end(), 0);
+        long changed = 0;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const size_t i = size_t(y) * w + x;
+                if (std::abs(int(soft[i]) - int(old[i])) > kChange) ++changed, ++now[size_t(y / kCell) * cw + x / kCell];
+            }
+        float share = float(double(changed) / (double(w) * h));
+        if (share > kCut) {
+            share = 0;
+        } else {
+            for (size_t i = 0; i < now.size(); ++i) r.bins[bin][qsizetype(i)] += now[i];
+            ++r.pairs[bin];
+        }
         r.moving << share;
     }
     if (r.moving.isEmpty()) return std::nullopt;
