@@ -122,14 +122,20 @@ void impactHints()
         CHECK(!ExportCheck::framingSame({shot(1, small), shot(2, QRectF(0.4, 0.4, 0.1, 0.1)), shot(3, small),
                                          shot(4, QRectF(0.4, 0.4, 0.1, 0.1))},
                                         f));
-        // A clip zoomed in by hand counts with what it shows; a keyframed one is never touched
+        const QRectF mouth(0.45, 0.5, 0.12, 0.03); // all that moves in a still talking picture
+        CHECK(!ExportCheck::framingSame({shot(1, mouth), shot(2, mouth), shot(3, mouth), shot(4, mouth)}, f));
+        // A clip zoomed in by hand counts with what it shows; a push-in keeps its movement and the limit
         QVector<ExportCheck::HintShot> zoomed = s;
         zoomed[1].clip.transform.zoomX = zoomed[1].clip.transform.zoomY = 2.2;
         CHECK(!ExportCheck::framingSame(zoomed, f));
         QVector<ExportCheck::HintShot> keyed = s;
-        for (auto& k : keyed) Keys::setKey(k.clip, AnimParam::ZoomX, 0, 1.0);
+        for (auto& k : keyed)
+            for (AnimParam p : {AnimParam::ZoomX, AnimParam::ZoomY}) {
+                Keys::setKey(k.clip, p, 0, 1.0);
+                Keys::setKey(k.clip, p, 39, 1.2);
+            }
         const auto kh = ExportCheck::framingSame(keyed, f);
-        CHECK(kh && kh->ops.isEmpty());
+        CHECK(kh && !kh->ops.isEmpty() && std::abs(kh->ops.first()["zoom"].toDouble() - 1.25) < 0.01); // 1.2 x 1.25 = 1.5
     }
     // action_silent
     {
@@ -144,7 +150,7 @@ void impactHints()
         CHECK(ExportCheck::actionSilent({hit}, {53}, 0, f).has_value());
         CHECK(!ExportCheck::actionSilent({hit}, {}, 0.5, f));   // heard recordings
         CHECK(!ExportCheck::actionSilent({{48, 0.2, 0.03, false, true}}, {}, 0, f)); // heard right there
-        CHECK(!ExportCheck::actionSilent({{48, 0.02, 0.001, false, false}}, {}, 0, f)); // calm
+        CHECK(!ExportCheck::actionSilent({{48, 0.012, 0.001, false, false}}, {}, 0, f)); // calm
         CHECK(!ExportCheck::actionSilent({{48, 0.2, 0.15, false, false}}, {}, 0, f));   // moving all along
         CHECK(ExportCheck::actionSilent({{48, 0.0, 0.0, true, false}}, {}, 0, f).has_value()); // known action
         QVector<ExportCheck::HintMoment> many;

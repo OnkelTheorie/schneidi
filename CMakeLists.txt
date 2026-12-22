@@ -390,6 +390,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/engine/ReframeAnalysis.h  src/engine/ReframeAnalysis.cpp
     src/engine/KillFeedLines.h    src/engine/KillFeedLines.cpp
     src/engine/BarDetect.h        src/engine/BarDetect.cpp
+    src/engine/MotionScan.h       src/engine/MotionScan.cpp
     src/engine/Lumas.h            src/engine/Lumas.cpp
     src/engine/RenderQueue.h      src/engine/RenderQueue.cpp
     src/engine/Snapshot.h         src/engine/Snapshot.cpp

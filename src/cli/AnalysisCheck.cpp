@@ -20,6 +20,9 @@
 #include "engine/Bundle.h"
 #include "engine/CheckMeasure.h"
 #include "engine/HardwareEncoders.h"
+#include "engine/MediaIndex.h"
+#include "engine/MotionScan.h"
+#include "engine/ReframeAnalysis.h"
 #include "engine/picture/CustomEffects.h"
 #include "engine/Snapshot.h"
 #include "engine/video/Scan.h"
@@ -38,6 +41,7 @@
 #include <functional>
 #include <cmath>
 #include <mutex>
+#include <thread>
 
 namespace Cli::detail {
 
@@ -603,6 +607,165 @@ QJsonObject suggestJson(const ExportCheck::Pace& p, const Timeline& tl, const QV
     return out;
 }
 
+// Impact hints (core/ExportCheck.h): at most this many seconds of material are looked at for movement
+constexpr double kMaxScanned = 300;
+constexpr double kShortSound = 5.0;   // s: an audio clip no longer than this counts as a sound effect
+constexpr double kFigureWindow = 1.5; // s of movement that show where the figure is
+constexpr float kHeardPeak = 0.01f;   // -40 dBFS
+
+// The answer's `hints`: every shot framed the same, strong moments without a sound, too much text. Ideas with ready
+// ops, never findings and never part of `fix`. withSound false: no sound is measured, so no hint about sounds.
+QJsonArray impactHints(Session& s, const Timeline& tl, int from, int to, const ProjectFormat& f, bool withSound)
+{
+    const double fps = f.rate.fps();
+    const QVector<Clip> shots = ExportCheck::mainShots(tl, from, to);
+    // The movement of each shot's source range, several files at once
+    QVector<std::optional<ReframeAnalysis::Need>> needs, seen; // seen: what the clip itself shows
+    QVector<std::optional<MotionScan::Result>> scans(shots.size());
+    double budget = kMaxScanned;
+    for (const Clip& c : shots) {
+        const MediaInfo* m = s.project.mediaInfo(c.mediaPath);
+        std::optional<ReframeAnalysis::Need> n;
+        if (m && m->hasVideo && !m->isImage && !c.freeze) n = ReframeAnalysis::need(c, f.rate, m->length);
+        seen << n;
+        // A short file is looked at as a whole (a figure that holds still in the clip moves before or after it), once
+        // for all its clips
+        if (n && m->length / fps <= MotionScan::kMaxSeconds) n->from = 0, n->to = m->length / fps;
+        if (n && n->to - n->from > MotionScan::kMaxSeconds) n.reset();
+        const bool again = n && std::any_of(needs.begin(), needs.end(), [&n](const auto& o) {
+                               return o && o->file == n->file && o->from == n->from && o->to == n->to;
+                           });
+        if (n && !again && (budget -= n->to - n->from) < 0) n.reset();
+        needs << n;
+    }
+    {
+        std::atomic<int> next{0};
+        // The first clip of each range measures it; the others take it from the cache afterwards
+        QVector<int> first;
+        for (int i = 0; i < needs.size(); ++i) {
+            const auto same = [&](int k) {
+                return needs[k]->file == needs[i]->file && needs[k]->from == needs[i]->from && needs[k]->to == needs[i]->to;
+            };
+            if (needs[i] && std::none_of(first.begin(), first.end(), same)) first << i;
+        }
+        const auto work = [&] {
+            for (int k; (k = next++) < first.size();)
+                scans[first[k]] = MotionScan::scan(needs[first[k]]->file, needs[first[k]]->from, needs[first[k]]->to);
+        };
+        std::vector<std::thread> pool;
+        for (int k = 1; k < std::min(4, int(std::thread::hardware_concurrency())); ++k) pool.emplace_back(work);
+        work();
+        for (std::thread& t : pool) t.join();
+        for (int i = 0; i < needs.size(); ++i)
+            for (int k : first)
+                if (k != i && needs[i] && needs[k]->file == needs[i]->file && needs[k]->from == needs[i]->from
+                    && needs[k]->to == needs[i]->to)
+                    scans[i] = scans[k];
+    }
+
+    // The recordings' own sound (with its peaks) and the sound effects
+    const bool solo = std::any_of(tl.audio.begin(), tl.audio.end(), [](const Track& t) { return t.solo; });
+    QVector<int> effects;
+    QVector<std::pair<Clip, std::vector<float>>> recorded;
+    for (const Track& t : tl.audio) {
+        if (t.muted || (solo && !t.solo)) continue;
+        for (const Clip& c : t.clips) {
+            if (!c.enabled || c.end() <= from || c.start >= to || c.volumeDb <= kMinVolumeDb) continue;
+            const MediaInfo* m = s.project.mediaInfo(c.mediaPath);
+            const bool own = m && m->hasVideo && !generatedSound(c.mediaPath) && t.name != kSfxTrackName;
+            if (!own) {
+                if (t.name == kSfxTrackName || generatedSound(c.mediaPath) || c.length() <= kShortSound * fps)
+                    effects << c.start;
+            } else if (const auto peaks = AudioAnalysis::clipFramePeaks(f, c)) {
+                recorded << std::pair{c, *peaks};
+            }
+        }
+    }
+    const auto heard = [&recorded](int frame, const QString& file) {
+        for (const auto& [c, peaks] : recorded) {
+            const int k = frame - c.start;
+            if ((file.isEmpty() || c.mediaPath == file) && k >= 0 && k < int(peaks.size()) && peaks[size_t(k)] > kHeardPeak)
+                return true;
+        }
+        return false;
+    };
+    int audible = 0;
+    for (int fr = from; fr < to && !recorded.isEmpty(); ++fr) audible += heard(fr, {});
+    const double audibleShare = double(audible) / std::max(1, to - from);
+    // People talking or a recording that is heard speaks for itself: what moves there (a mouth) is no figure to frame
+    const bool speaks = spokenWord(tl) || audibleShare > ExportCheck::kAudibleShare;
+
+    QVector<ExportCheck::Hint> hints;
+    QVector<ExportCheck::HintShot> looks;
+    for (int i = 0; i < shots.size(); ++i) {
+        ExportCheck::HintShot look{shots[i], {}, {}};
+        if (scans[i] && seen[i]) {
+            // Where it moves while the clip plays (at least kFigureWindow), else anywhere nearby
+            const double middle = (seen[i]->from + seen[i]->to) / 2;
+            const double half = std::max(seen[i]->to - seen[i]->from, kFigureWindow) / 2;
+            look.figure = scans[i]->figure(middle - half, middle + half);
+            look.source = scans[i]->source;
+        }
+        looks << look;
+    }
+    if (!speaks)
+        if (const auto h = ExportCheck::framingSame(looks, f)) hints << *h;
+
+    if (withSound && !speaks) {
+        QVector<ExportCheck::HintMoment> moments;
+        for (int i = 0; i < shots.size(); ++i) {
+            const Clip& c = shots[i];
+            if (!scans[i] || c.isRetimed()) continue; // a retimed clip's moments are not mapped
+            const MotionScan::Result& r = *scans[i];
+            const auto timelineFrame = [&](double sourceSeconds) {
+                return c.start + int(std::lround(sourceSeconds * fps)) - c.in;
+            };
+            const auto onScreen = [&](int frame) {
+                return frame >= std::max(from, c.start) && frame < std::min(to, c.end());
+            };
+            // The strongest moment of what is shown (5-picture mean)
+            double best = 0;
+            int at = -1;
+            for (int k = 0; k < r.moving.size(); ++k) {
+                const int frame = timelineFrame(r.from + k * r.step);
+                if (!onScreen(frame)) continue;
+                double sum = 0;
+                int n = 0;
+                for (int j = std::max(0, k - 2); j <= std::min(int(r.moving.size()) - 1, k + 2); ++j)
+                    sum += r.moving[j], ++n;
+                if (sum / n > best) best = sum / n, at = frame;
+            }
+            bool known = false;
+            if (const auto entry = MediaIndex::cached(c.mediaPath))
+                for (const MediaIndex::Shot& shot : entry->shots)
+                    if (shot.actionS && onScreen(timelineFrame(*shot.actionS)))
+                        at = timelineFrame(*shot.actionS), known = true;
+            if (at < 0) continue;
+            // What is usual in the recording (a cut onto a hit shows little else)
+            std::vector<float> all(r.moving.begin(), r.moving.end());
+            std::nth_element(all.begin(), all.begin() + std::ptrdiff_t(all.size() / 2), all.end());
+            const double typical = all[all.size() / 2];
+            moments << ExportCheck::HintMoment{at, best, typical, known, heard(at, c.mediaPath)};
+        }
+        if (const auto h = ExportCheck::actionSilent(moments, effects, audibleShare, f))
+            hints << *h;
+    }
+
+    if (const auto h = ExportCheck::textMuch(tl, from, to, f)) hints << *h;
+
+    QJsonArray out;
+    for (const ExportCheck::Hint& h : hints) {
+        QJsonObject o{{"check", h.check}, {"severity", "info"}, {"message", h.message}};
+        if (!h.ops.isEmpty()) {
+            QJsonArray ops;
+            for (const QJsonObject& op : h.ops) ops << op;
+            o["ops"] = ops;
+        }
+        out << o;
+    }
+    return out;
+}
+
 QString readText(const QString& path)
 {
     QFile file(path);
@@ -858,6 +1021,10 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
                             "story_resolution_late, story_no_cta, story_gap";
         result["story"] = story;
         suggest = suggestJson(pace, tl, words, f, opt, a["timeline"]);
+        if (!a.contains("hints") || a["hints"].toBool()) {
+            const QJsonArray hints = impactHints(s, tl, from, to, f, withSound);
+            if (!hints.isEmpty()) result["hints"] = hints;
+        }
         length = seconds(to - from, f);
         retentionFrom = from;
     } else {
