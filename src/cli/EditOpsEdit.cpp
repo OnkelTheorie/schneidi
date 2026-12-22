@@ -434,6 +434,7 @@ QHash<int, Clip> clipsIn(const Session& s, int track, int from, int to)
 
 static QString clipWord(const Clip& c)
 {
+    if (c.isAdjustment()) return QString("adjustment clip");
     if (c.isTitle() && c.title.isShape()) return QString("shape \"%1\"").arg(c.title.firstLine());
     if (c.isTitle() && c.title.isDrawing()) return QString("drawing (%1 strokes)").arg(c.title.drawing.strokes.size());
     return c.isTitle() ? QString("title \"%1\"").arg(c.title.text) : QString("clip");
@@ -450,12 +451,16 @@ void noteOverwritten(Session& s, int titleId, const QHash<int, Clip>& before)
     QList<int> ids = before.keys();
     std::sort(ids.begin(), ids.end());
     const QString where = QString("[%1-%2) on %3").arg(title->start).arg(title->end()).arg(trackName(ref));
+    const QString placed = title->isAdjustment() ? QString("adjustment clip")
+                           : title->isTitle() && title->title.isShape() ? QString("shape")
+                           : title->isTitle() && title->title.isDrawing() ? QString("drawing") : QString("title");
     for (int id : ids) {
         if (id == titleId) continue;
         const Clip& old = before[id];
         const QString what = QString("%1 %2 [%3-%4)").arg(clipWord(old)).arg(id).arg(old.start).arg(old.end());
         const Clip* now = TimelineOps::findClip(tl, id);
-        if (!now) s.notes << QString("overwrote %1: title %2 covers it completely, it was removed").arg(what).arg(where);
+        if (!now) s.notes << QString("overwrote %1: %2 %3 covers it completely, it was removed")
+                                     .arg(what, placed, where);
         else if (now->start != old.start || now->end() != old.end())
             s.notes << QString("overwrote %1 in %2: it is now [%3-%4)").arg(what).arg(where).arg(now->start).arg(now->end());
     }
@@ -540,6 +545,13 @@ void opAdjustment(Session& s, const QJsonObject& op)
     if (s.selection.ids().isEmpty()) fail("FAILED", "could not place the adjustment clip (locked track?)");
     const int id = *s.selection.ids().begin();
     noteOverwritten(s, id, before);
+    TrackRef ref;
+    TimelineOps::findClip(s.project.timeline(), id, &ref);
+    for (int i = 0; track < 0 && i < ref.index; ++i)
+        for (const Clip& c : s.project.timeline().video[i].clips)
+            if (c.isTitle() && c.start < at + length && c.end() > at)
+                s.notes << QString("the adjustment clip on %1 is above title %2, so it also changes the title (no free "
+                                   "track between the pictures and the title)").arg(trackName(ref)).arg(c.id);
     s.notes << QJsonObject{{"adjustment", id}};
 }
 
@@ -1527,8 +1539,9 @@ void addEditOps(QVector<OpDef>& ops)
         << OpDef{"adjustment", "{op:'adjustment', at?, duration?, track?}",
                  "adjustment clip (adjustment layer): no picture of its own; its effects, colour, transform, opacity "
                  "and fades work on everything on the video tracks below it during its range",
-                 "at (default 0), duration (default 5s). Without track it goes on the video track above every clip in "
-                 "that range (so it works on all of them); on `track` it overwrites [at, at+duration) like a title. "
+                 "at (default 0), duration (default 5s). Without track it never overwrites: it goes on a free video track "
+                 "above every picture clip in that range, below the titles where one is free there (else above them; "
+                 "the notes say so); on `track` it overwrites [at, at+duration) like a title, also titles. "
                  "Tracks above it stay untouched. The notes give its id as {adjustment: id}; then give it a look with "
                  "the clip ops: color (grade the whole edit), effect (blur, glitch, ffmpeg_filter, shader …), "
                  "transform / keyframe (zoom, position, rotation: a zoom punch over everything), accent with "

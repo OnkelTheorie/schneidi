@@ -169,6 +169,8 @@ pool and is selected; a .schneidi project opens, never over unsaved changes).
   temporary folder, never into the user's folders.
 - **Do what was asked, the way it was asked.** "On every kill" means on every kill, "shorter" means shorter. If you
   think another way is better, do the request first and offer the other way in one sentence - not the reverse.
+- **Overall loudness**: `edit` ops `{op:'mixer', track:'master', limiter:true}`, then
+  `{op:'mixer', track:'master', target_lufs:-14}` (measures the mix and sets the master fader).
 - **Decide with good defaults** instead of asking: a tight cut, -14 LUFS for the web, H.264 MP4, readable titles.
   Ask only when the answer changes the result a lot and you cannot find it in the material or the request (e.g.
   "music" requested but no music file anywhere).

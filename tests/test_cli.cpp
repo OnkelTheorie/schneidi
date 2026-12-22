@@ -1273,6 +1273,11 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK(text.contains("x = -zoom * (crop_left - crop_right) / 2"));
         // An op asked without a command is an edit op (a local model asked help {op:'effect'}, 30.11.)
         CHECK_EQ(run("help", {{"op", "transform"}})["commands"][0]["ops"][0]["op"].toString(), QString("transform"));
+        // A value of an op asked as an op: its op, and a hint that says so
+        const QJsonObject master = run("help", {{"op", "master"}})["commands"][0].toObject();
+        CHECK_EQ(master["ops"][0]["op"].toString(), QString("mixer"));
+        CHECK(master["hint"].toString().contains("'master' is no op") && master["hint"].toString().contains("mixer"));
+        CHECK(!run("help", {{"op", "mixer"}})["commands"][0].toObject().contains("hint"));
         // An unknown effect names the close ones, and a blur the background fill
         const QString blur = messageOf("edit", {{"project", g_path}, {"dry_run", true},
                                                 {"ops", R"([{"op":"effect","clips":[1],"effect":"Gaussian Blur"}])"}});
@@ -1472,7 +1477,32 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK_EQ(errorOf("edit", {{"project", g_path}, {"ops", QString(R"([{"op":"color","clips":[%1],"lut":"nope"}])").arg(id)}}),
                  QString("NOT_FOUND"));
         const QString srt = dir.filePath("subs.srt");
+        // A long effect parameter (filter chain, shader code) is not repeated per changed clip, unless full is asked
+        {
+            const QString chain = "eq=contrast=1.0," + QString("eq=contrast=1.0,").repeated(30) + "null";
+            const QString ops = QString(R"([{"op":"effect","clips":[%1],"effect":"ffmpeg_filter","params":{"chain":"%2"}}])")
+                                    .arg(id).arg(chain);
+            const auto changed = [&](bool full) {
+                return QString::fromUtf8(QJsonDocument(run("edit", {{"project", g_path}, {"ops", ops}, {"full", full},
+                                                                     {"dry_run", true}})["changes"].toObject()).toJson());
+            };
+            CHECK(!changed(false).contains(chain) && changed(false).contains("characters; full:true shows it"));
+            CHECK(changed(true).contains(chain));
+        }
         CHECK(run("render", {{"project", g_path}, {"out", srt}, {"format", "srt"}})["cues"].toInt() >= 1); // visible track
+        // At the command line the output file may stand behind the project (no --out); not both
+        {
+            const auto render = [&](const QStringList& args) {
+                QProcess p;
+                p.start(Check::cliPath(), QStringList{"render", g_path} + args);
+                p.waitForFinished(60000);
+                return QJsonDocument::fromJson(p.readAllStandardOutput()).object();
+            };
+            const QString second = dir.filePath("positional.srt");
+            const QJsonObject r = render({second, "--format", "srt"});
+            CHECK(r["cues"].toInt() >= 1 && QFileInfo::exists(second));
+            CHECK_EQ(render({"--out", second, dir.filePath("other.srt")})["error"].toObject().value("code").toString(), QString("USAGE"));
+        }
         QFile f(srt);
         CHECK(f.open(QIODevice::ReadOnly) && f.readAll().contains("Hi"));
         CHECK_EQ(errorOf("render", {{"project", g_path}, {"out", dir.filePath("x.mp4")}, {"preset", "Nope"}}), QString("NOT_FOUND"));

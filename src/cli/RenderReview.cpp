@@ -21,6 +21,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QRegularExpression>
 
 #include <algorithm>
 #include <cmath>
@@ -39,9 +40,20 @@ const Clip* topClip(const Timeline& tl, int f)
     for (int i = tl.video.size() - 1; i >= 0; --i) {
         if (tl.video[i].hidden) continue;
         for (const Clip& c : tl.video[i].clips)
-            if (!c.isTitle() && f >= c.start && f < c.end()) return &c;
+            if (!c.isTitle() && !c.isAdjustment() && f >= c.start && f < c.end()) return &c;
     }
     return nullptr;
+}
+
+// The tempo the project itself knows: a music bed of op 'music_bed' on the track carries it in its file name
+// (MusicBed::fileName); 0 = none
+double bedTempo(const Track& t)
+{
+    static const QRegularExpression bed("^music-bed-[a-z]+-([0-9.]+)bpm-");
+    for (const Clip& c : t.clips)
+        if (const auto m = bed.match(QFileInfo(c.mediaPath).fileName()); m.hasMatch())
+            return m.captured(1).toDouble() * c.speed;
+    return 0;
 }
 
 QString nameOf(const Project& p, const Clip* c) { return c ? p.clipName(*c) : QString(); }
@@ -168,7 +180,7 @@ std::shared_ptr<const ReviewSheet::Data> reviewData(const Project& p, const Proj
     for (const Track& t : tl.video) {
         if (t.hidden) continue;
         for (const Clip& c : t.clips) {
-            if (c.isTitle()) continue;
+            if (c.isTitle() || c.isAdjustment()) continue;
             if (c.start > 0 && c.start < end) cuts.insert(c.start);
             if (c.end() > 0 && c.end() < end) cuts.insert(c.end());
         }
@@ -280,7 +292,18 @@ std::shared_ptr<const ReviewSheet::Data> reviewData(const Project& p, const Proj
             continue;
         }
         if (beats && sound->features) {
-            const Beats::Result r = Beats::analyze(sound->features->take());
+            Beats::Options options;
+            const double known = bedTempo(tl.audio[i]);
+            if (known > 0) options = {known * 0.99, known * 1.01};
+            Beats::Result r = Beats::analyze(sound->features->take(), options);
+            if (r.found && known <= 0) {
+                std::vector<double> at;
+                for (int f : cuts) at.push_back(f / fps);
+                const double detected = r.bpm;
+                if (Beats::fitToTimes(r, at, std::max(0.5 / fps, 0.025)))
+                    notes << QString("tempo read as %1 BPM: the cuts fit that grid (the sound alone gave %2 BPM)")
+                                 .arg(std::round(r.bpm)).arg(std::round(detected));
+            }
             if (r.found) {
                 d->beatTrack = sound->wave.track;
                 d->bpm = r.bpm;

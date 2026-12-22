@@ -179,6 +179,8 @@ int main(int argc, char** argv)
         QJsonObject{{"op", "append"}, {"media", green}, {"in", 0}, {"out", 25}},
         QJsonObject{{"op", "append"}, {"media", blue}, {"in", 0}, {"out", 50}},
         QJsonObject{{"op", "place"}, {"media", song}, {"at", 0}, {"track", "A2"}, {"in", 0}, {"out", 200}},
+        // A look over most of it: neither a cut of its own nor the name of the shot under it
+        QJsonObject{{"op", "adjustment"}, {"at", 0}, {"duration", 140}},
     };
     const QJsonObject edited = run("edit", {{"project", project}, {"ops", ops}});
     CHECK(!edited.contains("error"));

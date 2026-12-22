@@ -95,6 +95,24 @@ void trustCustomCode(Session& s, const QJsonObject& a)
     if (!s.path.isEmpty() && QFileInfo(s.path).isFile()) CodeTrust::remember(s.path, codes);
 }
 
+// The changes of an edit without the long effect parameters (shader code, filter chains): they were repeated for every
+// changed clip (answers of 40 KB). `params` = inside an effect's params
+QJsonValue shortParams(const QJsonValue& v, bool params = false)
+{
+    constexpr qsizetype kLong = 200;
+    if (v.isString() && params && v.toString().size() > kLong)
+        return QString("… (%1 characters; full:true shows it)").arg(v.toString().size());
+    if (v.isArray()) {
+        QJsonArray out;
+        for (const QJsonValue& x : v.toArray()) out << shortParams(x, params);
+        return out;
+    }
+    if (!v.isObject()) return v;
+    QJsonObject o = v.toObject();
+    for (auto it = o.begin(); it != o.end(); ++it) it.value() = shortParams(it.value(), params || it.key() == "params");
+    return o;
+}
+
 // A timeline as `info` with summary shows it: counts instead of the lists (the full JSON of a long timeline is big)
 QJsonObject summarized(QJsonObject tl)
 {
@@ -674,7 +692,8 @@ QJsonObject applyEdit(Session& s, const QJsonArray& ops, const QJsonObject& a, b
         if (steps) {
             const QMap<QString, Shown> now = shownItems(s.project);
             const QJsonObject op = ops[i].toObject();
-            const QJsonObject changes = changesJson(last, now, s.project.currentSequence());
+            QJsonObject changes = changesJson(last, now, s.project.currentSequence());
+            if (!a["full"].toBool()) changes = shortParams(changes).toObject();
             QJsonObject step{{"n", i + 1}, {"op", op}, {"summary", stepSummary(op["op"].toString(), changes)},
                              {"changes", changes}};
             if (const QString why = op["why"].toString().trimmed(); !why.isEmpty()) step["why"] = why;
@@ -688,6 +707,7 @@ QJsonObject applyEdit(Session& s, const QJsonArray& ops, const QJsonObject& a, b
     QJsonObject o{{"project", s.path}, {"ops", ops.size()}, {"saved", !dry && !s.live},
                   {"timeline", a["full"].toBool() ? tl : summarized(tl)},
                   {"changes", changesJson(before, shownItems(s.project), s.project.currentSequence())}};
+    if (!a["full"].toBool()) o["changes"] = shortParams(o["changes"]);
     if (const QJsonArray other = otherChanges(stateBefore, stateLast); !other.isEmpty()) {
         QJsonObject changes = o["changes"].toObject();
         changes["other"] = other; // what else changed: master, tracks, markers, media pool, format, timelines
