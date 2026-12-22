@@ -366,7 +366,7 @@ struct HintShot {
 // keyframes
 QRectF shownFigure(const HintShot& s, const ProjectFormat& f, int t);
 // kSameShots or more shots in a row (timeline order) whose figure covers less than kSmallFigure of the frame: they
-// look alike, also when two small sizes take turns. One transform op as a template for a real close-up (kCloseUp,
+// look alike, also when two small sizes take turns (shots nothing is known about are passed over). One transform op as a template for a real close-up (kCloseUp,
 // aimed at the upper part of the moving area: a starting value to check with `frames`). A moving area under
 // kMinFigure of the picture is a mouth or a hand, no figure: not known.
 inline constexpr int kSameShots = 4;

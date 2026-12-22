@@ -109,26 +109,27 @@ std::optional<Hint> framingSame(const QVector<HintShot>& shots, const ProjectFor
     QVector<double> area;
     for (const HintShot& s : shots)
         area << (s.figure.width() * s.figure.height() < kMinFigure ? 0 : areaOfFigure(s, f));
-    // The longest series of small figures
-    int from = 0, count = 0;
+    // The longest series of small figures; shots nothing is known about are passed over
+    QVector<int> series, run;
     for (int i = 0; i < shots.size(); ++i) {
-        int j = i;
-        while (j < shots.size() && area[j] > 0 && area[j] < kSmallFigure) ++j;
-        if (j - i > count) from = i, count = j - i;
+        if (area[i] >= kSmallFigure) run.clear();
+        else if (area[i] > 0) run << i;
+        if (run.size() > series.size()) series = run;
     }
+    const int count = series.size();
     if (count < kSameShots) return std::nullopt;
 
     // The template: a clip without movement of its own, then the one whose figure shows largest (most to see in it)
     int best = -1;
     const auto rank = [&](int i) { return std::pair{!Keys::hasTransform(shots[i].clip), area[i]}; };
-    for (int i = from; i < from + count; ++i)
+    for (int i : series)
         if (plain(shots[i].clip) && (best < 0 || rank(i) > rank(best))) best = i;
     QStringList named;
-    for (int i = from; i < from + std::min(count, kListedShots); ++i)
+    for (int i : series.mid(0, kListedShots))
         named << QStringLiteral("%1 (%2)").arg(shots[i].clip.id).arg(seconds(shots[i].clip.start, f));
     if (count > kListedShots) named << QStringLiteral("…");
     Hint h{"framing_same",
-           T("%1 Einstellungen in Folge zeigen die Figur gleich klein (Clips %2): mach 1–2 davon zur echten "
+           T("%1 Einstellungen zeigen die Figur gleich klein (Clips %2): mach 1–2 davon zur echten "
              "Nahaufnahme (Kopf, Brust, Hand, Waffe: Zoom 2–3, die Figur darf angeschnitten sein) und vielleicht eine "
              "deutlich weiter – such die Stelle zuerst in einem `frames`-Bild")
                .arg(count)

@@ -112,7 +112,11 @@ void impactHints()
         }
         // Big figures and unknown ones are no series; two sizes taking turns, both small, are one
         CHECK(!ExportCheck::framingSame({shot(1, big), shot(2, big), shot(3, big), shot(4, big)}, f));
-        CHECK(!ExportCheck::framingSame({shot(1, small), shot(2, small), shot(3, {}), shot(4, small), shot(5, small)}, f));
+        // A shot nothing is known about (the figure holds still) neither counts nor ends the series; a big one ends it
+        CHECK(!ExportCheck::framingSame({shot(1, small), shot(2, small), shot(3, {}), shot(4, small)}, f));
+        const auto gap = ExportCheck::framingSame({shot(1, small), shot(2, small), shot(3, {}), shot(4, small), shot(5, small)}, f);
+        CHECK(gap && gap->message.contains("5 (") && !gap->message.contains("3 ("));
+        CHECK(!ExportCheck::framingSame({shot(1, small), shot(2, small), shot(3, big), shot(4, small), shot(5, small)}, f));
         const QRectF tiny(0.4, 0.4, 0.2, 0.15);
         CHECK(ExportCheck::framingSame({shot(1, small), shot(2, tiny), shot(3, small), shot(4, tiny)}, f).has_value());
         const QRectF mouth(0.45, 0.5, 0.12, 0.03); // all that moves in a still talking picture
