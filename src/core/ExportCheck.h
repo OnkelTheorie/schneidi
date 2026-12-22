@@ -88,8 +88,9 @@ struct Options {
 // bars (bars), subtitles that are too short, too fast to read or run past the end
 QVector<Issue> timeline(const Timeline& tl, int from, int to, const ProjectFormat& f, const Options& o = {});
 // Video/image clips on the lowest visible picture layer whose shape differs from the frame's (>= 2 % of the frame
-// left black, no fit:'blur', no zoom that fills, nothing visible below): one warning ("bars") per run of neighbouring
-// clips of the same file. aspectOf = clip aspect ratio (default: MediaAspect::ofClip, cached per file).
+// left black, no fit:'blur', no zoom that fills, nothing visible below, and not hidden by an opaque full-frame clip
+// above): one warning ("bars") per run of neighbouring clips of the same file. aspectOf = clip aspect ratio
+// (default: MediaAspect::ofClip, cached per file).
 QVector<Issue> bars(const Timeline& tl, int from, int to, const ProjectFormat& f,
                     const std::function<double(const Clip&)>& aspectOf = {});
 // Only the length: [from, to) longer than Options::maxLengthS ("too_long"); part of timeline(), for rendered files alone
