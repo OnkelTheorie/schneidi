@@ -248,6 +248,22 @@ void opStoryboard(Session& s, const QJsonObject& op)
     if (op.contains("voice") && !op.value("voice").isNull() && !op.value("voice").isString())
         fail("BAD_ARGUMENT", "'voice' must be a string");
 
+    const bool hasOpAudio = op.contains("audio") && !op.value("audio").isNull();
+    QString opAudioPath;
+    MediaInfo opAudioInfo;
+    if (hasOpAudio) {
+        if (!op.value("audio").isString() || op.value("audio").toString().trimmed().isEmpty())
+            fail("BAD_ARGUMENT", "'audio' must be a path to an audio file");
+        if (op.contains("voice") && !op.value("voice").isNull() && !op.value("voice").toString().trimmed().isEmpty())
+            fail("BAD_ARGUMENT", "'audio' and 'voice' cannot be used together");
+        if (op.contains("speed") && !op.value("speed").isNull())
+            fail("BAD_ARGUMENT", "'audio' and 'speed' cannot be used together");
+        opAudioInfo = probeWithoutImport(s, op.value("audio").toString(), QStringLiteral("audio"));
+        if (!opAudioInfo.hasAudio || opAudioInfo.length <= 0)
+            fail("NO_AUDIO", QString("audio file has no audio: %1").arg(opAudioInfo.path));
+        opAudioPath = opAudioInfo.path;
+    }
+
     // ---- 1. Parse and validate all lines & probe all picture/audio media (no project mutations yet) ----
     QVector<Storyboard::LineInput> lineInputs;
     lineInputs.reserve(linesArr.size());
@@ -324,6 +340,9 @@ void opStoryboard(Session& s, const QJsonObject& op)
         QString lineAudioPath;
         MediaInfo lineAudioInfo;
         if (hasAudio) {
+            if (hasOpAudio)
+                fail("BAD_ARGUMENT",
+                     QString("%1: cannot use 'lines[].audio' together with top-level 'audio'").arg(where));
             if (!lo.value("audio").isString() || lo.value("audio").toString().trimmed().isEmpty())
                 fail("BAD_ARGUMENT", where + QStringLiteral(".audio must be a path to an audio file"));
             if (lo.contains("hold") && !lo.value("hold").isNull())
@@ -335,7 +354,7 @@ void opStoryboard(Session& s, const QJsonObject& op)
                 fail("NO_AUDIO", QString("%1: audio file has no audio: %2").arg(where, lineAudioInfo.path));
             lineAudioPath = lineAudioInfo.path;
             hasAnySpoken = true;
-        } else if (hasText) {
+        } else if (hasText && !hasOpAudio) {
             hasAnyPiper = true;
         }
         lineAudioPaths << lineAudioPath;
@@ -348,6 +367,9 @@ void opStoryboard(Session& s, const QJsonObject& op)
 
         QString rawLineVoice;
         if (lo.contains("voice") && !lo.value("voice").isNull()) {
+            if (hasOpAudio)
+                fail("BAD_ARGUMENT",
+                     QString("%1: 'voice' cannot be used together with top-level 'audio'").arg(where));
             if (!lo.value("voice").isString()) fail("BAD_ARGUMENT", where + QStringLiteral(".voice must be a string"));
             if (!hasText) fail("BAD_ARGUMENT", QString("%1: 'voice' requires spoken 'text'").arg(where));
             rawLineVoice = lo.value("voice").toString().trimmed();
@@ -438,6 +460,8 @@ void opStoryboard(Session& s, const QJsonObject& op)
         lineInputs << std::move(li);
     }
 
+    if (hasOpAudio && !hasAnySpoken)
+        fail("BAD_ARGUMENT", "'audio' requires at least one spoken line with 'text'");
     if (wantCaptions && !hasAnySpoken)
         fail("BAD_ARGUMENT", "'captions' requires at least one spoken line ('text' or 'audio')");
 
@@ -507,7 +531,7 @@ void opStoryboard(Session& s, const QJsonObject& op)
     if (opHasVoice && hasAnyPiper) getDefaultVoice();
     QVector<QString> lineVoices(lineInputs.size());
     for (int i = 0; i < lineInputs.size(); ++i) {
-        if (!lineAudioPaths[i].isEmpty() || lineInputs[i].text.trimmed().isEmpty()) continue;
+        if (hasOpAudio || !lineAudioPaths[i].isEmpty() || lineInputs[i].text.trimmed().isEmpty()) continue;
         lineVoices[i] = rawLineVoices[i].isEmpty() ? getDefaultVoice() : resolveVoiceName(rawLineVoices[i]);
     }
     const QString ttsFolder = Speech::folder(s.path);
@@ -519,6 +543,85 @@ void opStoryboard(Session& s, const QJsonObject& op)
     QVector<bool> lineFromRecording(lineInputs.size(), false);
     QString wordSourceUsed;
 
+    if (hasOpAudio) {
+        QVector<int> spokenIndices;
+        QVector<Storyboard::SpokenLineRef> spokenRefs;
+        QString combinedText;
+        for (int i = 0; i < lineInputs.size(); ++i) {
+            if (lineInputs[i].text.trimmed().isEmpty()) continue;
+            spokenIndices << i;
+            spokenRefs << Storyboard::SpokenLineRef{i + 1, lineInputs[i].text.trimmed()};
+            combinedText += lineInputs[i].text + QLatin1Char(' ');
+        }
+
+        qint64 opDurationMs = qint64(std::llround(double(opAudioInfo.length) * 1000.0 / fps));
+        const QVector<double> opLevels = Tts::audioLevels(opAudioPath, &opDurationMs, 10);
+
+        QVector<TranscriptWord> fullMeasured;
+        QString opLang;
+        bool hasMeasured = findInjectedTranscript(preparedTranscripts, opAudioPath, &fullMeasured, &opLang);
+        if (!hasMeasured) {
+            if (const MediaInfo* existing = s.project.mediaInfo(opAudioPath)) {
+                if (const MediaTranscript* tr = existing->transcript(0); tr && !tr->words.isEmpty()) {
+                    fullMeasured = tr->words;
+                    opLang = tr->language;
+                    hasMeasured = true;
+                }
+            }
+        }
+        if (!hasMeasured && !s.live && Tts::canTranscribe()) {
+            QString detected;
+            const QString hint = Speech::textLanguage(combinedText);
+            if (Tts::transcribeAudio(opAudioPath, hint, &fullMeasured, &detected) && !fullMeasured.isEmpty()) {
+                opLang = detected;
+                hasMeasured = true;
+            }
+        }
+        if (opLang.isEmpty()) opLang = Speech::textLanguage(combinedText);
+
+        Storyboard::AudioSplitResult split;
+        if (hasMeasured) {
+            split = Storyboard::splitAudioByScript(spokenRefs, fullMeasured, opLevels, 10, opDurationMs);
+            if (!split.ok) fail("FAILED", split.error);
+            wordSourceUsed = QStringLiteral("whisper");
+        } else {
+            split = Storyboard::splitAudioByPauses(opLevels, 10, opDurationMs, int(spokenRefs.size()));
+            if (!split.ok) fail("NO_TRANSCRIPT", split.error);
+            wordSourceUsed = QStringLiteral("estimate");
+        }
+
+        QVector<TranscriptWord> fullEstimatedForPool;
+        for (int k = 0; k < spokenIndices.size(); ++k) {
+            const int idx = spokenIndices[k];
+            const Storyboard::SplitLineRange& lr = split.lines[k];
+            const Storyboard::VoiceEditResult edited = Storyboard::editVoiceRange(
+                opAudioPath, opAudioInfo.length, opLevels, 10, lr.fromMs, lr.toMs, fps,
+                true, maxGapMs, lineInputs[idx].text, lr.words, hasMeasured);
+            lineInputs[idx].voiceClips = edited.clips;
+            lineInputs[idx].speechFrames = edited.totalFrames > 0 ? edited.totalFrames : 1;
+            lineInputs[idx].words = edited.words;
+            voicePaths[idx] = opAudioPath;
+            speechResults[idx].path = opAudioPath;
+            speechResults[idx].durationMs = edited.totalMs;
+            speechResults[idx].words = edited.words;
+            speechResults[idx].wordSource = wordSourceUsed;
+            voiceLanguages[idx] = opLang;
+            lineFromRecording[idx] = true;
+
+            if (!hasMeasured) {
+                // Build source-file-time transcript words so ExportCheck::audioHoles recognizes the recording as speech
+                const qint64 offsetMs =
+                    edited.clips.isEmpty() ? lr.fromMs : qint64(std::llround(double(edited.clips.first().materialIn) * 1000.0 / fps));
+                for (TranscriptWord tw : edited.words) {
+                    tw.from += offsetMs;
+                    tw.to += offsetMs;
+                    fullEstimatedForPool << tw;
+                }
+            }
+        }
+        if (!spokenIndices.isEmpty())
+            mediaTranscriptWords[spokenIndices.first()] = hasMeasured ? fullMeasured : fullEstimatedForPool;
+    } else {
     for (int i = 0; i < lineInputs.size(); ++i) {
         if (!lineAudioPaths[i].isEmpty()) {
             const QString where = QStringLiteral("lines[%1]").arg(i);
@@ -605,6 +708,7 @@ void opStoryboard(Session& s, const QJsonObject& op)
             lineInputs[i].words = res.words;
         }
         if (wordSourceUsed.isEmpty() && !res.wordSource.isEmpty()) wordSourceUsed = res.wordSource;
+    }
     }
 
     // ---- 3. Pure timing plan + range & occupied-track checks BEFORE touching the project ----
@@ -977,7 +1081,13 @@ QJsonObject prepareStoryboardSpeech(const QString& projectPath, const QJsonObjec
     QVector<Todo> todo;
     QStringList audioToTranscribe;
     QJsonObject preparedTranscripts = op.value("_transcripts").toObject();
-    for (int i = 0; i < lines.size(); ++i) {
+    const bool hasOpAudio = op.contains("audio") && op.value("audio").isString() && !op.value("audio").toString().trimmed().isEmpty();
+    if (hasOpAudio) {
+        const QString ap = absolute(op.value("audio").toString());
+        if (QFileInfo::exists(ap) && !findInjectedTranscript(preparedTranscripts, ap, nullptr, nullptr))
+            audioToTranscribe << ap;
+    }
+    for (int i = 0; !hasOpAudio && i < lines.size(); ++i) {
         if (!lines[i].isObject()) continue;
         const QJsonObject lo = lines[i].toObject();
         if (lo.contains("audio") && lo.value("audio").isString() && !lo.value("audio").toString().trimmed().isEmpty()) {
@@ -1051,16 +1161,18 @@ void addStoryboardOps(QVector<OpDef>& ops)
         "storyboard",
         "{op:'storyboard', lines:[{text?, audio?, voice?, media|shots, in?, action?, on?, pause?, hold?, sound?, "
         "sfx?:[{sound, on?, at?, db?}], stress?:[words]}], music?:[{from_line, to_line?, mood|media, db?, seed?}], "
-        "max_gap?, voice?, speed?, pause?, at?, captions?, max_words?, tail?, track?, voice_track?}",
+        "audio?, max_gap?, voice?, speed?, pause?, at?, captions?, max_words?, tail?, track?, voice_track?}",
         "script to gapless picture story: voices or recordings, timed shots with action-on-word, sfx, music, captions",
         "Each entry in lines is one spoken sentence or beat in order (text spoken via Piper, cached per line like "
-        "'speak', or lines[].audio = path to a finished recording of this line instead of Piper; lines with and without "
-        "audio may be mixed; audio with voice/speed on the same line is an error; text stays recommended with audio for "
+        "'speak', or lines[].audio = path to a finished recording of this line instead of Piper, or op-level audio = "
+        "one recording for all spoken lines in order, split by aligning the script to whisper words at quiet stretches "
+        "between lines - or without whisper at clearly longest pauses - as ranges of one media entry; lines with and "
+        "without lines[].audio may be mixed; audio with voice/speed is an error; text stays recommended with audio for "
         "captions and word matching, while word times come from whisper when installed or the recording's sound level, "
-        "and without text the whisper transcript is used; lead-in and tail silence of recordings is trimmed to 40 ms; "
-        "without text or audio it is a silent beat and needs hold, e.g. \"2s\"). max_gap = optional seconds (> 0, default "
-        "off): quiet stretches inside a line longer than this are shortened to max_gap by cutting the voice clip in the "
-        "quiet stretch with short fades (word times, captions, sfx and actions follow). pause = silence after a line (seconds "
+        "and without text on lines[].audio the whisper transcript is used; lead-in and tail silence of recordings is "
+        "trimmed to 40 ms; without text or audio it is a silent beat and needs hold, e.g. \"2s\"). max_gap = optional "
+        "seconds (> 0, default off): quiet stretches inside a line longer than this are shortened to max_gap by cutting "
+        "the voice clip in the quiet stretch with short fades (word times, captions, sfx and actions follow). pause = silence after a line (seconds "
         "like 0.8 or time string \"0.8s\"; line value, else op pause, default 0.2 s). Picture: media (video or still "
         "image) with optional source in, or shots:[{media, from?, in?, action?, on?, sound?}] where the second and later "
         "shots each need from (word text or 1-based word number where they cut in). Pictures are gapless: each line's "

@@ -195,6 +195,35 @@ VoiceEditResult editVoiceRange(const QString& media, int mediaLengthFrames, cons
                                const QString& text, const QVector<TranscriptWord>& sourceWords,
                                bool wordsAreMeasured, qint64 pauseMs = 200);
 
+struct SpokenLineRef {
+    int lineNumber = 0; // 1-based line number in lines[] (for error messages)
+    QString text;
+};
+
+struct SplitLineRange {
+    qint64 fromMs = 0; // source file ms (inclusive)
+    qint64 toMs = 0;   // source file ms (exclusive)
+    QVector<TranscriptWord> words; // matched measured words in source file ms (empty for pause split)
+};
+
+struct AudioSplitResult {
+    bool ok = false;
+    QString error;
+    QVector<SplitLineRange> lines; // parallel to spokenLines
+};
+
+// Split one recording across `spokenLines` in order using measured words (ScriptAlign), cutting in the middle of the
+// quiet stretch between two lines and never inside a word. Fails with line number, its text and what was heard there
+// if any line is not found.
+AudioSplitResult splitAudioByScript(const QVector<SpokenLineRef>& spokenLines,
+                                    const QVector<TranscriptWord>& measuredWords,
+                                    const QVector<double>& levelsDb, int blockMs, qint64 durationMs);
+
+// Split one recording across `spokenLineCount` spoken lines without whisper: cuts in the middle of the longest
+// (spokenLineCount - 1) pauses, only if they are clearly longer than all other internal pauses.
+AudioSplitResult splitAudioByPauses(const QVector<double>& levelsDb, int blockMs, qint64 durationMs,
+                                    int spokenLineCount);
+
 // Compute gapless cuts, source in/out points, slow-down speeds, action misses, SFX moments and music sections.
 Plan plan(const QVector<LineInput>& lines, const Options& options, const QVector<MusicInput>& music = {});
 

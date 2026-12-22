@@ -229,6 +229,8 @@ bool isMusicTrackName(const QString& name)
     return nameHas(name, {"music", "musik", "musique", "música", "musica", "muzyk", "музык", "song", "bgm", "soundtrack"});
 }
 
+bool isSfxTrack(const Track& t) { return t.name.compare(QLatin1String("SFX"), Qt::CaseInsensitive) == 0; }
+
 bool isMusicClip(const Track& t, const Clip& c)
 {
     if (c.kind != ClipKind::Media || c.mediaPath.isEmpty()) return false;
@@ -1009,7 +1011,7 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
         for (int fr = a; fr < b && !gap; ++fr)
             gap = std::none_of(tl.audio.begin(), tl.audio.end(), [&](const Track& t) { return heard(t) && covers(t, fr); });
         for (const Track& t : tl.audio) {
-            if (!heard(t)) continue;
+            if (!heard(t) || isSfxTrack(t)) continue;
             for (const Clip& c : t.clips)
                 if (c.enabled && !edgeClip && ((c.end() >= a - 1 && c.end() <= b + 1) || (c.start >= a - 1 && c.start <= b + 1)))
                     edgeClip = c.id;
@@ -1021,7 +1023,7 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
         bool leftAllSpeechOrMusic = true, rightAllSpeechOrMusic = true;
         bool musicEndsAtA = false, musicStartsAtB = false;
         for (const Track& t : tl.audio) {
-            if (!heard(t)) continue;
+            if (!heard(t) || isSfxTrack(t)) continue;
             for (const Clip& c : t.clips) {
                 if (!c.enabled) continue;
                 const bool speech = isSpeechClip(c, media);

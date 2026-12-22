@@ -644,6 +644,14 @@ int main(int argc, char** argv)
             m2.transcripts << MediaTranscript{0, "en", {{0, 500, "world"}}};
             const QVector<MediaInfo> media{m1, m2};
             CHECK(ExportCheck::audioHoles(tr, spPeaks, 0, f, media).isEmpty());
+            // SFX hit on an SFX track landing right at the end of a speech pause must not cause a false audio_hole warning
+            Timeline trSfx = tr;
+            Track sfxTr;
+            sfxTr.kind = TrackKind::Audio;
+            sfxTr.name = "SFX";
+            sfxTr.clips << clip(9, 64, 15, "/x/hit.wav");
+            trSfx.audio << sfxTr;
+            CHECK(ExportCheck::audioHoles(trSfx, spPeaks, 0, f, media).isEmpty());
             tr.audio[0].clips[1].start = 85;
             pauseInfo = ExportCheck::audioHoles(tr, p35, 0, f, media);
             CHECK(pauseInfo.size() == 1 && pauseInfo[0].severity == ExportCheck::Severity::Info);
