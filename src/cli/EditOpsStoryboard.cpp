@@ -610,11 +610,19 @@ void opStoryboard(Session& s, const QJsonObject& op)
 
             if (!hasMeasured) {
                 // Build source-file-time transcript words so ExportCheck::audioHoles recognizes the recording as speech
-                const qint64 offsetMs =
-                    edited.clips.isEmpty() ? lr.fromMs : qint64(std::llround(double(edited.clips.first().materialIn) * 1000.0 / fps));
+                const auto sourceMs = [&](qint64 lineMs) {
+                    qint64 at = lr.fromMs + lineMs;
+                    for (const Storyboard::VoiceClipPlan& vc : edited.clips) {
+                        const qint64 startMs = qint64(std::llround(double(vc.startFrame) * 1000.0 / fps));
+                        if (lineMs < startMs) break;
+                        at = qint64(std::llround(double(vc.materialIn) * 1000.0 / fps)) + lineMs - startMs;
+                    }
+                    return at;
+                };
                 for (TranscriptWord tw : edited.words) {
-                    tw.from += offsetMs;
-                    tw.to += offsetMs;
+                    const qint64 from = sourceMs(tw.from);
+                    tw.to = std::max(from + 1, sourceMs(std::max(tw.from, tw.to - 1)) + 1);
+                    tw.from = from;
                     fullEstimatedForPool << tw;
                 }
             }
