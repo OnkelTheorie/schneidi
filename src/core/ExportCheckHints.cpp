@@ -225,7 +225,7 @@ std::optional<Hint> textMuch(const Timeline& tl, int from, int to, const Project
     }
     const int more = std::max(0, int(names.size()) - kNamedTitles);
     names = names.mid(0, kNamedTitles);
-    if (more > 0) names << QStringLiteral("+%1").arg(more);
+    if (more > 0) names << QStringLiteral("…");
     return Hint{"text_much",
                 T("Viel Text (%1 % der Zeit, %2 von %3 Einstellungen): „%4“ – streiche, was das Bild schon zeigt")
                     .arg(std::lround(share * 100))
