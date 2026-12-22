@@ -559,16 +559,16 @@ void opStoryboard(Session& s, const QJsonObject& op)
 
         QVector<TranscriptWord> fullMeasured;
         QString opLang;
-        bool hasMeasured = findInjectedTranscript(preparedTranscripts, opAudioPath, &fullMeasured, &opLang);
-        if (!hasMeasured) {
-            if (const MediaInfo* existing = s.project.mediaInfo(opAudioPath)) {
-                if (const MediaTranscript* tr = existing->transcript(0); tr && !tr->words.isEmpty()) {
-                    fullMeasured = tr->words;
-                    opLang = tr->language;
-                    hasMeasured = true;
-                }
+        bool hasMeasured = false;
+        // A transcript the recording already has (maybe corrected by the user) comes before a new one
+        if (const MediaInfo* existing = s.project.mediaInfo(opAudioPath)) {
+            if (const MediaTranscript* tr = existing->transcript(0); tr && !tr->words.isEmpty()) {
+                fullMeasured = tr->words;
+                opLang = tr->language;
+                hasMeasured = true;
             }
         }
+        if (!hasMeasured) hasMeasured = findInjectedTranscript(preparedTranscripts, opAudioPath, &fullMeasured, &opLang);
         if (!hasMeasured && !s.live && Tts::canTranscribe()) {
             QString detected;
             const QString hint = Speech::textLanguage(combinedText);
@@ -633,13 +633,12 @@ void opStoryboard(Session& s, const QJsonObject& op)
             wreq.durationMs = qint64(std::llround(double(am.length) * 1000.0 / fps));
             wreq.allowWhisper = !s.live;
             wreq.needLevels = true; // always measure 10 ms levels for lead/tail trim and max_gap
-            if (!findInjectedTranscript(preparedTranscripts, audioPath, &wreq.injectedWords, &wreq.language)) {
-                if (const MediaInfo* existing = s.project.mediaInfo(audioPath)) {
-                    if (const MediaTranscript* tr = existing->transcript(0); tr && !tr->words.isEmpty()) {
-                        wreq.injectedWords = tr->words;
-                        wreq.language = tr->language;
-                    }
-                }
+            const MediaInfo* existing = s.project.mediaInfo(audioPath);
+            if (const MediaTranscript* tr = existing ? existing->transcript(0) : nullptr; tr && !tr->words.isEmpty()) {
+                wreq.injectedWords = tr->words;
+                wreq.language = tr->language;
+            } else {
+                findInjectedTranscript(preparedTranscripts, audioPath, &wreq.injectedWords, &wreq.language);
             }
             const Tts::WordTimingResult wres = Tts::measureWords(wreq);
             if (!wres.ok) {
@@ -809,7 +808,8 @@ void opStoryboard(Session& s, const QJsonObject& op)
         if (!mediaTranscriptWords[i].isEmpty()) {
             const MediaInfo* mi = s.project.mediaInfo(voicePaths[i]);
             const bool alreadyHasTranscript = mi && mi->transcript(0) && !mi->transcript(0)->words.isEmpty();
-            if (!lineFromRecording[i] || (firstImport && (!alreadyHasTranscript || speechResults[i].wordSource == QLatin1String("whisper"))))
+            // A recording's transcript may carry the user's corrections: only a missing one is filled in
+            if (!lineFromRecording[i] || (firstImport && !alreadyHasTranscript))
                 s.project.setTranscript(voicePaths[i], MediaTranscript{0, voiceLanguages[i], mediaTranscriptWords[i]});
         }
     }

@@ -2324,6 +2324,83 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
             CHECK(confEmpty.media.isEmpty());
         }
     }
+    // ---- An existing transcript of a recording is the user's: used, never overwritten ----
+    {
+        std::printf("op: recording with an existing transcript keeps it\n");
+        const QString rec = QDir(dir).filePath("rec_keep.wav");
+        writeSegmentedWav(rec, 22050, {{0.2, false}, {1.0, true}, {0.2, false}});
+        const QString proj = QDir(dir).filePath("rec_keep.schneidi");
+        writeBlankProject(proj);
+        runCmd("import", {{"project", proj}, {"files", QJsonArray{rec}}});
+        ProjectData d;
+        CHECK(ProjectFile::load(proj, &d, nullptr));
+        const MediaTranscript mine{0, "en", {w(250, 600, "Helo"), w(650, 1100, "wrld")}};
+        for (MediaInfo& m : d.media)
+            if (m.path == rec) m.transcripts = {mine};
+        CHECK(ProjectFile::save(d, proj, nullptr));
+        const QJsonObject injected{
+            {rec, QJsonObject{{"language", "en"}, {"words", QJsonArray{QJsonArray{300, 900, "other"}}}}}};
+        runCmd("edit", {{"project", proj},
+                        {"ops", QJsonArray{QJsonObject{
+                             {"op", "storyboard"}, {"_transcripts", injected},
+                             {"lines", QJsonArray{QJsonObject{{"audio", rec}, {"text", "Hello world."},
+                                                              {"media", clips[0]}}}}}}}});
+        ProjectData after;
+        CHECK(ProjectFile::load(proj, &after, nullptr));
+        bool found = false;
+        for (const MediaInfo& m : after.media)
+            if (m.path == rec) found = m.transcript(0) && *m.transcript(0) == mine;
+        CHECK(found);
+    }
+
+    // ---- max_gap with a measured transcript whose word count differs from the script ----
+    {
+        std::printf("op: max_gap with a different word count in the transcript\n");
+        const QString rec = QDir(dir).filePath("rec_count.wav");
+        writeSegmentedWav(rec, 22050, {{0.2, false}, {1.0, true}, {1.3, false}, {0.8, true}, {0.2, false}});
+        const QString proj = QDir(dir).filePath("rec_count.schneidi");
+        writeBlankProject(proj);
+        const QJsonObject injected{
+            {rec, QJsonObject{{"language", "en"},
+                              {"words", QJsonArray{QJsonArray{200, 600, "one"}, QJsonArray{700, 1200, "two"},
+                                                   QJsonArray{2500, 3300, "threefour"}}}}}};
+        runCmd("edit", {{"project", proj},
+                        {"ops", QJsonArray{QJsonObject{
+                             {"op", "storyboard"}, {"_transcripts", injected}, {"max_gap", 0.3},
+                             {"lines", QJsonArray{QJsonObject{{"audio", rec}, {"text", "One two three four."},
+                                                              {"media", clips[0]}}}}}}}});
+        ProjectData after;
+        CHECK(ProjectFile::load(proj, &after, nullptr));
+        if (CHECK(!after.timeline.audio.isEmpty())) CHECK_EQ(int(after.timeline.audio[0].clips.size()), 2);
+    }
+
+    // ---- Pause split + max_gap: the words stored on the recording are in the file's time ----
+    {
+        std::printf("op: stored estimated words stay in source time after max_gap\n");
+        const QString rec = QDir(dir).filePath("rec_src.wav");
+        writeSegmentedWav(rec, 22050, {{0.2, false}, {0.8, true}, {1.5, false}, {0.8, true},
+                                       {2.6, false}, {0.8, true}, {0.2, false}});
+        const QString proj = QDir(dir).filePath("rec_src.schneidi");
+        writeBlankProject(proj);
+        runCmd("edit", {{"project", proj},
+                        {"ops", QJsonArray{QJsonObject{
+                             {"op", "storyboard"}, {"audio", rec}, {"max_gap", 0.3},
+                             {"lines", QJsonArray{
+                                  QJsonObject{{"text", "one two three four"}, {"media", clips[0]}},
+                                  QJsonObject{{"text", "five"}, {"media", clips[1]}}}}}}}});
+        ProjectData after;
+        CHECK(ProjectFile::load(proj, &after, nullptr));
+        bool checked = false;
+        for (const MediaInfo& m : after.media) {
+            if (m.path != rec || !m.transcript(0) || m.transcript(0)->words.size() != 5) continue;
+            checked = true;
+            const QVector<TranscriptWord>& words = m.transcript(0)->words;
+            CHECK(words[3].to >= 3100); // line 1 ends at 3300 ms in the file
+            CHECK(words[4].from >= 5700);
+        }
+        CHECK(checked);
+    }
+
 }
 
 } // namespace
