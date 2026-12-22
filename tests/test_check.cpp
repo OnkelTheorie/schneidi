@@ -772,6 +772,20 @@ int main(int argc, char** argv)
             voiceHole.video[0].clips << clip(10, 0, 220, "/x/bg.mp4");
             voiceHole.audio[0].clips << clip(1, 0, 100, "/x/cam1.mp4") << clip(2, 120, 220, "/x/cam2.mp4");
             CHECK(hasWarning(ExportCheck::audioHoles(voiceHole, pShort, 0, f)));
+
+            // 9. A loop seam is not the end of the music (the next slice goes on): a silent head / tail stays a warning
+            Timeline seam = ms;
+            seam.audio[0].clips = {clip(1, 0, 100, "/x/loop.wav"), clip(2, 100, 220, "/x/loop.wav")};
+            CHECK(hasWarning(ExportCheck::audioHoles(seam, pShort, 0, f)));
+            std::vector<float> pTail(220, lin(-20));
+            for (int i = 85; i < 100; ++i) pTail[size_t(i)] = 0;
+            CHECK(hasWarning(ExportCheck::audioHoles(seam, pTail, 0, f)));
+
+            // 10. A camera clip in a folder that happens to end with "-music" is not music
+            Timeline folder = voiceHole;
+            folder.audio[0].clips[0].mediaPath = "/x/holiday-music/cam1.mp4";
+            folder.audio[0].clips[1].mediaPath = "/x/holiday-music/cam2.mp4";
+            CHECK(hasWarning(ExportCheck::audioHoles(folder, pShort, 0, f)));
         }
     }
 

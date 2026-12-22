@@ -218,6 +218,27 @@ void testOverlapsAndSound()
         if (i > 0) CHECK(out[i].start >= out[i - 1].end);
     }
     CHECK_EQ(wordsOf(out).size(), 5 + 5 + 1 + 5);
+    // Stressed words stay stressed when regrouped, with and without word times on every source cue
+    {
+        const auto stressed = [](const QVector<SubtitleCue>& cues) {
+            QStringList list;
+            for (const SubtitleCue& c : cues) {
+                const QStringList w = c.text.simplified().split(' ', Qt::SkipEmptyParts);
+                for (int i = 0; i < w.size() && i < c.words.size(); ++i)
+                    if (c.words[i].stress) list << w[i];
+            }
+            return list;
+        };
+        SubtitleCue a{0, 0, 40, "really important"};
+        a.words = {CueWord{0, 20, false}, CueWord{20, 40, true}};
+        SubtitleCue b{0, 45, 80, "stuff here"};
+        b.words = {CueWord{0, 15, false}, CueWord{15, 35, false}};
+        CHECK_EQ(stressed(Subtitles::readable({a, b}, kFps)), QStringList{"important"});
+        b.words.clear(); // an edited text: no word times
+        CHECK_EQ(stressed(Subtitles::readable({a, b}, kFps)), QStringList{"important"});
+        SubtitleCue c{0, 0, 30, "also this"}; // starts together with a: the two become one
+        CHECK_EQ(stressed(Subtitles::readable({a, c}, kFps)), QStringList{"important"});
+    }
     // Without text: nothing
     CHECK(Subtitles::readable({{0, 0, 25, " "}, {0, 30, 50, ""}}, kFps).isEmpty());
 

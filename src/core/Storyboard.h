@@ -24,6 +24,7 @@ inline constexpr int kActionSuggestMax = 4;
 inline constexpr double kMusicUnderVoiceLu = 10.0; // midpoint of 8..12 LU under voice while speaking
 inline constexpr double kMusicDuckDb = -6.0;       // gentle swell in pauses without burying short sections
 inline constexpr qint64 kTrimSilencePadMs = 40;    // lead-in and tail silence kept when trimming a recording
+inline constexpr double kMusicUnmeasuredDb = -18.0; // a section whose loudness cannot be measured
 
 struct WordRef {
     enum class Kind { None, Index, Text };
