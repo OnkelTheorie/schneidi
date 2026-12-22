@@ -7,8 +7,11 @@
 #include "cli/CommandsDetail.h"
 #include "cli/Live.h"
 #include "core/Captions.h"
+#include "core/Ducking.h"
 #include "core/ExportCheck.h"
+#include "core/Keyframes.h"
 #include "core/LiveHost.h"
+#include "core/Loudness.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
 #include "core/Retime.h"
@@ -16,6 +19,7 @@
 #include "core/Speech.h"
 #include "core/Storyboard.h"
 #include "core/TimelineOps.h"
+#include "engine/AudioAnalysis.h"
 #include "engine/Extensions.h"
 
 #include <QDir>
@@ -491,6 +495,78 @@ void testStressPlanning()
     silent.shots = {{"still.png", 150, true}};
     silent.stress = {Storyboard::WordRef::byText("hi")};
     CHECK(!Storyboard::plan({silent}, makeOpts(r30)).ok);
+}
+
+void testMusicPlanning()
+{
+    std::printf("pure: music sections, hard stops, loopSlices, computeMusicGain, errors\n");
+    const FrameRate r30{30, 1};
+    QVector<Storyboard::LineInput> lines;
+    for (int i = 0; i < 5; ++i) {
+        Storyboard::LineInput li;
+        li.holdFrames = 60; // 2s each -> [0,60), [60,120), [120,180), [180,240), [240,300)
+        li.shots = {{"s.png", 150, true}};
+        lines << li;
+    }
+
+    // Two sections with a deliberate stop on line 3: lines 1..2 lofi, line 3 silence, lines 4..5 hype
+    QVector<Storyboard::MusicInput> mus;
+    mus << Storyboard::MusicInput{1, 2, "lofi", {}, std::nullopt, 1}
+        << Storyboard::MusicInput{4, std::nullopt, "hype", {}, std::nullopt, 2};
+    const Storyboard::Plan p = Storyboard::plan(lines, makeOpts(r30), mus);
+    if (CHECK(p.ok) && CHECK_EQ(int(p.music.size()), 2)) {
+        CHECK_EQ(p.music[0].fromLine, 1);
+        CHECK_EQ(p.music[0].toLine, 2);
+        CHECK_EQ(p.music[0].fromFrame, 0);
+        CHECK_EQ(p.music[0].toFrame, 120);
+        CHECK_EQ(p.music[1].fromLine, 4);
+        CHECK_EQ(p.music[1].toLine, 5);
+        CHECK_EQ(p.music[1].fromFrame, 180);
+        CHECK_EQ(p.music[1].toFrame, 300);
+    }
+
+    // Default to_line runs up to the next section
+    QVector<Storyboard::MusicInput> adj;
+    adj << Storyboard::MusicInput{1, std::nullopt, "lofi", {}, std::nullopt, 1}
+        << Storyboard::MusicInput{3, std::nullopt, "funk", {}, std::nullopt, 1};
+    const Storyboard::Plan pAdj = Storyboard::plan(lines, makeOpts(r30), adj);
+    if (CHECK(pAdj.ok) && CHECK_EQ(int(pAdj.music.size()), 2)) {
+        CHECK_EQ(pAdj.music[0].toLine, 2);
+        CHECK_EQ(pAdj.music[0].toFrame, pAdj.music[1].fromFrame);
+        CHECK_EQ(pAdj.music[1].toLine, 5);
+    }
+
+    // loopSlices: cut to length (1 slice) and looped (3 slices)
+    const QVector<Storyboard::MediaSlice> cut = Storyboard::loopSlices(60, 100, 200);
+    if (CHECK_EQ(int(cut.size()), 1)) {
+        CHECK_EQ(cut[0].timelineStart, 60);
+        CHECK_EQ(cut[0].materialIn, 0);
+        CHECK_EQ(cut[0].materialOut, 39);
+    }
+    const QVector<Storyboard::MediaSlice> looped = Storyboard::loopSlices(10, 125, 50);
+    if (CHECK_EQ(int(looped.size()), 3)) {
+        CHECK_EQ(looped[0].timelineStart, 10);
+        CHECK_EQ(looped[0].materialOut, 49);
+        CHECK_EQ(looped[1].timelineStart, 60);
+        CHECK_EQ(looped[1].materialOut, 49);
+        CHECK_EQ(looped[2].timelineStart, 110);
+        CHECK_EQ(looped[2].materialOut, 14); // 15 frames: 110..125
+    }
+
+    // computeMusicGain: targets 10 LU under voice while ducked (midpoint of 8..12 LU)
+    const Storyboard::DuckGain g1 = Storyboard::computeMusicGain(-18.0, -16.0);
+    CHECK(std::abs((-16.0 + g1.baseDb + g1.duckDb) - (-28.0)) < 0.2);
+    CHECK(g1.duckDb < 0.0);
+    const Storyboard::DuckGain g2 = Storyboard::computeMusicGain(-10.0, -22.0);
+    CHECK(std::abs((-22.0 + g2.baseDb + g2.duckDb) - (-20.0)) < 0.2);
+
+    // Validation errors: overlap, out of range, inverted range, both mood & media, neither
+    CHECK(!Storyboard::plan(lines, makeOpts(r30), {{1, 3, "lofi", {}, std::nullopt, 1}, {3, 5, "hype", {}, std::nullopt, 1}}).ok);
+    CHECK(!Storyboard::plan(lines, makeOpts(r30), {{0, 2, "lofi", {}, std::nullopt, 1}}).ok);
+    CHECK(!Storyboard::plan(lines, makeOpts(r30), {{6, std::nullopt, "lofi", {}, std::nullopt, 1}}).ok);
+    CHECK(!Storyboard::plan(lines, makeOpts(r30), {{3, 2, "lofi", {}, std::nullopt, 1}}).ok);
+    CHECK(!Storyboard::plan(lines, makeOpts(r30), {{1, 2, "lofi", "a.wav", std::nullopt, 1}}).ok);
+    CHECK(!Storyboard::plan(lines, makeOpts(r30), {{1, 2, {}, {}, std::nullopt, 1}}).ok);
 }
 
 void testSlowDownAndTooShort()
@@ -1161,6 +1237,205 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
         CHECK(ProjectFile::load(projStressErr, &empty, nullptr));
         CHECK(empty.timeline.video[0].clips.isEmpty());
     }
+
+    // ---- 11. Part 4: music sections (mood + hard stop + media loop/cut + MEASURED 8..12 LU under voice + 1 undo) ----
+    {
+        auto measureTrackInRanges = [](const ProjectFormat& fmt, const Timeline& tl, int trackIdx,
+                                       const Ducking::Ranges& ranges) -> double {
+            Timeline solo = tl;
+            solo.masterLimiter = false;
+            solo.masterVolumeDb = 0.0;
+            for (int k = 0; k < solo.audio.size(); ++k) {
+                solo.audio[k].muted = (k != trackIdx);
+                solo.audio[k].solo = false;
+            }
+            LoudnessMeter meter;
+            for (const auto& [rFrom, rTo] : ranges) {
+                if (rTo <= rFrom) continue;
+                AudioAnalysis::timelineSound(fmt, solo, rFrom, rTo,
+                                             [&](const float* pcm, int samples, int ch, int rate) {
+                                                 if (pcm) meter.addPlanar(pcm, samples, ch, rate);
+                                             }, {}, 0);
+            }
+            return meter.integrated();
+        };
+
+        // A: Two mood sections separated by a hard silence stop on line 3
+        const QString projMus = QDir(dir).filePath("music.schneidi");
+        writeBlankProject(projMus);
+        const QJsonObject opMus{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "Everything looked completely normal at first."}, {"media", clips[0]}},
+                QJsonObject{{"text", "Then the meter started climbing fast."}, {"media", clips[1]}},
+                QJsonObject{{"text", "And suddenly everything went quiet."}, {"media", clips[2]}, {"pause", 0.5}},
+                QJsonObject{{"text", "Now the whole game flips upside down!"}, {"media", clips[3]}}
+            }},
+            {"music", QJsonArray{
+                QJsonObject{{"from_line", 1}, {"to_line", 2}, {"mood", "lofi"}},
+                QJsonObject{{"from_line", 4}, {"mood", "hype"}, {"seed", 2}}
+            }}
+        };
+        const QJsonObject resMus = runCmd("edit", {{"project", projMus}, {"ops", QJsonArray{opMus}}});
+        const QJsonObject sbMus = findStoryboardNote(resMus);
+        const QJsonArray musNotes = sbMus.value("music").toArray();
+        if (CHECK_EQ(int(musNotes.size()), 2)) {
+            CHECK_EQ(musNotes[0].toObject().value("from_line").toInt(), 1);
+            CHECK_EQ(musNotes[0].toObject().value("to_line").toInt(), 2);
+            CHECK_EQ(musNotes[0].toObject().value("mood").toString(), QString("lofi"));
+            CHECK_EQ(musNotes[1].toObject().value("from_line").toInt(), 4);
+            CHECK_EQ(musNotes[1].toObject().value("to_line").toInt(), 4);
+            CHECK_EQ(musNotes[1].toObject().value("mood").toString(), QString("hype"));
+        }
+
+        ProjectData back;
+        CHECK(ProjectFile::load(projMus, &back, nullptr));
+        const Timeline& tl = back.timeline;
+        int musicTrack = -1;
+        for (int k = 0; k < tl.audio.size(); ++k)
+            if (tl.audio[k].name == T("Musik") || tl.audio[k].name == QLatin1String("Musik")) musicTrack = k;
+        if (CHECK(musicTrack >= 0) && CHECK_EQ(int(tl.audio[musicTrack].clips.size()), 2)) {
+            const Clip& mc0 = tl.audio[musicTrack].clips[0];
+            const Clip& mc1 = tl.audio[musicTrack].clips[1];
+            // Section 1: picture start of line 1 to picture end of line 2
+            CHECK_EQ(mc0.start, tl.video[0].clips[0].start);
+            CHECK_EQ(mc0.end(), tl.video[0].clips[1].end());
+            // Hard stop: line 3 has complete silence on the music track
+            CHECK_EQ(mc1.start, tl.video[0].clips[3].start);
+            CHECK_EQ(mc1.end(), tl.video[0].clips[3].end());
+            CHECK(mc0.end() < mc1.start);
+            // Both music clips are ducked (have volume keyframes)
+            CHECK(Keys::animated(mc0, AnimParam::Volume));
+            CHECK(Keys::animated(mc1, AnimParam::Volume));
+
+            // MEASURE actual loudness while somebody speaks in BOTH sections: must sit 8..12 LU under voice!
+            Project proj;
+            proj.load(back);
+            const Timeline rt = proj.renderTimeline();
+            const Ducking::Params dp = Ducking::defaults(back.format.rate.fps());
+            const auto allSpoken = AudioAnalysis::soundRanges(back.format, rt, {0}, dp);
+            if (CHECK(allSpoken.has_value() && !allSpoken->isEmpty())) {
+                for (const Clip* mc : {&mc0, &mc1}) {
+                    Ducking::Ranges secSpoken;
+                    for (const auto& [a, b] : *allSpoken) {
+                        const int lo = std::max(a, mc->start), hi = std::min(b, mc->end());
+                        if (hi > lo) secSpoken << qMakePair(lo, hi);
+                    }
+                    const double vLufs = measureTrackInRanges(back.format, rt, 0, secSpoken);
+                    const double mLufs = measureTrackInRanges(back.format, rt, musicTrack, secSpoken);
+                    const double diff = vLufs - mLufs;
+                    if (!CHECK(diff >= 8.0 && diff <= 12.0))
+                        std::printf("       music section [%d..%d): voice=%.2f LUFS, music=%.2f LUFS, diff=%.2f LU (want 8..12)\n",
+                                    mc->start, mc->end(), vLufs, mLufs, diff);
+                }
+            }
+        }
+
+        // B: Media file looped (when shorter than section) and cut to length (when longer), reusing 1 media pool entry
+        const QString shortLoop = Check::makeMedia(
+            QDir(dir).filePath("loop_music.wav"),
+            {"-f", "lavfi", "-i", "sine=frequency=220:duration=1.5", "-c:a", "pcm_s16le"});
+        if (!CHECK(!shortLoop.isEmpty())) return;
+        const QString projLoop = QDir(dir).filePath("music_loop.schneidi");
+        writeBlankProject(projLoop);
+        const QJsonObject opLoop{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "This section is much longer than one and a half seconds."}, {"media", clips[0]}},
+                QJsonObject{{"hold", "0.8s"}, {"media", stillPath}}
+            }},
+            {"music", QJsonArray{
+                QJsonObject{{"from_line", 1}, {"to_line", 1}, {"media", shortLoop}},
+                QJsonObject{{"from_line", 2}, {"to_line", 2}, {"media", shortLoop}}
+            }}
+        };
+        runCmd("edit", {{"project", projLoop}, {"ops", QJsonArray{opLoop}}});
+        ProjectData backLoop;
+        CHECK(ProjectFile::load(projLoop, &backLoop, nullptr));
+        int loopPoolEntries = 0;
+        for (const MediaInfo& m : backLoop.media)
+            if (QFileInfo(m.path).fileName() == QLatin1String("loop_music.wav")) ++loopPoolEntries;
+        CHECK_EQ(loopPoolEntries, 1);
+        int mTr = -1;
+        for (int k = 0; k < backLoop.timeline.audio.size(); ++k)
+            if (backLoop.timeline.audio[k].name == T("Musik") || backLoop.timeline.audio[k].name == QLatin1String("Musik")) mTr = k;
+        if (CHECK(mTr >= 0)) {
+            const QVector<Clip>& mcs = backLoop.timeline.audio[mTr].clips;
+            CHECK(mcs.size() >= 3); // >= 2 looped slices for line 1 + 1 cut slice for line 2
+            CHECK_EQ(mcs.first().start, backLoop.timeline.video[0].clips[0].start);
+            CHECK_EQ(mcs.last().end(), backLoop.timeline.video[0].clips[1].end());
+            // Measured loudness on looped media during line 1 speech is also 8..12 LU under voice
+            Project proj;
+            proj.load(backLoop);
+            const Timeline rt = proj.renderTimeline();
+            const Ducking::Params dp = Ducking::defaults(backLoop.format.rate.fps());
+            const auto spoken = AudioAnalysis::soundRanges(backLoop.format, rt, {0}, dp);
+            if (CHECK(spoken.has_value() && !spoken->isEmpty())) {
+                Ducking::Ranges line1Spoken;
+                for (const auto& [a, b] : *spoken) {
+                    const int lo = std::max(a, backLoop.timeline.video[0].clips[0].start);
+                    const int hi = std::min(b, backLoop.timeline.video[0].clips[0].end());
+                    if (hi > lo) line1Spoken << qMakePair(lo, hi);
+                }
+                const double vLufs = measureTrackInRanges(backLoop.format, rt, 0, line1Spoken);
+                const double mLufs = measureTrackInRanges(backLoop.format, rt, mTr, line1Spoken);
+                const double diff = vLufs - mLufs;
+                if (!CHECK(diff >= 8.0 && diff <= 12.0))
+                    std::printf("       looped media: voice=%.2f LUFS, music=%.2f LUFS, diff=%.2f LU (want 8..12)\n",
+                                vLufs, mLufs, diff);
+            }
+        }
+
+        // C: One undo step removes music too
+        {
+            FakeLiveHost host;
+            ProjectData init;
+            init.format = {320, 180, {30, 1}};
+            init.timeline = emptyTimeline();
+            host.project.load(init);
+            host.path = QDir(dir).filePath("live_music.schneidi");
+            Cli::Live::ScopedHost guard(&host);
+            const int undoBefore = host.project.undoStack()->index();
+            runCmd("edit", {{"project", "@app"}, {"ops", QJsonArray{opMus}}});
+            CHECK_EQ(host.project.undoStack()->index(), undoBefore + 1);
+            host.project.undoStack()->undo();
+            CHECK(host.project.timeline().video[0].clips.isEmpty());
+            for (const Track& a : host.project.timeline().audio) CHECK(a.clips.isEmpty());
+        }
+
+        // D: Validation errors before placing anything
+        const QString projMusErr = QDir(dir).filePath("music_err.schneidi");
+        writeBlankProject(projMusErr);
+        const QString badMood = editError(projMusErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{QJsonObject{{"text", "Hi."}, {"media", clips[0]}}}},
+            {"music", QJsonArray{QJsonObject{{"from_line", 1}, {"mood", "polka"}}}}
+        }});
+        CHECK(badMood.startsWith("BAD_ARGUMENT"));
+        const QString badOverlap = editError(projMusErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{QJsonObject{{"text", "One."}, {"media", clips[0]}},
+                                 QJsonObject{{"text", "Two."}, {"media", clips[1]}}}},
+            {"music", QJsonArray{QJsonObject{{"from_line", 1}, {"to_line", 2}, {"mood", "lofi"}},
+                                 QJsonObject{{"from_line", 2}, {"mood", "hype"}}}}
+        }});
+        CHECK(badOverlap.startsWith("BAD_ARGUMENT"));
+        const QString badSeed = editError(projMusErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{QJsonObject{{"text", "One."}, {"media", clips[0]}}}},
+            {"music", QJsonArray{QJsonObject{{"from_line", 1}, {"media", shortLoop}, {"seed", 2}}}}
+        }});
+        CHECK(badSeed.startsWith("BAD_ARGUMENT"));
+        ProjectData stillEmpty;
+        CHECK(ProjectFile::load(projMusErr, &stillEmpty, nullptr));
+        CHECK(stillEmpty.timeline.video[0].clips.isEmpty());
+        CHECK(stillEmpty.media.isEmpty());
+    }
 }
 
 } // namespace
@@ -1183,6 +1458,7 @@ int main(int argc, char** argv)
     testActionMissNotes();
     testSfxPlanning();
     testStressPlanning();
+    testMusicPlanning();
     testSlowDownAndTooShort();
     testSilentBeatAndTwoShots();
     testFrameRates30And2997();

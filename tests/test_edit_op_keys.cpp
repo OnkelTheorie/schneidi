@@ -373,6 +373,10 @@ int main(int argc, char** argv)
                                                             {"media", "/x/a.mp4"},
                                                             {"sfx", QJsonArray{QJsonObject{{"sond", "hit"}}}}}}}},
                           "lines[0].sfx[0]", "sond", "sound");
+        expectNestedError({{"op", "storyboard"},
+                           {"lines", QJsonArray{QJsonObject{{"text", "Hi"}, {"media", "/x/a.mp4"}}}},
+                           {"music", QJsonArray{QJsonObject{{"from_line", 1}, {"mod", "lofi"}}}}},
+                          "music[0]", "mod", "mood");
 
         // Uniform "<path>: must be an object" wording across nested checks
         expectMustBeObject({{"op", "subtitle"}, {"text", "Hi"}, {"at", 0}, {"style", 1}}, "style");
@@ -550,6 +554,7 @@ int main(int argc, char** argv)
         CHECK(hasNestedKeys(opHelp("storyboard"), "lines[]", {"text", "voice", "media", "shots", "in", "action", "on", "pause", "hold", "sound", "sfx", "stress"}));
         CHECK(hasNestedKeys(opHelp("storyboard"), "lines[].shots[]", {"media", "from", "in", "action", "on", "sound"}));
         CHECK(hasNestedKeys(opHelp("storyboard"), "lines[].sfx[]", {"sound", "on", "at", "db"}));
+        CHECK(hasNestedKeys(opHelp("storyboard"), "music[]", {"from_line", "to_line", "mood", "media", "db", "seed"}));
         CHECK(hasNestedKeys(opHelp("snap_to_beat"), "events[]", {"clip", "offset", "from_end", "source", "media"}));
     }
 

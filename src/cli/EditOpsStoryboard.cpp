@@ -4,7 +4,10 @@
 // one shared captions track). Pure timing lives in core/Storyboard.h/.cpp.
 #include "cli/CommandsDetail.h"
 
+#include "core/Ducking.h"
 #include "core/I18n.h"
+#include "core/Loudness.h"
+#include "core/MusicBed.h"
 #include "core/PathKey.h"
 #include "core/Speech.h"
 #include "core/Storyboard.h"
@@ -14,6 +17,7 @@
 #include "engine/Extensions.h"
 #include "engine/Tts.h"
 
+#include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -28,6 +32,24 @@ namespace {
 const QStringList kLineKeys{"text", "media", "shots", "in", "action", "on", "pause", "hold", "sound", "voice", "sfx", "stress"};
 const QStringList kShotKeys{"media", "from", "in", "action", "on", "sound"};
 const QStringList kSfxKeys{"sound", "on", "at", "db"};
+const QStringList kMusicKeys{"from_line", "to_line", "mood", "media", "db", "seed"};
+
+bool isMusicTrackName(const QString& name)
+{
+    const QString t = name.trimmed();
+    return !t.isEmpty()
+           && (t.compare(T("Musik"), Qt::CaseInsensitive) == 0 || t.compare("Musik", Qt::CaseInsensitive) == 0
+               || t.compare("Music", Qt::CaseInsensitive) == 0);
+}
+
+int parseLineNumber(const QJsonValue& v, int maxLine, const QString& what)
+{
+    if (!v.isDouble()) fail("BAD_ARGUMENT", what + QStringLiteral(" must be a 1-based line number"));
+    const double d = v.toDouble();
+    if (!std::isfinite(d) || d < 1.0 || d != std::floor(d) || d > double(maxLine))
+        fail("BAD_ARGUMENT", QString("%1 must be a whole number 1..%2, got %3").arg(what).arg(maxLine).arg(d));
+    return int(d);
+}
 
 double round3(double v) { return std::round(v * 1000.0) / 1000.0; }
 
@@ -335,6 +357,58 @@ void opStoryboard(Session& s, const QJsonObject& op)
     if (wantCaptions && !hasAnySpoken)
         fail("BAD_ARGUMENT", "'captions' requires at least one line with 'text'");
 
+    // Parse & validate `music` sections before synthesizing or placing anything
+    QVector<Storyboard::MusicInput> musicInputs;
+    if (op.contains("music") && !op.value("music").isNull()) {
+        if (!op.value("music").isArray())
+            fail("BAD_ARGUMENT", "'music' must be a list of {from_line, to_line?, mood|media, db?, seed?}");
+        const QJsonArray musArr = op.value("music").toArray();
+        musicInputs.reserve(musArr.size());
+        const int nLines = int(lineInputs.size());
+        for (int m = 0; m < musArr.size(); ++m) {
+            const QString mw = QStringLiteral("music[%1]").arg(m);
+            if (!musArr[m].isObject()) fail("BAD_ARGUMENT", mw + QStringLiteral(": must be an object"));
+            const QJsonObject mo = musArr[m].toObject();
+            checkObjectKeys(mo, kMusicKeys, mw);
+            if (!mo.contains("from_line") || mo.value("from_line").isNull())
+                fail("BAD_ARGUMENT", mw + QStringLiteral(": missing 'from_line' (1-based line number)"));
+            Storyboard::MusicInput mi;
+            mi.fromLine = parseLineNumber(mo.value("from_line"), nLines, mw + QStringLiteral(".from_line"));
+            if (mo.contains("to_line") && !mo.value("to_line").isNull())
+                mi.toLine = parseLineNumber(mo.value("to_line"), nLines, mw + QStringLiteral(".to_line"));
+            const bool hasMood = mo.contains("mood") && !mo.value("mood").isNull();
+            const bool hasMedia = mo.contains("media") && !mo.value("media").isNull();
+            if (hasMood == hasMedia)
+                fail("BAD_ARGUMENT", mw + QStringLiteral(": give either 'mood' or 'media' (not both)"));
+            if (hasMood) {
+                if (!mo.value("mood").isString())
+                    fail("BAD_ARGUMENT", mw + QStringLiteral(".mood must be a string"));
+                const std::optional<MusicBed::Mood> mood = MusicBed::moodFrom(mo.value("mood").toString());
+                if (!mood)
+                    fail("BAD_ARGUMENT", QString("%1.mood: %2, got '%3'")
+                                             .arg(mw, MusicBed::moodIds().join(", "), mo.value("mood").toString()));
+                mi.mood = MusicBed::moodId(*mood);
+                if (mo.contains("seed") && !mo.value("seed").isNull()) {
+                    const double sd = numberOf(mo, "seed", 1, 1000000);
+                    if (sd != std::floor(sd)) fail("BAD_ARGUMENT", mw + QStringLiteral(".seed must be a whole number >= 1"));
+                    mi.seed = unsigned(sd);
+                }
+            } else {
+                if (mo.contains("seed") && !mo.value("seed").isNull())
+                    fail("BAD_ARGUMENT", mw + QStringLiteral(": 'seed' is only for 'mood' (music_bed), not 'media'"));
+                if (!mo.value("media").isString() || mo.value("media").toString().trimmed().isEmpty())
+                    fail("BAD_ARGUMENT", mw + QStringLiteral(": missing 'media' (path to an audio file)"));
+                const MediaInfo mm = probeWithoutImport(s, mo.value("media").toString(), mw);
+                if (!mm.hasAudio || mm.length <= 0)
+                    fail("NO_AUDIO", QString("%1: music file has no audio: %2").arg(mw, mm.path));
+                mi.media = mm.path;
+            }
+            if (mo.contains("db") && !mo.value("db").isNull())
+                mi.db = numberOf(mo, "db", -60.0, 12.0);
+            musicInputs << mi;
+        }
+    }
+
     // ---- 2. Resolve ALL voices and synthesize speech for spoken lines (no project mutation yet) ----
     const bool opHasVoice = op.contains("voice") && !op.value("voice").isNull() && !op.value("voice").toString().trimmed().isEmpty();
     QString defaultVoice;
@@ -381,7 +455,7 @@ void opStoryboard(Session& s, const QJsonObject& op)
     opts.rate = fmt.rate;
     opts.defaultPauseFrames = defaultPauseFrames;
     opts.tailFrames = tailFrames;
-    const Storyboard::Plan plan = Storyboard::plan(lineInputs, opts);
+    const Storyboard::Plan plan = Storyboard::plan(lineInputs, opts, musicInputs);
     if (!plan.ok) fail("BAD_ARGUMENT", plan.error);
 
     checkFrameLimit(plan.endFrame, QStringLiteral("storyboard"));
@@ -414,7 +488,52 @@ void opStoryboard(Session& s, const QJsonObject& op)
         }
     }
 
-    // ---- 4. Commit all media, clips, SFX and captions in ONE undo step ----
+    // Pre-check & prepare music beds before any project mutation
+    struct PreparedMusic {
+        QString file;
+        std::optional<MusicBedFile> bed;
+    };
+    QVector<PreparedMusic> preparedMusic;
+    int musicTrackIdx = -1;
+    if (!plan.music.isEmpty()) {
+        const double halfFrame = 0.5 / fps;
+        preparedMusic.reserve(plan.music.size());
+        for (int i = 0; i < plan.music.size(); ++i) {
+            const Storyboard::MusicSectionPlan& mp = plan.music[i];
+            const double secSeconds = double(mp.toFrame - mp.fromFrame) / fps;
+            if (!mp.mood.isEmpty()) {
+                if (secSeconds > MusicBed::kMaxLength + halfFrame)
+                    fail("BAD_ARGUMENT", QString("music[%1]: section length %2 s exceeds maximum %3 s")
+                                             .arg(i)
+                                             .arg(secSeconds, 0, 'f', 2)
+                                             .arg(MusicBed::kMaxLength));
+                MusicBed::Options bo;
+                bo.mood = *MusicBed::moodFrom(mp.mood);
+                bo.length = std::max(MusicBed::kMinLength, secSeconds);
+                bo.seed = mp.seed;
+                const MusicBedFile bf = ensureMusicBed(s.path, bo);
+                const MediaInfo bm = probeWithoutImport(s, bf.path, QStringLiteral("music[%1]").arg(i));
+                if (!bm.hasAudio || bm.length <= 0)
+                    fail("FAILED", "cannot read generated music bed: " + QDir::toNativeSeparators(bf.path));
+                preparedMusic << PreparedMusic{bm.path, bf};
+            } else {
+                preparedMusic << PreparedMusic{mp.media, std::nullopt};
+            }
+        }
+        for (int k = 0; k < tl.audio.size(); ++k) {
+            if (k == voiceTrack || k == sfxTrackIdx) continue;
+            if (!tl.audio[k].locked && isMusicTrackName(tl.audio[k].name)) {
+                const bool busy = std::any_of(tl.audio[k].clips.begin(), tl.audio[k].clips.end(),
+                                              [&](const Clip& c) { return c.start < plan.endFrame && c.end() > plan.startFrame; });
+                if (!busy) {
+                    musicTrackIdx = k;
+                    break;
+                }
+            }
+        }
+    }
+
+    // ---- 4. Commit all media, clips, SFX, music and captions in ONE undo step ----
     for (const QString& p : picturePathsToImport) s.media(p);
     for (int i = 0; i < voicePaths.size(); ++i) {
         if (voicePaths[i].isEmpty()) continue;
@@ -454,6 +573,137 @@ void opStoryboard(Session& s, const QJsonObject& op)
                                             {"clip_db", round3(placed.clipDb)},
                                             {"track", trackName({TrackKind::Audio, placed.track})}};
             }
+        }
+    }
+
+    // Place music sections on dedicated music track, ducked to sit 8..12 LU under voice while speaking
+    QJsonArray musicNotesJson;
+    if (!plan.music.isEmpty()) {
+        if (musicTrackIdx < 0) {
+            musicTrackIdx = int(s.project.timeline().audio.size());
+            s.editor.addTrack(TrackKind::Audio, musicTrackIdx);
+            s.editor.renameTrack(TrackRef{TrackKind::Audio, musicTrackIdx}, T("Musik"));
+        }
+
+        // Helper: measure BS.1770 integrated loudness of a single audio track over given timeline frame ranges
+        const auto measureTrackInRanges = [&](int trackIdx, const Ducking::Ranges& ranges) -> double {
+            if (ranges.isEmpty() || trackIdx < 0) return LoudnessMeter::kSilence;
+            Timeline solo = s.project.renderTimeline();
+            solo.masterLimiter = false;
+            solo.masterVolumeDb = 0.0;
+            for (int k = 0; k < solo.audio.size(); ++k) {
+                solo.audio[k].muted = (k != trackIdx);
+                solo.audio[k].solo = false;
+            }
+            LoudnessMeter meter;
+            for (const auto& [rFrom, rTo] : ranges) {
+                if (rTo <= rFrom) continue;
+                AudioAnalysis::timelineSound(fmt, solo, rFrom, rTo,
+                                             [&](const float* pcm, int samples, int ch, int rate) {
+                                                 if (pcm) meter.addPlanar(pcm, samples, ch, rate);
+                                             },
+                                             {}, 0);
+            }
+            return meter.integrated();
+        };
+
+        // Place all music section clips first (reusing one Media Pool entry per unique file)
+        QVector<QVector<int>> sectionClipIds(plan.music.size());
+        for (int i = 0; i < plan.music.size(); ++i) {
+            const Storyboard::MusicSectionPlan& mp = plan.music[i];
+            const MediaInfo& m = s.media(preparedMusic[i].file);
+            const QVector<Storyboard::MediaSlice> slices = Storyboard::loopSlices(mp.fromFrame, mp.toFrame, m.length);
+            for (const Storyboard::MediaSlice& sl : slices) {
+                if (s.editor.placeSourceRange(m.path, sl.materialIn, sl.materialOut, sl.timelineStart, musicTrackIdx, 1.0,
+                                              Editor::PlaceParts::Sound)
+                    <= 0)
+                    fail("FAILED", QString("could not place music on %1 (locked?)").arg(trackName({TrackKind::Audio, musicTrackIdx})));
+                for (const Clip& c : s.project.timeline().audio[musicTrackIdx].clips)
+                    if (c.start == sl.timelineStart && PathKey::same(c.mediaPath, m.path)) {
+                        sectionClipIds[i] << c.id;
+                        break;
+                    }
+            }
+        }
+
+        // Compute voice sound ranges once across the storyboard
+        const Ducking::Params baseDuck = Ducking::defaults(fps);
+        Ducking::Ranges voiceRanges;
+        double overallVoiceLufs = LoudnessMeter::kSilence;
+        if (hasAnySpoken && voiceTrack >= 0) {
+            if (const auto r = AudioAnalysis::soundRanges(fmt, s.project.renderTimeline(), {voiceTrack}, baseDuck))
+                voiceRanges = *r;
+            overallVoiceLufs = measureTrackInRanges(voiceTrack, voiceRanges);
+            if (overallVoiceLufs <= -70.0)
+                overallVoiceLufs = measureTrackInRanges(voiceTrack, {{plan.startFrame, plan.endFrame}});
+        }
+
+        for (int i = 0; i < plan.music.size(); ++i) {
+            const Storyboard::MusicSectionPlan& mp = plan.music[i];
+            const QVector<int>& ids = sectionClipIds[i];
+            if (ids.isEmpty()) continue;
+
+            Ducking::Ranges secSpoken;
+            for (const auto& [a, b] : voiceRanges) {
+                const int lo = std::max(a, mp.fromFrame);
+                const int hi = std::min(b, mp.toFrame);
+                if (hi > lo) secSpoken << qMakePair(lo, hi);
+            }
+
+            double baseDb = 0.0;
+            double duckDb = 0.0;
+            if (mp.db.has_value()) {
+                baseDb = *mp.db;
+                s.editor.modifyClips(ids, T("Musik"), [baseDb](Clip& c) { c.volumeDb = baseDb; });
+                if (!secSpoken.isEmpty()) {
+                    Ducking::Params dp = baseDuck;
+                    dp.amountDb = Storyboard::kMusicDuckDb;
+                    duckDb = dp.amountDb;
+                    s.editor.duck(ids, voiceRanges, dp);
+                }
+            } else if (!secSpoken.isEmpty()) {
+                double vLufs = measureTrackInRanges(voiceTrack, secSpoken);
+                if (vLufs <= -70.0) vLufs = measureTrackInRanges(voiceTrack, {{mp.fromFrame, mp.toFrame}});
+                if (vLufs <= -70.0) vLufs = overallVoiceLufs;
+                double mLufs = measureTrackInRanges(musicTrackIdx, secSpoken);
+                if (mLufs <= -70.0) mLufs = measureTrackInRanges(musicTrackIdx, {{mp.fromFrame, mp.toFrame}});
+                if (vLufs > -70.0 && mLufs > -70.0) {
+                    const Storyboard::DuckGain dg = Storyboard::computeMusicGain(vLufs, mLufs);
+                    baseDb = dg.baseDb;
+                    duckDb = dg.duckDb;
+                    s.editor.modifyClips(ids, T("Musik"), [baseDb](Clip& c) { c.volumeDb = baseDb; });
+                    Ducking::Params dp = baseDuck;
+                    dp.amountDb = duckDb;
+                    s.editor.duck(ids, voiceRanges, dp);
+                }
+            } else if (overallVoiceLufs > -70.0) {
+                const double mLufs = measureTrackInRanges(musicTrackIdx, {{mp.fromFrame, mp.toFrame}});
+                if (mLufs > -70.0) {
+                    const Storyboard::DuckGain dg = Storyboard::computeMusicGain(overallVoiceLufs, mLufs);
+                    baseDb = dg.baseDb;
+                    s.editor.modifyClips(ids, T("Musik"), [baseDb](Clip& c) { c.volumeDb = baseDb; });
+                }
+            }
+
+            QJsonObject mn{{"from_line", mp.fromLine},
+                           {"to_line", mp.toLine},
+                           {"from_s", seconds(mp.fromFrame, fmt)},
+                           {"to_s", seconds(mp.toFrame, fmt)},
+                           {"track", trackName({TrackKind::Audio, musicTrackIdx})},
+                           {"gain_db", round3(baseDb)}};
+            if (duckDb < 0.0) mn["duck_db"] = round3(duckDb);
+            if (!mp.mood.isEmpty()) {
+                mn["mood"] = mp.mood;
+                mn["seed"] = int(mp.seed);
+                if (preparedMusic[i].bed) {
+                    mn["file"] = QDir::toNativeSeparators(preparedMusic[i].bed->path);
+                    mn["bpm"] = preparedMusic[i].bed->info.bpm;
+                    mn["key"] = MusicBed::keyName(preparedMusic[i].bed->info.key);
+                }
+            } else {
+                mn["media"] = mp.media;
+            }
+            musicNotesJson << mn;
         }
     }
 
@@ -522,6 +772,7 @@ void opStoryboard(Session& s, const QJsonObject& op)
     }
     QJsonObject sbNote{{"length_s", seconds(plan.endFrame - plan.startFrame, fmt)}, {"lines", linesJson}};
     if (!sfxNotesJson.isEmpty()) sbNote["sfx"] = sfxNotesJson;
+    if (!musicNotesJson.isEmpty()) sbNote["music"] = musicNotesJson;
     s.notes << QJsonObject{{"storyboard", sbNote}};
 }
 
@@ -600,9 +851,9 @@ void addStoryboardOps(QVector<OpDef>& ops)
     ops << OpDef{
         "storyboard",
         "{op:'storyboard', lines:[{text?, voice?, media|shots, in?, action?, on?, pause?, hold?, sound?, "
-        "sfx?:[{sound, on?, at?, db?}], stress?:[words]}], voice?, speed?, pause?, at?, captions?, max_words?, tail?, "
-        "track?, voice_track?}",
-        "script to gapless picture story: Piper voice per line, timed shots with action-on-word alignment, sfx, captions",
+        "sfx?:[{sound, on?, at?, db?}], stress?:[words]}], music?:[{from_line, to_line?, mood|media, db?, seed?}], "
+        "voice?, speed?, pause?, at?, captions?, max_words?, tail?, track?, voice_track?}",
+        "script to gapless picture story: voices, timed shots with action-on-word, sfx, music sections, captions",
         "Each entry in lines is one spoken sentence or beat in order (text spoken via Piper, cached per line like "
         "'speak'; without text it is a silent beat and needs hold, e.g. \"2s\"). pause = silence after a line (seconds "
         "like 0.8 or time string \"0.8s\"; line value, else op pause, default 0.2 s). Picture: media (video or still "
@@ -619,16 +870,21 @@ void addStoryboardOps(QVector<OpDef>& ops)
         "sound or audio file; on = word text or 1-based number; at:'action' lands on the shot's action - default when "
         "the line has an action - or at:'start' at line start; db = optional clip volume, otherwise loudness-matched to "
         "the mix; repeated files reuse one media entry). "
+        "music:[{from_line, to_line?, mood|media, db?, seed?}] adds non-overlapping music sections by 1-based line "
+        "numbers on a 'Musik' track (from_line picture start to to_line picture end, default up to next section or end; "
+        "gaps between sections are silent stops; mood = music_bed with optional seed, media = audio file looped or cut "
+        "to length; auto-leveled and ducked to sit ~10 LU under voice while speaking, or set db explicitly). "
         "captions: true, 'karaoke', 'word' or 'lines' adds one shared subtitle track across all lines (max_words); "
         "lines[].stress:[words] emphasizes those words (text or 1-based numbers) in accent colour and larger size. "
         "voice (default for all lines; each line may override with lines[].voice using the same voice names/paths), "
         "speed (0.5..2), at (default playhead / 0), track (default V1; must be free in the range, nothing "
         "overwritten), voice_track (default first free audio track, one track for all lines). One undo step; all checks "
         "run before anything is placed. Notes: storyboard {length_s, lines:[{n, said, from_s, to_s, shots:[{media, in_s, "
-        "out_s, speed, action_at_s, word, word_at_s, off_ms}]}], sfx?:[{line, sound, at_s, start_s, target, clip_db, track}]}.",
+        "out_s, speed, action_at_s, word, word_at_s, off_ms}]}], sfx?:[{line, sound, at_s, start_s, target, clip_db, "
+        "track}], music?:[{from_line, to_line, from_s, to_s, mood|media, track, gain_db, duck_db?}]}.",
         opStoryboard,
         {},
-        {{"lines[]", kLineKeys}, {"lines[].shots[]", kShotKeys}, {"lines[].sfx[]", kSfxKeys}}};
+        {{"lines[]", kLineKeys}, {"lines[].shots[]", kShotKeys}, {"lines[].sfx[]", kSfxKeys}, {"music[]", kMusicKeys}}};
 }
 
 } // namespace Cli::detail
