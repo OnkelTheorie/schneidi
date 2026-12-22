@@ -10,21 +10,26 @@
 #include "cli/Commands.h"
 #include "cli/Sandbox.h"
 #include "core/AiMemory.h"
+#include "core/I18n.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QUndoStack>
 
 namespace {
@@ -718,6 +723,123 @@ void dialog()
     off.accept();
     CHECK(!AiMemory::notes().enabled);
     CHECK_EQ(AiMemory::notes().list.size(), 2); // switched off, not deleted
+
+    // Preferences in the dialog: kind & scope shown and editable even when adapt is OFF, delete-all-preferences with
+    // confirmation, and layout usable at 360 px width
+    CHECK(AiMemory::setNotesEnabled(true));
+    for (const AiMemory::Note& n : AiMemory::notes().list) CHECK(AiMemory::removeNote(n.id));
+    CHECK(AiMemory::setRules("kurze Regel"));
+    const int ordId = AiMemory::addNote("Normale Notiz bleibt");
+    AiMemory::setAdaptEnabled(true);
+    const int prefA = AiMemory::addNote("Blitze lenken ab; höchstens einer auf dem Peak", nullptr, nullptr, nullptr,
+                                        AiMemory::Kind::Avoid, "gaming");
+    const int prefB = AiMemory::addNote("Warmes Licht bevorzugen", nullptr, nullptr, nullptr, AiMemory::Kind::Likes, "");
+    CHECK(ordId > 0 && prefA > 0 && prefB > 0);
+    // Turn adapt OFF: list stays visible, editable and deletable in the dialog
+    AiMemory::setAdaptEnabled(false);
+    {
+        AiMemoryDialog dlg(QString("Projektregel"));
+        dlg.resize(360, 640);
+        dlg.show();
+        QApplication::processEvents();
+        // 360 px width check
+        CHECK(dlg.minimumSizeHint().width() <= 360);
+        CHECK(dlg.width() <= 360);
+        for (QWidget* w : dlg.findChildren<QWidget*>()) {
+            if (!w->isVisibleTo(&dlg)) continue;
+            const int r = w->mapTo(&dlg, QPoint(w->width(), 0)).x();
+            if (!CHECK(r <= dlg.width() + 1))
+                std::printf("       overflow at 360px: %s (%s) right=%d dlg=%d\n", w->metaObject()->className(),
+                            qPrintable(w->objectName()), r, dlg.width());
+        }
+        auto* l = dlg.findChild<QListWidget*>("ai_notes");
+        auto* kindBox = dlg.findChild<QComboBox*>("ai_note_kind");
+        auto* scopeEdit = dlg.findChild<QLineEdit*>("ai_note_scope");
+        auto* clearBtn = dlg.findChild<QPushButton*>("ai_notes_clear_preferences");
+        if (!CHECK(l && kindBox && scopeEdit && clearBtn)) return;
+        CHECK_EQ(l->count(), 3);
+        CHECK(!kindBox->isEnabled() && !scopeEdit->isEnabled());
+        CHECK(clearBtn->isVisible() && clearBtn->isEnabled());
+        // Select prefA (row 1): kind and scope shown and editable
+        l->setCurrentRow(1);
+        l->item(1)->setSelected(true);
+        CHECK(kindBox->isEnabled() && scopeEdit->isEnabled());
+        CHECK_EQ(kindBox->currentData().toInt(), int(AiMemory::Kind::Avoid));
+        CHECK_EQ(scopeEdit->text(), QString("gaming"));
+        CHECK(l->item(1)->toolTip().contains("gaming"));
+        kindBox->setCurrentIndex(kindBox->findData(int(AiMemory::Kind::Likes)));
+        scopeEdit->setText("portrait 9:16");
+        // Nothing persisted before OK
+        CHECK(AiMemory::notes().list[1].kind == AiMemory::Kind::Avoid && AiMemory::notes().list[1].scope == "gaming");
+        dlg.accept();
+        CHECK(dlg.changed());
+        const QVector<AiMemory::Note> after = AiMemory::notes().list;
+        if (CHECK_EQ(after.size(), 3)) {
+            CHECK(after[1].kind == AiMemory::Kind::Likes);
+            CHECK_EQ(after[1].scope, QString("portrait 9:16"));
+        }
+    }
+    // Delete all learned preferences: asks first (No keeps them; Yes removes only preferences; Cancel undoes)
+    {
+        AiMemoryDialog dlg;
+        dlg.show();
+        auto* l = dlg.findChild<QListWidget*>("ai_notes");
+        auto* clearBtn = dlg.findChild<QPushButton*>("ai_notes_clear_preferences");
+        if (!CHECK(l && clearBtn)) return;
+        bool asked = false;
+        QTimer::singleShot(0, &dlg, [&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                asked = true;
+                box->button(QMessageBox::No)->click();
+            }
+        });
+        clearBtn->click();
+        CHECK(asked);
+        CHECK_EQ(l->count(), 3); // No kept all
+        asked = false;
+        QTimer::singleShot(0, &dlg, [&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                asked = true;
+                box->button(QMessageBox::Yes)->click();
+            }
+        });
+        clearBtn->click();
+        CHECK(asked);
+        CHECK_EQ(l->count(), 1); // only ordinary note remains
+        CHECK_EQ(l->item(0)->text(), QString("Normale Notiz bleibt"));
+        CHECK(!clearBtn->isEnabled());
+        dlg.reject(); // Cancel keeps all 3 on disk
+        CHECK_EQ(AiMemory::notes().list.size(), 3);
+    }
+    {
+        AiMemoryDialog dlg;
+        dlg.show();
+        auto* clearBtn = dlg.findChild<QPushButton*>("ai_notes_clear_preferences");
+        QTimer::singleShot(0, &dlg, [&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                box->button(QMessageBox::Yes)->click();
+        });
+        clearBtn->click();
+        dlg.accept();
+        CHECK(dlg.changed());
+        const QVector<AiMemory::Note> left = AiMemory::notes().list;
+        if (CHECK_EQ(left.size(), 1)) CHECK_EQ(left[0].id, ordId);
+    }
+    // Suggestion banner + 360 px width check
+    CHECK(AiMemory::suggestRules("# Stil\n- Kurz"));
+    {
+        AiMemoryDialog dlg(QString{});
+        dlg.resize(360, 680);
+        dlg.show();
+        QApplication::processEvents();
+        CHECK(dlg.minimumSizeHint().width() <= 360);
+        CHECK(dlg.width() <= 360);
+    }
+    CHECK(AiMemory::dropSuggestion("# Stil\n- Kurz"));
+    // English translations present for the new dialog labels
+    CHECK_EQ(I18n::translate("en", "Mag ich"), QString("Like"));
+    CHECK_EQ(I18n::translate("en", "Vermeiden"), QString("Avoid"));
+    CHECK_EQ(I18n::translate("en", "Vorlieben löschen…"), QString("Delete preferences…"));
 }
 
 } // namespace

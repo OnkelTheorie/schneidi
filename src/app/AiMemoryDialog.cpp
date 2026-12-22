@@ -3,23 +3,135 @@
 
 #include "app/Theme.h"
 #include "core/I18n.h"
+#include "ui/touch/Touch.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QLocale>
+#include <QMessageBox>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QShortcut>
+#include <QSignalBlocker>
+#include <QStyledItemDelegate>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTextCursor>
 #include <QVBoxLayout>
 
 namespace {
+
+constexpr int kRoleId = Qt::UserRole;
+constexpr int kRoleKind = Qt::UserRole + 1;
+constexpr int kRoleScope = Qt::UserRole + 2;
+constexpr int kRoleDate = Qt::UserRole + 3;
+
+QString kindLabel(AiMemory::Kind kind)
+{
+    switch (kind) {
+    case AiMemory::Kind::Likes: return T("Mag ich");
+    case AiMemory::Kind::Avoid: return T("Vermeiden");
+    case AiMemory::Kind::Note: break;
+    }
+    return T("Notiz");
+}
+
+// Draws each note with its optional kind badge and scope line above the wrapped text, while keeping Qt::DisplayRole
+// and Qt::EditRole as the pure note text (so double-click edits only the text).
+class NoteItemDelegate : public QStyledItemDelegate {
+public:
+    explicit NoteItemDelegate(QListWidget* list) : QStyledItemDelegate(list), m_list(list) {}
+
+    void paint(QPainter* p, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        const auto kind = AiMemory::Kind(index.data(kRoleKind).toInt());
+        const QString scope = index.data(kRoleScope).toString().simplified();
+        const bool hasMeta = kind != AiMemory::Kind::Note || !scope.isEmpty();
+
+        p->save();
+        if (opt.state & QStyle::State_Selected)
+            p->fillRect(opt.rect, opt.palette.highlight());
+        else if (opt.backgroundBrush.style() != Qt::NoBrush)
+            p->fillRect(opt.rect, opt.backgroundBrush);
+
+        const bool selected = opt.state & QStyle::State_Selected;
+        const bool enabled = opt.state & QStyle::State_Enabled;
+        QRect area = opt.rect.adjusted(6, 4, -6, -4);
+        if (hasMeta) {
+            QFont metaFont = opt.font;
+            metaFont.setPointSizeF(std::max(7.5, metaFont.pointSizeF() - 1.0));
+            metaFont.setBold(true);
+            const QFontMetrics fm(metaFont);
+            const QString tag = kindLabel(kind);
+            const int pillW = std::min(area.width(), fm.horizontalAdvance(tag) + 10);
+            const int pillH = fm.height() + 2;
+            const QRect pill(area.left(), area.top(), pillW, pillH);
+            const QColor accent = kind == AiMemory::Kind::Likes   ? Theme::meterLow
+                                  : kind == AiMemory::Kind::Avoid ? Theme::warning
+                                                                  : Theme::textDim;
+            const QColor bg = selected ? Theme::mix(opt.palette.highlight().color(), accent, 0.35)
+                                       : Theme::mix(Theme::panel, accent, 0.22);
+            p->setRenderHint(QPainter::Antialiasing, true);
+            p->setPen(Qt::NoPen);
+            p->setBrush(enabled ? bg : Theme::control);
+            p->drawRoundedRect(pill, 3, 3);
+            p->setFont(metaFont);
+            p->setPen(selected ? opt.palette.highlightedText().color() : (enabled ? accent : Theme::textFaint));
+            p->drawText(pill, Qt::AlignCenter, fm.elidedText(tag, Qt::ElideRight, pillW - 4));
+
+            if (!scope.isEmpty() && area.width() > pillW + 8) {
+                metaFont.setBold(false);
+                p->setFont(metaFont);
+                const QFontMetrics sfm(metaFont);
+                const QRect scopeRect(pill.right() + 6, area.top(), area.right() - (pill.right() + 6), pillH);
+                p->setPen(selected ? opt.palette.highlightedText().color()
+                                   : (enabled ? Theme::textDim : Theme::textFaint));
+                p->drawText(scopeRect, Qt::AlignVCenter | Qt::AlignLeft,
+                            sfm.elidedText(scope, Qt::ElideRight, scopeRect.width()));
+            }
+            area.setTop(area.top() + pillH + 3);
+        }
+
+        p->setFont(opt.font);
+        p->setPen(selected ? opt.palette.highlightedText().color() : (enabled ? opt.palette.text().color() : Theme::textFaint));
+        p->drawText(area, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, opt.text);
+        p->restore();
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        const int avail = std::max(120, (m_list && m_list->viewport() ? m_list->viewport()->width() : opt.rect.width()) - 12);
+        const auto kind = AiMemory::Kind(index.data(kRoleKind).toInt());
+        const QString scope = index.data(kRoleScope).toString().simplified();
+        const bool hasMeta = kind != AiMemory::Kind::Note || !scope.isEmpty();
+
+        int h = 8; // top + bottom padding
+        if (hasMeta) {
+            QFont metaFont = opt.font;
+            metaFont.setPointSizeF(std::max(7.5, metaFont.pointSizeF() - 1.0));
+            metaFont.setBold(true);
+            h += QFontMetrics(metaFont).height() + 5;
+        }
+        const QRect textBounds = QFontMetrics(opt.font).boundingRect(QRect(0, 0, avail, 10000), Qt::AlignLeft | Qt::TextWordWrap, opt.text);
+        h += std::max(QFontMetrics(opt.font).height(), textBounds.height());
+        return {avail + 12, h};
+    }
+
+private:
+    QListWidget* m_list = nullptr;
+};
 
 QLabel* heading(const QString& text)
 {
@@ -55,7 +167,7 @@ AiMemoryDialog::Page AiMemoryDialog::makePage(const QString& title, const QStrin
     p.edit->setPlaceholderText(T("Zum Beispiel:\n- Untertitel immer gelb, höchstens 4 Wörter\n- Keine Zooms auf Gesichter\n"
                                  "- Musik leiser als die Stimme"));
     p.edit->setTabChangesFocus(true);
-    p.edit->setMinimumSize(300, 120);
+    p.edit->setMinimumSize(180, 100);
     layout->addWidget(p.edit, 1);
     auto* row = new QHBoxLayout;
     auto* load = new QPushButton(T("Aus Datei laden…"));
@@ -94,9 +206,8 @@ QWidget* AiMemoryDialog::makeSuggestion()
     text->setObjectName("ai_suggestion_text");
     text->setReadOnly(true);
     text->setTabChangesFocus(true);
-    text->setMinimumSize(300, 110);
+    text->setMinimumSize(180, 90);
     layout->addWidget(text, 1);
-    auto* row = new QHBoxLayout;
     m_take = new QPushButton;
     m_take->setObjectName("ai_suggestion_take");
     m_take->setAutoDefault(false);
@@ -108,10 +219,9 @@ QWidget* AiMemoryDialog::makeSuggestion()
         m_suggestion = Suggestion::Discarded;
         m_suggestBox->hide();
     });
-    row->addWidget(m_take);
-    row->addWidget(discard);
-    row->addStretch(1);
-    layout->addLayout(row);
+    // Stacked with AlignLeft so the long take-button and discard both fit comfortably at 360 px width
+    layout->addWidget(m_take, 0, Qt::AlignLeft);
+    layout->addWidget(discard, 0, Qt::AlignLeft);
     return box;
 }
 
@@ -139,6 +249,7 @@ AiMemoryDialog::AiMemoryDialog(const std::optional<QString>& projectRules, QWidg
 {
     setWindowTitle(T("Regeln und Notizen für die KI"));
     auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(10, 10, 10, 10);
 
     if (!m_suggested.isEmpty()) {
         m_suggestBox = makeSuggestion();
@@ -147,6 +258,8 @@ AiMemoryDialog::AiMemoryDialog(const std::optional<QString>& projectRules, QWidg
     layout->addWidget(heading(T("Deine Regeln")));
     m_tabs = new QTabWidget;
     m_tabs->setObjectName("ai_rules_tabs");
+    m_tabs->setUsesScrollButtons(true);
+    m_tabs->tabBar()->setExpanding(false);
     layout->addWidget(m_tabs, 3);
     m_general = makePage(T("Alle Projekte"), T("Daran hält sich jede KI, in allen Projekten. Sie ändert hier nie etwas."),
                          AiMemory::rulesText(), "ai_rules");
@@ -176,15 +289,50 @@ AiMemoryDialog::AiMemoryDialog(const std::optional<QString>& projectRules, QWidg
     m_notes = new QListWidget;
     m_notes->setObjectName("ai_notes");
     m_notes->setWordWrap(true);
+    m_notes->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_notes->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    m_notes->setMinimumHeight(90);
+    m_notes->setMinimumSize(180, 90);
+    m_notes->setItemDelegate(new NoteItemDelegate(m_notes));
     for (const AiMemory::Note& n : m_opened.list) {
         auto* item = new QListWidgetItem(n.text, m_notes);
-        item->setData(Qt::UserRole, n.id);
+        item->setData(kRoleId, n.id);
+        item->setData(kRoleKind, int(n.kind));
+        item->setData(kRoleScope, n.scope);
+        item->setData(kRoleDate, n.date);
         item->setFlags(item->flags() | Qt::ItemIsEditable);
-        item->setToolTip(T("Gemerkt am %1. Doppelklick zum Ändern.").arg(QLocale().toString(n.date, QLocale::ShortFormat)));
+        refreshItemToolTip(item);
     }
     layout->addWidget(m_notes, 2);
+
+    // Editable kind and scope for the selected note (usable at 360 px width)
+    m_noteEditor = new QWidget;
+    auto* metaRow = new QHBoxLayout(m_noteEditor);
+    metaRow->setContentsMargins(0, 0, 0, 0);
+    metaRow->setSpacing(6);
+    m_noteKind = new QComboBox;
+    m_noteKind->setObjectName("ai_note_kind");
+    m_noteKind->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_noteKind->setMinimumContentsLength(6);
+    m_noteKind->addItem(T("Notiz"), int(AiMemory::Kind::Note));
+    m_noteKind->addItem(T("Mag ich"), int(AiMemory::Kind::Likes));
+    m_noteKind->addItem(T("Vermeiden"), int(AiMemory::Kind::Avoid));
+    m_noteKind->setToolTip(T("Art der Notiz: normale Notiz oder gelernte Vorliebe"));
+    m_noteScope = new QLineEdit;
+    m_noteScope->setObjectName("ai_note_scope");
+    m_noteScope->setPlaceholderText(T("Gilt für (leer = überall, z. B. Gaming, 9:16)"));
+    m_noteScope->setMaxLength(int(AiMemory::kMaxScope));
+    m_noteScope->setClearButtonEnabled(true);
+    m_noteScope->setMinimumWidth(60);
+    m_noteScope->setToolTip(T("Bereich, für den diese Notiz gilt (leer = überall)"));
+    metaRow->addWidget(m_noteKind);
+    metaRow->addWidget(m_noteScope, 1);
+    layout->addWidget(m_noteEditor);
+    connect(m_noteKind, &QComboBox::currentIndexChanged, this, &AiMemoryDialog::applyNoteMeta);
+    connect(m_noteScope, &QLineEdit::textChanged, this, &AiMemoryDialog::applyNoteMeta);
+
+    auto* noteButtons = new QHBoxLayout;
+    noteButtons->setContentsMargins(0, 0, 0, 0);
+    noteButtons->setSpacing(6);
     m_delete = new QPushButton(T("Löschen"));
     m_delete->setObjectName("ai_notes_delete");
     m_delete->setAutoDefault(false);
@@ -195,7 +343,15 @@ AiMemoryDialog::AiMemoryDialog(const std::optional<QString>& projectRules, QWidg
     connect(m_delete, &QPushButton::clicked, this, removeSelected);
     auto* del = new QShortcut(QKeySequence::Delete, m_notes, nullptr, nullptr, Qt::WidgetShortcut);
     connect(del, &QShortcut::activated, this, removeSelected);
-    layout->addWidget(m_delete, 0, Qt::AlignLeft);
+    m_clearPrefs = new QPushButton(T("Vorlieben löschen…"));
+    m_clearPrefs->setObjectName("ai_notes_clear_preferences");
+    m_clearPrefs->setAutoDefault(false);
+    m_clearPrefs->setToolTip(T("Alle gelernten Vorlieben („Mag ich“ / „Vermeiden“) löschen; normale Notizen und Regeln bleiben."));
+    connect(m_clearPrefs, &QPushButton::clicked, this, &AiMemoryDialog::clearPreferences);
+    noteButtons->addWidget(m_delete);
+    noteButtons->addWidget(m_clearPrefs);
+    noteButtons->addStretch(1);
+    layout->addLayout(noteButtons);
 
     layout->addSpacing(8);
     layout->addWidget(wrapped(T("Allgemeine Regeln und Notizen liegen nur auf diesem Gerät. Arbeitest du mit einer KI, geht der Text mit jeder "
@@ -218,6 +374,7 @@ AiMemoryDialog::AiMemoryDialog(const std::optional<QString>& projectRules, QWidg
     connect(m_tabs, &QTabWidget::currentChanged, this, &AiMemoryDialog::updateState);
     connect(m_notes, &QListWidget::itemSelectionChanged, this, &AiMemoryDialog::updateState);
     updateState();
+    Touch::narrowForPhone(this, 310); // keeps long check-box texts and narrow layouts usable at 360 px width
     resize(520, m_suggestBox ? 740 : 560);
 }
 
@@ -238,11 +395,83 @@ void AiMemoryDialog::updateState()
     // A text that was too long already may stay so (its start counts) while something else is changed
     m_ok->setEnabled(!m_general.tooLong() && !m_project.tooLong());
     const bool any = m_notes->count() > 0;
+    int prefCount = 0;
+    for (int i = 0; i < m_notes->count(); ++i)
+        if (AiMemory::Kind(m_notes->item(i)->data(kRoleKind).toInt()) != AiMemory::Kind::Note) ++prefCount;
     m_empty->setVisible(!any);
     m_notes->setVisible(any);
+    m_noteEditor->setVisible(any);
     m_delete->setVisible(any);
+    m_clearPrefs->setVisible(any);
     m_notes->setEnabled(m_enabled->isChecked());
     m_delete->setEnabled(m_enabled->isChecked() && !m_notes->selectedItems().isEmpty());
+    m_clearPrefs->setEnabled(m_enabled->isChecked() && prefCount > 0);
+    updateNoteEditor();
+}
+
+void AiMemoryDialog::refreshItemToolTip(QListWidgetItem* item) const
+{
+    if (!item) return;
+    const auto kind = AiMemory::Kind(item->data(kRoleKind).toInt());
+    const QString scope = item->data(kRoleScope).toString().simplified();
+    const QDate date = item->data(kRoleDate).toDate();
+    QStringList parts;
+    if (kind != AiMemory::Kind::Note) parts << kindLabel(kind);
+    if (!scope.isEmpty()) parts << T("Gilt für: %1").arg(scope);
+    parts << (date.isValid() ? T("Gemerkt am %1. Doppelklick zum Ändern.").arg(QLocale().toString(date, QLocale::ShortFormat))
+                             : T("Doppelklick zum Ändern."));
+    item->setToolTip(parts.join(QStringLiteral(" · ")));
+}
+
+void AiMemoryDialog::updateNoteEditor()
+{
+    const QList<QListWidgetItem*> sel = m_notes->selectedItems();
+    const bool single = m_enabled->isChecked() && sel.size() == 1;
+    const QSignalBlocker bk(m_noteKind), bs(m_noteScope);
+    m_noteKind->setEnabled(single);
+    m_noteScope->setEnabled(single);
+    if (single) {
+        const QListWidgetItem* item = sel.first();
+        m_noteKind->setCurrentIndex(std::max(0, m_noteKind->findData(item->data(kRoleKind).toInt())));
+        m_noteScope->setText(item->data(kRoleScope).toString());
+    } else {
+        m_noteKind->setCurrentIndex(0);
+        m_noteScope->clear();
+    }
+}
+
+void AiMemoryDialog::applyNoteMeta()
+{
+    const QList<QListWidgetItem*> sel = m_notes->selectedItems();
+    if (sel.size() != 1) return;
+    QListWidgetItem* item = sel.first();
+    item->setData(kRoleKind, m_noteKind->currentData().toInt());
+    item->setData(kRoleScope, m_noteScope->text().simplified());
+    refreshItemToolTip(item);
+    m_notes->doItemsLayout();
+    m_notes->viewport()->update();
+    // Update preference delete button state without resetting the line edit cursor
+    int prefCount = 0;
+    for (int i = 0; i < m_notes->count(); ++i)
+        if (AiMemory::Kind(m_notes->item(i)->data(kRoleKind).toInt()) != AiMemory::Kind::Note) ++prefCount;
+    m_clearPrefs->setEnabled(m_enabled->isChecked() && prefCount > 0);
+}
+
+void AiMemoryDialog::clearPreferences()
+{
+    QList<QListWidgetItem*> prefs;
+    for (int i = 0; i < m_notes->count(); ++i)
+        if (AiMemory::Kind(m_notes->item(i)->data(kRoleKind).toInt()) != AiMemory::Kind::Note)
+            prefs << m_notes->item(i);
+    if (prefs.isEmpty()) return;
+    const QString question = prefs.size() == 1
+                                 ? T("Die gelernte Vorliebe löschen? Normale Notizen und Regeln bleiben.")
+                                 : T("Alle %1 gelernten Vorlieben löschen? Normale Notizen und Regeln bleiben.").arg(prefs.size());
+    if (QMessageBox::question(this, T("Vorlieben löschen"), question, QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+        != QMessageBox::Yes)
+        return;
+    qDeleteAll(prefs);
+    updateState();
 }
 
 bool AiMemoryDialog::loadRules(const QString& path)
@@ -263,10 +492,10 @@ bool AiMemoryDialog::loadRules(const QString& path)
 
 void AiMemoryDialog::accept()
 {
-    const auto openedText = [this](int id) {
+    const auto openedNote = [this](int id) -> const AiMemory::Note* {
         for (const AiMemory::Note& n : m_opened.list)
-            if (n.id == id) return n.text;
-        return QString();
+            if (n.id == id) return &n;
+        return nullptr;
     };
     QString err;
     const auto failed = [&] {
@@ -274,13 +503,24 @@ void AiMemoryDialog::accept()
         m_message->show();
     };
     // Everything that can be refused first: a half saved dialog could not be cancelled any more
-    for (int i = 0; i < m_notes->count(); ++i)
-        if (const qsizetype n = m_notes->item(i)->text().simplified().size(); n > AiMemory::kMaxNote && m_notes->item(i)->text().simplified() != openedText(m_notes->item(i)->data(Qt::UserRole).toInt())) {
+    for (int i = 0; i < m_notes->count(); ++i) {
+        const QListWidgetItem* item = m_notes->item(i);
+        const AiMemory::Note* was = openedNote(item->data(kRoleId).toInt());
+        const QString txt = item->text().simplified();
+        if (const qsizetype n = txt.size(); n > AiMemory::kMaxNote && (!was || txt != was->text)) {
             m_notes->setCurrentRow(i);
             m_message->setText(T("Diese Notiz ist zu lang: %1 von höchstens %2 Zeichen").arg(n).arg(AiMemory::kMaxNote));
             m_message->show();
             return;
         }
+        const QString sc = item->data(kRoleScope).toString().simplified();
+        if (const qsizetype n = sc.size(); n > AiMemory::kMaxScope && (!was || sc != was->scope)) {
+            m_notes->setCurrentRow(i);
+            m_message->setText(T("Der Bereich dieser Notiz ist zu lang: %1 von höchstens %2 Zeichen").arg(n).arg(AiMemory::kMaxScope));
+            m_message->show();
+            return;
+        }
+    }
     if (m_general.tooLong() || m_project.tooLong()) return; // (OK is off then)
     if (const QString rules = m_general.text(); rules != m_general.opened) {
         if (!AiMemory::setRules(rules, &err)) return failed();
@@ -293,14 +533,24 @@ void AiMemoryDialog::accept()
         m_changed = true;
     }
     for (AiMemory::Note& n : m_opened.list) {
-        QString text, code;
+        QListWidgetItem* found = nullptr;
         for (int i = 0; i < m_notes->count(); ++i)
-            if (m_notes->item(i)->data(Qt::UserRole).toInt() == n.id) text = m_notes->item(i)->text().simplified();
-        if (text == n.text) continue;
+            if (m_notes->item(i)->data(kRoleId).toInt() == n.id) {
+                found = m_notes->item(i);
+                break;
+            }
+        const QString text = found ? found->text().simplified() : QString();
+        const auto kind = found ? AiMemory::Kind(found->data(kRoleKind).toInt()) : n.kind;
+        const QString scope = found ? found->data(kRoleScope).toString().simplified() : n.scope;
+        if (found && text == n.text && kind == n.kind && scope == n.scope) continue;
+        QString code;
         // Emptied = deleted; one an AI removed meanwhile (NOT_FOUND) is gone as well
-        const bool ok = text.isEmpty() ? AiMemory::removeNote(n.id, &err, &code) : AiMemory::changeNote(n.id, text, &err, &code);
+        const bool ok = text.isEmpty() ? AiMemory::removeNote(n.id, &err, &code)
+                                       : AiMemory::changeNote(n.id, text, &err, &code, kind, scope);
         if (!ok && code != QLatin1String("NOT_FOUND")) return failed();
         n.text = text;
+        n.kind = kind;
+        n.scope = scope;
         m_changed = true;
     }
     // (a suggestion replaced by a newer one meanwhile: that one waits for the next time)

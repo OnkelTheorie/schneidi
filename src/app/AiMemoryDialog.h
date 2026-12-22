@@ -7,8 +7,11 @@
 #include <optional>
 
 class QCheckBox;
+class QComboBox;
 class QLabel;
+class QLineEdit;
 class QListWidget;
+class QListWidgetItem;
 class QPlainTextEdit;
 class QPushButton;
 class QTabWidget;
@@ -35,6 +38,10 @@ public:
 
 private:
     void updateState();
+    void updateNoteEditor();
+    void applyNoteMeta();
+    void clearPreferences();
+    void refreshItemToolTip(QListWidgetItem* item) const;
     QWidget* makeSuggestion();
     void takeSuggestion();
     bool projectShown() const;
@@ -63,8 +70,12 @@ private:
     QCheckBox* m_accept = nullptr; // rules that came with the project: hold only with this
     QCheckBox* m_enabled;
     QListWidget* m_notes;
+    QWidget* m_noteEditor = nullptr;
+    QComboBox* m_noteKind = nullptr;
+    QLineEdit* m_noteScope = nullptr;
     QLabel* m_empty;
     QPushButton* m_delete;
+    QPushButton* m_clearPrefs = nullptr;
     QPushButton* m_ok = nullptr;
     QLabel* m_message;
 };

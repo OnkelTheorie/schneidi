@@ -4467,5 +4467,18 @@
  "Viel Text (%1 % der Zeit, %2 von %3 Einstellungen): „%4“ – streiche, was das Bild schon zeigt": "Much text (%1 % of the time, %2 of %3 shots): “%4” – drop what the picture already shows",
  "KI an mich anpassen": "Adapt the AI to me",
  "Vorlieben": "Preferences",
- "Merkt sich nach deiner Rückmeldung und Rückfrage, was du magst oder meiden willst. Aus: nichts davon wird gespeichert oder an eine KI weitergegeben; vorhandene Einträge bleiben in „Regeln und Notizen“.": "Remembers what you like or want to avoid after your feedback and confirmation. Off: none of this is saved or given to any AI; existing entries stay in “Rules and Notes”."
+ "Merkt sich nach deiner Rückmeldung und Rückfrage, was du magst oder meiden willst. Aus: nichts davon wird gespeichert oder an eine KI weitergegeben; vorhandene Einträge bleiben in „Regeln und Notizen“.": "Remembers what you like or want to avoid after your feedback and confirmation. Off: none of this is saved or given to any AI; existing entries stay in “Rules and Notes”.",
+ "Mag ich": "Like",
+ "Vermeiden": "Avoid",
+ "Art der Notiz: normale Notiz oder gelernte Vorliebe": "Kind of note: ordinary note or learned preference",
+ "Gilt für (leer = überall, z. B. Gaming, 9:16)": "Applies to (empty = everywhere, e.g. gaming, 9:16)",
+ "Bereich, für den diese Notiz gilt (leer = überall)": "Scope this note applies to (empty = everywhere)",
+ "Vorlieben löschen…": "Delete preferences…",
+ "Alle gelernten Vorlieben („Mag ich“ / „Vermeiden“) löschen; normale Notizen und Regeln bleiben.": "Delete all learned preferences (“Like” / “Avoid”); ordinary notes and rules stay.",
+ "Vorlieben löschen": "Delete preferences",
+ "Die gelernte Vorliebe löschen? Normale Notizen und Regeln bleiben.": "Delete the learned preference? Ordinary notes and rules stay.",
+ "Alle %1 gelernten Vorlieben löschen? Normale Notizen und Regeln bleiben.": "Delete all %1 learned preferences? Ordinary notes and rules stay.",
+ "Der Bereich dieser Notiz ist zu lang: %1 von höchstens %2 Zeichen": "The scope of this note is too long: %1 of at most %2 characters",
+ "Doppelklick zum Ändern.": "Double-click to change.",
+ "Gilt für: %1": "Applies to: %1"
 }
