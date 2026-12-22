@@ -3,6 +3,7 @@
 #include "core/AiMemory.h"
 
 #include <QDialog>
+#include <QSet>
 
 #include <optional>
 
@@ -58,6 +59,7 @@ private:
     Page makePage(const QString& title, const QString& hint, const QString& rules, const QString& name);
 
     AiMemory::Notes m_opened;
+    QSet<int> m_clearedPrefIds; // ids removed via "Delete preferences…" (deleted only if still a preference on disk)
     bool m_changed = false;
     QString m_suggested; // as it was when the dialog opened
     Suggestion m_suggestion = Suggestion::None;

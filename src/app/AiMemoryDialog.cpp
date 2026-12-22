@@ -33,12 +33,19 @@ constexpr int kRoleId = Qt::UserRole;
 constexpr int kRoleKind = Qt::UserRole + 1;
 constexpr int kRoleScope = Qt::UserRole + 2;
 constexpr int kRoleDate = Qt::UserRole + 3;
+constexpr int kRoleRawKind = Qt::UserRole + 4;
 
-QString kindLabel(AiMemory::Kind kind)
+bool isLearnedPreference(AiMemory::Kind kind)
+{
+    return kind == AiMemory::Kind::Likes || kind == AiMemory::Kind::Avoid;
+}
+
+QString kindLabel(AiMemory::Kind kind, const QString& rawKind = {})
 {
     switch (kind) {
     case AiMemory::Kind::Likes: return T("Mag ich");
     case AiMemory::Kind::Avoid: return T("Vermeiden");
+    case AiMemory::Kind::Unknown: return rawKind.isEmpty() ? QStringLiteral("unknown") : rawKind;
     case AiMemory::Kind::Note: break;
     }
     return T("Notiz");
@@ -55,6 +62,7 @@ public:
         QStyleOptionViewItem opt(option);
         initStyleOption(&opt, index);
         const auto kind = AiMemory::Kind(index.data(kRoleKind).toInt());
+        const QString rawKind = index.data(kRoleRawKind).toString();
         const QString scope = index.data(kRoleScope).toString().simplified();
         const bool hasMeta = kind != AiMemory::Kind::Note || !scope.isEmpty();
 
@@ -72,7 +80,7 @@ public:
             metaFont.setPointSizeF(std::max(7.5, metaFont.pointSizeF() - 1.0));
             metaFont.setBold(true);
             const QFontMetrics fm(metaFont);
-            const QString tag = kindLabel(kind);
+            const QString tag = kindLabel(kind, rawKind);
             const int pillW = std::min(area.width(), fm.horizontalAdvance(tag) + 10);
             const int pillH = fm.height() + 2;
             const QRect pill(area.left(), area.top(), pillW, pillH);
@@ -299,7 +307,8 @@ AiMemoryDialog::AiMemoryDialog(const std::optional<QString>& projectRules, QWidg
         item->setData(kRoleKind, int(n.kind));
         item->setData(kRoleScope, n.scope);
         item->setData(kRoleDate, n.date);
-        item->setFlags(item->flags() | Qt::ItemIsEditable);
+        item->setData(kRoleRawKind, n.rawKind);
+        if (!n.isUnknownKind()) item->setFlags(item->flags() | Qt::ItemIsEditable);
         refreshItemToolTip(item);
     }
     layout->addWidget(m_notes, 2);
@@ -397,7 +406,7 @@ void AiMemoryDialog::updateState()
     const bool any = m_notes->count() > 0;
     int prefCount = 0;
     for (int i = 0; i < m_notes->count(); ++i)
-        if (AiMemory::Kind(m_notes->item(i)->data(kRoleKind).toInt()) != AiMemory::Kind::Note) ++prefCount;
+        if (isLearnedPreference(AiMemory::Kind(m_notes->item(i)->data(kRoleKind).toInt()))) ++prefCount;
     m_empty->setVisible(!any);
     m_notes->setVisible(any);
     m_noteEditor->setVisible(any);
@@ -413,13 +422,15 @@ void AiMemoryDialog::refreshItemToolTip(QListWidgetItem* item) const
 {
     if (!item) return;
     const auto kind = AiMemory::Kind(item->data(kRoleKind).toInt());
+    const QString rawKind = item->data(kRoleRawKind).toString();
     const QString scope = item->data(kRoleScope).toString().simplified();
     const QDate date = item->data(kRoleDate).toDate();
     QStringList parts;
-    if (kind != AiMemory::Kind::Note) parts << kindLabel(kind);
+    if (kind != AiMemory::Kind::Note) parts << kindLabel(kind, rawKind);
     if (!scope.isEmpty()) parts << T("Gilt für: %1").arg(scope);
-    parts << (date.isValid() ? T("Gemerkt am %1. Doppelklick zum Ändern.").arg(QLocale().toString(date, QLocale::ShortFormat))
-                             : T("Doppelklick zum Ändern."));
+    if (kind != AiMemory::Kind::Unknown)
+        parts << (date.isValid() ? T("Gemerkt am %1. Doppelklick zum Ändern.").arg(QLocale().toString(date, QLocale::ShortFormat))
+                                 : T("Doppelklick zum Ändern."));
     item->setToolTip(parts.join(QStringLiteral(" · ")));
 }
 
@@ -428,15 +439,31 @@ void AiMemoryDialog::updateNoteEditor()
     const QList<QListWidgetItem*> sel = m_notes->selectedItems();
     const bool single = m_enabled->isChecked() && sel.size() == 1;
     const QSignalBlocker bk(m_noteKind), bs(m_noteScope);
-    m_noteKind->setEnabled(single);
-    m_noteScope->setEnabled(single);
+    // Remove any temporary unknown-kind item from a previously selected note
+    for (int i = m_noteKind->count() - 1; i >= 0; --i)
+        if (m_noteKind->itemData(i).toInt() == int(AiMemory::Kind::Unknown)) m_noteKind->removeItem(i);
     if (single) {
         const QListWidgetItem* item = sel.first();
-        m_noteKind->setCurrentIndex(std::max(0, m_noteKind->findData(item->data(kRoleKind).toInt())));
-        m_noteScope->setText(item->data(kRoleScope).toString());
+        const auto kind = AiMemory::Kind(item->data(kRoleKind).toInt());
+        const QString rawKind = item->data(kRoleRawKind).toString();
+        const QString scope = item->data(kRoleScope).toString();
+        if (kind == AiMemory::Kind::Unknown) {
+            m_noteKind->addItem(kindLabel(kind, rawKind), int(AiMemory::Kind::Unknown));
+            m_noteKind->setCurrentIndex(m_noteKind->count() - 1);
+            m_noteKind->setEnabled(false);
+            m_noteScope->setText(scope);
+            m_noteScope->setEnabled(false);
+        } else {
+            m_noteKind->setEnabled(true);
+            m_noteKind->setCurrentIndex(std::max(0, m_noteKind->findData(int(kind))));
+            m_noteScope->setText(scope);
+            m_noteScope->setEnabled(isLearnedPreference(kind));
+        }
     } else {
         m_noteKind->setCurrentIndex(0);
+        m_noteKind->setEnabled(false);
         m_noteScope->clear();
+        m_noteScope->setEnabled(false);
     }
 }
 
@@ -445,15 +472,27 @@ void AiMemoryDialog::applyNoteMeta()
     const QList<QListWidgetItem*> sel = m_notes->selectedItems();
     if (sel.size() != 1) return;
     QListWidgetItem* item = sel.first();
-    item->setData(kRoleKind, m_noteKind->currentData().toInt());
-    item->setData(kRoleScope, m_noteScope->text().simplified());
+    const auto oldKind = AiMemory::Kind(item->data(kRoleKind).toInt());
+    const auto newKind = AiMemory::Kind(m_noteKind->currentData().toInt());
+    if (oldKind == AiMemory::Kind::Unknown || newKind == AiMemory::Kind::Unknown) return;
+    item->setData(kRoleKind, int(newKind));
+    const bool pref = isLearnedPreference(newKind);
+    if (!pref) {
+        const QSignalBlocker bs(m_noteScope);
+        m_noteScope->clear();
+        m_noteScope->setEnabled(false);
+        item->setData(kRoleScope, QString());
+    } else {
+        m_noteScope->setEnabled(true);
+        item->setData(kRoleScope, m_noteScope->text().simplified());
+    }
     refreshItemToolTip(item);
     m_notes->doItemsLayout();
     m_notes->viewport()->update();
     // Update preference delete button state without resetting the line edit cursor
     int prefCount = 0;
     for (int i = 0; i < m_notes->count(); ++i)
-        if (AiMemory::Kind(m_notes->item(i)->data(kRoleKind).toInt()) != AiMemory::Kind::Note) ++prefCount;
+        if (isLearnedPreference(AiMemory::Kind(m_notes->item(i)->data(kRoleKind).toInt()))) ++prefCount;
     m_clearPrefs->setEnabled(m_enabled->isChecked() && prefCount > 0);
 }
 
@@ -461,7 +500,7 @@ void AiMemoryDialog::clearPreferences()
 {
     QList<QListWidgetItem*> prefs;
     for (int i = 0; i < m_notes->count(); ++i)
-        if (AiMemory::Kind(m_notes->item(i)->data(kRoleKind).toInt()) != AiMemory::Kind::Note)
+        if (isLearnedPreference(AiMemory::Kind(m_notes->item(i)->data(kRoleKind).toInt())))
             prefs << m_notes->item(i);
     if (prefs.isEmpty()) return;
     const QString question = prefs.size() == 1
@@ -470,6 +509,7 @@ void AiMemoryDialog::clearPreferences()
     if (QMessageBox::question(this, T("Vorlieben löschen"), question, QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
         != QMessageBox::Yes)
         return;
+    for (const QListWidgetItem* item : prefs) m_clearedPrefIds.insert(item->data(kRoleId).toInt());
     qDeleteAll(prefs);
     updateState();
 }
@@ -522,35 +562,53 @@ void AiMemoryDialog::accept()
         }
     }
     if (m_general.tooLong() || m_project.tooLong()) return; // (OK is off then)
-    if (const QString rules = m_general.text(); rules != m_general.opened) {
-        if (!AiMemory::setRules(rules, &err)) return failed();
-        m_general.opened = rules;
-        m_changed = true;
-    }
-    if (m_enabled->isChecked() != m_opened.enabled) {
-        if (!AiMemory::setNotesEnabled(m_enabled->isChecked(), &err)) return failed();
-        m_opened.enabled = m_enabled->isChecked();
-        m_changed = true;
-    }
-    for (AiMemory::Note& n : m_opened.list) {
+
+    // Build per-field edits for notes and apply atomically before touching rules/suggestions/trust, so a failed save
+    // never leaves partial changes behind when the user clicks Cancel
+    const std::optional<bool> newEnabled =
+        m_enabled->isChecked() != m_opened.enabled ? std::optional<bool>(m_enabled->isChecked()) : std::nullopt;
+    QVector<AiMemory::NoteEdit> edits;
+    for (const AiMemory::Note& n : m_opened.list) {
         QListWidgetItem* found = nullptr;
         for (int i = 0; i < m_notes->count(); ++i)
             if (m_notes->item(i)->data(kRoleId).toInt() == n.id) {
                 found = m_notes->item(i);
                 break;
             }
-        const QString text = found ? found->text().simplified() : QString();
-        const auto kind = found ? AiMemory::Kind(found->data(kRoleKind).toInt()) : n.kind;
-        const QString scope = found ? found->data(kRoleScope).toString().simplified() : n.scope;
-        if (found && text == n.text && kind == n.kind && scope == n.scope) continue;
+        if (!found) {
+            AiMemory::NoteEdit e;
+            e.id = n.id;
+            e.remove = true;
+            e.onlyIfPreference = m_clearedPrefIds.contains(n.id);
+            edits << e;
+            continue;
+        }
+        const QString text = found->text().simplified();
+        if (text.isEmpty()) {
+            AiMemory::NoteEdit e;
+            e.id = n.id;
+            e.remove = true;
+            edits << e;
+            continue;
+        }
+        const auto kind = AiMemory::Kind(found->data(kRoleKind).toInt());
+        const QString scope = found->data(kRoleScope).toString().simplified();
+        AiMemory::NoteEdit e;
+        e.id = n.id;
+        if (text != n.text) e.text = text;
+        if (kind != n.kind) e.kind = kind;
+        if (scope != n.scope) e.scope = scope;
+        if (e.text || e.kind || e.scope) edits << e;
+    }
+    if (newEnabled || !edits.isEmpty()) {
         QString code;
-        // Emptied = deleted; one an AI removed meanwhile (NOT_FOUND) is gone as well
-        const bool ok = text.isEmpty() ? AiMemory::removeNote(n.id, &err, &code)
-                                       : AiMemory::changeNote(n.id, text, &err, &code, kind, scope);
-        if (!ok && code != QLatin1String("NOT_FOUND")) return failed();
-        n.text = text;
-        n.kind = kind;
-        n.scope = scope;
+        if (!AiMemory::applyEdits(newEnabled, edits, &err, &code)) return failed();
+        if (newEnabled) m_opened.enabled = *newEnabled;
+        m_changed = true;
+    }
+    if (const QString rules = m_general.text(); rules != m_general.opened) {
+        if (!AiMemory::setRules(rules, &err)) return failed();
+        m_general.opened = rules;
         m_changed = true;
     }
     // (a suggestion replaced by a newer one meanwhile: that one waits for the next time)

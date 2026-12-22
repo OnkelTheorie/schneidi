@@ -987,6 +987,169 @@ void dialog()
     CHECK_EQ(I18n::translate("en", "Vorlieben löschen…"), QString("Delete preferences…"));
 }
 
+// Findings 4+C (dialog), 5, 6, 8 (dialog)
+void testReviewDialog()
+{
+    for (const AiMemory::Note& n : AiMemory::notes().list) CHECK(AiMemory::removeNote(n.id));
+    CHECK(AiMemory::setNotesEnabled(true));
+    CHECK(AiMemory::setRules("Regel vorher"));
+
+    // Findings 4+C & 8 (dialog): unknown kind shown non-editable and deletable; scope disabled for ordinary notes
+    {
+        const QByteArray json = R"({"enabled":true,"lastId":3,"notes":[
+            {"id":1,"text":"normale Notiz","date":"2026-12-01"},
+            {"id":2,"text":"mag warme Farben","date":"2026-12-01","kind":"likes","scope":"gaming"},
+            {"id":3,"text":"Zukunfts-Eintrag","date":"2026-12-01","kind":"dislike","scope":"vlog","extra":42}
+        ]})";
+        write(AiMemory::notesPath(), json);
+        AiMemoryDialog dlg;
+        dlg.show();
+        auto* l = dlg.findChild<QListWidget*>("ai_notes");
+        auto* kindBox = dlg.findChild<QComboBox*>("ai_note_kind");
+        auto* scopeEdit = dlg.findChild<QLineEdit*>("ai_note_scope");
+        auto* delBtn = dlg.findChild<QPushButton*>("ai_notes_delete");
+        auto* clearBtn = dlg.findChild<QPushButton*>("ai_notes_clear_preferences");
+        if (!CHECK(l && kindBox && scopeEdit && delBtn && clearBtn)) return;
+        CHECK_EQ(l->count(), 3);
+        // Row 0: ordinary note -> kind editable, scope DISABLED (Finding 8)
+        l->clearSelection();
+        l->setCurrentRow(0);
+        l->item(0)->setSelected(true);
+        CHECK(kindBox->isEnabled() && !scopeEdit->isEnabled());
+        // Row 1: preference -> kind and scope ENABLED; switching to Note disables & clears scope
+        l->clearSelection();
+        l->setCurrentRow(1);
+        l->item(1)->setSelected(true);
+        CHECK(kindBox->isEnabled() && scopeEdit->isEnabled());
+        kindBox->setCurrentIndex(kindBox->findData(int(AiMemory::Kind::Note)));
+        CHECK(!scopeEdit->isEnabled() && scopeEdit->text().isEmpty());
+        kindBox->setCurrentIndex(kindBox->findData(int(AiMemory::Kind::Likes)));
+        CHECK(scopeEdit->isEnabled());
+        // Row 2: unknown kind -> kind shows "dislike" and is NOT editable, scope disabled, delete enabled
+        l->clearSelection();
+        l->setCurrentRow(2);
+        l->item(2)->setSelected(true);
+        CHECK(!kindBox->isEnabled() && kindBox->currentText() == "dislike");
+        CHECK(!scopeEdit->isEnabled());
+        CHECK(delBtn->isEnabled());
+        // Clear preferences deletes only row 1 (likes), leaving ordinary (0) and unknown-kind (2)
+        QTimer::singleShot(0, &dlg, [&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                box->button(QMessageBox::Yes)->click();
+        });
+        clearBtn->click();
+        CHECK_EQ(l->count(), 2);
+        dlg.accept();
+        const QVector<AiMemory::Note> after = AiMemory::notes().list;
+        if (CHECK_EQ(after.size(), 2)) {
+            CHECK_EQ(after[0].id, 1);
+            CHECK_EQ(after[1].id, 3);
+            CHECK(after[1].kind == AiMemory::Kind::Unknown && after[1].rawKind == "dislike");
+            CHECK_EQ(after[1].raw["extra"].toInt(), 42);
+        }
+        // Unknown-kind note can be deleted explicitly by the user
+        AiMemoryDialog dlg2;
+        dlg2.show();
+        auto* l2 = dlg2.findChild<QListWidget*>("ai_notes");
+        if (CHECK_EQ(l2->count(), 2)) {
+            l2->setCurrentRow(1);
+            l2->item(1)->setSelected(true);
+            dlg2.findChild<QPushButton*>("ai_notes_delete")->click();
+            dlg2.accept();
+            CHECK_EQ(AiMemory::notes().list.size(), 1);
+        }
+        QFile::remove(AiMemory::notesPath());
+    }
+
+    // Finding 5: per-field merge on concurrent edit + conditional delete-all-preferences
+    {
+        AiMemory::setAdaptEnabled(true);
+        const int p1 = AiMemory::addNote("alter Text", nullptr, nullptr, nullptr, AiMemory::Kind::Avoid, "gaming");
+        const int p2 = AiMemory::addNote("zweite Vorliebe", nullptr, nullptr, nullptr, AiMemory::Kind::Likes, "");
+        CHECK(p1 > 0 && p2 > 0);
+        // 5a: A edits only p1's scope while B concurrently edits p1's text -> both survive
+        {
+            AiMemoryDialog dlgA;
+            dlgA.show();
+            auto* l = dlgA.findChild<QListWidget*>("ai_notes");
+            auto* scopeEdit = dlgA.findChild<QLineEdit*>("ai_note_scope");
+            CHECK(AiMemory::updateNote(p1, QString("neuer Text von B"), std::nullopt, std::nullopt));
+            l->setCurrentRow(0);
+            l->item(0)->setSelected(true);
+            scopeEdit->setText("portrait 9:16");
+            dlgA.accept();
+            const AiMemory::Notes now = AiMemory::notes();
+            if (CHECK_EQ(now.list.size(), 2)) {
+                CHECK_EQ(now.list[0].text, QString("neuer Text von B"));
+                CHECK_EQ(now.list[0].scope, QString("portrait 9:16"));
+            }
+        }
+        // 5b: B turns p2 into an ordinary note while A is open; A clicks Delete preferences + OK -> p2 survives, p1 goes
+        {
+            AiMemoryDialog dlgA;
+            dlgA.show();
+            CHECK(AiMemory::updateNote(p2, std::nullopt, AiMemory::Kind::Note, QString()));
+            QTimer::singleShot(0, &dlgA, [&] {
+                if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                    box->button(QMessageBox::Yes)->click();
+            });
+            dlgA.findChild<QPushButton*>("ai_notes_clear_preferences")->click();
+            dlgA.accept();
+            const AiMemory::Notes now = AiMemory::notes();
+            if (CHECK_EQ(now.list.size(), 1)) {
+                CHECK_EQ(now.list[0].id, p2);
+                CHECK(now.list[0].isOrdinary());
+            }
+        }
+        AiMemory::setAdaptEnabled(false);
+        AiMemory::setAdaptOffered(false);
+        QFile::remove(AiMemory::notesPath());
+    }
+
+    // Finding 6: unchanged long note (>300 chars) succeeds when editing scope; failed OK leaves rules untouched on Cancel
+    {
+        const QString longText = "LANG " + QString(AiMemory::kMaxNote, 'z');
+        const QJsonObject root{
+            {"enabled", true},
+            {"lastId", 2},
+            {"notes", QJsonArray{QJsonObject{{"id", 1}, {"text", longText}, {"date", "2026-12-01"}, {"kind", "avoid"}, {"scope", "gaming"}},
+                                 QJsonObject{{"id", 2}, {"text", "kurze Notiz"}, {"date", "2026-12-01"}}}}};
+        write(AiMemory::notesPath(), QJsonDocument(root).toJson());
+        CHECK(AiMemory::setRules("Regel vorher"));
+        // 6a: edit scope of unchanged 305-char note + edit rules -> succeeds!
+        {
+            AiMemoryDialog dlg;
+            dlg.show();
+            dlg.findChild<QPlainTextEdit*>("ai_rules")->setPlainText("Regel neu");
+            auto* l = dlg.findChild<QListWidget*>("ai_notes");
+            l->setCurrentRow(0);
+            l->item(0)->setSelected(true);
+            dlg.findChild<QLineEdit*>("ai_note_scope")->setText("portrait 9:16");
+            dlg.accept();
+            CHECK_EQ(dlg.result(), int(QDialog::Accepted));
+            CHECK_EQ(AiMemory::rules(), QString("Regel neu"));
+            CHECK_EQ(AiMemory::notes().list[0].text, longText);
+            CHECK_EQ(AiMemory::notes().list[0].scope, QString("portrait 9:16"));
+        }
+        // 6b: if saving notes fails (broken file on disk), rules must NOT have been written before Cancel
+        {
+            AiMemoryDialog dlg;
+            dlg.show();
+            dlg.findChild<QPlainTextEdit*>("ai_rules")->setPlainText("Regel verloren");
+            auto* l = dlg.findChild<QListWidget*>("ai_notes");
+            l->setCurrentRow(1);
+            l->item(1)->setSelected(true);
+            dlg.findChild<QPushButton*>("ai_notes_delete")->click();
+            write(AiMemory::notesPath(), "{ kaputt");
+            dlg.accept();
+            CHECK(dlg.result() != int(QDialog::Accepted));
+            dlg.reject();
+            CHECK_EQ(AiMemory::rules(), QString("Regel neu"));
+        }
+        QFile::remove(AiMemory::notesPath());
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1005,5 +1168,6 @@ int main(int argc, char** argv)
     projectRules();
     suggestion();
     dialog();
+    testReviewDialog();
     return Check::result();
 }
