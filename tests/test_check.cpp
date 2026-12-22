@@ -2090,6 +2090,26 @@ int main(int argc, char** argv)
             const auto again = MotionScan::scan(mover, 0, 5); // from the cache
             CHECK(again && again->figure(0, 2) == box && again->moving.size() == scan->moving.size());
         }
+        // A rotated phone video: the box is in displayed coordinates (turned like the pictures). The figure is off
+        // the middle, so a box left unturned or turned the wrong way is caught
+        const QString corner = Check::makeMedia(
+            dir.filePath("corner.mp4"), {"-f", "lavfi", "-i", "color=c=0x404040:s=270x480:r=25:d=2", "-f", "lavfi", "-i",
+                                         "testsrc2=s=80x100:r=25:d=2", "-filter_complex",
+                                         "overlay=x='30+12*sin(9*t)':y=40", "-c:v", "libx264", "-pix_fmt", "yuv420p"});
+        // the figure is at x 18..122, y 40..140 of 270x480. -display_rotation counts counter-clockwise: 90 takes
+        // (x, y) to (y, 270 - x), 270 to (480 - y, x)
+        for (const auto& [turn, want] : {std::pair{90, QRectF(40.0 / 480, 148.0 / 270, 100.0 / 480, 104.0 / 270)},
+                                         std::pair{270, QRectF(340.0 / 480, 18.0 / 270, 100.0 / 480, 104.0 / 270)}}) {
+            const QString turnedFile =
+                Check::makeMedia(dir.filePath(QString("corner%1.mp4").arg(turn)),
+                                 {"-display_rotation:v:0", QString::number(turn), "-i", corner, "-c", "copy"});
+            const auto t = MotionScan::scan(turnedFile, 0, 2);
+            if (!CHECK(t.has_value())) continue;
+            CHECK_EQ(t->source, QSize(480, 270));
+            const QRectF box = t->figure(0, 2);
+            CHECK(std::abs(box.left() - want.left()) < 0.06 && std::abs(box.right() - want.right()) < 0.06);
+            CHECK(std::abs(box.top() - want.top()) < 0.08 && std::abs(box.bottom() - want.bottom()) < 0.08);
+        }
         const auto none = MotionScan::scan(still, 0, 2);
         CHECK(none && none->figure(0, 2).isEmpty());
         CHECK(!MotionScan::scan(mover, 0, MotionScan::kMaxSeconds + 1));
