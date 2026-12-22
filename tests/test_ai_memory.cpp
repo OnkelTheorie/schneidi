@@ -105,6 +105,139 @@ void core()
     CHECK(f.open(QIODevice::ReadOnly) && f.readAll() == "{ kaputt");
     f.close();
     QFile::remove(AiMemory::notesPath());
+
+    // Old files (without kind/scope or date) load unchanged and write back without loss
+    {
+        const QByteArray oldJson = R"({"enabled":true,"lastId":3,"notes":[
+            {"id":1,"text":"alte Notiz ohne Datum"},
+            {"id":2,"text":"alte Notiz mit Datum","date":"2025-11-10"}
+        ]})";
+        write(AiMemory::notesPath(), oldJson);
+        const AiMemory::Notes loaded = AiMemory::notes();
+        if (CHECK_EQ(loaded.list.size(), 2)) {
+            CHECK_EQ(loaded.list[0].id, 1);
+            CHECK_EQ(loaded.list[0].text, QString("alte Notiz ohne Datum"));
+            CHECK(loaded.list[0].kind == AiMemory::Kind::Note);
+            CHECK(loaded.list[0].scope.isEmpty());
+            CHECK(!loaded.list[0].date.isValid());
+            CHECK_EQ(loaded.list[1].date, QDate(2025, 11, 10));
+        }
+        // Adding another ordinary note writes back old notes without loss (no bogus kind/scope added)
+        const int n3 = AiMemory::addNote("dritte Notiz");
+        CHECK(n3 > 3);
+        QFile rf(AiMemory::notesPath());
+        CHECK(rf.open(QIODevice::ReadOnly));
+        const QJsonArray arr = QJsonDocument::fromJson(rf.readAll()).object()["notes"].toArray();
+        if (CHECK_EQ(arr.size(), 3)) {
+            CHECK(!arr[0].toObject().contains("kind") && !arr[0].toObject().contains("scope"));
+            CHECK_EQ(arr[1].toObject()["date"].toString(), QString("2025-11-10"));
+            CHECK(arr[2].toObject()["date"].toString() == QDate::currentDate().toString(Qt::ISODate));
+        }
+        QFile::remove(AiMemory::notesPath());
+    }
+
+    // Kind and scope: adapt switch is OFF by default
+    CHECK(!AiMemory::adaptEnabled());
+    CHECK_EQ(AiMemory::addNote("Blitze lenken ab; höchstens einer auf dem Höhepunkt", &err, &code, nullptr,
+                               AiMemory::Kind::Avoid, "gaming"),
+             0);
+    CHECK_EQ(code, QString("ADAPT_OFF"));
+    CHECK(err.contains("offer", Qt::CaseInsensitive) && err.contains("not", Qt::CaseInsensitive));
+    // Ordinary note still works while adapt is OFF
+    const int plainId = AiMemory::addNote("Immer 24 fps");
+    CHECK(plainId > 0);
+    // Turning adapt ON allows saving preferences with kind and scope
+    AiMemory::setAdaptEnabled(true);
+    CHECK(AiMemory::adaptEnabled());
+    const int p1 = AiMemory::addNote("Blitze lenken ab; höchstens einer auf dem Höhepunkt", &err, &code, nullptr,
+                                     AiMemory::Kind::Avoid, "  gaming  ");
+    CHECK(p1 > plainId);
+    const int p2 = AiMemory::addNote("Ruhige Übergänge bei Gesprächen", &err, &code, nullptr, AiMemory::Kind::Likes,
+                                     "portrait 9:16");
+    CHECK(p2 > p1);
+    // Duplicate check considers kind and scope
+    bool dup = false;
+    CHECK_EQ(AiMemory::addNote("blitze lenken ab; höchstens einer auf dem höhepunkt", &err, &code, &dup,
+                               AiMemory::Kind::Avoid, "GAMING"),
+             p1);
+    CHECK(dup);
+    // Overlong scope refused
+    CHECK_EQ(AiMemory::addNote("kurz", &err, &code, nullptr, AiMemory::Kind::Likes, QString(AiMemory::kMaxScope + 1, 's')),
+             0);
+    CHECK_EQ(code, QString("TOO_LONG"));
+    // Reload preserves kind, scope and date
+    const AiMemory::Notes reloaded = AiMemory::notes();
+    if (CHECK_EQ(reloaded.list.size(), 3)) {
+        CHECK(reloaded.list[0].kind == AiMemory::Kind::Note && reloaded.list[0].scope.isEmpty());
+        CHECK(reloaded.list[1].kind == AiMemory::Kind::Avoid && reloaded.list[1].scope == "gaming");
+        CHECK(reloaded.list[2].kind == AiMemory::Kind::Likes && reloaded.list[2].scope == "portrait 9:16");
+        CHECK(reloaded.list[1].date.isValid());
+    }
+    // Change kind and scope
+    CHECK(AiMemory::changeNote(p1, "Blitze sparsam, nur auf dem Peak", &err, &code, AiMemory::Kind::Likes, ""));
+    CHECK(AiMemory::notes().list[1].kind == AiMemory::Kind::Likes && AiMemory::notes().list[1].scope.isEmpty());
+    // Clean up and reset adapt to default OFF
+    AiMemory::setAdaptEnabled(false);
+    QFile::remove(AiMemory::notesPath());
+}
+
+void preferencesSelection()
+{
+    AiMemory::Notes n;
+    n.enabled = true;
+    const QDate d1(2026, 1, 1), d2(2026, 1, 5), d3(2026, 1, 10);
+    // Mix of ordinary notes, general preferences, and scoped preferences
+    n.list << AiMemory::Note{1, "normale Notiz", d3, AiMemory::Kind::Note, {}}
+           << AiMemory::Note{2, "alt allgemein", d1, AiMemory::Kind::Avoid, {}}
+           << AiMemory::Note{3, "mittel allgemein", d2, AiMemory::Kind::Likes, {}}
+           << AiMemory::Note{4, "neu allgemein A", d3, AiMemory::Kind::Likes, {}}
+           << AiMemory::Note{5, "neu allgemein B", d3, AiMemory::Kind::Avoid, {}}
+           << AiMemory::Note{6, "gaming alt", d1, AiMemory::Kind::Avoid, "gaming"}
+           << AiMemory::Note{7, "gaming neu", d2, AiMemory::Kind::Likes, "gaming"}
+           << AiMemory::Note{8, "hochformat", d3, AiMemory::Kind::Likes, "portrait 9:16"};
+
+    // Adapt OFF: nothing returned, no scopes leaked
+    const AiMemory::PreferenceSelection off = AiMemory::selectPreferences(n, false, "gaming");
+    CHECK(off.preferences.isEmpty() && off.availableScopes.isEmpty());
+
+    // Adapt ON, no scope: only general ones (newer before older: id 5, 4, 3, 2), plus available scopes
+    const AiMemory::PreferenceSelection gen = AiMemory::selectPreferences(n, true);
+    if (CHECK_EQ(gen.preferences.size(), 4)) {
+        CHECK_EQ(gen.preferences[0].id, 5);
+        CHECK_EQ(gen.preferences[1].id, 4);
+        CHECK_EQ(gen.preferences[2].id, 3);
+        CHECK_EQ(gen.preferences[3].id, 2);
+    }
+    CHECK_EQ(gen.availableScopes, QStringList({"gaming", "portrait 9:16"}));
+    const QString line = AiMemory::scopesLine(gen.availableScopes);
+    CHECK(line.contains("gaming") && line.contains("portrait 9:16") && !line.contains('\n'));
+
+    // Adapt ON, scope "GAMING" (case-insensitive): specific before general, newer before older, max 5
+    const AiMemory::PreferenceSelection gam = AiMemory::selectPreferences(n, true, "GAMING");
+    if (CHECK_EQ(gam.preferences.size(), 5)) {
+        CHECK_EQ(gam.preferences[0].id, 7); // gaming neu
+        CHECK_EQ(gam.preferences[1].id, 6); // gaming alt
+        CHECK_EQ(gam.preferences[2].id, 5); // neu allgemein B
+        CHECK_EQ(gam.preferences[3].id, 4); // neu allgemein A
+        CHECK_EQ(gam.preferences[4].id, 3); // mittel allgemein (id 2 dropped by 5-item cap)
+    }
+    CHECK(gam.cut);
+
+    // 600-char budget: never cut in the middle of a preference
+    AiMemory::Notes big;
+    big.enabled = true;
+    for (int i = 1; i <= 5; ++i)
+        big.list << AiMemory::Note{i, QString("P%1 ").arg(i) + QString(210, QChar('a' + i)), d3, AiMemory::Kind::Avoid, {}};
+    const AiMemory::PreferenceSelection capped = AiMemory::selectPreferences(big, true);
+    CHECK_EQ(capped.preferences.size(), 2); // 2 fit (~460 chars), 3rd would exceed 600 chars
+    CHECK(capped.cut);
+    qsizetype chars = 0;
+    for (int i = 0; i < capped.preferences.size(); ++i) {
+        const QString f = AiMemory::formatPreference(capped.preferences[i]);
+        chars += (i > 0 ? 1 : 0) + f.size();
+        CHECK(f.endsWith(QString(210, QChar('a' + capped.preferences[i].id)))); // whole, never cut in the middle
+    }
+    CHECK(chars <= AiMemory::kMaxPreferenceChars);
 }
 
 void prompt()
@@ -129,6 +262,25 @@ void prompt()
     CHECK(AiMemory::setRules({}));
     CHECK(AiMemory::prompt().isEmpty());
     CHECK(AiMemory::setNotesEnabled(true));
+    for (const AiMemory::Note& n : AiMemory::notes().list) CHECK(AiMemory::removeNote(n.id));
+
+    // Criticism-learning instructions in prompt + preferences only when adapt is ON
+    const QString base = AiMemory::prompt();
+    CHECK(base.contains("in future too?") && base.contains("only this video") && base.contains("something else"));
+    CHECK(base.contains("flashes distract") && base.contains("beats a preference"));
+    AiMemory::setAdaptEnabled(true);
+    CHECK(AiMemory::addNote("Warmes Licht bevorzugen", nullptr, nullptr, nullptr, AiMemory::Kind::Likes, "") > 0);
+    CHECK(AiMemory::addNote("Blitze lenken ab; höchstens einer auf dem Peak", nullptr, nullptr, nullptr,
+                            AiMemory::Kind::Avoid, "gaming") > 0);
+    const QString onNoScope = AiMemory::prompt();
+    CHECK(onNoScope.contains("Warmes Licht bevorzugen") && !onNoScope.contains("Blitze lenken ab"));
+    CHECK(onNoScope.contains("gaming")); // scopes line
+    const QString onGaming = AiMemory::prompt(0, "gaming");
+    CHECK(onGaming.contains("Blitze lenken ab") && onGaming.contains("Warmes Licht bevorzugen"));
+    CHECK(onGaming.indexOf("Blitze lenken ab") < onGaming.indexOf("Warmes Licht bevorzugen")); // specific before general
+    AiMemory::setAdaptEnabled(false);
+    const QString adaptOff = AiMemory::prompt(0, "gaming");
+    CHECK(!adaptOff.contains("Warmes Licht bevorzugen") && !adaptOff.contains("Blitze lenken ab") && !adaptOff.contains("gaming"));
     for (const AiMemory::Note& n : AiMemory::notes().list) CHECK(AiMemory::removeNote(n.id));
 }
 
@@ -490,6 +642,7 @@ int main(int argc, char** argv)
     Theme::apply(app);
     if (!CHECK(AiMemory::rulesPath().startsWith(data.path()))) return Check::result(); // never the user's own files
     core();
+    preferencesSelection();
     prompt();
     commands();
     projectRules();

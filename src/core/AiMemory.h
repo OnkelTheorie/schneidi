@@ -13,22 +13,42 @@
 
 #include <QDate>
 #include <QString>
+#include <QStringList>
 #include <QVector>
+
+#include <optional>
 
 namespace AiMemory {
 
 constexpr qsizetype kMaxRules = 4000; // characters
 constexpr qsizetype kMaxNote = 300;
+constexpr qsizetype kMaxScope = 60;
 constexpr int kMaxNotes = 40;
+constexpr int kMaxSelectedPreferences = 5;
+constexpr qsizetype kMaxPreferenceChars = 600;
 constexpr qsizetype kMaxSuggestion = 2000; // half of the rules: the user's own keep their room
 constexpr qint64 kMaxFile = 256 * 1024; // bytes read of a rules file
+
+enum class Kind { Note, Likes, Avoid };
 
 struct Note {
     int id = 0; // never given twice
     QString text;
     QDate date;
+    Kind kind = Kind::Note; // missing in JSON = ordinary note
+    QString scope;          // short free text ("gaming", "portrait 9:16"); empty = everywhere
+    bool isPreference() const { return kind != Kind::Note; }
     bool operator==(const Note&) const = default;
 };
+
+QString kindName(Kind kind); // "", "likes", "avoid"
+std::optional<Kind> parseKind(const QString& text); // "" -> Note, "likes" -> Likes, "avoid" -> Avoid
+
+// "Adapt the AI to me" switch (QSettings "ai/adaptToMe", OFF by default). Off: notes with a kind are neither saved
+// nor given to any AI, while existing ones stay in the list and ordinary notes work as before.
+bool adaptEnabled();
+void setAdaptEnabled(bool on);
+QString adaptOffMessage();
 
 struct Notes {
     bool enabled = true;
@@ -62,15 +82,32 @@ bool dropSuggestion(const QString& text, QString* err = nullptr);
 
 Notes notes();
 // Every change reads the file anew under a lock, so the app and an AI do not undo each other's. False/0 with *err and
-// *code (OFF, TOO_LONG, FULL, NOT_FOUND, EMPTY, SAVE_FAILED); an unreadable file is never overwritten
-int addNote(const QString& text, QString* err = nullptr, QString* code = nullptr, bool* known = nullptr);
-bool changeNote(int id, const QString& text, QString* err = nullptr, QString* code = nullptr);
+// *code (OFF, ADAPT_OFF, TOO_LONG, FULL, NOT_FOUND, EMPTY, SAVE_FAILED); an unreadable file is never overwritten
+int addNote(const QString& text, QString* err = nullptr, QString* code = nullptr, bool* known = nullptr,
+            Kind kind = Kind::Note, const QString& scope = {});
+bool changeNote(int id, const QString& text, QString* err = nullptr, QString* code = nullptr,
+                std::optional<Kind> kind = std::nullopt, std::optional<QString> scope = std::nullopt);
+bool updateNote(int id, std::optional<QString> text, std::optional<Kind> kind, std::optional<QString> scope,
+                QString* err = nullptr, QString* code = nullptr);
 bool removeNote(int id, QString* err = nullptr, QString* code = nullptr);
 bool setNotesEnabled(bool on, QString* err = nullptr);
 
+// What an AI reads of learned preferences (chat, `guide`, `memory`): at most kMaxSelectedPreferences, together at most
+// kMaxPreferenceChars characters (never cut in the middle of one). Specific scope before general, newer before older.
+// Without `scope`, only general preferences are selected, plus availableScopes for the single-line summary.
+struct PreferenceSelection {
+    QVector<Note> preferences;
+    QStringList availableScopes;
+    bool cut = false;
+};
+QString formatPreference(const Note& note);
+QString scopesLine(const QStringList& scopes);
+PreferenceSelection selectPreferences(const Notes& notes, bool adaptOn, const QString& scope = {});
+PreferenceSelection selectPreferences(const QString& scope = {});
+
 // Rules and notes as a part of an AI's instructions (English frame, the user's words as they are), with how to keep
-// a note. maxChars > 0 (small models): the rules (two thirds when there are
+// a note and how to learn from criticism. maxChars > 0 (small models): the rules (two thirds when there are
 // notes), then notes from the newest; what does not fit is named
-QString prompt(qsizetype maxChars = 0);
+QString prompt(qsizetype maxChars = 0, const QString& scope = {});
 
 } // namespace AiMemory
