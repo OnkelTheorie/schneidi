@@ -4480,5 +4480,8 @@
  "Alle %1 gelernten Vorlieben löschen? Normale Notizen und Regeln bleiben.": "Delete all %1 learned preferences? Ordinary notes and rules stay.",
  "Der Bereich dieser Notiz ist zu lang: %1 von höchstens %2 Zeichen": "The scope of this note is too long: %1 of at most %2 characters",
  "Doppelklick zum Ändern.": "Double-click to change.",
- "Gilt für: %1": "Applies to: %1"
+ "Gilt für: %1": "Applies to: %1",
+ "Vorlieben ruhen: „KI an mich anpassen“ ist aus.": "Preferences are paused: “Adapt the AI to me” is off.",
+ "Eine Notiz wurde anderswo geändert – die Liste wurde neu geladen.": "A note was changed elsewhere – the list has been reloaded.",
+ "Mindestens eine Notiz wurde anderswo geändert – die Liste wurde neu geladen.": "At least one note was changed elsewhere – the list has been reloaded."
 }

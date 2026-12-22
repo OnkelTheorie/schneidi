@@ -17,17 +17,20 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QUndoStack>
@@ -1192,7 +1195,8 @@ void testReviewDialog()
             CHECK_EQ(AiMemory::notes().list[0].text, longText);
             CHECK_EQ(AiMemory::notes().list[0].scope, QString("portrait 9:16"));
         }
-        // 6b: if saving notes fails (broken file on disk), rules must NOT have been written before Cancel
+        // 6b / Regression 2: rules are written before notes; if saving rules fails (directory at ai-rules.md),
+        // deleted notes remain intact after Cancel
         {
             AiMemoryDialog dlg;
             dlg.show();
@@ -1201,12 +1205,250 @@ void testReviewDialog()
             l->setCurrentRow(1);
             l->item(1)->setSelected(true);
             dlg.findChild<QPushButton*>("ai_notes_delete")->click();
-            write(AiMemory::notesPath(), "{ kaputt");
+            QFile::remove(AiMemory::rulesPath());
+            CHECK(QDir().mkdir(AiMemory::rulesPath()));
             dlg.accept();
             CHECK(dlg.result() != int(QDialog::Accepted));
             dlg.reject();
-            CHECK_EQ(AiMemory::rules(), QString("Regel neu"));
+            CHECK(QDir().rmdir(AiMemory::rulesPath()));
+            CHECK_EQ(AiMemory::notes().list.size(), 2);
+            CHECK(AiMemory::setRules("Regel neu"));
         }
+        QFile::remove(AiMemory::notesPath());
+    }
+}
+
+// Round 2 (fix2-brief): Regressions 1, 2, 4, 6 and UI items D, E
+void testReviewDialogRound2()
+{
+    for (const AiMemory::Note& n : AiMemory::notes().list) CHECK(AiMemory::removeNote(n.id));
+    CHECK(AiMemory::setNotesEnabled(true));
+    CHECK(AiMemory::setRules("Regel vorher"));
+    AiMemory::setAdaptEnabled(false);
+
+    // Regression 1: concurrent kind conversion on disk while editing text or scope must keep disk version, reload,
+    // and inform the user in one line instead of writing newly edited preference text into an ordinary note
+    {
+        AiMemory::setAdaptEnabled(true);
+        const int p1 = AiMemory::addNote("alter Vorlieben-Text", nullptr, nullptr, nullptr, AiMemory::Kind::Avoid, "gaming");
+        const int p2 = AiMemory::addNote("zweite Vorliebe", nullptr, nullptr, nullptr, AiMemory::Kind::Likes, "vlog");
+        CHECK(p1 > 0 && p2 > 0);
+        AiMemory::setAdaptEnabled(false);
+        {
+            AiMemoryDialog dlgA;
+            dlgA.show();
+            auto* l = dlgA.findChild<QListWidget*>("ai_notes");
+            auto* msg = dlgA.findChild<QLabel*>("ai_memory_message");
+            if (!CHECK(l && msg)) return;
+            // B concurrently converts p1 from Avoid to ordinary Note and saves
+            CHECK(AiMemory::updateNote(p1, std::nullopt, AiMemory::Kind::Note, QString()));
+            // A edits p1's text and presses OK
+            l->item(0)->setText("geheimer neuer Vorlieben-Text");
+            dlgA.accept();
+            CHECK(dlgA.result() != int(QDialog::Accepted));
+            CHECK(msg->isVisible() && msg->text().contains("anderswo"));
+            // Disk kept B's version (ordinary note with old text, never exposed A's new preference text)
+            const AiMemory::Notes now = AiMemory::notes();
+            if (CHECK_EQ(now.list.size(), 2)) {
+                CHECK_EQ(now.list[0].id, p1);
+                CHECK(now.list[0].isOrdinary());
+                CHECK_EQ(now.list[0].text, QString("alter Vorlieben-Text"));
+            }
+            // Dialog reloaded the list to show disk's version
+            CHECK_EQ(l->count(), 2);
+            CHECK_EQ(l->item(0)->text(), QString("alter Vorlieben-Text"));
+            // Now test scope edit against concurrent kind change on p2
+            CHECK(AiMemory::updateNote(p2, std::nullopt, AiMemory::Kind::Note, QString()));
+            l->clearSelection();
+            l->setCurrentRow(1);
+            l->item(1)->setSelected(true);
+            dlgA.findChild<QLineEdit*>("ai_note_scope")->setText("portrait 9:16");
+            dlgA.accept();
+            CHECK(dlgA.result() != int(QDialog::Accepted));
+            CHECK(msg->isVisible() && msg->text().contains("anderswo"));
+            const AiMemory::Notes afterScope = AiMemory::notes();
+            if (CHECK_EQ(afterScope.list.size(), 2)) {
+                CHECK(afterScope.list[1].isOrdinary());
+                CHECK(afterScope.list[1].scope.isEmpty());
+            }
+        }
+        QFile::remove(AiMemory::notesPath());
+    }
+
+    // Regression 4: after every successful write, the dialog updates its baseline so a second OK after an error
+    // compares against what is on disk (both rules and notes baselines)
+    {
+        CHECK(AiMemory::setRules("Regel X"));
+        const int n1 = AiMemory::addNote("Text X");
+        AiMemory::setAdaptEnabled(true);
+        const int p2 = AiMemory::addNote("Vorliebe alt", nullptr, nullptr, nullptr, AiMemory::Kind::Avoid, "gaming");
+        AiMemory::setAdaptEnabled(false);
+        CHECK(n1 > 0 && p2 > 0);
+        // 4a: rules succeed (X -> Y), then notes fail (broken file); user reverts rules back to X, fixes notes, retries OK
+        {
+            AiMemoryDialog dlg;
+            dlg.show();
+            auto* rulesEdit = dlg.findChild<QPlainTextEdit*>("ai_rules");
+            auto* l = dlg.findChild<QListWidget*>("ai_notes");
+            rulesEdit->setPlainText("Regel Y");
+            l->item(0)->setText("Text Y");
+            QFile orig(AiMemory::notesPath());
+            CHECK(orig.open(QIODevice::ReadOnly));
+            const QByteArray backup = orig.readAll();
+            orig.close();
+            write(AiMemory::notesPath(), "{ kaputt");
+            dlg.accept();
+            CHECK(dlg.result() != int(QDialog::Accepted));
+            CHECK_EQ(AiMemory::rules(), QString("Regel Y"));
+            // Restore notes file and revert rules back to "Regel X" in the same open dialog
+            write(AiMemory::notesPath(), backup);
+            rulesEdit->setPlainText("Regel X");
+            dlg.accept();
+            CHECK_EQ(dlg.result(), int(QDialog::Accepted));
+            CHECK_EQ(AiMemory::rules(), QString("Regel X"));
+            CHECK_EQ(AiMemory::notes().list[0].text, QString("Text Y"));
+        }
+        // 4b: note 1 edited X -> Y while note 2 hits concurrent kind change (skipped, dialog stays open after partial save);
+        // user reverts note 1 back to X and clicks OK -> disk must get X (not stale Y)
+        {
+            CHECK(AiMemory::updateNote(n1, QString("Text X"), std::nullopt, std::nullopt));
+            AiMemoryDialog dlg;
+            dlg.show();
+            auto* l = dlg.findChild<QListWidget*>("ai_notes");
+            CHECK(AiMemory::updateNote(p2, std::nullopt, AiMemory::Kind::Note, QString()));
+            l->item(0)->setText("Text Y");
+            l->item(1)->setText("Vorliebe neu");
+            dlg.accept();
+            CHECK(dlg.result() != int(QDialog::Accepted));
+            CHECK_EQ(AiMemory::notes().list[0].text, QString("Text Y"));
+            // Dialog reloaded list; now revert note 1 back to "Text X" and accept
+            l->item(0)->setText("Text X");
+            dlg.accept();
+            CHECK_EQ(dlg.result(), int(QDialog::Accepted));
+            CHECK_EQ(AiMemory::notes().list[0].text, QString("Text X"));
+        }
+        QFile::remove(AiMemory::notesPath());
+    }
+
+    // Regression 6: switching a preference to Note and back to Likes remembers its scope; saving as Note clears it
+    {
+        AiMemory::setAdaptEnabled(true);
+        const int p = AiMemory::addNote("ruhige Kamera", nullptr, nullptr, nullptr, AiMemory::Kind::Likes, "gaming");
+        CHECK(p > 0);
+        // Switch Likes -> Note -> Likes without saving in between, then OK -> scope "gaming" preserved
+        {
+            AiMemoryDialog dlg;
+            dlg.show();
+            auto* l = dlg.findChild<QListWidget*>("ai_notes");
+            auto* kindBox = dlg.findChild<QComboBox*>("ai_note_kind");
+            auto* scopeEdit = dlg.findChild<QLineEdit*>("ai_note_scope");
+            l->setCurrentRow(0);
+            l->item(0)->setSelected(true);
+            CHECK_EQ(scopeEdit->text(), QString("gaming"));
+            kindBox->setCurrentIndex(kindBox->findData(int(AiMemory::Kind::Note)));
+            CHECK(!scopeEdit->isEnabled() && scopeEdit->text().isEmpty());
+            kindBox->setCurrentIndex(kindBox->findData(int(AiMemory::Kind::Likes)));
+            CHECK(scopeEdit->isEnabled());
+            CHECK_EQ(scopeEdit->text(), QString("gaming"));
+            dlg.accept();
+            CHECK_EQ(dlg.result(), int(QDialog::Accepted));
+            const AiMemory::Notes now = AiMemory::notes();
+            if (CHECK_EQ(now.list.size(), 1)) {
+                CHECK(now.list[0].kind == AiMemory::Kind::Likes);
+                CHECK_EQ(now.list[0].scope, QString("gaming"));
+            }
+        }
+        // Switch Likes -> Note and save -> scope cleared on disk
+        {
+            AiMemoryDialog dlg;
+            dlg.show();
+            auto* l = dlg.findChild<QListWidget*>("ai_notes");
+            auto* kindBox = dlg.findChild<QComboBox*>("ai_note_kind");
+            l->setCurrentRow(0);
+            l->item(0)->setSelected(true);
+            kindBox->setCurrentIndex(kindBox->findData(int(AiMemory::Kind::Note)));
+            dlg.accept();
+            CHECK_EQ(dlg.result(), int(QDialog::Accepted));
+            const AiMemory::Notes now = AiMemory::notes();
+            if (CHECK_EQ(now.list.size(), 1)) {
+                CHECK(now.list[0].isOrdinary());
+                CHECK(now.list[0].scope.isEmpty());
+            }
+        }
+        QFile::remove(AiMemory::notesPath());
+    }
+
+    // Item D (notes list height & stretch) + Item E (resting preferences notice) + 360 px width check
+    {
+        AiMemory::setAdaptEnabled(false);
+        const int o1 = AiMemory::addNote("Normale Notiz eins");
+        const int o2 = AiMemory::addNote("Normale Notiz zwei");
+        CHECK(o1 > 0 && o2 > 0);
+        // Adapt OFF, only ordinary notes -> resting notice hidden
+        {
+            AiMemoryDialog dlg;
+            dlg.show();
+            QApplication::processEvents();
+            auto* resting = dlg.findChild<QLabel*>("ai_preferences_resting");
+            if (CHECK(resting)) CHECK(!resting->isVisible());
+        }
+        // Add a preference; with adapt OFF -> resting notice visible; list height >= 180 and gets the stretch
+        AiMemory::setAdaptEnabled(true);
+        const int p1 = AiMemory::addNote("Lieber ruhige Schnitte", nullptr, nullptr, nullptr, AiMemory::Kind::Likes, "gaming");
+        CHECK(p1 > 0);
+        AiMemory::setAdaptEnabled(false);
+        {
+            AiMemoryDialog dlg;
+            dlg.show();
+            QApplication::processEvents();
+            auto* resting = dlg.findChild<QLabel*>("ai_preferences_resting");
+            auto* list = dlg.findChild<QListWidget*>("ai_notes");
+            auto* tabs = dlg.findChild<QTabWidget*>("ai_rules_tabs");
+            if (!CHECK(resting && list && tabs)) return;
+            CHECK(resting->isVisible());
+            CHECK_EQ(resting->text(), T("Vorlieben ruhen: „KI an mich anpassen“ ist aus."));
+            // Item D: list at least 180 px at default size, and grows more than the rules tabs when window grows
+            if (dlg.layout()) dlg.layout()->activate();
+            const int dlgH0 = dlg.height();
+            const int listH0 = list->height();
+            const int tabsH0 = tabs->height();
+            CHECK(listH0 >= 180);
+            dlg.resize(dlg.width(), dlgH0 + 200);
+            QApplication::processEvents();
+            if (dlg.layout()) dlg.layout()->activate();
+            CHECK((list->height() - listH0) > (tabs->height() - tabsH0));
+            // Still usable at 360 px width with resting notice shown
+            CHECK(dlg.minimumSizeHint().width() <= 360);
+            dlg.resize(360, dlg.height());
+            QApplication::processEvents();
+            CHECK(dlg.width() <= 360);
+            // Converting the last preference to an ordinary note hides the resting notice immediately
+            list->clearSelection();
+            list->setCurrentRow(2);
+            list->item(2)->setSelected(true);
+            dlg.findChild<QComboBox*>("ai_note_kind")->setCurrentIndex(
+                dlg.findChild<QComboBox*>("ai_note_kind")->findData(int(AiMemory::Kind::Note)));
+            CHECK(!resting->isVisible());
+        }
+        // Adapt ON with preferences -> resting notice hidden
+        AiMemory::setAdaptEnabled(true);
+        {
+            AiMemoryDialog dlg;
+            dlg.show();
+            QApplication::processEvents();
+            auto* resting = dlg.findChild<QLabel*>("ai_preferences_resting");
+            if (CHECK(resting)) CHECK(!resting->isVisible());
+        }
+        // English translations exist for the new dialog strings
+        for (const char* key : {"Vorlieben ruhen: „KI an mich anpassen“ ist aus.",
+                                "Eine Notiz wurde anderswo geändert – die Liste wurde neu geladen.",
+                                "Mindestens eine Notiz wurde anderswo geändert – die Liste wurde neu geladen."}) {
+            const QString de = QString::fromUtf8(key);
+            const QString en = I18n::translate("en", key);
+            CHECK(!en.isEmpty() && en != de);
+        }
+        AiMemory::setAdaptEnabled(false);
+        AiMemory::setAdaptOffered(false);
         QFile::remove(AiMemory::notesPath());
     }
 }
@@ -1230,5 +1472,6 @@ int main(int argc, char** argv)
     suggestion();
     dialog();
     testReviewDialog();
+    testReviewDialogRound2();
     return Check::result();
 }

@@ -38,6 +38,7 @@ public:
     void accept() override;
 
 private:
+    void populateNotes();
     void updateState();
     void updateNoteEditor();
     void applyNoteMeta();
@@ -63,6 +64,7 @@ private:
     bool m_changed = false;
     QString m_suggested; // as it was when the dialog opened
     Suggestion m_suggestion = Suggestion::None;
+    bool m_suggestionDropped = false;
     QPlainTextEdit* m_takenInto = nullptr; // and what stood there before it
     QString m_beforeTaking;
     QWidget* m_suggestBox = nullptr;
@@ -76,6 +78,7 @@ private:
     QComboBox* m_noteKind = nullptr;
     QLineEdit* m_noteScope = nullptr;
     QLabel* m_empty;
+    QLabel* m_resting = nullptr;
     QPushButton* m_delete;
     QPushButton* m_clearPrefs = nullptr;
     QPushButton* m_ok = nullptr;
