@@ -491,6 +491,7 @@ WordTimingResult measureWords(const WordTimingRequest& request, const std::funct
     const Speech::MappedWords mapped =
         Speech::mapWordsToText(request.text, measured, out.speechFromMs, out.speechToMs, request.pauseMs);
     out.words = mapped.words;
+    out.measured = measured;
     out.wordSource = mapped.source;
     out.ok = !out.words.isEmpty();
     if (!out.ok) out.error = QStringLiteral("no spoken words available");

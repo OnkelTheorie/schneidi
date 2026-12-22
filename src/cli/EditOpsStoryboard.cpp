@@ -662,7 +662,7 @@ void opStoryboard(Session& s, const QJsonObject& op)
                                         || wres.wordSource == QLatin1String("whisper-span"));
             const Storyboard::VoiceEditResult edited = Storyboard::editVoiceRange(
                 audioPath, am.length, wres.blockLevelsDb, wres.blockMs, 0, wres.durationMs, fps,
-                true, maxGapMs, lineInputs[i].text, wres.words, wordsMeasured);
+                true, maxGapMs, lineInputs[i].text, wres.measured.isEmpty() ? wres.words : wres.measured, wordsMeasured);
             lineInputs[i].voiceClips = edited.clips;
             lineInputs[i].speechFrames = edited.totalFrames > 0 ? edited.totalFrames : am.length;
             lineInputs[i].words = !edited.words.isEmpty() ? edited.words : wres.words;
@@ -671,7 +671,8 @@ void opStoryboard(Session& s, const QJsonObject& op)
             speechResults[i].durationMs = edited.totalMs > 0 ? edited.totalMs : wres.durationMs;
             speechResults[i].words = lineInputs[i].words;
             speechResults[i].wordSource = wres.wordSource;
-            mediaTranscriptWords[i] = wres.words;
+            // What was heard when the count differs: words spread over pauses would block max_gap on the next run
+            mediaTranscriptWords[i] = wres.wordSource == QLatin1String("whisper-span") ? wres.measured : wres.words;
             voiceLanguages[i] = wres.language.isEmpty() ? Speech::textLanguage(lineInputs[i].text) : wres.language;
             lineFromRecording[i] = true;
             if (wordSourceUsed.isEmpty() && !wres.wordSource.isEmpty()) wordSourceUsed = wres.wordSource;

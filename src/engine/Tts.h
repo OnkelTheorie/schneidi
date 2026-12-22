@@ -124,6 +124,7 @@ struct WordTimingResult {
     QString error;
     bool whisperMissing = false;
     QVector<TranscriptWord> words;
+    QVector<TranscriptWord> measured; // as heard (whisper or injected), before mapping onto the text; empty = estimated
     QString wordSource; // "whisper", "whisper-span", or "estimate"
     QString language;
     QVector<double> blockLevelsDb;
