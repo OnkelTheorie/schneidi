@@ -41,6 +41,35 @@ namespace {
 
 TranscriptWord w(qint64 fromMs, qint64 toMs, const QString& text) { return {fromMs, toMs, text}; }
 
+void writeSegmentedWav(const QString& path, int rate, const QVector<QPair<double, bool>>& segments)
+{
+    QByteArray pcm;
+    for (const auto& [seconds, sound] : segments) {
+        const int n = int(std::lround(seconds * rate));
+        for (int i = 0; i < n; ++i) {
+            const qint16 v = sound ? qint16(16000 * std::sin(2 * 3.14159265358979323846 * 440 * i / rate)) : 0;
+            pcm.append(char(v & 0xff)).append(char((v >> 8) & 0xff));
+        }
+    }
+    QByteArray h;
+    const auto u32 = [&](quint32 v) { for (int i = 0; i < 4; ++i) h.append(char((v >> (8 * i)) & 0xff)); };
+    const auto u16 = [&](quint16 v) { h.append(char(v & 0xff)).append(char(v >> 8)); };
+    h += "RIFF";
+    u32(quint32(36 + pcm.size()));
+    h += "WAVEfmt ";
+    u32(16);
+    u16(1);
+    u16(1);
+    u32(quint32(rate));
+    u32(quint32(rate * 2));
+    u16(2);
+    u16(16);
+    h += "data";
+    u32(quint32(pcm.size()));
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly)) f.write(h + pcm);
+}
+
 Storyboard::Options makeOpts(FrameRate rate, int startFrame = 0, double pauseSec = 0.2, double tailSec = 0.5)
 {
     Storyboard::Options o;
@@ -683,6 +712,96 @@ void testSilentBeatAndTwoShots()
     const Storyboard::Plan pBad = Storyboard::plan({{"Open the door and jump!", 90, words, std::nullopt, std::nullopt, {s0, bad}}},
                                                    makeOpts(r30));
     CHECK(!pBad.ok);
+}
+
+void testVoiceTrimAndMaxGap()
+{
+    std::printf("pure: recording lead/tail trim (40 ms) and max_gap shortening\n");
+    const double fps = 30.0;
+
+    // Helper: build 10 ms levels vector from alternating (ms, audible) pairs
+    const auto makeLevels = [](const QVector<QPair<int, bool>>& segs) {
+        QVector<double> out;
+        for (const auto& [ms, loud] : segs)
+            for (int k = 0; k < ms / 10; ++k) out << (loud ? -10.0 : -120.0);
+        return out;
+    };
+
+    // 1. Lead-in & tail trim (keep 40 ms), no max_gap
+    {
+        // 500 ms quiet + 1000 ms loud + 500 ms quiet = 2000 ms (60 frames at 30 fps)
+        const QVector<double> lv = makeLevels({{500, false}, {1000, true}, {500, false}});
+        const QVector<TranscriptWord> srcWords{w(550, 950, "Hello"), w(1000, 1450, "world")};
+        const Storyboard::VoiceEditResult res = Storyboard::editVoiceRange(
+            "rec.wav", 60, lv, 10, 0, 2000, fps, true, 0, "Hello world", srcWords, true);
+        if (CHECK_EQ(int(res.clips.size()), 1)) {
+            CHECK_EQ(res.clips[0].startFrame, 0);
+            // 460 ms -> frame 14, 1540 ms -> frame 46 (inclusive out = 45) -> length 32 frames (~1067 ms)
+            CHECK(std::abs(res.clips[0].materialIn - 14) <= 1);
+            CHECK(std::abs(res.clips[0].materialOut - 45) <= 1);
+            CHECK_EQ(res.clips[0].fadeIn, 0);
+            CHECK_EQ(res.clips[0].fadeOut, 0);
+            CHECK_EQ(res.totalFrames, res.clips[0].materialOut - res.clips[0].materialIn + 1);
+        }
+        if (CHECK_EQ(int(res.words.size()), 2)) {
+            // Shifted earlier by ~460 ms (frame-aligned ~467 ms)
+            CHECK(std::abs(res.words[0].from - 83) <= 20);
+            CHECK(std::abs(res.words[1].from - 533) <= 20);
+        }
+    }
+
+    // 2. max_gap = 400 ms shortens a 1500 ms internal pause into 2 clips with short fades
+    {
+        // 300 quiet + 800 loud + 1500 quiet + 700 loud + 300 quiet = 3600 ms (108 frames at 30 fps)
+        const QVector<double> lv = makeLevels({{300, false}, {800, true}, {1500, false}, {700, true}, {300, false}});
+        const QVector<TranscriptWord> srcWords{w(350, 1050, "First"), w(2650, 3250, "second")};
+        const Storyboard::VoiceEditResult res = Storyboard::editVoiceRange(
+            "rec.wav", 108, lv, 10, 0, 3600, fps, true, 400, "First second", srcWords, true);
+        if (CHECK_EQ(int(res.clips.size()), 2)) {
+            CHECK_EQ(res.clips[0].startFrame, 0);
+            const int len0 = res.clips[0].materialOut - res.clips[0].materialIn + 1;
+            const int len1 = res.clips[1].materialOut - res.clips[1].materialIn + 1;
+            CHECK_EQ(res.clips[1].startFrame, len0); // back-to-back, no gap
+            CHECK_EQ(res.totalFrames, len0 + len1);
+            // Cut is in the quiet stretch: clip 0 ends around 1300 ms (frame 39), clip 1 starts around 2400 ms (frame 72)
+            CHECK(res.clips[0].materialOut >= 33 && res.clips[0].materialOut <= 42);
+            CHECK(res.clips[1].materialIn >= 68 && res.clips[1].materialIn <= 78);
+            // Short fades on the internal cut so nothing clicks
+            CHECK(res.clips[0].fadeOut > 0);
+            CHECK(res.clips[1].fadeIn > 0);
+            // Total shortened length: ~40 + 800 + 400 + 700 + 40 = 1980 ms (~59 frames)
+            CHECK(std::abs(res.totalMs - 1980) <= 60);
+        }
+        if (CHECK_EQ(int(res.words.size()), 2)) {
+            // Word 2 moved earlier by ~1100 ms (from 2650 - 260 = 2390 ms down to ~1290 ms)
+            CHECK(std::abs(res.words[0].from - 90) <= 30);
+            CHECK(std::abs(res.words[1].from - 1290) <= 45);
+        }
+    }
+
+    // 3. Internal gap <= max_gap is NOT cut
+    {
+        const QVector<double> lv = makeLevels({{200, false}, {600, true}, {250, false}, {600, true}, {200, false}});
+        const Storyboard::VoiceEditResult res = Storyboard::editVoiceRange(
+            "rec.wav", 56, lv, 10, 0, 1850, fps, true, 400, "One two", {}, false);
+        CHECK_EQ(int(res.clips.size()), 1);
+        CHECK_EQ(res.clips[0].fadeIn, 0);
+        CHECK_EQ(res.clips[0].fadeOut, 0);
+    }
+
+    // 4. Two long internal gaps -> 3 back-to-back clips, each internal cut faded
+    {
+        const QVector<double> lv = makeLevels(
+            {{100, false}, {500, true}, {1000, false}, {500, true}, {1200, false}, {500, true}, {100, false}});
+        const Storyboard::VoiceEditResult res = Storyboard::editVoiceRange(
+            "rec.wav", 117, lv, 10, 0, 3900, fps, true, 300, "One two three", {}, false);
+        if (CHECK_EQ(int(res.clips.size()), 3)) {
+            CHECK(res.clips[0].fadeOut > 0);
+            CHECK(res.clips[1].fadeIn > 0 && res.clips[1].fadeOut > 0);
+            CHECK(res.clips[2].fadeIn > 0);
+            CHECK(res.totalMs < 2400);
+        }
+    }
 }
 
 void testFrameRates30And2997()
@@ -1665,6 +1784,99 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
             CHECK(stillEmpty.media.isEmpty());
         }
     }
+
+    // ---- 13. K5 Part 3: lead/tail trim (40 ms) + max_gap shortening in CLI op ----
+    {
+        std::printf("op: K5 Part 3 - recording lead/tail trim (40 ms) and max_gap shortening\n");
+        // A: Lead-in/tail silence (0.6s each) always trimmed to ~40 ms even without max_gap
+        const QString padded = QDir(dir).filePath("padded.wav");
+        writeSegmentedWav(padded, 22050, {{0.6, false}, {1.2, true}, {0.6, false}}); // 2.4 s = 72 frames at 30 fps
+        const QString projTrim = QDir(dir).filePath("trim_only.schneidi");
+        writeBlankProject(projTrim);
+        runCmd("edit", {{"project", projTrim},
+                        {"ops", QJsonArray{QJsonObject{
+                            {"op", "storyboard"},
+                            {"lines", QJsonArray{QJsonObject{{"audio", padded}, {"text", "Trimmed cleanly."}, {"media", clips[0]}}}}
+                        }}}});
+        {
+            ProjectData back;
+            CHECK(ProjectFile::load(projTrim, &back, nullptr));
+            if (CHECK_EQ(int(back.timeline.audio[0].clips.size()), 1)) {
+                const Clip& vc = back.timeline.audio[0].clips[0];
+                // Trimmed from 72 frames (~2.4s) to ~38 frames (~1.28s = 1.2s + 2*0.04s)
+                CHECK(vc.in >= 14 && vc.in <= 19);
+                CHECK(vc.length() >= 35 && vc.length() <= 43);
+            }
+        }
+
+        // B: max_gap shortens a 1.5 s internal pause to 0.3 s -> 2 clips with fades; action, sfx, captions follow!
+        const QString gapped = QDir(dir).filePath("gapped.wav");
+        // 0.4s lead + 0.8s speech1 + 1.5s gap + 0.8s speech2 + 0.4s tail = 3.9s (117 frames at 30 fps)
+        writeSegmentedWav(gapped, 22050, {{0.4, false}, {0.8, true}, {1.5, false}, {0.8, true}, {0.4, false}});
+        const QString projGap = QDir(dir).filePath("max_gap.schneidi");
+        writeBlankProject(projGap);
+        const QJsonObject injected{
+            {gapped, QJsonObject{{"language", "en"},
+                                 {"words", QJsonArray{
+                                     QJsonArray{450, 1150, "Before"},
+                                     QJsonArray{2750, 3450, "boom!"}
+                                 }}}}
+        };
+        const QJsonObject opGap{
+            {"op", "storyboard"},
+            {"max_gap", 0.3},
+            {"captions", "karaoke"},
+            {"_transcripts", injected},
+            {"lines", QJsonArray{QJsonObject{
+                {"audio", gapped},
+                {"text", "Before boom!"},
+                {"media", clips[0]},
+                {"action", "2.5s"},
+                {"on", "boom"},
+                {"sfx", QJsonArray{QJsonObject{{"sound", "hit"}, {"on", "boom"}}}}
+            }}}
+        };
+        const QJsonObject resGap = runCmd("edit", {{"project", projGap}, {"ops", QJsonArray{opGap}}});
+        const QJsonObject sbGap = findStoryboardNote(resGap);
+        const QJsonObject line0 = sbGap.value("lines").toArray().first().toObject();
+        const QJsonObject shot0 = line0.value("shots").toArray().first().toObject();
+        // Original "boom!" was at 2.75 s (2.39 s after lead trim); after cutting 1.2 s of the 1.5 s gap, it lands ~1.19 s!
+        const double boomAtS = shot0.value("word_at_s").toDouble();
+        CHECK(boomAtS > 0.9 && boomAtS < 1.5);
+        CHECK(std::abs(shot0.value("off_ms").toInt()) <= 34);
+        // SFX on "boom" follows the exact shortened word time
+        const QJsonObject sfx0 = sbGap.value("sfx").toArray().first().toObject();
+        CHECK(std::abs(sfx0.value("at_s").toDouble() - boomAtS) < 0.05);
+
+        ProjectData backGap;
+        CHECK(ProjectFile::load(projGap, &backGap, nullptr));
+        // Voice track has 2 clips from ONE media pool entry, back-to-back, with short fades on the internal cut
+        int gappedPoolEntries = 0;
+        for (const MediaInfo& m : backGap.media)
+            if (QFileInfo(m.path).fileName() == QLatin1String("gapped.wav")) ++gappedPoolEntries;
+        CHECK_EQ(gappedPoolEntries, 1);
+        if (CHECK_EQ(int(backGap.timeline.audio[0].clips.size()), 2)) {
+            const Clip& c0 = backGap.timeline.audio[0].clips[0];
+            const Clip& c1 = backGap.timeline.audio[0].clips[1];
+            CHECK_EQ(c0.end(), c1.start);
+            CHECK(c0.fadeOut > 0);
+            CHECK(c1.fadeIn > 0);
+            CHECK(c1.end() < 75); // shortened well below original 117 frames!
+        }
+        // Captions follow shortened timing
+        if (CHECK_EQ(int(backGap.timeline.subtitles.size()), 1)) {
+            CHECK(backGap.timeline.subtitles[0].cues.last().end <= backGap.timeline.video[0].clips[0].end() + 1);
+        }
+
+        // Invalid max_gap <= 0 refused with nothing changed
+        const QString projBadGap = QDir(dir).filePath("bad_gap.schneidi");
+        writeBlankProject(projBadGap);
+        CHECK(editError(projBadGap, {QJsonObject{
+            {"op", "storyboard"},
+            {"max_gap", -0.2},
+            {"lines", QJsonArray{QJsonObject{{"audio", padded}, {"text", "Hi."}, {"media", clips[0]}}}}
+        }}).startsWith("BAD_ARGUMENT"));
+    }
 }
 
 } // namespace
@@ -1690,6 +1902,7 @@ int main(int argc, char** argv)
     testMusicPlanning();
     testSlowDownAndTooShort();
     testSilentBeatAndTwoShots();
+    testVoiceTrimAndMaxGap();
     testFrameRates30And2997();
 
     QTemporaryDir tmp;

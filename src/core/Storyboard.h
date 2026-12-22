@@ -23,6 +23,7 @@ inline constexpr int kActionSuggestMs = 80;
 inline constexpr int kActionSuggestMax = 4;
 inline constexpr double kMusicUnderVoiceLu = 10.0; // midpoint of 8..12 LU under voice while speaking
 inline constexpr double kMusicDuckDb = -6.0;       // gentle swell in pauses without burying short sections
+inline constexpr qint64 kTrimSilencePadMs = 40;    // lead-in and tail silence kept when trimming a recording
 
 struct WordRef {
     enum class Kind { None, Index, Text };
@@ -174,6 +175,24 @@ QVector<MediaSlice> loopSlices(int fromFrame, int toFrame, int mediaLength);
 
 // Compute base clip volume and duck amount so ducked music sits kMusicUnderVoiceLu (10 LU) under voice while speaking.
 DuckGain computeMusicGain(double voiceLufs, double musicLufs);
+
+struct VoiceEditResult {
+    QVector<VoiceClipPlan> clips;  // relative to line start (startFrame = 0 for first clip), back-to-back
+    QVector<TranscriptWord> words; // remapped to shortened line ms (0 = start of clips[0])
+    int totalFrames = 0;           // total timeline frames across all voice clips
+    qint64 totalMs = 0;            // total duration in ms
+    qint64 speechFromMs = 0;       // first audible sound in shortened line ms
+    qint64 speechToMs = 0;         // last audible sound in shortened line ms
+};
+
+// Trim lead-in/tail silence (keep kTrimSilencePadMs = 40 ms when trimEdges is true) and shorten quiet stretches
+// inside [rangeFromMs, rangeToMs) longer than maxGapMs (> 0) into back-to-back voice clips with short fades at cuts.
+// Remaps measured words to the shortened line time, or re-estimates words over the shortened speech span.
+VoiceEditResult editVoiceRange(const QString& media, int mediaLengthFrames, const QVector<double>& levelsDb,
+                               int blockMs, qint64 rangeFromMs, qint64 rangeToMs, double fps,
+                               bool trimEdges, qint64 maxGapMs,
+                               const QString& text, const QVector<TranscriptWord>& sourceWords,
+                               bool wordsAreMeasured, qint64 pauseMs = 200);
 
 // Compute gapless cuts, source in/out points, slow-down speeds, action misses, SFX moments and music sections.
 Plan plan(const QVector<LineInput>& lines, const Options& options, const QVector<MusicInput>& music = {});

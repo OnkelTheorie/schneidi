@@ -198,6 +198,24 @@ void opStoryboard(Session& s, const QJsonObject& op)
         op.contains("tail") && !op.value("tail").isNull()
             ? parseSecondsOrTime(op.value("tail"), fmt, QStringLiteral("tail"))
             : int(std::lround(Storyboard::kDefaultTailSeconds * fps));
+    qint64 maxGapMs = 0;
+    if (op.contains("max_gap") && !op.value("max_gap").isNull() && op.value("max_gap") != QJsonValue(false)) {
+        const QJsonValue mg = op.value("max_gap");
+        double sec = 0.0;
+        if (mg.isDouble()) {
+            sec = mg.toDouble();
+            if (!std::isfinite(sec) || sec <= 0.0 || sec > 60.0)
+                fail("BAD_ARGUMENT", QString("'max_gap' must be > 0 and <= 60 seconds, got %1").arg(sec));
+        } else if (mg.isString()) {
+            const int fr = parseTime(mg, fmt, QStringLiteral("max_gap"));
+            if (fr <= 0) fail("BAD_ARGUMENT", "'max_gap' must be > 0");
+            sec = double(fr) / fps;
+            if (sec > 60.0) fail("BAD_ARGUMENT", QString("'max_gap' must be <= 60 seconds, got %1").arg(sec));
+        } else {
+            fail("BAD_ARGUMENT", "'max_gap' must be seconds (> 0, e.g. 0.4)");
+        }
+        maxGapMs = std::max<qint64>(10, qint64(std::llround(sec * 1000.0)));
+    }
     const int startFrame =
         op.contains("at") && !op.value("at").isNull() ? timeOf(s, op, "at") : s.app.value("playhead").toInt(0);
     if (startFrame < 0) fail("BAD_ARGUMENT", "'at' must not be before 0");
@@ -495,6 +513,7 @@ void opStoryboard(Session& s, const QJsonObject& op)
     const QString ttsFolder = Speech::folder(s.path);
     const QJsonObject preparedTranscripts = op.value("_transcripts").toObject();
     QVector<Tts::Result> speechResults(lineInputs.size());
+    QVector<QVector<TranscriptWord>> mediaTranscriptWords(lineInputs.size());
     QVector<QString> voicePaths(lineInputs.size());
     QVector<QString> voiceLanguages(lineInputs.size());
     QVector<bool> lineFromRecording(lineInputs.size(), false);
@@ -510,6 +529,7 @@ void opStoryboard(Session& s, const QJsonObject& op)
             wreq.text = lineInputs[i].text;
             wreq.durationMs = qint64(std::llround(double(am.length) * 1000.0 / fps));
             wreq.allowWhisper = !s.live;
+            wreq.needLevels = true; // always measure 10 ms levels for lead/tail trim and max_gap
             if (!findInjectedTranscript(preparedTranscripts, audioPath, &wreq.injectedWords, &wreq.language)) {
                 if (const MediaInfo* existing = s.project.mediaInfo(audioPath)) {
                     if (const MediaTranscript* tr = existing->transcript(0); tr && !tr->words.isEmpty()) {
@@ -536,13 +556,20 @@ void opStoryboard(Session& s, const QJsonObject& op)
                                        .arg(i + 1)
                                        .arg(where, QFileInfo(audioPath).fileName()));
             }
-            lineInputs[i].speechFrames = am.length;
-            lineInputs[i].words = wres.words;
+            const bool wordsMeasured = (wres.wordSource == QLatin1String("whisper")
+                                        || wres.wordSource == QLatin1String("whisper-span"));
+            const Storyboard::VoiceEditResult edited = Storyboard::editVoiceRange(
+                audioPath, am.length, wres.blockLevelsDb, wres.blockMs, 0, wres.durationMs, fps,
+                true, maxGapMs, lineInputs[i].text, wres.words, wordsMeasured);
+            lineInputs[i].voiceClips = edited.clips;
+            lineInputs[i].speechFrames = edited.totalFrames > 0 ? edited.totalFrames : am.length;
+            lineInputs[i].words = !edited.words.isEmpty() ? edited.words : wres.words;
             voicePaths[i] = audioPath;
             speechResults[i].path = audioPath;
-            speechResults[i].durationMs = wres.durationMs;
-            speechResults[i].words = wres.words;
+            speechResults[i].durationMs = edited.totalMs > 0 ? edited.totalMs : wres.durationMs;
+            speechResults[i].words = lineInputs[i].words;
             speechResults[i].wordSource = wres.wordSource;
+            mediaTranscriptWords[i] = wres.words;
             voiceLanguages[i] = wres.language.isEmpty() ? Speech::textLanguage(lineInputs[i].text) : wres.language;
             lineFromRecording[i] = true;
             if (wordSourceUsed.isEmpty() && !wres.wordSource.isEmpty()) wordSourceUsed = wres.wordSource;
@@ -558,11 +585,25 @@ void opStoryboard(Session& s, const QJsonObject& op)
         const Tts::Result res = makeSpeech(req);
         const MediaInfo vm = probeWithoutImport(s, res.path, QStringLiteral("lines[%1]").arg(i));
         if (!vm.hasAudio || vm.length <= 0) fail("TTS_FAILED", "spoken file has no audio: " + res.path);
-        lineInputs[i].speechFrames = vm.length;
-        lineInputs[i].words = res.words;
         voicePaths[i] = vm.path;
         speechResults[i] = res;
+        mediaTranscriptWords[i] = res.words;
         voiceLanguages[i] = Speech::voiceLanguage(Extensions::voiceName(lineVoices[i]));
+        if (maxGapMs > 0) {
+            qint64 durMs = qint64(std::llround(double(vm.length) * 1000.0 / fps));
+            const QVector<double> lv = Tts::audioLevels(vm.path, &durMs, 10);
+            const bool wordsMeasured = (res.wordSource == QLatin1String("whisper")
+                                        || res.wordSource == QLatin1String("whisper-span"));
+            const Storyboard::VoiceEditResult edited = Storyboard::editVoiceRange(
+                vm.path, vm.length, lv, 10, 0, durMs, fps, false, maxGapMs, lineInputs[i].text, res.words, wordsMeasured);
+            lineInputs[i].voiceClips = edited.clips;
+            lineInputs[i].speechFrames = edited.totalFrames > 0 ? edited.totalFrames : vm.length;
+            lineInputs[i].words = needWordsForLine[i] && !edited.words.isEmpty() ? edited.words : res.words;
+            speechResults[i].words = lineInputs[i].words;
+        } else {
+            lineInputs[i].speechFrames = vm.length;
+            lineInputs[i].words = res.words;
+        }
         if (wordSourceUsed.isEmpty() && !res.wordSource.isEmpty()) wordSourceUsed = res.wordSource;
     }
 
@@ -661,11 +702,11 @@ void opStoryboard(Session& s, const QJsonObject& op)
             s.media(voicePaths[i]);
             importedVoiceKeys.insert(key);
         }
-        if (!speechResults[i].words.isEmpty()) {
+        if (!mediaTranscriptWords[i].isEmpty()) {
             const MediaInfo* mi = s.project.mediaInfo(voicePaths[i]);
             const bool alreadyHasTranscript = mi && mi->transcript(0) && !mi->transcript(0)->words.isEmpty();
             if (!lineFromRecording[i] || (firstImport && (!alreadyHasTranscript || speechResults[i].wordSource == QLatin1String("whisper"))))
-                s.project.setTranscript(voicePaths[i], MediaTranscript{0, voiceLanguages[i], speechResults[i].words});
+                s.project.setTranscript(voicePaths[i], MediaTranscript{0, voiceLanguages[i], mediaTranscriptWords[i]});
         }
     }
 
@@ -1008,14 +1049,16 @@ void addStoryboardOps(QVector<OpDef>& ops)
         "storyboard",
         "{op:'storyboard', lines:[{text?, audio?, voice?, media|shots, in?, action?, on?, pause?, hold?, sound?, "
         "sfx?:[{sound, on?, at?, db?}], stress?:[words]}], music?:[{from_line, to_line?, mood|media, db?, seed?}], "
-        "voice?, speed?, pause?, at?, captions?, max_words?, tail?, track?, voice_track?}",
+        "max_gap?, voice?, speed?, pause?, at?, captions?, max_words?, tail?, track?, voice_track?}",
         "script to gapless picture story: voices or recordings, timed shots with action-on-word, sfx, music, captions",
         "Each entry in lines is one spoken sentence or beat in order (text spoken via Piper, cached per line like "
         "'speak', or lines[].audio = path to a finished recording of this line instead of Piper; lines with and without "
         "audio may be mixed; audio with voice/speed on the same line is an error; text stays recommended with audio for "
         "captions and word matching, while word times come from whisper when installed or the recording's sound level, "
-        "and without text the whisper transcript is used; without text or audio it is a silent beat and needs hold, e.g. "
-        "\"2s\"). pause = silence after a line (seconds "
+        "and without text the whisper transcript is used; lead-in and tail silence of recordings is trimmed to 40 ms; "
+        "without text or audio it is a silent beat and needs hold, e.g. \"2s\"). max_gap = optional seconds (> 0, default "
+        "off): quiet stretches inside a line longer than this are shortened to max_gap by cutting the voice clip in the "
+        "quiet stretch with short fades (word times, captions, sfx and actions follow). pause = silence after a line (seconds "
         "like 0.8 or time string \"0.8s\"; line value, else op pause, default 0.2 s). Picture: media (video or still "
         "image) with optional source in, or shots:[{media, from?, in?, action?, on?, sound?}] where the second and later "
         "shots each need from (word text or 1-based word number where they cut in). Pictures are gapless: each line's "
