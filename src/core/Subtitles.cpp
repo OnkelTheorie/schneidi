@@ -527,6 +527,7 @@ struct Token {
     int from = 0, to = 0; // timeline frames, [from, to)
     bool known = false;   // from the cue's word times
     int cueEnd = 0;       // end of the cue it came from (where it was shown until)
+    bool stress = false;  // emphasized word (CueWord::stress)
 };
 
 bool sentenceEnd(const QString& w)
@@ -576,9 +577,15 @@ QVector<SubtitleCue> apart(QVector<SubtitleCue> in)
         if (!out.isEmpty() && c.start < out.last().end) {
             SubtitleCue& last = out.last();
             if (c.start <= last.start) {
+                if (Captions::hasStress(last) || Captions::hasStress(c)) { // times kept to keep the stress
+                    QVector<CueWord> both = Captions::timing(last);
+                    both += Captions::timing(c);
+                    last.words = both;
+                } else {
+                    last.words.clear();
+                }
                 last.text += ' ' + c.text;
                 last.end = std::max(last.end, c.end);
-                last.words.clear();
                 continue;
             }
             last.end = c.start;
@@ -605,6 +612,7 @@ QVector<Token> tokens(const QVector<SubtitleCue>& cues)
             t.text = words[i];
             t.known = known;
             t.cueEnd = c.end;
+            t.stress = known && c.words[i].stress;
             if (known) {
                 t.from = c.start + c.words[i].from;
                 t.to = std::max(t.from + 1, c.start + c.words[i].to);
@@ -795,11 +803,12 @@ QVector<SubtitleCue> readable(const QVector<SubtitleCue>& cues, double fps, cons
         for (int k = a; k < b; ++k) words << tok[k].text;
         c.text = wrapWords(words, lineChars, lines);
         bool known = true;
-        for (int k = a; k < b; ++k) known = known && tok[k].known;
-        if (known)
+        bool stress = false;
+        for (int k = a; k < b; ++k) known = known && tok[k].known, stress = stress || tok[k].stress;
+        if (known || stress)
             for (int k = a; k < b; ++k) {
                 const int from = std::clamp(tok[k].from - c.start, 0, c.length() - 1);
-                c.words << CueWord{from, std::clamp(tok[k].to - c.start, from + 1, c.length())};
+                c.words << CueWord{from, std::clamp(tok[k].to - c.start, from + 1, c.length()), tok[k].stress};
             }
         out << c;
     }

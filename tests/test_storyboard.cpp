@@ -6,8 +6,12 @@
 #include "cli/Commands.h"
 #include "cli/CommandsDetail.h"
 #include "cli/Live.h"
+#include "core/Captions.h"
+#include "core/Ducking.h"
 #include "core/ExportCheck.h"
+#include "core/Keyframes.h"
 #include "core/LiveHost.h"
+#include "core/Loudness.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
 #include "core/Retime.h"
@@ -15,6 +19,7 @@
 #include "core/Speech.h"
 #include "core/Storyboard.h"
 #include "core/TimelineOps.h"
+#include "engine/AudioAnalysis.h"
 #include "engine/Extensions.h"
 
 #include <QDir>
@@ -385,6 +390,183 @@ void testActionMissNotes()
             CHECK(sp.missNote.contains("no word"));
         }
     }
+}
+
+void testSfxPlanning()
+{
+    std::printf("pure: sfx timing (default action, explicit at:action/start, on word, errors)\n");
+    const FrameRate r30{30, 1};
+    const QVector<TranscriptWord> words{
+        w(200, 600, "Wait"), w(600, 900, "for"), w(900, 1500, "the"), w(1500, 2200, "boom!")};
+
+    // Line 1 has action on "boom!" (1.5s) -> default sfx lands on action (1.5s), explicit at:"start" lands at 0.0s,
+    // explicit on:"for" lands at 0.6s.
+    // Line 2 has no action (starts at 96 frames = 3.2s) -> default sfx lands at line start (3.2s).
+    Storyboard::LineInput l1;
+    l1.text = "Wait for the boom!";
+    l1.speechFrames = 90;
+    l1.words = words;
+    Storyboard::ShotInput sh1;
+    sh1.media = "hit.mp4";
+    sh1.mediaLength = 300;
+    sh1.actionFrame = 90;
+    l1.shots = {sh1};
+    l1.sfx << Storyboard::SfxInput{"impact", {}, Storyboard::SfxInput::At::Default, std::nullopt}
+           << Storyboard::SfxInput{"whoosh", {}, Storyboard::SfxInput::At::Start, -6.0}
+           << Storyboard::SfxInput{"click", Storyboard::WordRef::byText("for"), Storyboard::SfxInput::At::Default, std::nullopt};
+
+    Storyboard::LineInput l2;
+    l2.holdFrames = 60;
+    l2.shots = {{"still.png", 150, true}};
+    l2.sfx << Storyboard::SfxInput{"hit", {}, Storyboard::SfxInput::At::Default, std::nullopt};
+
+    const Storyboard::Plan p = Storyboard::plan({l1, l2}, makeOpts(r30));
+    if (!CHECK(p.ok)) {
+        std::printf("       error: %s\n", qPrintable(p.error));
+        return;
+    }
+    if (CHECK_EQ(int(p.sfx.size()), 4)) {
+        CHECK_EQ(p.sfx[0].lineNumber, 1);
+        CHECK_EQ(p.sfx[0].target, QString("action"));
+        CHECK(std::abs(p.sfx[0].atSeconds - p.lines[0].shots[0].actionAtSeconds) < 1e-6);
+
+        CHECK_EQ(p.sfx[1].lineNumber, 1);
+        CHECK_EQ(p.sfx[1].target, QString("start"));
+        CHECK(std::abs(p.sfx[1].atSeconds - 0.0) < 1e-6);
+        CHECK(p.sfx[1].db.has_value() && std::abs(*p.sfx[1].db - (-6.0)) < 1e-6);
+
+        CHECK_EQ(p.sfx[2].lineNumber, 1);
+        CHECK_EQ(p.sfx[2].target, QString("for"));
+        CHECK(std::abs(p.sfx[2].atSeconds - 0.6) < 0.001);
+
+        CHECK_EQ(p.sfx[3].lineNumber, 2);
+        CHECK_EQ(p.sfx[3].target, QString("start"));
+        CHECK(std::abs(p.sfx[3].atSeconds - double(p.lines[1].fromFrame) / 30.0) < 1e-6);
+    }
+
+    // Error: at:"action" on a line with no action
+    Storyboard::LineInput badAction = l2;
+    badAction.sfx = {Storyboard::SfxInput{"hit", {}, Storyboard::SfxInput::At::Action, std::nullopt}};
+    CHECK(!Storyboard::plan({badAction}, makeOpts(r30)).ok);
+
+    // Error: both on and at
+    Storyboard::LineInput badBoth = l1;
+    badBoth.sfx = {Storyboard::SfxInput{"hit", Storyboard::WordRef::byText("for"), Storyboard::SfxInput::At::Start, std::nullopt}};
+    CHECK(!Storyboard::plan({badBoth}, makeOpts(r30)).ok);
+
+    // Error: missing word in sfx.on lists the line's words
+    Storyboard::LineInput badWord = l1;
+    badWord.sfx = {Storyboard::SfxInput{"hit", Storyboard::WordRef::byText("nope"), Storyboard::SfxInput::At::Default, std::nullopt}};
+    const Storyboard::Plan pBad = Storyboard::plan({badWord}, makeOpts(r30));
+    CHECK(!pBad.ok && pBad.error.contains("boom!"));
+}
+
+void testStressPlanning()
+{
+    std::printf("pure: lines[].stress resolution (text, duplicates, 1-based index, errors)\n");
+    const FrameRate r30{30, 1};
+    const QVector<TranscriptWord> words{
+        w(100, 300, "No,"), w(350, 600, "wait,"), w(650, 900, "no!")};
+    Storyboard::LineInput li;
+    li.text = "No, wait, no!";
+    li.speechFrames = 45;
+    li.words = words;
+    li.shots = {{"a.mp4", 200, false}};
+    li.stress = {Storyboard::WordRef::byText("no")};
+    const Storyboard::Plan p = Storyboard::plan({li}, makeOpts(r30));
+    if (CHECK(p.ok)) {
+        // Both occurrences of "no" matched (case & punctuation insensitive)
+        CHECK_EQ(p.lines[0].stressedWords, (QVector<int>{0, 2}));
+    }
+
+    // By 1-based index
+    li.stress = {Storyboard::WordRef::byIndex(2)};
+    const Storyboard::Plan p2 = Storyboard::plan({li}, makeOpts(r30));
+    if (CHECK(p2.ok)) CHECK_EQ(p2.lines[0].stressedWords, (QVector<int>{1}));
+
+    // Unknown word fails and lists line words
+    li.stress = {Storyboard::WordRef::byText("missing")};
+    const Storyboard::Plan pBad = Storyboard::plan({li}, makeOpts(r30));
+    CHECK(!pBad.ok && pBad.error.contains("wait,"));
+
+    // Stress on silent beat fails
+    Storyboard::LineInput silent;
+    silent.holdFrames = 30;
+    silent.shots = {{"still.png", 150, true}};
+    silent.stress = {Storyboard::WordRef::byText("hi")};
+    CHECK(!Storyboard::plan({silent}, makeOpts(r30)).ok);
+}
+
+void testMusicPlanning()
+{
+    std::printf("pure: music sections, hard stops, loopSlices, computeMusicGain, errors\n");
+    const FrameRate r30{30, 1};
+    QVector<Storyboard::LineInput> lines;
+    for (int i = 0; i < 5; ++i) {
+        Storyboard::LineInput li;
+        li.holdFrames = 60; // 2s each -> [0,60), [60,120), [120,180), [180,240), [240,300)
+        li.shots = {{"s.png", 150, true}};
+        lines << li;
+    }
+
+    // Two sections with a deliberate stop on line 3: lines 1..2 lofi, line 3 silence, lines 4..5 hype
+    QVector<Storyboard::MusicInput> mus;
+    mus << Storyboard::MusicInput{1, 2, "lofi", {}, std::nullopt, 1}
+        << Storyboard::MusicInput{4, std::nullopt, "hype", {}, std::nullopt, 2};
+    const Storyboard::Plan p = Storyboard::plan(lines, makeOpts(r30), mus);
+    if (CHECK(p.ok) && CHECK_EQ(int(p.music.size()), 2)) {
+        CHECK_EQ(p.music[0].fromLine, 1);
+        CHECK_EQ(p.music[0].toLine, 2);
+        CHECK_EQ(p.music[0].fromFrame, 0);
+        CHECK_EQ(p.music[0].toFrame, 120);
+        CHECK_EQ(p.music[1].fromLine, 4);
+        CHECK_EQ(p.music[1].toLine, 5);
+        CHECK_EQ(p.music[1].fromFrame, 180);
+        CHECK_EQ(p.music[1].toFrame, 300);
+    }
+
+    // Default to_line runs up to the next section
+    QVector<Storyboard::MusicInput> adj;
+    adj << Storyboard::MusicInput{1, std::nullopt, "lofi", {}, std::nullopt, 1}
+        << Storyboard::MusicInput{3, std::nullopt, "funk", {}, std::nullopt, 1};
+    const Storyboard::Plan pAdj = Storyboard::plan(lines, makeOpts(r30), adj);
+    if (CHECK(pAdj.ok) && CHECK_EQ(int(pAdj.music.size()), 2)) {
+        CHECK_EQ(pAdj.music[0].toLine, 2);
+        CHECK_EQ(pAdj.music[0].toFrame, pAdj.music[1].fromFrame);
+        CHECK_EQ(pAdj.music[1].toLine, 5);
+    }
+
+    // loopSlices: cut to length (1 slice) and looped (3 slices)
+    const QVector<Storyboard::MediaSlice> cut = Storyboard::loopSlices(60, 100, 200);
+    if (CHECK_EQ(int(cut.size()), 1)) {
+        CHECK_EQ(cut[0].timelineStart, 60);
+        CHECK_EQ(cut[0].materialIn, 0);
+        CHECK_EQ(cut[0].materialOut, 39);
+    }
+    const QVector<Storyboard::MediaSlice> looped = Storyboard::loopSlices(10, 125, 50);
+    if (CHECK_EQ(int(looped.size()), 3)) {
+        CHECK_EQ(looped[0].timelineStart, 10);
+        CHECK_EQ(looped[0].materialOut, 49);
+        CHECK_EQ(looped[1].timelineStart, 60);
+        CHECK_EQ(looped[1].materialOut, 49);
+        CHECK_EQ(looped[2].timelineStart, 110);
+        CHECK_EQ(looped[2].materialOut, 14); // 15 frames: 110..125
+    }
+
+    // computeMusicGain: targets 10 LU under voice while ducked (midpoint of 8..12 LU)
+    const Storyboard::DuckGain g1 = Storyboard::computeMusicGain(-18.0, -16.0);
+    CHECK(std::abs((-16.0 + g1.baseDb + g1.duckDb) - (-28.0)) < 0.2);
+    CHECK(g1.duckDb < 0.0);
+    const Storyboard::DuckGain g2 = Storyboard::computeMusicGain(-10.0, -22.0);
+    CHECK(std::abs((-22.0 + g2.baseDb + g2.duckDb) - (-20.0)) < 0.2);
+
+    // Validation errors: overlap, out of range, inverted range, both mood & media, neither
+    CHECK(!Storyboard::plan(lines, makeOpts(r30), {{1, 3, "lofi", {}, std::nullopt, 1}, {3, 5, "hype", {}, std::nullopt, 1}}).ok);
+    CHECK(!Storyboard::plan(lines, makeOpts(r30), {{0, 2, "lofi", {}, std::nullopt, 1}}).ok);
+    CHECK(!Storyboard::plan(lines, makeOpts(r30), {{6, std::nullopt, "lofi", {}, std::nullopt, 1}}).ok);
+    CHECK(!Storyboard::plan(lines, makeOpts(r30), {{3, 2, "lofi", {}, std::nullopt, 1}}).ok);
+    CHECK(!Storyboard::plan(lines, makeOpts(r30), {{1, 2, "lofi", "a.wav", std::nullopt, 1}}).ok);
+    CHECK(!Storyboard::plan(lines, makeOpts(r30), {{1, 2, {}, {}, std::nullopt, 1}}).ok);
 }
 
 void testSlowDownAndTooShort()
@@ -819,6 +1001,540 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
         CHECK(plainNote.contains("clip starts too late"));
         CHECK(plainNote.contains("ms"));
     }
+
+    // ---- 8. Part 1: per-line voices (lines[].voice + op voice default, errors, one voice track, prepareSpeech) ----
+    {
+        const QString voiceB = QDir(dir).filePath("de_DE-char-medium.onnx");
+        QFile(voiceB).open(QIODevice::WriteOnly);
+        QFile(voiceB + ".json").open(QIODevice::WriteOnly);
+
+        const QString projV = QDir(dir).filePath("voices.schneidi");
+        writeBlankProject(projV);
+        QFile::remove(log);
+        const QJsonObject opVoices{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"captions", "karaoke"},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "Narrator opens."}, {"media", clips[0]}},
+                QJsonObject{{"text", "Character replies!"}, {"media", clips[1]}, {"voice", voiceB}},
+                QJsonObject{{"text", "Narrator closes."}, {"media", clips[2]}}
+            }}
+        };
+        runCmd("edit", {{"project", projV}, {"ops", QJsonArray{opVoices}}});
+        QFile lf(log);
+        CHECK(lf.open(QIODevice::ReadOnly));
+        const QString logText = QString::fromUtf8(lf.readAll());
+        CHECK(logText.contains(voice));
+        CHECK(logText.contains(voiceB));
+
+        ProjectData back;
+        CHECK(ProjectFile::load(projV, &back, nullptr));
+        // All three spoken lines share ONE voice track
+        if (CHECK_EQ(int(back.timeline.audio.size()), 1)) {
+            CHECK_EQ(int(back.timeline.audio[0].clips.size()), 3);
+            const QString p0 = back.timeline.audio[0].clips[0].mediaPath;
+            const QString p1 = back.timeline.audio[0].clips[1].mediaPath;
+            CHECK(p0 != p1);
+            Project p;
+            p.load(back);
+            const MediaInfo* m0 = p.mediaInfo(p0);
+            const MediaInfo* m1 = p.mediaInfo(p1);
+            if (CHECK(m0 && !m0->transcripts.isEmpty())) CHECK_EQ(m0->transcripts.first().language, QString("en"));
+            if (CHECK(m1 && !m1->transcripts.isEmpty())) CHECK_EQ(m1->transcripts.first().language, QString("de"));
+        }
+
+        // No op-level voice at all: every spoken line provides its own voice
+        const QString projNoDefault = QDir(dir).filePath("voices_nodef.schneidi");
+        writeBlankProject(projNoDefault);
+        const QJsonObject opNoDefault{
+            {"op", "storyboard"},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "Voice A speaks."}, {"media", clips[0]}, {"voice", voice}},
+                QJsonObject{{"text", "Voice B speaks."}, {"media", clips[1]}, {"voice", voiceB}}
+            }}
+        };
+        runCmd("edit", {{"project", projNoDefault}, {"ops", QJsonArray{opNoDefault}}});
+        ProjectData back2;
+        CHECK(ProjectFile::load(projNoDefault, &back2, nullptr));
+        CHECK_EQ(int(back2.timeline.audio.size()), 1);
+        CHECK_EQ(int(back2.timeline.audio[0].clips.size()), 2);
+
+        // prepareSpeech pre-synthesizes per-line voices -> 0 new piper calls when edit runs
+        const QString projPrep = QDir(dir).filePath("voices_prep.schneidi");
+        writeBlankProject(projPrep);
+        QDir(Speech::folder(projPrep)).removeRecursively();
+        QFile::remove(log);
+        Cli::Context prepCtx;
+        const QJsonObject prepared =
+            Cli::detail::prepareSpeech(QJsonObject{{"project", projPrep}, {"ops", QJsonArray{opNoDefault}}}, prepCtx);
+        CHECK_EQ(fakeRuns(log), 2);
+        runCmd("edit", {{"project", projPrep}, {"ops", prepared.value("ops")}});
+        CHECK_EQ(fakeRuns(log), 2);
+
+        // Errors: missing/uninstalled line voice -> NOT_INSTALLED, nothing placed; voice on silent beat -> BAD_ARGUMENT
+        const QString projBad = QDir(dir).filePath("voices_bad.schneidi");
+        writeBlankProject(projBad);
+        const QString missingErr = editError(projBad, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "Fine line."}, {"media", clips[0]}},
+                QJsonObject{{"text", "Bad voice."}, {"media", clips[1]}, {"voice", "nonexistent_voice_xyz"}}
+            }}
+        }});
+        CHECK(missingErr.startsWith("NOT_INSTALLED"));
+        ProjectData stillEmpty;
+        CHECK(ProjectFile::load(projBad, &stillEmpty, nullptr));
+        CHECK(stillEmpty.timeline.video[0].clips.isEmpty());
+        CHECK(stillEmpty.timeline.audio[0].clips.isEmpty());
+
+        const QString silentVoiceErr = editError(projBad, {QJsonObject{
+            {"op", "storyboard"},
+            {"lines", QJsonArray{QJsonObject{{"hold", "1s"}, {"media", stillPath}, {"voice", voice}}}}
+        }});
+        CHECK(silentVoiceErr.startsWith("BAD_ARGUMENT"));
+
+        const QString typeErr = editError(projBad, {QJsonObject{
+            {"op", "storyboard"},
+            {"lines", QJsonArray{QJsonObject{{"text", "Hi."}, {"media", clips[0]}, {"voice", 42}}}}
+        }});
+        CHECK(typeErr.startsWith("BAD_ARGUMENT"));
+    }
+
+    // ---- sfx that cannot be heard, a third overflow track, muted music track, very short music section ----
+    {
+        const auto trackNames = [](const ProjectData& d) {
+            QStringList names;
+            for (const Track& t : d.timeline.audio) names << t.name;
+            return names;
+        };
+        const auto op = [&](const QJsonObject& line) {
+            return QJsonObject{{"op", "storyboard"}, {"voice", voice}, {"lines", QJsonArray{line}}};
+        };
+
+        const QString projRiser = QDir(dir).filePath("riser.schneidi");
+        writeBlankProject(projRiser);
+        const QJsonObject resRiser = runCmd("edit", {{"project", projRiser},
+            {"ops", QJsonArray{op({{"text", "Right away."}, {"media", clips[0]},
+                                   {"sfx", QJsonArray{QJsonObject{{"sound", "riser"}}}}})}}});
+        ProjectData backRiser;
+        CHECK(ProjectFile::load(projRiser, &backRiser, nullptr));
+        CHECK(!trackNames(backRiser).contains("SFX"));
+        CHECK(QJsonDocument(resRiser.value("notes").toArray()).toJson().contains("line 1: sfx 'riser'"));
+
+        const QString projThree = QDir(dir).filePath("three.schneidi");
+        writeBlankProject(projThree);
+        const QJsonObject hit{{"sound", "hit"}};
+        runCmd("edit", {{"project", projThree},
+            {"ops", QJsonArray{op({{"text", "Three at once."}, {"media", clips[0]}, {"sfx", QJsonArray{hit, hit, hit}}})}}});
+        ProjectData backThree;
+        CHECK(ProjectFile::load(projThree, &backThree, nullptr));
+        CHECK(trackNames(backThree).contains("SFX 2"));
+        CHECK(trackNames(backThree).contains("SFX 3"));
+
+        // A hot file under 400 ms cannot be measured over the section: levelled by the file, never left at 0 dB
+        const QString hot = Check::makeMedia(QDir(dir).filePath("hot.wav"),
+            {"-f", "lavfi", "-i", "aevalsrc=0.99*sin(2*PI*300*t):d=5", "-c:a", "pcm_s16le"});
+        const QString tiny = Check::makeMedia(QDir(dir).filePath("tiny.wav"),
+            {"-f", "lavfi", "-i", "aevalsrc=0.99*sin(2*PI*300*t):d=0.2", "-c:a", "pcm_s16le"});
+        for (const QString& file : {hot, tiny}) {
+            const QString projShort = QDir(dir).filePath("short_music.schneidi");
+            writeBlankProject(projShort);
+            const QJsonObject res = runCmd("edit", {{"project", projShort}, {"ops", QJsonArray{QJsonObject{
+                {"op", "storyboard"}, {"voice", voice},
+                {"lines", QJsonArray{QJsonObject{{"text", "Hello there."}, {"media", clips[0]}},
+                                     QJsonObject{{"hold", "0.3s"}, {"media", clips[1]}}}},
+                {"music", QJsonArray{QJsonObject{{"from_line", 2}, {"media", file}}}}}}}});
+            const QJsonArray mus = findStoryboardNote(res).value("music").toArray();
+            if (CHECK_EQ(int(mus.size()), 1)) CHECK(mus[0].toObject().value("gain_db").toDouble() < -3.0);
+        }
+
+        // A muted music track is never reused: the new music would not be heard
+        const QString projMuted = QDir(dir).filePath("muted_music.schneidi");
+        {
+            ProjectData d;
+            d.format = {320, 180, {30, 1}};
+            d.timeline.video.resize(1);
+            d.timeline.audio.resize(2);
+            d.timeline.audio[1].name = "Music";
+            d.timeline.audio[1].muted = true;
+            QFile f(projMuted);
+            CHECK(f.open(QIODevice::WriteOnly));
+            f.write(ProjectFile::toJson(d, projMuted));
+        }
+        runCmd("edit", {{"project", projMuted}, {"ops", QJsonArray{QJsonObject{
+            {"op", "storyboard"}, {"voice", voice}, {"voice_track", "A1"},
+            {"lines", QJsonArray{QJsonObject{{"text", "Hello there."}, {"media", clips[0]}}}},
+            {"music", QJsonArray{QJsonObject{{"from_line", 1}, {"media", hot}}}}}}}});
+        ProjectData backMuted;
+        CHECK(ProjectFile::load(projMuted, &backMuted, nullptr));
+        CHECK(backMuted.timeline.audio[1].clips.isEmpty());
+    }
+
+    // ---- 9. Part 2 + 5: lines[].sfx (built-in + jingle file reused across lines -> 1 media entry, own SFX track, notes, 1 undo) ----
+    {
+        const QString jingle = Check::makeMedia(
+            QDir(dir).filePath("jingle.wav"),
+            {"-f", "lavfi", "-i", "sine=frequency=880:duration=0.4", "-c:a", "pcm_s16le"});
+        if (!CHECK(!jingle.isEmpty())) return;
+
+        const QString projSfx = QDir(dir).filePath("sfx.schneidi");
+        writeBlankProject(projSfx);
+        const QJsonObject opSfx{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "Wait for the impact!"}, {"media", clips[0]}, {"action", "2.5s"}, {"on", "impact"},
+                            {"sfx", QJsonArray{QJsonObject{{"sound", "hit"}, {"db", -6}}}}},
+                QJsonObject{{"text", "Recurring jingle number one."}, {"media", clips[1]},
+                            {"sfx", QJsonArray{QJsonObject{{"sound", jingle}, {"on", "jingle"}}}}},
+                QJsonObject{{"text", "Recurring jingle number two."}, {"media", clips[2]},
+                            {"sfx", QJsonArray{QJsonObject{{"sound", jingle}, {"at", "start"}}}}},
+                QJsonObject{{"hold", "1.5s"}, {"media", stillPath},
+                            {"sfx", QJsonArray{QJsonObject{{"sound", jingle}}}}}
+            }}
+        };
+        const QJsonObject resSfx = runCmd("edit", {{"project", projSfx}, {"ops", QJsonArray{opSfx}}});
+        const QJsonObject sbSfx = findStoryboardNote(resSfx);
+        const QJsonArray sfxNotes = sbSfx.value("sfx").toArray();
+        if (CHECK_EQ(int(sfxNotes.size()), 4)) {
+            CHECK_EQ(sfxNotes[0].toObject().value("line").toInt(), 1);
+            CHECK_EQ(sfxNotes[0].toObject().value("target").toString(), QString("action"));
+            CHECK_EQ(sfxNotes[1].toObject().value("line").toInt(), 2);
+            CHECK_EQ(sfxNotes[1].toObject().value("target").toString(), QString("jingle"));
+            CHECK_EQ(sfxNotes[2].toObject().value("line").toInt(), 3);
+            CHECK_EQ(sfxNotes[2].toObject().value("target").toString(), QString("start"));
+            CHECK_EQ(sfxNotes[3].toObject().value("line").toInt(), 4);
+        }
+
+        ProjectData back;
+        CHECK(ProjectFile::load(projSfx, &back, nullptr));
+        // Own SFX track named "SFX" with all 4 SFX clips
+        int sfxTrackIdx = -1;
+        for (int i = 0; i < back.timeline.audio.size(); ++i)
+            if (back.timeline.audio[i].name == QLatin1String("SFX")) sfxTrackIdx = i;
+        if (CHECK(sfxTrackIdx >= 0)) {
+            CHECK_EQ(int(back.timeline.audio[sfxTrackIdx].clips.size()), 4);
+        }
+        // Requirement 5: jingle placed 3 times MUST reuse ONE media entry in Media Pool
+        int jinglePoolEntries = 0;
+        for (const MediaInfo& m : back.media)
+            if (QFileInfo(m.path).fileName() == QLatin1String("jingle.wav")) ++jinglePoolEntries;
+        CHECK_EQ(jinglePoolEntries, 1);
+
+        // Zero black frames (no SFX extends past picture end)
+        const int vEnd = back.timeline.video[0].clips.last().end();
+        CHECK_EQ(TimelineOps::endFrame(back.timeline), vEnd);
+
+        // One undo step removes SFX track and clips too
+        {
+            FakeLiveHost host;
+            ProjectData init;
+            init.format = {320, 180, {30, 1}};
+            init.timeline = emptyTimeline();
+            host.project.load(init);
+            host.path = QDir(dir).filePath("live_sfx.schneidi");
+            Cli::Live::ScopedHost guard(&host);
+            const int undoBefore = host.project.undoStack()->index();
+            runCmd("edit", {{"project", "@app"}, {"ops", QJsonArray{opSfx}}});
+            CHECK_EQ(host.project.undoStack()->index(), undoBefore + 1);
+            host.project.undoStack()->undo();
+            CHECK(host.project.timeline().video[0].clips.isEmpty());
+            for (const Track& a : host.project.timeline().audio) CHECK(a.clips.isEmpty());
+        }
+
+        // Validation errors leave project completely untouched
+        const QString projSfxErr = QDir(dir).filePath("sfx_err.schneidi");
+        writeBlankProject(projSfxErr);
+        const QString badSound = editError(projSfxErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{QJsonObject{{"text", "Hi."}, {"media", clips[0]},
+                                             {"sfx", QJsonArray{QJsonObject{{"sound", "no_such_sfx_xyz"}}}}}}}
+        }});
+        CHECK(badSound.startsWith("NOT_FOUND"));
+        const QString badKey = editError(projSfxErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{QJsonObject{{"text", "Hi."}, {"media", clips[0]},
+                                             {"sfx", QJsonArray{QJsonObject{{"sound", "hit"}, {"bogus", 1}}}}}}}
+        }});
+        CHECK(badKey.startsWith("BAD_ARGUMENT") && badKey.contains("lines[0].sfx[0]: unknown key 'bogus'"));
+        ProjectData stillEmpty;
+        CHECK(ProjectFile::load(projSfxErr, &stillEmpty, nullptr));
+        CHECK(stillEmpty.timeline.video[0].clips.isEmpty());
+        CHECK(stillEmpty.media.isEmpty());
+    }
+
+    // ---- 10. Part 3: lines[].stress stands out in captions + errors before placement ----
+    {
+        const QString projStress = QDir(dir).filePath("stress.schneidi");
+        writeBlankProject(projStress);
+        const QJsonObject opStress{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"captions", "karaoke"},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "Drop the hammer now!"}, {"media", clips[0]}, {"stress", QJsonArray{"hammer"}}},
+                QJsonObject{{"text", "Wait for it."}, {"media", clips[1]}, {"stress", QJsonArray{1, 3}}}
+            }}
+        };
+        runCmd("edit", {{"project", projStress}, {"ops", QJsonArray{opStress}}});
+        ProjectData back;
+        CHECK(ProjectFile::load(projStress, &back, nullptr));
+        if (CHECK_EQ(int(back.timeline.subtitles.size()), 1)) {
+            QStringList stressedTexts;
+            for (const SubtitleCue& cue : back.timeline.subtitles[0].cues) {
+                const QStringList ws = Captions::words(cue.text);
+                for (int i = 0; i < ws.size() && i < cue.words.size(); ++i)
+                    if (cue.words[i].stress) stressedTexts << ws[i];
+            }
+            CHECK_EQ(stressedTexts, (QStringList{"hammer", "Wait", "it."}));
+        }
+
+        // Unknown stress word fails before placing anything
+        const QString projStressErr = QDir(dir).filePath("stress_err.schneidi");
+        writeBlankProject(projStressErr);
+        const QString err = editError(projStressErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"captions", "karaoke"},
+            {"lines", QJsonArray{QJsonObject{{"text", "Hello world."}, {"media", clips[0]}, {"stress", QJsonArray{"nope"}}}}}
+        }});
+        CHECK(err.startsWith("BAD_ARGUMENT") && err.contains("Hello"));
+        ProjectData empty;
+        CHECK(ProjectFile::load(projStressErr, &empty, nullptr));
+        CHECK(empty.timeline.video[0].clips.isEmpty());
+    }
+
+    // ---- 11. Part 4: music sections (mood + hard stop + media loop/cut + MEASURED 8..12 LU under voice + 1 undo) ----
+    {
+        auto measureTrackInRanges = [](const ProjectFormat& fmt, const Timeline& tl, int trackIdx,
+                                       const Ducking::Ranges& ranges) -> double {
+            Timeline solo = tl;
+            solo.masterLimiter = false;
+            solo.masterVolumeDb = 0.0;
+            for (int k = 0; k < solo.audio.size(); ++k) {
+                solo.audio[k].muted = (k != trackIdx);
+                solo.audio[k].solo = false;
+            }
+            LoudnessMeter meter;
+            for (const auto& [rFrom, rTo] : ranges) {
+                if (rTo <= rFrom) continue;
+                AudioAnalysis::timelineSound(fmt, solo, rFrom, rTo,
+                                             [&](const float* pcm, int samples, int ch, int rate) {
+                                                 if (pcm) meter.addPlanar(pcm, samples, ch, rate);
+                                             }, {}, 0);
+            }
+            return meter.integrated();
+        };
+
+        // A: Two mood sections separated by a hard silence stop on line 3
+        const QString projMus = QDir(dir).filePath("music.schneidi");
+        writeBlankProject(projMus);
+        const QJsonObject opMus{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "Everything looked completely normal at first."}, {"media", clips[0]}},
+                QJsonObject{{"text", "Then the meter started climbing fast."}, {"media", clips[1]}},
+                QJsonObject{{"text", "And suddenly everything went quiet."}, {"media", clips[2]}, {"pause", 0.5}},
+                QJsonObject{{"text", "Now the whole game flips upside down!"}, {"media", clips[3]}}
+            }},
+            {"music", QJsonArray{
+                QJsonObject{{"from_line", 1}, {"to_line", 2}, {"mood", "lofi"}},
+                QJsonObject{{"from_line", 4}, {"mood", "hype"}, {"seed", 2}}
+            }}
+        };
+        const QJsonObject resMus = runCmd("edit", {{"project", projMus}, {"ops", QJsonArray{opMus}}});
+        const QJsonObject sbMus = findStoryboardNote(resMus);
+        const QJsonArray musNotes = sbMus.value("music").toArray();
+        if (CHECK_EQ(int(musNotes.size()), 2)) {
+            CHECK_EQ(musNotes[0].toObject().value("from_line").toInt(), 1);
+            CHECK_EQ(musNotes[0].toObject().value("to_line").toInt(), 2);
+            CHECK_EQ(musNotes[0].toObject().value("mood").toString(), QString("lofi"));
+            CHECK_EQ(musNotes[1].toObject().value("from_line").toInt(), 4);
+            CHECK_EQ(musNotes[1].toObject().value("to_line").toInt(), 4);
+            CHECK_EQ(musNotes[1].toObject().value("mood").toString(), QString("hype"));
+        }
+
+        ProjectData back;
+        CHECK(ProjectFile::load(projMus, &back, nullptr));
+        const Timeline& tl = back.timeline;
+        int musicTrack = -1;
+        for (int k = 0; k < tl.audio.size(); ++k)
+            if (tl.audio[k].name == T("Musik") || tl.audio[k].name == QLatin1String("Musik")) musicTrack = k;
+        if (CHECK(musicTrack >= 0) && CHECK_EQ(int(tl.audio[musicTrack].clips.size()), 2)) {
+            const Clip& mc0 = tl.audio[musicTrack].clips[0];
+            const Clip& mc1 = tl.audio[musicTrack].clips[1];
+            // Section 1: picture start of line 1 to picture end of line 2
+            CHECK_EQ(mc0.start, tl.video[0].clips[0].start);
+            CHECK_EQ(mc0.end(), tl.video[0].clips[1].end());
+            // Hard stop: line 3 has complete silence on the music track
+            CHECK_EQ(mc1.start, tl.video[0].clips[3].start);
+            CHECK_EQ(mc1.end(), tl.video[0].clips[3].end());
+            CHECK(mc0.end() < mc1.start);
+            // Both music clips are ducked (have volume keyframes)
+            CHECK(Keys::animated(mc0, AnimParam::Volume));
+            CHECK(Keys::animated(mc1, AnimParam::Volume));
+
+            // MEASURE actual loudness while somebody speaks in BOTH sections: must sit 8..12 LU under voice!
+            Project proj;
+            proj.load(back);
+            const Timeline rt = proj.renderTimeline();
+            const Ducking::Params dp = Ducking::defaults(back.format.rate.fps());
+            const auto allSpoken = AudioAnalysis::soundRanges(back.format, rt, {0}, dp);
+            if (CHECK(allSpoken.has_value() && !allSpoken->isEmpty())) {
+                for (const Clip* mc : {&mc0, &mc1}) {
+                    Ducking::Ranges secSpoken;
+                    for (const auto& [a, b] : *allSpoken) {
+                        const int lo = std::max(a, mc->start), hi = std::min(b, mc->end());
+                        if (hi > lo) secSpoken << qMakePair(lo, hi);
+                    }
+                    const double vLufs = measureTrackInRanges(back.format, rt, 0, secSpoken);
+                    const double mLufs = measureTrackInRanges(back.format, rt, musicTrack, secSpoken);
+                    const double diff = vLufs - mLufs;
+                    if (!CHECK(diff >= 8.0 && diff <= 12.0))
+                        std::printf("       music section [%d..%d): voice=%.2f LUFS, music=%.2f LUFS, diff=%.2f LU (want 8..12)\n",
+                                    mc->start, mc->end(), vLufs, mLufs, diff);
+                }
+            }
+        }
+
+        // B: Media file looped (when shorter than section) and cut to length (when longer), reusing 1 media pool entry
+        const QString shortLoop = Check::makeMedia(
+            QDir(dir).filePath("loop_music.wav"),
+            {"-f", "lavfi", "-i", "sine=frequency=220:duration=1.5", "-c:a", "pcm_s16le"});
+        if (!CHECK(!shortLoop.isEmpty())) return;
+        const QString projLoop = QDir(dir).filePath("music_loop.schneidi");
+        writeBlankProject(projLoop);
+        const QJsonObject opLoop{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{
+                QJsonObject{{"text", "This section is much longer than one and a half seconds."}, {"media", clips[0]}},
+                QJsonObject{{"hold", "0.8s"}, {"media", stillPath}}
+            }},
+            {"music", QJsonArray{
+                QJsonObject{{"from_line", 1}, {"to_line", 1}, {"media", shortLoop}},
+                QJsonObject{{"from_line", 2}, {"to_line", 2}, {"media", shortLoop}}
+            }}
+        };
+        runCmd("edit", {{"project", projLoop}, {"ops", QJsonArray{opLoop}}});
+        ProjectData backLoop;
+        CHECK(ProjectFile::load(projLoop, &backLoop, nullptr));
+        int loopPoolEntries = 0;
+        for (const MediaInfo& m : backLoop.media)
+            if (QFileInfo(m.path).fileName() == QLatin1String("loop_music.wav")) ++loopPoolEntries;
+        CHECK_EQ(loopPoolEntries, 1);
+        int mTr = -1;
+        for (int k = 0; k < backLoop.timeline.audio.size(); ++k)
+            if (backLoop.timeline.audio[k].name == T("Musik") || backLoop.timeline.audio[k].name == QLatin1String("Musik")) mTr = k;
+        if (CHECK(mTr >= 0)) {
+            const QVector<Clip>& mcs = backLoop.timeline.audio[mTr].clips;
+            CHECK(mcs.size() >= 3); // >= 2 looped slices for line 1 + 1 cut slice for line 2
+            CHECK_EQ(mcs.first().start, backLoop.timeline.video[0].clips[0].start);
+            CHECK_EQ(mcs.last().end(), backLoop.timeline.video[0].clips[1].end());
+            // Measured loudness on looped media during line 1 speech is also 8..12 LU under voice
+            Project proj;
+            proj.load(backLoop);
+            const Timeline rt = proj.renderTimeline();
+            const Ducking::Params dp = Ducking::defaults(backLoop.format.rate.fps());
+            const auto spoken = AudioAnalysis::soundRanges(backLoop.format, rt, {0}, dp);
+            if (CHECK(spoken.has_value() && !spoken->isEmpty())) {
+                Ducking::Ranges line1Spoken;
+                for (const auto& [a, b] : *spoken) {
+                    const int lo = std::max(a, backLoop.timeline.video[0].clips[0].start);
+                    const int hi = std::min(b, backLoop.timeline.video[0].clips[0].end());
+                    if (hi > lo) line1Spoken << qMakePair(lo, hi);
+                }
+                const double vLufs = measureTrackInRanges(backLoop.format, rt, 0, line1Spoken);
+                const double mLufs = measureTrackInRanges(backLoop.format, rt, mTr, line1Spoken);
+                const double diff = vLufs - mLufs;
+                if (!CHECK(diff >= 8.0 && diff <= 12.0))
+                    std::printf("       looped media: voice=%.2f LUFS, music=%.2f LUFS, diff=%.2f LU (want 8..12)\n",
+                                vLufs, mLufs, diff);
+            }
+        }
+
+        // C: One undo step removes music too
+        {
+            FakeLiveHost host;
+            ProjectData init;
+            init.format = {320, 180, {30, 1}};
+            init.timeline = emptyTimeline();
+            host.project.load(init);
+            host.path = QDir(dir).filePath("live_music.schneidi");
+            Cli::Live::ScopedHost guard(&host);
+            const int undoBefore = host.project.undoStack()->index();
+            runCmd("edit", {{"project", "@app"}, {"ops", QJsonArray{opMus}}});
+            CHECK_EQ(host.project.undoStack()->index(), undoBefore + 1);
+            host.project.undoStack()->undo();
+            CHECK(host.project.timeline().video[0].clips.isEmpty());
+            for (const Track& a : host.project.timeline().audio) CHECK(a.clips.isEmpty());
+        }
+
+        // D: Validation errors before placing anything
+        const QString projMusErr = QDir(dir).filePath("music_err.schneidi");
+        writeBlankProject(projMusErr);
+        const QString badMood = editError(projMusErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{QJsonObject{{"text", "Hi."}, {"media", clips[0]}}}},
+            {"music", QJsonArray{QJsonObject{{"from_line", 1}, {"mood", "polka"}}}}
+        }});
+        CHECK(badMood.startsWith("BAD_ARGUMENT"));
+        const QString badOverlap = editError(projMusErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{QJsonObject{{"text", "One."}, {"media", clips[0]}},
+                                 QJsonObject{{"text", "Two."}, {"media", clips[1]}}}},
+            {"music", QJsonArray{QJsonObject{{"from_line", 1}, {"to_line", 2}, {"mood", "lofi"}},
+                                 QJsonObject{{"from_line", 2}, {"mood", "hype"}}}}
+        }});
+        CHECK(badOverlap.startsWith("BAD_ARGUMENT"));
+        const QString badSeed = editError(projMusErr, {QJsonObject{
+            {"op", "storyboard"},
+            {"voice", voice},
+            {"lines", QJsonArray{QJsonObject{{"text", "One."}, {"media", clips[0]}}}},
+            {"music", QJsonArray{QJsonObject{{"from_line", 1}, {"media", shortLoop}, {"seed", 2}}}}
+        }});
+        CHECK(badSeed.startsWith("BAD_ARGUMENT"));
+        ProjectData stillEmpty;
+        CHECK(ProjectFile::load(projMusErr, &stillEmpty, nullptr));
+        CHECK(stillEmpty.timeline.video[0].clips.isEmpty());
+        CHECK(stillEmpty.media.isEmpty());
+
+        // E: End-to-end `check` on storyboard with deliberate music stop (silent beat at turn + music stop):
+        // must NOT warn about audio_hole or silence_end
+        {
+            const QString projCheck = QDir(dir).filePath("music_check.schneidi");
+            writeBlankProject(projCheck);
+            const QJsonObject opCheck{
+                {"op", "storyboard"},
+                {"voice", voice},
+                {"lines", QJsonArray{
+                    QJsonObject{{"text", "Build up the suspense."}, {"media", clips[0]}},
+                    QJsonObject{{"hold", "0.8s"}, {"media", stillPath}},
+                    QJsonObject{{"text", "And back with energy!"}, {"media", clips[1]}}
+                }},
+                {"music", QJsonArray{
+                    QJsonObject{{"from_line", 1}, {"to_line", 1}, {"mood", "lofi"}},
+                    QJsonObject{{"from_line", 3}, {"to_line", 3}, {"mood", "hype"}}
+                }}
+            };
+            runCmd("edit", {{"project", projCheck}, {"ops", QJsonArray{opCheck}}});
+            const QJsonObject chk = runCmd("check", {{"source", projCheck}});
+            for (const QJsonValue& iv : chk.value("issues").toArray()) {
+                const QJsonObject io = iv.toObject();
+                const QString id = io.value("check").toString();
+                const QString sev = io.value("severity").toString();
+                if (sev == QLatin1String("warning"))
+                    CHECK(id != QLatin1String("audio_hole") && id != QLatin1String("silence_end"));
+            }
+        }
+    }
 }
 
 } // namespace
@@ -839,6 +1555,9 @@ int main(int argc, char** argv)
     testGaplessSlotsAndTail();
     testActionAlignmentAndMisses();
     testActionMissNotes();
+    testSfxPlanning();
+    testStressPlanning();
+    testMusicPlanning();
     testSlowDownAndTooShort();
     testSilentBeatAndTwoShots();
     testFrameRates30And2997();

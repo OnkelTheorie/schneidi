@@ -836,6 +836,7 @@ struct Track {
 // start to end (exclusive, timeline frames); font/color/position apply to the whole track (DaVinci "Track Style").
 struct CueWord {
     int from = 0, to = 0; // frames from the cue's start, [from, to)
+    bool stress = false;  // emphasized word in captions (accent colour + slightly bigger)
     bool operator==(const CueWord&) const = default;
 };
 // Optional per-cue style override: only fields explicitly changed on the cue are set;

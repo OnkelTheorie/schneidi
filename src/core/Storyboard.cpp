@@ -109,7 +109,28 @@ int resolveWord(const QVector<TranscriptWord>& words, const WordRef& ref, int li
     return fail(QStringLiteral("line %1: missing '%2' word").arg(lineNumber).arg(field));
 }
 
-Plan plan(const QVector<LineInput>& lines, const Options& options)
+QVector<MediaSlice> loopSlices(int fromFrame, int toFrame, int mediaLength)
+{
+    QVector<MediaSlice> out;
+    if (toFrame <= fromFrame || mediaLength <= 0) return out;
+    int pos = fromFrame;
+    while (pos < toFrame) {
+        const int take = std::min(mediaLength, toFrame - pos);
+        out << MediaSlice{pos, 0, take - 1};
+        pos += take;
+    }
+    return out;
+}
+
+DuckGain computeMusicGain(double voiceLufs, double musicLufs)
+{
+    const double wantLow = voiceLufs - kMusicUnderVoiceLu - musicLufs;
+    const double base = std::clamp(std::round((wantLow - kMusicDuckDb) * 10.0) / 10.0, -30.0, 12.0);
+    const double duck = std::clamp(std::round((wantLow - base) * 10.0) / 10.0, -24.0, 0.0);
+    return {base, duck};
+}
+
+Plan plan(const QVector<LineInput>& lines, const Options& options, const QVector<MusicInput>& music)
 {
     Plan out;
     const auto fail = [&](const QString& msg) {
@@ -380,10 +401,139 @@ Plan plan(const QVector<LineInput>& lines, const Options& options)
             }
             lp.shots << sp;
         }
+
+        // Plan per-line SFX moments (after shots so actionAtSeconds is known)
+        const ShotPlan* actionShot = nullptr;
+        for (const ShotPlan& sp : lp.shots) {
+            if (sp.hasAction) {
+                actionShot = &sp;
+                break;
+            }
+        }
+        for (const SfxInput& si : line.sfx) {
+            if (si.sound.trimmed().isEmpty())
+                return fail(QStringLiteral("line %1: sfx missing 'sound'").arg(lineNum));
+            if (si.onWord.isSet() && si.at != SfxInput::At::Default)
+                return fail(QStringLiteral("line %1: sfx 'on' and 'at' cannot be used together").arg(lineNum));
+
+            SfxPlan sp;
+            sp.lineNumber = lineNum;
+            sp.sound = si.sound;
+            sp.db = si.db;
+            if (si.onWord.isSet()) {
+                if (!spoken)
+                    return fail(QStringLiteral("line %1: sfx 'on' requires spoken 'text'").arg(lineNum));
+                QString err;
+                const int wIdx = resolveWord(line.words, si.onWord, lineNum, QStringLiteral("sfx.on"), &err);
+                if (wIdx < 0) return fail(err);
+                const double wordTimelinePos = double(slotStart) + double(line.words[wIdx].from) * fps / 1000.0;
+                sp.atSeconds = wordTimelinePos / fps;
+                sp.atFrame = int(std::lround(wordTimelinePos));
+                sp.target = line.words[wIdx].text;
+            } else if (si.at == SfxInput::At::Action) {
+                if (!actionShot)
+                    return fail(QStringLiteral("line %1: sfx at:'action' requires a shot with 'action'").arg(lineNum));
+                sp.atSeconds = actionShot->actionAtSeconds;
+                sp.atFrame = int(std::lround(actionShot->actionAtSeconds * fps));
+                sp.target = QStringLiteral("action");
+            } else if (si.at == SfxInput::At::Start || !actionShot) {
+                sp.atSeconds = double(slotStart) / fps;
+                sp.atFrame = slotStart;
+                sp.target = QStringLiteral("start");
+            } else {
+                sp.atSeconds = actionShot->actionAtSeconds;
+                sp.atFrame = int(std::lround(actionShot->actionAtSeconds * fps));
+                sp.target = QStringLiteral("action");
+            }
+            out.sfx << sp;
+        }
+
+        // Resolve per-line stressed words (case/punctuation-insensitive text matches all occurrences in the line)
+        if (!line.stress.isEmpty()) {
+            if (!spoken)
+                return fail(QStringLiteral("line %1: 'stress' requires spoken 'text'").arg(lineNum));
+            for (const WordRef& sr : line.stress) {
+                QString err;
+                const int first = resolveWord(line.words, sr, lineNum, QStringLiteral("stress"), &err);
+                if (first < 0) return fail(err);
+                if (sr.kind == WordRef::Kind::Index) {
+                    if (!lp.stressedWords.contains(first)) lp.stressedWords << first;
+                } else {
+                    const QString query = sr.text.trimmed();
+                    const QString cleanQuery = stripPunct(query);
+                    for (int j = 0; j < line.words.size(); ++j) {
+                        const bool hit = line.words[j].text.trimmed().compare(query, Qt::CaseInsensitive) == 0
+                                         || (!cleanQuery.isEmpty()
+                                             && stripPunct(line.words[j].text).compare(cleanQuery, Qt::CaseInsensitive) == 0);
+                        if (hit && !lp.stressedWords.contains(j)) lp.stressedWords << j;
+                    }
+                }
+            }
+            std::sort(lp.stressedWords.begin(), lp.stressedWords.end());
+        }
+
         out.lines << lp;
     }
 
     out.endFrame = cursor;
+
+    // Plan music sections by 1-based line numbers (non-overlapping, hard stops between sections)
+    if (!music.isEmpty()) {
+        const int nLines = int(out.lines.size());
+        struct Indexed {
+            int origIdx = 0;
+            MusicInput in;
+        };
+        QVector<Indexed> items;
+        items.reserve(music.size());
+        for (int m = 0; m < music.size(); ++m) {
+            const MusicInput& mi = music[m];
+            if (mi.fromLine < 1 || mi.fromLine > nLines)
+                return fail(QStringLiteral("music[%1]: 'from_line' must be between 1 and %2, got %3")
+                                .arg(m)
+                                .arg(nLines)
+                                .arg(mi.fromLine));
+            if (mi.toLine.has_value() && (*mi.toLine < mi.fromLine || *mi.toLine > nLines))
+                return fail(QStringLiteral("music[%1]: 'to_line' must be between %2 and %3, got %4")
+                                .arg(m)
+                                .arg(mi.fromLine)
+                                .arg(nLines)
+                                .arg(*mi.toLine));
+            const bool hasMood = !mi.mood.trimmed().isEmpty();
+            const bool hasMedia = !mi.media.trimmed().isEmpty();
+            if (hasMood == hasMedia)
+                return fail(QStringLiteral("music[%1]: give either 'mood' or 'media' (not both)").arg(m));
+            items << Indexed{m, mi};
+        }
+        std::stable_sort(items.begin(), items.end(),
+                         [](const Indexed& a, const Indexed& b) { return a.in.fromLine < b.in.fromLine; });
+        out.music.reserve(items.size());
+        for (int i = 0; i < items.size(); ++i) {
+            const MusicInput& mi = items[i].in;
+            if (i > 0 && mi.fromLine == items[i - 1].in.fromLine)
+                return fail(QStringLiteral("music sections overlap at line %1").arg(mi.fromLine));
+            const int toLine = mi.toLine.has_value() ? *mi.toLine
+                               : (i + 1 < items.size()) ? (items[i + 1].in.fromLine - 1)
+                                                        : nLines;
+            if (toLine < mi.fromLine)
+                return fail(QStringLiteral("music sections overlap at line %1").arg(mi.fromLine));
+            if (i + 1 < items.size() && toLine >= items[i + 1].in.fromLine)
+                return fail(QStringLiteral("music sections overlap at line %1").arg(items[i + 1].in.fromLine));
+            MusicSectionPlan mp;
+            mp.fromLine = mi.fromLine;
+            mp.toLine = toLine;
+            mp.fromFrame = out.lines[mi.fromLine - 1].fromFrame;
+            mp.toFrame = out.lines[toLine - 1].toFrame;
+            mp.mood = mi.mood.trimmed();
+            mp.media = mi.media.trimmed();
+            mp.db = mi.db;
+            mp.seed = mi.seed;
+            if (mp.toFrame <= mp.fromFrame)
+                return fail(QStringLiteral("music[%1]: empty section range").arg(items[i].origIdx));
+            out.music << mp;
+        }
+    }
+
     out.ok = true;
     return out;
 }

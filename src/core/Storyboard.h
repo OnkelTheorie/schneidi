@@ -21,6 +21,9 @@ inline constexpr double kMinSpeed = 0.7;
 inline constexpr int kActionMissNoteMs = 150;
 inline constexpr int kActionSuggestMs = 80;
 inline constexpr int kActionSuggestMax = 4;
+inline constexpr double kMusicUnderVoiceLu = 10.0; // midpoint of 8..12 LU under voice while speaking
+inline constexpr double kMusicDuckDb = -6.0;       // gentle swell in pauses without burying short sections
+inline constexpr double kMusicUnmeasuredDb = -18.0; // a section whose loudness cannot be measured
 
 struct WordRef {
     enum class Kind { None, Index, Text };
@@ -44,6 +47,14 @@ struct ShotInput {
     WordRef fromWord;               // required for shot index >= 1 (word where this shot cuts in)
 };
 
+struct SfxInput {
+    enum class At { Default, Action, Start };
+    QString sound;            // built-in sfx name, pack/user sound, or media path
+    WordRef onWord;           // optional word ref (mutually exclusive with explicit At::Action / At::Start)
+    At at = At::Default;      // Default = action moment if the line has an action, else line start
+    std::optional<double> db; // optional explicit clip volume in dB
+};
+
 struct LineInput {
     QString text;                   // empty = silent beat
     int speechFrames = 0;           // probed WAV duration in project frames (spoken lines)
@@ -51,6 +62,8 @@ struct LineInput {
     std::optional<int> holdFrames;  // required for silent beat (frames, > 0)
     std::optional<int> pauseFrames; // optional line-level pause override (frames, >= 0)
     QVector<ShotInput> shots;       // >= 1 shot
+    QVector<SfxInput> sfx;          // optional per-line sound effects
+    QVector<WordRef> stress;        // optional words to emphasize in captions
 };
 
 struct Options {
@@ -87,6 +100,47 @@ struct LinePlan {
     int toFrame = 0;      // timeline end frame of this line's picture slot (exclusive)
     int speechFrames = 0; // 0 for a silent beat
     QVector<ShotPlan> shots;
+    QVector<int> stressedWords; // sorted, deduplicated 0-based word indices into this line's words
+};
+
+struct SfxPlan {
+    int lineNumber = 0;       // 1-based
+    QString sound;
+    double atSeconds = 0.0;   // timeline seconds where the SFX anchor lands
+    int atFrame = 0;          // rounded timeline frame
+    QString target;           // "action", "start", or matched word text
+    std::optional<double> db;
+};
+
+struct MusicInput {
+    int fromLine = 0;               // 1-based line number
+    std::optional<int> toLine;      // optional 1-based line number (inclusive); default = up to next section or end
+    QString mood;                   // music_bed mood id (mutually exclusive with media)
+    QString media;                  // audio file path (mutually exclusive with mood)
+    std::optional<double> db;       // optional explicit clip volume in dB
+    unsigned seed = 1;              // optional music_bed seed (default 1)
+};
+
+struct MusicSectionPlan {
+    int fromLine = 0;   // 1-based
+    int toLine = 0;     // 1-based (inclusive)
+    int fromFrame = 0;  // picture start of fromLine
+    int toFrame = 0;    // picture end of toLine (exclusive)
+    QString mood;
+    QString media;
+    std::optional<double> db;
+    unsigned seed = 1;
+};
+
+struct MediaSlice {
+    int timelineStart = 0;
+    int materialIn = 0;
+    int materialOut = 0; // inclusive
+};
+
+struct DuckGain {
+    double baseDb = 0.0;          // clip volume when nobody speaks
+    double duckDb = kMusicDuckDb; // ducking amountDb (negative; baseDb + duckDb = level while speaking)
 };
 
 struct Plan {
@@ -95,6 +149,8 @@ struct Plan {
     int startFrame = 0;
     int endFrame = 0;
     QVector<LinePlan> lines;
+    QVector<SfxPlan> sfx;
+    QVector<MusicSectionPlan> music;
 };
 
 // Resolve `ref` (1-based index or text) against `words`, preferring matches in [preferFrom, preferTo).
@@ -102,7 +158,14 @@ struct Plan {
 int resolveWord(const QVector<TranscriptWord>& words, const WordRef& ref, int lineNumber, const QString& field,
                 QString* error, int preferFrom = 0, int preferTo = -1);
 
-// Compute gapless cuts, source in/out points, slow-down speeds and action misses for all lines.
-Plan plan(const QVector<LineInput>& lines, const Options& options);
+// Split a music section [fromFrame, toFrame) into 1 or more slices of a media file of `mediaLength` frames
+// (cut to length if mediaLength >= section length, looped back-to-back if shorter).
+QVector<MediaSlice> loopSlices(int fromFrame, int toFrame, int mediaLength);
+
+// Compute base clip volume and duck amount so ducked music sits kMusicUnderVoiceLu (10 LU) under voice while speaking.
+DuckGain computeMusicGain(double voiceLufs, double musicLufs);
+
+// Compute gapless cuts, source in/out points, slow-down speeds, action misses, SFX moments and music sections.
+Plan plan(const QVector<LineInput>& lines, const Options& options, const QVector<MusicInput>& music = {});
 
 } // namespace Storyboard

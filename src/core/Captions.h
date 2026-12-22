@@ -17,8 +17,18 @@
 
 namespace Captions {
 
+// Per-word emphasis (captions `stress` / `words[].stress`, storyboard `lines[].stress`)
+inline const QColor kStressColor{255, 90, 54};
+inline constexpr double kStressScale = 1.25;
+
 // The words of a cue's text (split at white space and line breaks)
 QStringList words(const QString& text);
+
+// true when any word in the cue carries per-word stress emphasis
+bool hasStress(const SubtitleCue& cue);
+
+// Mark words matching any entry in `stressWords` (case- and edge-punctuation-insensitive) as stressed
+void applyStressWords(QVector<TranscriptCut::Word>& words, const QStringList& stressWords);
 
 // When each word of the cue is spoken (frames from cue.start, one per word of `words(text)`): the stored times when
 // they fit the text, otherwise the cue's length shared by the words' lengths (an SRT import, an edited text)

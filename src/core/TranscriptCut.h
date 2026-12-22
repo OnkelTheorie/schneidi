@@ -18,6 +18,7 @@ struct Word {
     int clipId = 0;
     int track = 0; // audio track
     QString language; // of the transcript it comes from ("de"; empty = unknown)
+    bool stress = false; // emphasized word in captions
     bool operator==(const Word&) const = default;
 };
 

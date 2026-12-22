@@ -14,8 +14,17 @@ When you have a script and clips (not a recorded talking head), use `storyboard`
   `|off_ms| > 150` adds a plain-text note with why and up to 4 ready `on` words landing within 80 ms. Several pictures
   in one line: `shots` with `from` on the second and later shots. Clips shorter than their slot slow down down to 0.7x;
   `sound:true` keeps a clip's own audio under the voice.
+- Sound & emphasis in one call: `lines[].voice` overrides the default voice per character (one voice track);
+  `lines[].sfx` (`[{sound, on?, at?, db?}]`) puts built-in sounds or audio files (reused jingles share one media entry)
+  on an `SFX` track (`at:"action"` is default when the line has an action, else line start); `lines[].stress` (`[words]`)
+  highlights punch words in the captions (bigger + accent colour; also available directly in `captions`); `music`
+  (`[{from_line, to_line?, mood|media, db?, seed?}]`) places non-overlapping music sections (gaps = hard stop at the
+  turn) ducked to ~10 LU under the voice.
+  Example with a music stop at line 3:
+  `{"op":"storyboard","voice":"de_DE-ramona","captions":"karaoke","lines":[{"text":"Alles lief nach Plan.","media":"/p/a.mp4"},{"text":"Bis der Knopf klemmte.","media":"/p/b.mp4","action":"2.4s","on":"klemmte","sfx":[{"sound":"impact"}]},{"text":"Totenstille.","voice":"de_DE-thorsten","media":"/p/c.mp4","pause":0.8,"stress":["Totenstille"]},{"text":"Und dann ging es erst los!","media":"/p/d.mp4","sfx":[{"sound":"whoosh","at":"start"}]}],"music":[{"from_line":1,"to_line":2,"mood":"lofi"},{"from_line":4,"mood":"hype"}]}`.
 - Run `check` afterwards: mismatched clip shapes warn as `bars` with ready `reframe` / `transform fit:'blur'` ops;
-  wanted pauses between spoken lines over continuous video stay quiet under 1.2 s (info from 1.2 s on).
+  wanted pauses between spoken lines and deliberate music stops (up to 4 s) over continuous video stay quiet (no
+  warning; info from 1.2 s on).
 
 ## Sections: the shape of the timeline
 - `{"op":"sections","auto":true}` marks a first shape from the cuts: hook (the opening up to the first cut after

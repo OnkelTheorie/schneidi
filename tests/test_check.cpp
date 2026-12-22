@@ -554,6 +554,123 @@ int main(int argc, char** argv)
             warn = ExportCheck::audioHoles(mixed, spPeaks, 0, f);
             CHECK(warn.size() == 1 && warn[0].severity == ExportCheck::Severity::Warning);
         }
+
+        // Deliberate music stop (Addition 22.12.): silent stretch starting at the end of a music clip (or ending at
+        // the start of one after speech/music) up to 4 s while picture goes on -> no warning (at most plain info);
+        // real holes (clip sound missing, or picture not continuous) still warn!
+        {
+            const auto hasWarning = [](const QVector<ExportCheck::Issue>& list) {
+                return std::any_of(list.begin(), list.end(),
+                                   [](const ExportCheck::Issue& i) { return i.severity == ExportCheck::Severity::Warning; });
+            };
+
+            // 1. Music clip ends at 100, 0.8 s stop [100, 120), music clip 2 starts at 120, picture continuous -> no warning
+            Timeline ms;
+            ms.video.resize(1);
+            ms.audio.resize(1);
+            ms.audio[0].name = "Musik";
+            ms.video[0].clips << clip(10, 0, 220, "/x/bg.mp4");
+            ms.audio[0].clips << clip(1, 0, 100, "/x/song1.wav") << clip(2, 120, 220, "/x/song2.wav");
+            std::vector<float> pShort(220, lin(-20));
+            for (int i = 100; i < 120; ++i) pShort[size_t(i)] = 0;
+            CHECK(!hasWarning(ExportCheck::audioHoles(ms, pShort, 0, f)));
+
+            // 2. Music clip ends at 100, 2.4 s stop [100, 160) (<= 4 s), resumes at 160 -> no warning (at most info)
+            ms.audio[0].clips[1].start = 160;
+            std::vector<float> pMed(220, lin(-20));
+            for (int i = 100; i < 160; ++i) pMed[size_t(i)] = 0;
+            const auto medRes = ExportCheck::audioHoles(ms, pMed, 0, f);
+            CHECK(!hasWarning(medRes));
+
+            // 3. Generated music-bed file on an unnamed track -> same deliberate stop rule (no warning)
+            Timeline bedTl = ms;
+            bedTl.audio[0].name.clear();
+            bedTl.audio[0].clips[0].mediaPath = "/p/story-music/music-bed-lofi-84bpm-eb-major-s1-144000smp-v3.wav";
+            bedTl.audio[0].clips[1].start = 120;
+            bedTl.audio[0].clips[1].mediaPath = "/p/story-music/music-bed-hype-128bpm-e-minor-s1-144000smp-v3.wav";
+            CHECK(!hasWarning(ExportCheck::audioHoles(bedTl, pShort, 0, f)));
+
+            // 4. Storyboard pattern: speech (A1) + music (A2) stop before turn, then speech + music resume -> no warning
+            Timeline sb;
+            sb.video.resize(1);
+            sb.audio.resize(2);
+            sb.audio[1].name = "Musik";
+            sb.video[0].clips << clip(10, 0, 220, "/x/bg.mp4");
+            sb.audio[0].clips << clip(1, 0, 95, "/p/story-tts/speech-a-1234.wav")
+                              << clip(2, 115, 220, "/p/story-tts/speech-b-5678.wav");
+            sb.audio[1].clips << clip(3, 0, 100, "/p/story-music/music-bed-lofi.wav")
+                              << clip(4, 115, 220, "/p/story-music/music-bed-hype.wav");
+            std::vector<float> pSb(220, lin(-20));
+            for (int i = 100; i < 115; ++i) pSb[size_t(i)] = 0;
+            CHECK(!hasWarning(ExportCheck::audioHoles(sb, pSb, 0, f)));
+
+            // 5. Speech only on A1, then music starts alongside speech at 115 -> no warning
+            Timeline sbStart = sb;
+            sbStart.audio[1].clips = {clip(4, 115, 220, "/p/story-music/music-bed-hype.wav")};
+            std::vector<float> pStart(220, lin(-20));
+            for (int i = 95; i < 115; ++i) pStart[size_t(i)] = 0;
+            CHECK(!hasWarning(ExportCheck::audioHoles(sbStart, pStart, 0, f)));
+
+            // 6. Music clip ends 3.0 s before video end (<= 4 s) while picture goes on -> silence_end downgraded to Info
+            Timeline endStop;
+            endStop.video.resize(1);
+            endStop.audio.resize(1);
+            endStop.audio[0].name = "Musik";
+            endStop.video[0].clips << clip(10, 0, 175, "/x/bg.mp4");
+            endStop.audio[0].clips << clip(1, 0, 100, "/x/song.wav");
+            std::vector<float> pEnd(175, lin(-20));
+            for (int i = 100; i < 175; ++i) pEnd[size_t(i)] = 0; // 3.0 s silence at end
+            auto endIssues = ExportCheck::sound(pEnd, 0, -14, -2, f);
+            CHECK(hasWarning(endIssues)); // raw sound() emits silence_end warning
+            ExportCheck::downgradeMusicStops(endIssues, endStop, f);
+            CHECK(!hasWarning(endIssues)); // downgraded to Info for <= 4 s deliberate music stop
+
+            // 7. Over 4 s silence after music at end (4.4 s) -> stays Warning!
+            endStop.video[0].clips[0].out = 209;
+            std::vector<float> pEndLong(210, lin(-20));
+            for (int i = 100; i < 210; ++i) pEndLong[size_t(i)] = 0; // 4.4 s > 4.0 s
+            auto endLongIssues = ExportCheck::sound(pEndLong, 0, -14, -2, f);
+            ExportCheck::downgradeMusicStops(endLongIssues, endStop, f);
+            CHECK(hasWarning(endLongIssues));
+
+            // 8. Real holes STILL report Warning:
+            // 8a. Music ends at 100, but picture ALSO has a black gap -> Warning!
+            Timeline noPic = ms;
+            noPic.audio[0].clips[1].start = 120;
+            noPic.video[0].clips[0].out = 109;
+            CHECK(hasWarning(ExportCheck::audioHoles(noPic, pShort, 0, f)));
+
+            // 8b. Real clip-audio hole (camera audio cuts out at 100 alongside music) -> Warning!
+            Timeline realHole = ms;
+            realHole.audio[0].clips[1].start = 120;
+            Track camAudio;
+            camAudio.kind = TrackKind::Audio;
+            camAudio.clips << clip(20, 0, 100, "/x/cam1.mp4") << clip(21, 120, 220, "/x/cam2.mp4");
+            realHole.audio.prepend(camAudio);
+            CHECK(hasWarning(ExportCheck::audioHoles(realHole, pShort, 0, f)));
+
+            // 8c. Real hole on a voice track with no music and a missing non-speech/camera clip -> Warning!
+            Timeline voiceHole;
+            voiceHole.video.resize(1);
+            voiceHole.audio.resize(1);
+            voiceHole.video[0].clips << clip(10, 0, 220, "/x/bg.mp4");
+            voiceHole.audio[0].clips << clip(1, 0, 100, "/x/cam1.mp4") << clip(2, 120, 220, "/x/cam2.mp4");
+            CHECK(hasWarning(ExportCheck::audioHoles(voiceHole, pShort, 0, f)));
+
+            // 9. A loop seam is not the end of the music (the next slice goes on): a silent head / tail stays a warning
+            Timeline seam = ms;
+            seam.audio[0].clips = {clip(1, 0, 100, "/x/loop.wav"), clip(2, 100, 220, "/x/loop.wav")};
+            CHECK(hasWarning(ExportCheck::audioHoles(seam, pShort, 0, f)));
+            std::vector<float> pTail(220, lin(-20));
+            for (int i = 85; i < 100; ++i) pTail[size_t(i)] = 0;
+            CHECK(hasWarning(ExportCheck::audioHoles(seam, pTail, 0, f)));
+
+            // 10. A camera clip in a folder that happens to end with "-music" is not music
+            Timeline folder = voiceHole;
+            folder.audio[0].clips[0].mediaPath = "/x/holiday-music/cam1.mp4";
+            folder.audio[0].clips[1].mediaPath = "/x/holiday-music/cam2.mp4";
+            CHECK(hasWarning(ExportCheck::audioHoles(folder, pShort, 0, f)));
+        }
     }
 
     // --- Stutter: 60 fps with frames 61-89 missing (a jump of 0.5 s at 1 s), 2 at 2 s (3 frame durations) and one

@@ -125,17 +125,10 @@ QStringList duckUnder(Session& s, int bedTrack)
     return names;
 }
 
-struct Bed {
-    QString path;
-    MusicBed::Result info; // without samples when it was made before
-    bool made = false;
-    double ms = 0; // time to make it
-};
-
 // The bed's file, made unless it is there with its grid in the cache
-Bed ensureBed(const QString& projectPath, const MusicBed::Options& o)
+MusicBedFile ensureBed(const QString& projectPath, const MusicBed::Options& o)
 {
-    Bed b;
+    MusicBedFile b;
     const QString dir = bedFolder(projectPath);
     if (!QDir().mkpath(dir)) fail("FAILED", "cannot create the folder " + QDir::toNativeSeparators(dir));
     b.path = QDir(dir).absoluteFilePath(MusicBed::fileName(o));
@@ -203,7 +196,7 @@ void opMusicBed(Session& s, const QJsonObject& op)
                                 trackName({TrackKind::Audio, track}));
         }
     }
-    const Bed bed = ensureBed(s.path, o);
+    const MusicBedFile bed = ensureBed(s.path, o);
     const MediaInfo& m = s.media(bed.path);
     if (m.length <= 0 || !m.hasAudio) fail("FAILED", "cannot read the bed " + QDir::toNativeSeparators(bed.path));
     // The file's length in frames is the asked one (within the rounding of its samples to frames)
@@ -296,6 +289,11 @@ void opMusicBed(Session& s, const QJsonObject& op)
 
 } // namespace
 
+MusicBedFile ensureMusicBed(const QString& projectPath, const MusicBed::Options& o)
+{
+    return ensureBed(projectPath, o);
+}
+
 QJsonArray musicBedMoods()
 {
     QJsonArray out;
@@ -315,9 +313,18 @@ QJsonArray musicBedMoods()
 QJsonObject prepareMusicBed(const QJsonObject& editArgs, Context&)
 {
     const QJsonArray ops = editArgs.value("ops").isObject() ? QJsonArray{editArgs.value("ops")} : editArgs.value("ops").toArray();
-    int last = -1; // the last music_bed: nothing after it matters here
+    const auto needsBed = [](const QJsonObject& op) {
+        const QString name = op.value("op").toString();
+        if (name == "music_bed") return true;
+        if (name == "storyboard" && op.value("music").isArray()) {
+            for (const QJsonValue& mv : op.value("music").toArray())
+                if (mv.isObject() && mv.toObject().value("mood").isString()) return true;
+        }
+        return false;
+    };
+    int last = -1; // the last op needing a music bed: nothing after it matters here
     for (int i = 0; i < ops.size(); ++i)
-        if (ops[i].toObject().value("op").toString() == "music_bed") last = i;
+        if (needsBed(ops[i].toObject())) last = i;
     if (last < 0) return editArgs;
     // The ops before a bed change what it is made of (length:'timeline', the frame rate): they run first on a copy
     // of what the app shows. When one of them fails here, the state after it is unknown and the app makes the rest
@@ -330,8 +337,11 @@ QJsonObject prepareMusicBed(const QJsonObject& editArgs, Context&)
             if (op.value("op").toString() == "music_bed") {
                 int at = 0, frames = 0;
                 ensureBed(s.path, bedOptions(s, op, &at, &frames));
+                if (i < last) applyOp(s, op); // made already: the op only places it
+            } else {
+                // For storyboard with mood sections (including i == last): applyOp on the unsaved copy generates & caches beds
+                applyOp(s, op);
             }
-            if (i < last) applyOp(s, op); // made already: the op only places it
         }
     } catch (const Error&) {
         // the op reports it where it runs

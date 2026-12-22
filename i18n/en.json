@@ -2481,6 +2481,7 @@
  "Musik ziehst du wie jeden Clip auf eine Tonspur. Die Lautstärke stellst du an der Linie im Clip oder im Inspektor ein.": "Drag music onto an audio track like any clip. Set its volume with the line in the clip or in the Inspector.",
  "Musikbett": "Music bed",
  "Musikbett: %1": "Music bed: %1",
+ "Musikpause (%1 s)": "music stop (%1 s)",
  "NVIDIA-Treiber zu alt für NVENC (gefunden: API %1, nötig: API %2) – bitte aktualisieren.": "NVIDIA driver too old for NVENC (found: API %1, needed: API %2) – please update it.",
  "NVIDIA-Treiber zu alt für NVENC (gefunden: API %1, nötig: API %2, Treiber %3 oder neuer) – bitte aktualisieren.": "NVIDIA driver too old for NVENC (found: API %1, needed: API %2, driver %3 or newer) – please update it.",
  "NVIDIA-Treiber zu alt für NVENC (nötig: Treiber %1 oder neuer) – bitte aktualisieren.": "NVIDIA driver too old for NVENC (needed: driver %1 or newer) – please update it.",

@@ -5,9 +5,11 @@
 
 #include "cli/Commands.h"
 #include "core/Editor.h"
+#include "core/MusicBed.h"
 #include "core/Project.h"
 #include "core/ProjectFormat.h"
 #include "core/Selection.h"
+#include "core/SfxSynth.h"
 
 #include <optional>
 
@@ -21,6 +23,9 @@
 #include <functional>
 #include <memory>
 
+namespace AudioAnalysis {
+struct Loudness;
+}
 namespace ReviewSheet {
 struct Data;
 }
@@ -292,10 +297,33 @@ void storeSongBeats(const QString& path, int stream, const Beats::Result& r);
 // Op 'music_bed' (EditOpsMusicBed.cpp): the moods for `effects kind:'music'`; live, the bed is made here in
 // schneidi-cli before the edit goes to the app
 QJsonArray musicBedMoods();
+struct MusicBedFile {
+    QString path;
+    MusicBed::Result info;
+    bool made = false;
+    double ms = 0;
+};
+MusicBedFile ensureMusicBed(const QString& projectPath, const MusicBed::Options& o);
 QJsonObject prepareMusicBed(const QJsonObject& editArgs, Context& ctx);
 void addMusicBedOps(QVector<OpDef>& ops);
 // The track op 'sfx' puts its sounds on (by name); music lookups leave it out
 inline const QString kSfxTrackName = QStringLiteral("SFX");
+// Shared SFX resolution & placement helpers from EditOpsSfx.cpp (reused by EditOpsStoryboard.cpp)
+struct SfxSource {
+    std::optional<SfxSynth::Kind> kind;
+    QString file; // pack/user sound or media path when !kind
+};
+SfxSource resolveSfxSource(const QString& name);
+struct PlacedSfx {
+    int clipId = 0;
+    int track = -1;
+    int startFrame = 0;
+    double clipDb = 0.0;
+    QString file;
+};
+PlacedSfx placeSfxSound(Session& s, const SfxSource& src, double atSeconds, std::optional<double> db,
+                        int& sfxTrack, int maxEndFrame, unsigned seed,
+                        QHash<QString, std::optional<AudioAnalysis::Loudness>>& aloneCache);
 // The drops of the music on the timeline (EditOpsMusic.cpp): timeline frames (exact) and score, sorted by time; the
 // music as snap_to_beat finds it (op key 'music'), beats from `_beats` or the cache
 QVector<QPair<double, double>> musicDrops(Session& s, const QJsonObject& op);
@@ -323,6 +351,7 @@ void captionsOp(Session& s, const QJsonObject& op);
 QJsonObject prepareSpeech(const QJsonObject& editArgs, Context& ctx);
 // Shared Piper speech helpers from EditOpsAudio.cpp (reused by EditOpsStoryboard.cpp)
 // `text`: what is spoken (picks the language of the default voice); empty = the op's own `text` and lines[].text
+QString resolveVoiceName(const QString& raw, const QString& text = {});
 QString resolveVoice(const QJsonObject& op, const QString& text = {});
 QString spokenText(const QJsonObject& op);
 // Tells the AI when the voice speaks another language than the text is written in

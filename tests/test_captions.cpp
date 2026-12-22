@@ -1176,6 +1176,50 @@ void testRender(const QString& dir)
     CHECK(cyan > 50);
     CHECK(yellowTop < INT_MAX);
     if (!CHECK(cyanBottom < yellowTop)) std::printf("       cyan to %d, yellow from %d\n", cyanBottom, yellowTop);
+
+    // Per-word stress: accent colour and bigger in karaoke, word, and lines modes
+    const auto accent = [](const QImage& img) {
+        int n = 0;
+        for (int y = 0; y < img.height(); ++y)
+            for (int x = 0; x < img.width(); ++x) {
+                const QColor c = img.pixelColor(x, y);
+                if (c.red() > 200 && c.green() < 130 && c.blue() < 90) ++n;
+            }
+        return n;
+    };
+    {
+        Timeline stl;
+        stl.video.resize(1);
+        stl.video[0].clips << c;
+        SubtitleTrack sst;
+        sst.style = Captions::defaultStyle(fmt.size());
+        sst.captions.mode = CaptionMode::Karaoke;
+        sst.cues = {cue(10, 60, "eins zwei drei", {{5, 15, false}, {15, 25, true}, {25, 40, false}})};
+        sst.cues[0].id = 4;
+        stl.subtitles << sst;
+
+        // Karaoke: stressed word draws in accent colour even before it is spoken (frame 12)
+        const QImage kBefore = Check::renderFrame(stl, fmt, 12, {}, false, true);
+        CHECK(accent(kBefore) > 50);
+        CHECK(white(kBefore) > 100);
+
+        // Word mode: stressed word draws in accent colour and has more ink than the same word unstressed
+        stl.subtitles[0].captions.mode = CaptionMode::Word;
+        stl.subtitles[0].captions.popMs = 0;
+        const QImage wStress = Check::renderFrame(stl, fmt, 30, {}, false, true);
+        CHECK(accent(wStress) > 50);
+        stl.subtitles[0].cues[0].words[1].stress = false;
+        const QImage wPlain = Check::renderFrame(stl, fmt, 30, {}, false, true);
+        CHECK_EQ(accent(wPlain), 0);
+        CHECK(accent(wStress) > white(wPlain));
+
+        // Lines mode with stressed word: accent colour drawn alongside normal white text
+        stl.subtitles[0].captions.mode = CaptionMode::Lines;
+        stl.subtitles[0].cues[0].words[1].stress = true;
+        const QImage lStress = Check::renderFrame(stl, fmt, 20, {}, false, true);
+        CHECK(accent(lStress) > 50);
+        CHECK(white(lStress) > 100);
+    }
 }
 
 // The subtitle streams of a file: codec name, title, default flag and the cues (ms) as libavformat reads them
@@ -1458,8 +1502,89 @@ int main(int argc, char** argv)
     testTimelineFormat();
     testResetTrackStyle();
     testBundledComponents();
+    // Per-word stress: fromWords, remap, ProjectFile round-trip, and CLI op `captions` standalone (words[].stress + stress:[...])
+    {
+        QVector<TranscriptCut::Word> ws{word(0, 10, "Wait"), word(10, 20, "NEVER"), word(20, 30, "stop!")};
+        ws[1].stress = true;
+        Captions::Options co;
+        co.maxWords = 4;
+        const QVector<SubtitleCue> cues = Captions::fromWords(ws, co);
+        if (CHECK_EQ(int(cues.size()), 1) && CHECK_EQ(int(cues[0].words.size()), 3)) {
+            CHECK(!cues[0].words[0].stress);
+            CHECK(cues[0].words[1].stress);
+            CHECK(!cues[0].words[2].stress);
+        }
+        // Remap keeps stress flag
+        SubtitleCue remapped = cues[0];
+        Captions::crop(remapped, 10, 30);
+        if (CHECK_EQ(int(remapped.words.size()), 2)) {
+            CHECK(remapped.words[0].stress);
+            CHECK(!remapped.words[1].stress);
+        }
+        // ProjectFile round-trip preserves stress (and omits 3rd element when false)
+        ProjectData pd;
+        pd.format = {320, 180, {25, 1}};
+        pd.timeline.video.resize(1);
+        SubtitleTrack st;
+        st.captions.mode = CaptionMode::Karaoke;
+        st.cues = cues;
+        st.cues[0].id = 1;
+        pd.timeline.subtitles << st;
+        const QByteArray json = ProjectFile::toJson(pd, "/tmp/stress.schneidi");
+        ProjectData back;
+        CHECK(ProjectFile::fromJson(json, "/tmp/stress.schneidi", &back, nullptr));
+        if (CHECK_EQ(int(back.timeline.subtitles.size()), 1) && CHECK_EQ(int(back.timeline.subtitles[0].cues[0].words.size()), 3)) {
+            CHECK(!back.timeline.subtitles[0].cues[0].words[0].stress);
+            CHECK(back.timeline.subtitles[0].cues[0].words[1].stress);
+            CHECK(!back.timeline.subtitles[0].cues[0].words[2].stress);
+        }
+    }
     QTemporaryDir tmp;
     if (!CHECK(tmp.isValid())) return Check::result();
+    // CLI op `captions` standalone: words[].stress and top-level stress:[words]
+    {
+        const QString proj = tmp.filePath("stress_cli.schneidi");
+        ProjectData pd;
+        pd.format = {320, 180, {25, 1}};
+        pd.timeline.video.resize(1);
+        QFile pf(proj);
+        CHECK(pf.open(QIODevice::WriteOnly));
+        pf.write(ProjectFile::toJson(pd, proj));
+        pf.close();
+
+        const Cli::Command* editCmd = Cli::find("edit");
+        Cli::Context ctx;
+        const QJsonArray words1{
+            QJsonObject{{"from", 0}, {"to", 10}, {"text", "Wait"}},
+            QJsonObject{{"from", 10}, {"to", 20}, {"text", "NEVER"}, {"stress", true}},
+            QJsonObject{{"from", 20}, {"to", 30}, {"text", "stop!"}}
+        };
+        editCmd->run(Cli::normalize(*editCmd, {{"project", proj},
+                                               {"ops", QJsonArray{QJsonObject{{"op", "captions"}, {"words", words1}, {"style", "karaoke"}}}}}),
+                     ctx);
+        ProjectData back1;
+        CHECK(ProjectFile::load(proj, &back1, nullptr));
+        if (CHECK_EQ(int(back1.timeline.subtitles.size()), 1)) {
+            const QVector<CueWord>& cw = back1.timeline.subtitles[0].cues[0].words;
+            CHECK(cw.size() == 3 && !cw[0].stress && cw[1].stress && !cw[2].stress);
+        }
+
+        const QJsonArray words2{
+            QJsonObject{{"from", 0}, {"to", 10}, {"text", "Wait"}},
+            QJsonObject{{"from", 10}, {"to", 20}, {"text", "NEVER"}},
+            QJsonObject{{"from", 20}, {"to", 30}, {"text", "stop!"}}
+        };
+        editCmd->run(Cli::normalize(*editCmd, {{"project", proj},
+                                               {"ops", QJsonArray{QJsonObject{{"op", "captions"}, {"words", words2},
+                                                                              {"stress", QJsonArray{"never", "stop"}}, {"style", "karaoke"}}}}}),
+                     ctx);
+        ProjectData back2;
+        CHECK(ProjectFile::load(proj, &back2, nullptr));
+        if (CHECK_EQ(int(back2.timeline.subtitles.size()), 2)) {
+            const QVector<CueWord>& cw = back2.timeline.subtitles[1].cues[0].words;
+            CHECK(cw.size() == 3 && !cw[0].stress && cw[1].stress && cw[2].stress);
+        }
+    }
     testCliOp(tmp.path());
     testCliOpTwoTracks(tmp.path());
     if (!Check::haveFfmpeg()) {
