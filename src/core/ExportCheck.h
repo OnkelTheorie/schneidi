@@ -365,12 +365,12 @@ struct HintShot {
 // The part of `figure` seen in the frame at clip frame t (fractions of the frame), with zoom, position and their
 // keyframes
 QRectF shownFigure(const HintShot& s, const ProjectFormat& f, int t);
-// (A moving area under kMinFigure of the picture is a mouth or a hand, no figure: not known.)
-// kSameShots or more shots in a row (timeline order) whose figure covers less than kSmallFigure of the frame and has
-// nearly the same size (sides within kSameSize): a transform op brings 1-2 of them closer to the figure, never beyond
-// its box and never beyond kMaxUpscale (or kSoftFactor over what the clip is scaled up already)
+// kSameShots or more shots in a row (timeline order) whose figure covers less than kSmallFigure of the frame: they
+// look alike, also when two small sizes take turns. One transform op as a template for a real close-up (kCloseUp,
+// aimed at the upper part of the moving area: a starting value to check with `frames`). A moving area under
+// kMinFigure of the picture is a mouth or a hand, no figure: not known.
 inline constexpr int kSameShots = 4;
-inline constexpr double kSmallFigure = 0.35, kSameSize = 1.5, kMinFigure = 0.02, kMaxUpscale = 1.5, kSoftFactor = 1.4;
+inline constexpr double kSmallFigure = 0.35, kMinFigure = 0.02, kCloseUp = 2.2;
 std::optional<Hint> framingSame(const QVector<HintShot>& shots, const ProjectFormat& f);
 
 // A moment with much movement on screen. peak/typical = part of the picture changing (0..1) at the moment and in the
@@ -379,15 +379,19 @@ struct HintMoment {
     int frame = 0;
     double peak = 0, typical = 0;
     bool known = false, ownSound = false;
+    double area = 0; // part of the picture the moving area covers at the moment
 };
-// The up to 3 strongest moments (kStrongPeak and kBurst times the typical movement, or known) with no sound effect starting
-// within 150 ms (soundStarts: timeline frames) and no own sound: one sfx op. audibleShare = part of the video where
-// recorded sound is heard: above kAudibleShare the video speaks for itself
-inline constexpr double kStrongPeak = 0.02, kBurst = 1.5, kAudibleShare = 0.3;
+// The up to 3 strongest moments (kStrongPeak and kBurst times the typical movement, or known; known ones first) with
+// no sound effect starting within 150 ms (soundStarts: timeline frames) and no own sound: named to be looked at, with
+// one sfx op as a template for the first of them. A moving area over kCameraArea is the camera's movement, not an
+// action (unless known). audibleShare = part of the video where recorded sound is heard: above kAudibleShare the video
+// speaks for itself
+inline constexpr double kStrongPeak = 0.02, kBurst = 1.5, kAudibleShare = 0.3, kCameraArea = 0.75;
 std::optional<Hint> actionSilent(const QVector<HintMoment>& moments, const QVector<int>& soundStarts,
                                  double audibleShare, const ProjectFormat& f);
 
-// Titles (not subtitles) shown more than 45 % of [from, to) or on more than half of the main track's shots
+// Titles (not subtitles) shown more than 45 % of [from, to) or on more than half of the main track's shots. Not
+// counted: texts under 3 characters and titles standing mostly on an empty picture (chapter cards)
 std::optional<Hint> textMuch(const Timeline& tl, int from, int to, const ProjectFormat& f);
 // The main track's video clips (lowest shown track with any) in [from, to), in time order
 QVector<Clip> mainShots(const Timeline& tl, int from, int to);

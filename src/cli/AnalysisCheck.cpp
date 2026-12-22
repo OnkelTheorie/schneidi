@@ -745,7 +745,10 @@ QJsonArray impactHints(Session& s, const Timeline& tl, int from, int to, const P
             std::vector<float> all(r.moving.begin(), r.moving.end());
             std::nth_element(all.begin(), all.begin() + std::ptrdiff_t(all.size() / 2), all.end());
             const double typical = all[all.size() / 2];
-            moments << ExportCheck::HintMoment{at, best, typical, known, heard(at, c.mediaPath)};
+            const double there = double(at - c.start + c.in) / fps;
+            const QRectF box = r.figure(there - MotionScan::kBin / 2, there + MotionScan::kBin / 2);
+            moments << ExportCheck::HintMoment{at,    best, typical, known, heard(at, c.mediaPath),
+                                               box.width() * box.height()};
         }
         if (const auto h = ExportCheck::actionSilent(moments, effects, audibleShare, f))
             hints << *h;

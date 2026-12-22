@@ -93,49 +93,37 @@ void impactHints()
         if (CHECK(h.has_value())) {
             CHECK_EQ(h->check, QString("framing_same"));
             CHECK(!h->message.contains('\n'));
-            CHECK(h->ops.size() >= 1 && h->ops.size() <= 2);
+            for (int i = 1; i <= 4; ++i) CHECK(h->message.contains(QString("%1 (").arg(i))); // ids and times
+            CHECK_EQ(h->ops.size(), 1); // one template, a real close-up to check with frames
             const QJsonObject op = h->ops.first();
             CHECK_EQ(op["op"].toString(), QString("transform"));
-            const double zoom = op["zoom"].toDouble();
-            CHECK(zoom >= 1.15 && zoom <= 1.5 + 1e-9); // source as large as the frame: at most 1.5 x upscaled
-            // the figure stays in the frame at that zoom
-            ExportCheck::HintShot z = s.first();
-            z.clip.transform.zoomX = z.clip.transform.zoomY = zoom;
-            z.clip.transform.posX = op["x"].toDouble();
-            z.clip.transform.posY = op["y"].toDouble();
-            const QRectF seen = ExportCheck::shownFigure(z, f, 0);
-            CHECK(std::abs(seen.width() - small.width() * zoom) < 1e-6);
-            CHECK(std::abs(seen.height() - small.height() * zoom) < 1e-6);
+            CHECK_EQ(op["zoom"].toDouble(), 2.2);
+            CHECK(op["why"].toString().contains("frames"));
         }
-        // A figure off centre: moved towards it, the picture still covers the frame
+        // Aimed at the upper part of the moving area, the picture still covering the frame
         QVector<ExportCheck::HintShot> off;
-        for (int i = 1; i <= 4; ++i) off << shot(i, QRectF(0.0, 0.0, 0.3, 0.3));
+        for (int i = 1; i <= 4; ++i) off << shot(i, QRectF(0.1, 0.2, 0.3, 0.4));
         const auto o = ExportCheck::framingSame(off, f);
         if (CHECK(o.has_value())) {
-            const double zoom = o->ops.first()["zoom"].toDouble();
-            CHECK(o->ops.first()["x"].toDouble() > 0 && o->ops.first()["x"].toDouble() <= 1080 * (zoom - 1) / 2 + 0.5);
-            CHECK(o->ops.first()["y"].toDouble() < 0 && o->ops.first()["y"].toDouble() >= -1920 * (zoom - 1) / 2 - 0.5);
+            // centre (0.25, 0.3) of a 1080x1920 picture zoomed 2.2
+            CHECK_EQ(o->ops.first()["x"].toDouble(), 594.0);
+            CHECK_EQ(o->ops.first()["y"].toDouble(), -845.0);
         }
-        // Big figures, unknown ones and very different sizes are no series
+        // Big figures and unknown ones are no series; two sizes taking turns, both small, are one
         CHECK(!ExportCheck::framingSame({shot(1, big), shot(2, big), shot(3, big), shot(4, big)}, f));
         CHECK(!ExportCheck::framingSame({shot(1, small), shot(2, small), shot(3, {}), shot(4, small), shot(5, small)}, f));
-        CHECK(!ExportCheck::framingSame({shot(1, small), shot(2, QRectF(0.4, 0.4, 0.1, 0.1)), shot(3, small),
-                                         shot(4, QRectF(0.4, 0.4, 0.1, 0.1))},
-                                        f));
+        const QRectF tiny(0.4, 0.4, 0.2, 0.15);
+        CHECK(ExportCheck::framingSame({shot(1, small), shot(2, tiny), shot(3, small), shot(4, tiny)}, f).has_value());
         const QRectF mouth(0.45, 0.5, 0.12, 0.03); // all that moves in a still talking picture
         CHECK(!ExportCheck::framingSame({shot(1, mouth), shot(2, mouth), shot(3, mouth), shot(4, mouth)}, f));
-        // A clip zoomed in by hand counts with what it shows; a push-in keeps its movement and the limit
+        // A clip zoomed in by hand counts with what it shows; a cropped one is not the one to zoom
         QVector<ExportCheck::HintShot> zoomed = s;
         zoomed[1].clip.transform.zoomX = zoomed[1].clip.transform.zoomY = 2.2;
         CHECK(!ExportCheck::framingSame(zoomed, f));
-        QVector<ExportCheck::HintShot> keyed = s;
-        for (auto& k : keyed)
-            for (AnimParam p : {AnimParam::ZoomX, AnimParam::ZoomY}) {
-                Keys::setKey(k.clip, p, 0, 1.0);
-                Keys::setKey(k.clip, p, 39, 1.2);
-            }
-        const auto kh = ExportCheck::framingSame(keyed, f);
-        CHECK(kh && !kh->ops.isEmpty() && std::abs(kh->ops.first()["zoom"].toDouble() - 1.25) < 0.01); // 1.2 x 1.25 = 1.5
+        QVector<ExportCheck::HintShot> cropped = s;
+        for (int i = 0; i < 3; ++i) cropped[i].clip.transform.cropLeft = 10;
+        const auto ch = ExportCheck::framingSame(cropped, f);
+        CHECK(ch && ch->ops.size() == 1 && ch->ops.first()["clips"].toArray().first().toInt() == 4);
     }
     // action_silent
     {
@@ -158,9 +146,20 @@ void impactHints()
         const auto m = ExportCheck::actionSilent(many, {}, 0, f);
         if (CHECK(m.has_value())) {
             const QJsonArray at = m->ops.first()["at"].toArray();
-            CHECK_EQ(at.size(), 3);
-            CHECK_EQ(at.first().toString(), QString("16.67s")); // the three strongest, in time order
+            CHECK_EQ(at.size(), 1); // one template, at the strongest moment
+            CHECK_EQ(at.first().toString(), QString("25.00s"));
+            // the three strongest moments are named, in time order
+            CHECK(m->message.contains("16.67s, 20.83s, 25.00s"));
         }
+        // A known action goes first
+        const auto k = ExportCheck::actionSilent({{100, 0.3, 0.01, false, false}, {200, 0.0, 0.0, true, false}}, {}, 0, f);
+        if (CHECK(k.has_value())) CHECK_EQ(k->ops.first()["at"].toArray().first().toString(), QString("8.33s"));
+        // Most of the frame moving is the camera, unless someone said what happens there
+        ExportCheck::HintMoment pan{48, 0.3, 0.01, false, false};
+        pan.area = 0.9;
+        CHECK(!ExportCheck::actionSilent({pan}, {}, 0, f));
+        pan.known = true;
+        CHECK(ExportCheck::actionSilent({pan}, {}, 0, f).has_value());
     }
     // text_much
     {
@@ -184,11 +183,24 @@ void impactHints()
         tl.video[1].clips.clear();
         for (int i = 0; i < 3; ++i) {
             Clip c = clip(20 + i, i * 100, 30);
-            c.title.text = QString("T%1").arg(i);
+            c.title.text = QString("Text %1").arg(i);
             tl.video[1].clips << c;
         }
         CHECK(ExportCheck::textMuch(tl, 0, 400, f).has_value());
         tl.video[1].hidden = true;
+        CHECK(!ExportCheck::textMuch(tl, 0, 400, f));
+        tl.video[1].hidden = false;
+        // "+1" and the like are no text to read
+        for (Clip& c : tl.video[1].clips) c.title.text = "+1", c.out = 99;
+        CHECK(!ExportCheck::textMuch(tl, 0, 400, f));
+        // Chapter titles on an empty picture are not counted
+        tl.video[0].clips = {clip(1, 100, 100, "/a.mp4"), clip(2, 300, 100, "/a.mp4")};
+        tl.video[1].clips.clear();
+        for (int start : {0, 200}) {
+            Clip c = clip(30 + start, start, 100);
+            c.title.text = "Chapter";
+            tl.video[1].clips << c;
+        }
         CHECK(!ExportCheck::textMuch(tl, 0, 400, f));
     }
 }

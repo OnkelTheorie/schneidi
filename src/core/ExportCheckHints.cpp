@@ -15,8 +15,8 @@ namespace ExportCheck {
 
 namespace {
 
-constexpr double kBoxInFrame = 0.92; // a zoomed figure keeps a little air
-constexpr double kMaxStep = 1.8, kMinStep = 1.15; // a zoom step per op: less than kMinStep is not seen
+constexpr double kAimHeight = 0.25; // a close-up aims this far down the moving area (head, chest)
+constexpr int kListedShots = 8, kTitleLetters = 3;
 constexpr int kMaxMoments = 3;
 constexpr double kNearSound = 0.15, kMomentsApart = 1.5; // s (kMomentsApart: the spacing the sfx op keeps)
 constexpr double kTextTime = 0.45, kTextShots = 0.5;
@@ -50,58 +50,47 @@ double areaOfFigure(const HintShot& s, const ProjectFormat& f)
     return a[1];
 }
 
-struct Closer {
-    double step = 0; // zoom factor, 0 = none possible
-    QJsonObject op;
-};
-
-Closer closer(const HintShot& s, const ProjectFormat& f)
+// Can the template aim at this clip? Not over someone's own crop or rotation
+bool plain(const Clip& c)
 {
-    const Clip& c = s.clip;
     const ClipTransform& tr = c.transform;
-    // Never over someone's own crop or rotation
-    if (Keys::hasCrop(c) || tr.hasCrop() || tr.hasTilt() || !tr.transformOn || tr.rotation != 0
-        || Keys::animated(c, AnimParam::Rotation))
-        return {};
-    // A push-in or accent keeps its movement: the op scales the zoom keys, so the closest moment sets the limit and
-    // the widest one how far the picture may move
-    const int last = std::max(0, c.length() - 1);
-    double zxMin = 1e9, zyMin = 1e9, zMax = 0;
-    int closest = 0;
-    for (int t = 0; t <= last; ++t) {
-        const double zx = Keys::valueAt(c, AnimParam::ZoomX, t), zy = Keys::valueAt(c, AnimParam::ZoomY, t);
-        zxMin = std::min(zxMin, zx), zyMin = std::min(zyMin, zy);
-        if (std::max(zx, zy) > zMax) zMax = std::max(zx, zy), closest = t;
-    }
+    return !Keys::hasCrop(c) && !tr.hasCrop() && !tr.hasTilt() && tr.transformOn && tr.rotation == 0
+           && !Keys::animated(c, AnimParam::Rotation);
+}
+
+QJsonObject closeUp(const HintShot& s, const ProjectFormat& f)
+{
     const double W = f.width, H = f.height;
     const double fit = std::min(W / s.source.width(), H / s.source.height());
-    const QRectF now = picture(s, f, closest);
-    if (zMax <= 0 || now.isEmpty()) return {};
-    double step = std::min({kMaxStep, std::max(kMaxUpscale, fit * kSoftFactor) / (fit * zMax),
-                            kBoxInFrame * W / (s.figure.width() * now.width()),
-                            kBoxInFrame * H / (s.figure.height() * now.height())});
-    step = std::floor(step * 100) / 100;
-    if (step < kMinStep) return {};
-    const double zx0 = Keys::valueAt(c, AnimParam::ZoomX, 0), zy0 = Keys::valueAt(c, AnimParam::ZoomY, 0);
-    const double zx = std::round(zx0 * step * 1000) / 1000, zy = std::round(zy0 * step * 1000) / 1000;
-    // The figure's middle into the frame's middle, the picture still covering what it covers
-    const double roomX = std::max(0.0, (s.source.width() * fit * zxMin * step - W) / 2);
-    const double roomY = std::max(0.0, (s.source.height() * fit * zyMin * step - H) / 2);
-    const double x = std::clamp(-(s.figure.center().x() - 0.5) * now.width() * step, -roomX, roomX);
-    const double y = std::clamp((s.figure.center().y() - 0.5) * now.height() * step, -roomY, roomY);
-    // The op's values are the ones at the first frame; keys move along with them
-    const auto shifted = [&](AnimParam p, double to) {
-        return std::trunc(Keys::valueAt(c, p, 0) + to - Keys::valueAt(c, p, closest));
-    };
-    QJsonObject op{{"op", "transform"}, {"clips", QJsonArray{c.id}}};
-    if (zx == zy) op["zoom"] = zx;
-    else op["zoom_x"] = zx, op["zoom_y"] = zy;
-    op["x"] = shifted(AnimParam::PosX, x);
-    op["y"] = shifted(AnimParam::PosY, y);
-    return {step, op};
+    const double w = s.source.width() * fit * kCloseUp, h = s.source.height() * fit * kCloseUp;
+    const double u = s.figure.center().x(), v = s.figure.y() + kAimHeight * s.figure.height();
+    const double roomX = std::max(0.0, (w - W) / 2), roomY = std::max(0.0, (h - H) / 2);
+    return {{"op", "transform"},
+            {"clips", QJsonArray{s.clip.id}},
+            {"zoom", kCloseUp},
+            {"x", std::round(std::clamp(-(u - 0.5) * w, -roomX, roomX))},
+            {"y", std::round(std::clamp((v - 0.5) * h, -roomY, roomY))},
+            {"why", "framing_same: a starting value, check with frames before and after"}};
 }
 
 QString seconds(int frame, const ProjectFormat& f) { return QString::number(frame / f.rate.fps(), 'f', 2) + 's'; }
+
+// Does the title stand on a picture for at least half its time? (If not, it is a card of its own: a chapter title.)
+bool onPicture(const Timeline& tl, const Clip& title)
+{
+    QVector<std::pair<int, int>> spans;
+    for (const Track& t : tl.video) {
+        if (t.hidden) continue;
+        for (const Clip& c : t.clips)
+            if (c.enabled && c.kind == ClipKind::Media && c.start < title.end() && c.end() > title.start)
+                spans << std::pair{std::max(c.start, title.start), std::min(c.end(), title.end())};
+    }
+    std::sort(spans.begin(), spans.end());
+    int covered = 0, until = title.start;
+    for (const auto& [a, b] : spans)
+        if (b > std::max(a, until)) covered += b - std::max(a, until), until = b;
+    return 2 * covered >= title.length();
+}
 
 } // namespace
 
@@ -120,39 +109,32 @@ std::optional<Hint> framingSame(const QVector<HintShot>& shots, const ProjectFor
     QVector<double> area;
     for (const HintShot& s : shots)
         area << (s.figure.width() * s.figure.height() < kMinFigure ? 0 : areaOfFigure(s, f));
-    // The longest series of small figures whose sizes (sides) stay within kSameSize
+    // The longest series of small figures
     int from = 0, count = 0;
-    double low = 0, high = 0;
     for (int i = 0; i < shots.size(); ++i) {
-        double lo = 1, hi = 0;
         int j = i;
-        for (; j < shots.size() && area[j] > 0 && area[j] < kSmallFigure; ++j) {
-            const double side = std::sqrt(area[j]);
-            if (std::max(hi, side) > std::min(lo, side) * kSameSize) break;
-            lo = std::min(lo, side), hi = std::max(hi, side);
-        }
-        if (j - i > count) from = i, count = j - i, low = lo, high = hi;
+        while (j < shots.size() && area[j] > 0 && area[j] < kSmallFigure) ++j;
+        if (j - i > count) from = i, count = j - i;
     }
     if (count < kSameShots) return std::nullopt;
 
-    QVector<std::pair<int, Closer>> can;
+    // The template: a clip without movement of its own, then the one whose figure shows largest (most to see in it)
+    int best = -1;
+    const auto rank = [&](int i) { return std::pair{!Keys::hasTransform(shots[i].clip), area[i]}; };
     for (int i = from; i < from + count; ++i)
-        if (const Closer c = closer(shots[i], f); c.step > 0) can << std::pair{i, c};
-    std::stable_sort(can.begin(), can.end(), [](const auto& a, const auto& b) { return a.second.step > b.second.step; });
-    Hint h{"framing_same", {}, {}};
-    int first = -1;
-    for (const auto& [i, c] : can) {
-        if (h.ops.size() == 2) break;
-        if (first >= 0 && std::abs(i - first) < 2) continue; // not two neighbours: the change is between them
-        first = i;
-        h.ops << c.op;
-    }
-    h.message = T("%1 Einstellungen in Folge ab %2 zeigen die Figur fast gleich klein (%3–%4 % der Bildseite): Größe "
-                  "wechseln, 1–2 näher heran")
-                    .arg(count)
-                    .arg(seconds(shots[from].clip.start, f))
-                    .arg(std::lround(low * 100))
-                    .arg(std::lround(high * 100));
+        if (plain(shots[i].clip) && (best < 0 || rank(i) > rank(best))) best = i;
+    QStringList named;
+    for (int i = from; i < from + std::min(count, kListedShots); ++i)
+        named << QStringLiteral("%1 (%2)").arg(shots[i].clip.id).arg(seconds(shots[i].clip.start, f));
+    if (count > kListedShots) named << QStringLiteral("…");
+    Hint h{"framing_same",
+           T("%1 Einstellungen in Folge zeigen die Figur gleich klein (Clips %2): mach 1–2 davon zur echten "
+             "Nahaufnahme (Kopf, Brust, Hand, Waffe: Zoom 2–3, die Figur darf angeschnitten sein) und vielleicht eine "
+             "deutlich weiter – such die Stelle zuerst in einem `frames`-Bild")
+               .arg(count)
+               .arg(named.join(QStringLiteral(", "))),
+           {}};
+    if (best >= 0) h.ops << closeUp(shots[best], f);
     return h;
 }
 
@@ -163,7 +145,7 @@ std::optional<Hint> actionSilent(const QVector<HintMoment>& moments, const QVect
     const double fps = f.rate.fps();
     QVector<HintMoment> strong;
     for (const HintMoment& m : moments)
-        if (m.known || (m.peak >= kStrongPeak && m.peak >= kBurst * m.typical)) strong << m;
+        if (m.known || (m.peak >= kStrongPeak && m.peak >= kBurst * m.typical && m.area <= kCameraArea)) strong << m;
     std::stable_sort(strong.begin(), strong.end(), [](const HintMoment& a, const HintMoment& b) {
         return a.known != b.known ? a.known : a.peak > b.peak;
     });
@@ -178,14 +160,18 @@ std::optional<Hint> actionSilent(const QVector<HintMoment>& moments, const QVect
         if (!heard && !close) at << m.frame;
     }
     if (at.isEmpty()) return std::nullopt;
+    const int first = at.first(); // the known or strongest one
     std::sort(at.begin(), at.end());
-    QJsonArray times;
     QStringList said;
-    for (int x : at) times << seconds(x, f), said << seconds(x, f);
+    for (int x : at) said << seconds(x, f);
     return Hint{"action_silent",
-                T("Starke Bewegung ohne Geräusch bei %1: Treffer, Schuss oder Sturz hörbar machen")
+                T("Starke Bewegung ohne Geräusch bei %1: sieh dir diese Bilder an – trifft, schießt oder landet dort "
+                  "etwas, leg ein Geräusch darauf")
                     .arg(said.join(", ")),
-                {QJsonObject{{"op", "sfx"}, {"at", times}, {"kind", "hit"}}}};
+                {QJsonObject{{"op", "sfx"},
+                             {"at", QJsonArray{seconds(first, f)}},
+                             {"kind", "hit"},
+                             {"why", "action_silent: only if something hits, fires or lands there"}}}};
 }
 
 QVector<Clip> mainShots(const Timeline& tl, int from, int to)
@@ -208,8 +194,8 @@ std::optional<Hint> textMuch(const Timeline& tl, int from, int to, const Project
     for (const Track& t : tl.video) {
         if (t.hidden) continue;
         for (const Clip& c : t.clips)
-            if (c.enabled && c.kind == ClipKind::Title && !c.title.text.trimmed().isEmpty() && c.start < to
-                && c.end() > from)
+            if (c.enabled && c.kind == ClipKind::Title && c.title.text.trimmed().size() >= kTitleLetters && c.start < to
+                && c.end() > from && onPicture(tl, c))
                 titles << c;
     }
     if (titles.size() < 2 || to <= from) return std::nullopt; // one standing name or mark is no flood of text
@@ -244,7 +230,7 @@ std::optional<Hint> textMuch(const Timeline& tl, int from, int to, const Project
                     .arg(std::lround(share * 100))
                     .arg(titled)
                     .arg(shots.size())
-                    .arg(names.join(QStringLiteral("“, „"))),
+                    .arg(names.join(QStringLiteral(", "))),
                 {}};
 }
 
