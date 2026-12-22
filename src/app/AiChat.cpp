@@ -500,12 +500,21 @@ void AiChat::requestModel()
         return;
     }
     const qint64 context = this->context(m_endpoint); // (the last one named when a probe found none)
+    const bool adaptNow = AiMemory::adaptEnabled();
+    const bool offeredNow = AiMemory::adaptOffered();
     if (m_system.isEmpty()) { // fixed for the chat: the full request or the short one
         m_compact = Ai::useCompact(m_compactMode, m_endpoint, context);
         m_system = systemPrompt();
+        m_systemAdapt = adaptNow;
+        m_systemOffered = offeredNow;
         m_chatTools = m_compact ? Ai::compactTools(m_mcp->tools(), m_editOps) : m_mcp->tools();
         m_warned = false;
         m_trimmed = false;
+    } else if (m_systemAdapt != adaptNow || m_systemOffered != offeredNow) {
+        // Switch changed (also between two tool rounds or from another instance): rebuild the prompt right away
+        m_system = systemPrompt();
+        m_systemAdapt = adaptNow;
+        m_systemOffered = offeredNow;
     }
     const qint64 fixedChars = m_system.size() + QJsonDocument(m_chatTools).toJson(QJsonDocument::Compact).size();
     // A small context the server named: the oldest tool results give way before the request outgrows it (a local
@@ -771,14 +780,30 @@ void AiChat::nextTool()
         return;
     }
     // The main guide (or its main points) is in the instructions already; small models ask for it again and again
-    // (~2,500 tokens each)
+    // (~2,500 tokens each). If the caller asked for a preference scope, still hand back the selected preferences.
     if (call.name == "guide" && call.input.value("topic").toString().trimmed().isEmpty() && !m_guideText.isEmpty()
         && m_endpoint.protocol != Ai::Protocol::Anthropic) {
         const QString what = m_compact ? "the main points of the guide are already in your instructions"
                                        : "the main guide is already in your instructions";
-        const QJsonObject answer{{"ok", true},
-                                 {"note", what + " (not sent again); for a task call guide with its topic: "
-                                              + m_guideTopics.join(", ")}};
+        QJsonObject answer{{"ok", true},
+                           {"note", what + " (not sent again); for a task call guide with its topic: "
+                                        + m_guideTopics.join(", ")}};
+        if (const QString scope = call.input.value("scope").toString().trimmed(); !scope.isEmpty()) {
+            const AiMemory::PreferenceSelection sel = AiMemory::selectPreferences(scope);
+            if (!sel.preferences.isEmpty()) {
+                QJsonArray prefs;
+                for (const AiMemory::Note& p : sel.preferences) {
+                    QJsonObject o{{"id", p.id}, {"text", p.text}};
+                    if (p.date.isValid()) o["date"] = p.date.toString(Qt::ISODate);
+                    if (p.isPreference()) o["kind"] = AiMemory::kindName(p.kind);
+                    if (!p.scope.isEmpty()) o["scope"] = p.scope;
+                    prefs << o;
+                }
+                answer["user_notes"] = prefs;
+            }
+            if (!sel.scopeMatched && !sel.availableScopes.isEmpty())
+                answer["preference_scopes"] = AiMemory::scopesLine(sel.availableScopes, scope);
+        }
         toolDone(entry, call, QString::fromUtf8(QJsonDocument(answer).toJson(QJsonDocument::Compact)), {}, false);
         return;
     }
@@ -899,6 +924,14 @@ void AiChat::stop()
     emit stopped();
 }
 
+void AiChat::refreshSystemPrompt()
+{
+    if (m_system.isEmpty()) return;
+    m_system = systemPrompt();
+    m_systemAdapt = AiMemory::adaptEnabled();
+    m_systemOffered = AiMemory::adaptOffered();
+}
+
 void AiChat::clear()
 {
     stop();
@@ -908,6 +941,8 @@ void AiChat::clear()
     m_toldRules.clear();
     m_foreignSaid.clear();
     m_system.clear();
+    m_systemAdapt.reset();
+    m_systemOffered.reset();
     m_chatTools = {};
     m_compact = false;
     m_brief.clear();

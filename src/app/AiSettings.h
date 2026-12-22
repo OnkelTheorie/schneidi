@@ -34,8 +34,6 @@ struct AiSettings {
     Approval approval = Approval::Auto;
     // The short request for small or local models (app/AiContext.h): automatic, always, never
     Ai::Compact compact = Ai::Compact::Auto;
-    // Learn preferences (likes/avoid) from confirmed user criticism (core/AiMemory.h, QSettings "ai/adaptToMe", OFF by default)
-    bool adaptToMe = false;
     QString chatModel() const { return chatModels.value(chatProvider); } // of the chosen provider
 
     static QColor defaultColor(); // violet, like the AI indicator

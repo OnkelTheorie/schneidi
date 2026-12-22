@@ -3,6 +3,7 @@
 
 #include "app/AiClient.h"
 #include "app/Theme.h"
+#include "core/AiMemory.h"
 #include "core/I18n.h"
 
 #include <QCheckBox>
@@ -76,11 +77,12 @@ AiSettingsPage::AiSettingsPage(const AiSettings& s, QWidget* parent) : QWidget(p
                      "zählt nicht als Pause. Nie = sie behält die App, bis sie sich trennt.")));
     connect(m_liveAllowed, &QCheckBox::toggled, this, &AiSettingsPage::updateEnabled);
 
-    // Learned preferences from confirmed criticism (core/AiMemory.h, OFF by default)
+    // Learned preferences from confirmed criticism (core/AiMemory.h, OFF by default; read fresh on open)
     f = formOf(addSection(T("Vorlieben")));
+    m_initialAdapt = AiMemory::adaptEnabled();
     m_adaptToMe = new QCheckBox(T("KI an mich anpassen"));
     m_adaptToMe->setObjectName("ai_adapt_to_me");
-    m_adaptToMe->setChecked(s.adaptToMe);
+    m_adaptToMe->setChecked(m_initialAdapt);
     f->addRow(m_adaptToMe);
     f->addRow(hint(T("Merkt sich nach deiner Rückmeldung und Rückfrage, was du magst oder meiden willst. Aus: nichts "
                      "davon wird gespeichert oder an eine KI weitergegeben; vorhandene Einträge bleiben in „Regeln "
@@ -188,7 +190,6 @@ AiSettings AiSettingsPage::settings() const
     s.color = m_color;
     s.highlightMs = int(std::lround(m_duration->value() * 1000));
     s.distinguish = m_distinguish->isChecked();
-    s.adaptToMe = m_adaptToMe->isChecked();
     s.indicator = AiSettings::Indicator(m_indicator->currentData().toInt());
     s.logLength = m_logLength->value();
     if (m_chatProvider) {
@@ -431,6 +432,10 @@ QString AiSettingsPage::chatProvider() const
 {
     return m_chatProvider ? m_chatProvider->currentData().toString() : m_initial.chatProvider;
 }
+
+bool AiSettingsPage::adaptToMe() const { return m_adaptToMe && m_adaptToMe->isChecked(); }
+
+bool AiSettingsPage::adaptChanged() const { return m_adaptToMe && m_adaptToMe->isChecked() != m_initialAdapt; }
 
 void AiSettingsPage::chatProviderChanged()
 {

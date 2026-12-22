@@ -30,6 +30,9 @@ class AiSettingsPage : public QWidget {
 public:
     explicit AiSettingsPage(const AiSettings& settings, QWidget* parent = nullptr);
     AiSettings settings() const; // as chosen on the page
+    // "Adapt the AI to me" is read fresh when the page opens and saved only if the user changed this switch
+    bool adaptToMe() const;
+    bool adaptChanged() const;
 
     // New section at `index` (-1 = at the end); fill its form layout (QGroupBox::layout() is a QFormLayout)
     QGroupBox* addSection(const QString& title, int index = -1);
@@ -69,6 +72,7 @@ private:
     QDoubleSpinBox* m_duration = nullptr;
     QCheckBox* m_distinguish = nullptr;
     QCheckBox* m_adaptToMe = nullptr;
+    bool m_initialAdapt = false;
     QComboBox* m_indicator = nullptr;
     QSpinBox* m_logLength = nullptr;
     ClaudeSetup m_claudeSetup;

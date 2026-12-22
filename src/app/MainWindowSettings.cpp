@@ -5,6 +5,7 @@
 #include <QSettings>
 
 #include "app/AiChat.h"
+#include "app/AiChatPanel.h"
 #include "app/AiKeys.h"
 #include "app/AiLog.h"
 #include "app/AiSettingsPage.h"
@@ -107,6 +108,7 @@ void MainWindow::applySettingsDialog(SettingsDialog& dlg)
     if (QString error; !dlg.aiPage()->applyChatKey(&error))
         QMessageBox::warning(this, T("Einstellungen"), T("Schlüssel nicht gespeichert: %1").arg(error));
     setAiSettings(dlg.aiSettings());
+    if (dlg.aiPage()->adaptChanged()) setAdaptToMe(dlg.aiPage()->adaptToMe());
     if (dlg.updateHint() != UpdateCheck::enabled() && !m_autosaveDisabled) UpdateCheck::setEnabled(dlg.updateHint());
     if (!m_autosaveDisabled
         && (dlg.ownProjectFolder() != SettingsDialog::storedOwnFolder()
@@ -251,15 +253,7 @@ void MainWindow::setAiSettings(const AiSettings& s)
     if (!m_autosaveDisabled && s != before) s.save(); // test runs leave the user's settings alone
     applyAiMarkStyle();
     m_aiLog->setLimit(s.logLength);
-    if (m_chat) {
-        m_chat->setCompact(s.compact);
-        if (s.adaptToMe != before.adaptToMe && !m_chat->history().isEmpty()) {
-            const QString now = AiMemory::prompt(m_chat->compact() ? AiChat::kCompactMemory : 0);
-            m_chat->addNote("the user changed 'Adapt the AI to me'; this replaces what you were told about rules and "
-                            "notes before:\n"
-                            + (now.isEmpty() ? QString("(none)") : now));
-        }
-    }
+    if (m_chat) m_chat->setCompact(s.compact);
     if (m_liveIdleLimit && s.releaseMinutes != before.releaseMinutes) m_liveIdleLimit(s.releaseMinutes * 60 * 1000);
     // AI connections switched off/on in the settings ("Disconnect" in the indicator is only for this session)
     if (s.liveAllowed != before.liveAllowed) {
@@ -272,6 +266,19 @@ void MainWindow::setAiSettings(const AiSettings& s)
     }
     updateLiveIndicator();
     updateChatPanel();
+}
+
+void MainWindow::setAdaptToMe(bool on)
+{
+    if (!m_autosaveDisabled) AiMemory::setAdaptEnabled(on);
+    if (m_chatPanel) m_chatPanel->setAdaptEnabled(on);
+    if (m_chat && !m_chat->history().isEmpty()) {
+        m_chat->refreshSystemPrompt();
+        const QString now = AiMemory::prompt(m_chat->compact() ? AiChat::kCompactMemory : 0);
+        m_chat->addNote("the user changed 'Adapt the AI to me'; this replaces what you were told about rules and "
+                        "notes before:\n"
+                        + (now.isEmpty() ? QString("(none)") : now));
+    }
 }
 
 void MainWindow::applyAiMarkStyle()
