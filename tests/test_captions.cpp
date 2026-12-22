@@ -1219,6 +1219,18 @@ void testRender(const QString& dir)
         const QImage lStress = Check::renderFrame(stl, fmt, 20, {}, false, true);
         CHECK(accent(lStress) > 50);
         CHECK(white(lStress) > 100);
+
+        const ProjectFormat wide{640, 360, {25, 1}};
+        SubtitleTrack& lines = stl.subtitles[0];
+        lines.style = Captions::defaultStyle(wide.size());
+        lines.cues = {cue(10, 60, "Hello world", {{0, 20, true}, {20, 40, false}})};
+        lines.captions.maxWordsPerLine = 1;
+        const QImage twoLines = Check::renderFrame(stl, wide, 20, {}, false, true);
+        CHECK(accent(twoLines) > 50);
+        lines.captions.maxWordsPerLine = 0;
+        CHECK(Check::renderFrame(stl, wide, 20, {}, false, true) != twoLines);
+        lines.cues[0].text = "Hello\nworld";
+        CHECK(Check::renderFrame(stl, wide, 20, {}, false, true) == twoLines);
     }
 }
 

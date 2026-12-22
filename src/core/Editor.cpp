@@ -338,7 +338,8 @@ void Editor::placeGenerated(Clip c, int frame, int track, int length, const QStr
                 // An adjustment clip goes above the pictures and, where a free track allows it, below the titles
                 if (inRange(x) && !(c.isAdjustment() && x.isTitle())) track = i + 1;
         const auto taken = [&](int i) {
-            return i < cur.video.size() && std::any_of(cur.video[i].clips.begin(), cur.video[i].clips.end(), inRange);
+            return i < cur.video.size() && (cur.video[i].hidden
+                   || std::any_of(cur.video[i].clips.begin(), cur.video[i].clips.end(), inRange));
         };
         while (isTrackLocked({TrackKind::Video, track}) || taken(track)) ++track; // never over a clip
     } else if (isTrackLocked({TrackKind::Video, track})) {

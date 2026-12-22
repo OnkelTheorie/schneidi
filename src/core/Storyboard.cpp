@@ -173,10 +173,11 @@ VoiceEditResult editVoiceRange(const QString& media, int mediaLengthFrames, cons
         }
     }
 
-    // Build source ms segments by shortening internal quiet stretches longer than maxGapMs
-    QVector<QPair<qint64, qint64>> segs;
+    // Half-open source frame ranges. Only remove whole frames within the protected cut.
+    const auto frame = [fps](qint64 ms) { return double(ms) * fps / 1000.0; };
+    int segStart = int(std::lround(frame(activeFromMs)));
+    QVector<QPair<int, int>> segs;
     if (maxGapMs > 0 && firstAudible >= 0 && lastAudible > firstAudible) {
-        qint64 segStart = activeFromMs;
         int b = firstAudible + 1;
         while (b < lastAudible) {
             if (levelsDb[b] > threshold) {
@@ -195,14 +196,18 @@ VoiceEditResult editVoiceRange(const QString& media, int mediaLengthFrames, cons
             const qint64 keepRight = maxGapMs - keepLeft;
             const qint64 cutA = qFromMs + keepLeft;
             const qint64 cutB = qToMs - keepRight;
-            if (cutB <= cutA || cutA <= segStart || cutB >= activeToMs) continue;
+            const int cutFrom = int(std::ceil(frame(cutA)));
+            const int cutTo = int(std::floor(frame(cutB)));
+            if (cutFrom >= cutTo || cutFrom <= segStart || cutTo >= std::lround(frame(activeToMs))) continue;
 
             // Never cut through the spoken body of a measured word
             bool crossesWord = false;
             if (wordsAreMeasured) {
+                const qint64 fromMs = std::llround(cutFrom * 1000.0 / fps);
+                const qint64 toMs = std::llround(cutTo * 1000.0 / fps);
                 for (const TranscriptWord& w : sourceWords) {
                     const qint64 wEnd = Transcript::spokenEnd(w);
-                    if (w.from < cutB && wEnd > cutA) {
+                    if (w.from < toMs && wEnd > fromMs) {
                         crossesWord = true;
                         break;
                     }
@@ -210,15 +215,14 @@ VoiceEditResult editVoiceRange(const QString& media, int mediaLengthFrames, cons
             }
             if (crossesWord) continue;
 
-            segs << qMakePair(segStart, cutA);
-            segStart = cutB;
+            segs << qMakePair(segStart, cutFrom);
+            segStart = cutTo;
         }
-        if (activeToMs > segStart) segs << qMakePair(segStart, activeToMs);
     }
-    if (segs.isEmpty()) segs << qMakePair(activeFromMs, activeToMs);
+    segs << qMakePair(segStart, int(std::lround(frame(activeToMs))));
 
-    // Convert source ms segments to gapless timeline VoiceClipPlans with short fades at internal cuts
-    const int fadeFrames = std::max(1, int(std::lround(0.015 * fps)));
+    // Limit fades to the quiet margin retained on each side.
+    const int fadeFrames = std::min(std::max(1, int(std::lround(0.015 * fps))), int(frame(maxGapMs / 2)));
     struct SegMap {
         double srcFromMs = 0, srcToMs = 0;
         double dstFromMs = 0, dstToMs = 0;
@@ -228,8 +232,8 @@ VoiceEditResult editVoiceRange(const QString& media, int mediaLengthFrames, cons
     out.clips.reserve(segs.size());
     int cursorFrames = 0;
     for (int j = 0; j < segs.size(); ++j) {
-        const int inF = std::clamp(int(std::lround(double(segs[j].first) * fps / 1000.0)), 0, mediaLengthFrames - 1);
-        const int outF = std::clamp(int(std::lround(double(segs[j].second) * fps / 1000.0)) - 1, inF, mediaLengthFrames - 1);
+        const int inF = std::clamp(segs[j].first, 0, mediaLengthFrames - 1);
+        const int outF = std::clamp(segs[j].second - 1, inF, mediaLengthFrames - 1);
         const int lenF = outF - inF + 1;
         VoiceClipPlan vc;
         vc.media = media;
@@ -254,9 +258,16 @@ VoiceEditResult editVoiceRange(const QString& media, int mediaLengthFrames, cons
     const auto mapTime = [&](double srcMs, bool isEnd) -> qint64 {
         if (maps.isEmpty() || srcMs <= maps.first().srcFromMs) return 0;
         for (int j = 0; j < maps.size(); ++j) {
-            if (srcMs <= maps[j].srcToMs)
-                return std::clamp<qint64>(qint64(std::llround(maps[j].dstFromMs + (srcMs - maps[j].srcFromMs))), 0,
-                                          out.totalMs);
+            if (srcMs <= maps[j].srcToMs) {
+                // A trim shifts by whole frames. Keep the nearest millisecond on the same
+                // side of the half-frame boundary as the original word.
+                const VoiceClipPlan& clip = out.clips[j];
+                const qint64 target = std::llround(srcMs * fps / 1000.0) - clip.materialIn + clip.startFrame;
+                qint64 ms = std::llround(maps[j].dstFromMs + (srcMs - maps[j].srcFromMs));
+                const qint64 rounded = std::llround(frame(ms));
+                if (rounded != target) ms += rounded < target ? 1 : -1;
+                return std::clamp<qint64>(ms, 0, out.totalMs);
+            }
             if (j + 1 < maps.size() && srcMs < maps[j + 1].srcFromMs)
                 return std::clamp<qint64>(qint64(std::llround(isEnd ? maps[j].dstToMs : maps[j + 1].dstFromMs)), 0,
                                           out.totalMs);

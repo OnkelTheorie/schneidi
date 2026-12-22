@@ -598,6 +598,14 @@ void testEditorBelowTitles()
         CHECK_EQ(ref.index, titleTrack == 2 ? 1 : 2);
         CHECK_EQ(p.timeline().video[titleTrack].clips.size(), 1);
         CHECK(p.timeline().video[titleTrack].clips[0].isTitle());
+        if (titleTrack == 2) {
+            p.undoStack()->undo();
+            p.edit("hide", [](Timeline& tl) { tl.video[1].hidden = true; });
+            editor.addAdjustment(0, -1, 100);
+            if (!CHECK(sel.ids().size() == 1)) return;
+            TimelineOps::findClip(p.timeline(), *sel.ids().begin(), &ref);
+            CHECK_EQ(ref.index, 3);
+        }
     }
 }
 

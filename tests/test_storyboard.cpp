@@ -779,6 +779,18 @@ void testVoiceTrimAndMaxGap()
         }
     }
 
+    {
+        const auto lv = makeLevels({{810, true}, {780, false}, {810, true}});
+        const auto res = Storyboard::editVoiceRange("rec.wav", 60, lv, 10, 0, 2400, 25, true, 10,
+            "hello world", {w(300, 810, "hello"), w(1590, 2100, "world")}, true);
+        if (CHECK_EQ(res.clips.size(), 2)) {
+            CHECK_EQ(res.clips[0].materialOut, 20);
+            CHECK_EQ(res.clips[1].materialIn, 39);
+            CHECK_EQ(res.clips[0].fadeOut, 0);
+            CHECK_EQ(res.clips[1].fadeIn, 0);
+        }
+    }
+
     // 3. Internal gap <= max_gap is NOT cut
     {
         const QVector<double> lv = makeLevels({{200, false}, {600, true}, {250, false}, {600, true}, {200, false}});
@@ -1424,6 +1436,25 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
             if (CHECK_EQ(int(mus.size()), 1)) CHECK(mus[0].toObject().value("gain_db").toDouble() < -3.0);
         }
 
+        std::printf("op: music keeps shot sound\n");
+        const QString projSound = QDir(dir).filePath("music_sound.schneidi");
+        ProjectData sound;
+        sound.format = {320, 180, {30, 1}};
+        sound.timeline.video.resize(1);
+        sound.timeline.audio.resize(2);
+        sound.timeline.audio[1].name = "Music";
+        CHECK(ProjectFile::save(sound, projSound, nullptr));
+        runCmd("edit", {{"project", projSound}, {"ops", QJsonArray{QJsonObject{
+            {"op", "storyboard"}, {"voice", voice}, {"voice_track", "A1"},
+            {"lines", QJsonArray{QJsonObject{{"text", "Hello there."}, {"media", clips[0]}, {"sound", true}}}},
+            {"music", QJsonArray{QJsonObject{{"from_line", 1}, {"media", hot}}}}}}}});
+        CHECK(ProjectFile::load(projSound, &sound, nullptr));
+        QStringList sources;
+        for (const Track& t : sound.timeline.audio)
+            for (const Clip& c : t.clips) sources << c.mediaPath;
+        CHECK(sources.contains(clips[0]));
+        CHECK(sources.contains(hot));
+
         // A muted music track is never reused: the new music would not be heard
         const QString projMuted = QDir(dir).filePath("muted_music.schneidi");
         {
@@ -1566,6 +1597,21 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
             }
             CHECK_EQ(stressedTexts, (QStringList{"hammer", "Wait", "it."}));
         }
+
+        std::printf("op: cached voice keeps corrections\n");
+        const QString wav = back.timeline.audio[0].clips.first().mediaPath;
+        const MediaTranscript corrected{0, "en", {w(100, 450, "Corrected")}};
+        for (MediaInfo& m : back.media)
+            if (m.path == wav) m.transcripts = {corrected};
+        CHECK(ProjectFile::save(back, projStress, nullptr));
+        QJsonObject repeat = opStress;
+        repeat["at"] = "10s";
+        runCmd("edit", {{"project", projStress}, {"ops", QJsonArray{repeat}}});
+        CHECK(ProjectFile::load(projStress, &back, nullptr));
+        Project reused;
+        reused.load(back);
+        const MediaInfo* cached = reused.mediaInfo(wav);
+        CHECK(cached && cached->transcript(0) && *cached->transcript(0) == corrected);
 
         // Unknown stress word fails before placing anything
         const QString projStressErr = QDir(dir).filePath("stress_err.schneidi");
@@ -1808,6 +1854,21 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
                     CHECK(id != QLatin1String("audio_hole") && id != QLatin1String("silence_end"));
             }
         }
+    }
+
+    {
+        std::printf("op: video recording supplies only voice\n");
+        const QString proj = QDir(dir).filePath("video_voice.schneidi");
+        writeBlankProject(proj);
+        const QJsonObject line{{"audio", clips[0]}, {"text", "Hello"}, {"media", stillPath}};
+        runCmd("edit", {{"project", proj}, {"ops", QJsonArray{QJsonObject{
+            {"op", "storyboard"}, {"lines", QJsonArray{line}}}}}});
+        ProjectData d;
+        CHECK(ProjectFile::load(proj, &d, nullptr));
+        if (CHECK_EQ(d.timeline.video[0].clips.size(), 1))
+            CHECK_EQ(d.timeline.video[0].clips.first().mediaPath, stillPath);
+        if (CHECK_EQ(d.timeline.audio[0].clips.size(), 1))
+            CHECK_EQ(d.timeline.audio[0].clips.first().mediaPath, clips[0]);
     }
 
     // ---- 12. K5 Part 1: lines[].audio (estimate, injected whisper, no text, errors, mixed with Piper, untouched file) ----
@@ -2336,6 +2397,33 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
             CHECK(confEmpty.media.isEmpty());
         }
     }
+    {
+        std::printf("op: split past EOF keeps existing audio\n");
+        const QString rec = QDir(dir).filePath("short.wav");
+        writeSegmentedWav(rec, 22050, {{1.0, true}});
+        const QString proj = QDir(dir).filePath("short.schneidi");
+        writeBlankProject(proj, {25, 1});
+        runCmd("import", {{"project", proj}, {"files", QJsonArray{rec}}});
+        ProjectData d;
+        CHECK(ProjectFile::load(proj, &d, nullptr));
+        for (MediaInfo& m : d.media)
+            if (m.path == rec) m.transcripts = {{0, "en", {w(600, 1000, "alpha"), w(1000, 1200, "beta")}}};
+        Clip keep;
+        keep.id = 42;
+        keep.mediaPath = rec;
+        keep.start = 26;
+        keep.out = 23;
+        d.timeline.audio[0].clips << keep;
+        CHECK(ProjectFile::save(d, proj, nullptr));
+        const QJsonObject op{{"op", "storyboard"}, {"audio", rec}, {"pause", 0}, {"tail", 0}, {"voice_track", "A1"},
+                             {"lines", QJsonArray{QJsonObject{{"text", "alpha"}, {"media", stillPath}},
+                                                  QJsonObject{{"text", "beta"}, {"media", stillPath}}}}};
+        const QString error = editError(proj, {op});
+        CHECK(!error.isEmpty());
+        CHECK(ProjectFile::load(proj, &d, nullptr));
+        CHECK_EQ(d.timeline.audio[0].clips.last().id, keep.id);
+    }
+
     // ---- An existing transcript of a recording is the user's: used, never overwritten ----
     {
         std::printf("op: recording with an existing transcript keeps it\n");
@@ -2365,6 +2453,28 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
         CHECK(found);
     }
 
+    {
+        std::printf("op: repeat estimated max_gap\n");
+        const QString rec = QDir(dir).filePath("repeat.wav");
+        writeSegmentedWav(rec, 22050, {{0.8, true}, {1.6, false}, {0.8, true}});
+        const QJsonObject line{{"audio", rec}, {"text", "hello world"}, {"media", stillPath}};
+        for (const FrameRate rate : {FrameRate{30, 1}, FrameRate{30000, 1001}}) {
+            const QString proj = QDir(dir).filePath(QString("repeat_%1.schneidi").arg(rate.fps()));
+            writeBlankProject(proj, rate);
+            QJsonObject op{{"op", "storyboard"}, {"lines", QJsonArray{line}}, {"max_gap", 0.4}, {"tail", 0}};
+            runCmd("edit", {{"project", proj}, {"ops", QJsonArray{op}}});
+            op["at"] = 150;
+            runCmd("edit", {{"project", proj}, {"ops", QJsonArray{op}}});
+            ProjectData d;
+            CHECK(ProjectFile::load(proj, &d, nullptr));
+            const auto& shots = d.timeline.video[0].clips;
+            if (CHECK_EQ(shots.size(), 2)) {
+                CHECK_EQ(shots.first().length(), rate.fps() == 30 ? 60 : 61);
+                CHECK_EQ(shots.last().length(), shots.first().length());
+            }
+        }
+    }
+
     // ---- max_gap with a measured transcript whose word count differs from the script ----
     {
         std::printf("op: max_gap with a different word count in the transcript\n");
@@ -2384,6 +2494,26 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
         ProjectData after;
         CHECK(ProjectFile::load(proj, &after, nullptr));
         if (CHECK(!after.timeline.audio.isEmpty())) CHECK_EQ(int(after.timeline.audio[0].clips.size()), 2);
+    }
+
+    {
+        std::printf("op: fractional trim aligns shots and captions\n");
+        const QString rec = QDir(dir).filePath("fractional.wav");
+        writeSegmentedWav(rec, 48000, {{0.16, false}, {0.84, true}});
+        const QString proj = QDir(dir).filePath("fractional.schneidi");
+        writeBlankProject(proj, {30000, 1001});
+        const QJsonArray words{QJsonArray{160, 350, "Hello"}, QJsonArray{350, 800, "world"}};
+        const QJsonObject injected{{rec, QJsonObject{{"language", "en"}, {"words", words}}}};
+        const QJsonArray shots{QJsonObject{{"media", clips[0]}}, QJsonObject{{"from", 2}, {"media", clips[1]}}};
+        const QJsonObject line{{"audio", rec}, {"shots", shots}};
+        runCmd("edit", {{"project", proj}, {"ops", QJsonArray{QJsonObject{
+            {"op", "storyboard"}, {"_transcripts", injected}, {"captions", "karaoke"}, {"lines", QJsonArray{line}}}}}});
+        ProjectData d;
+        CHECK(ProjectFile::load(proj, &d, nullptr));
+        CHECK_EQ(d.timeline.audio[0].clips.first().in, 4);
+        CHECK_EQ(d.timeline.video[0].clips.last().start, 6);
+        const SubtitleCue& cue = d.timeline.subtitles.first().cues.first();
+        if (CHECK_EQ(cue.words.size(), 2)) CHECK_EQ(cue.start + cue.words[1].from, 6);
     }
 
     // ---- Pause split + max_gap: the words stored on the recording are in the file's time ----

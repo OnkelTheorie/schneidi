@@ -3112,8 +3112,16 @@ struct Renderer::Impl {
             double widest = 0;
             for (const QString& w : words) widths << fm.horizontalAdvance(w), widest = std::max(widest, widths.last());
             // Room on every line for the widest word grown (Text::drawWords): the lines do not change as it moves
-            const QVector<int> starts = Captions::lineStarts(widths, fm.horizontalAdvance(QLatin1Char(' ')),
-                                                             lineWidth - widest * (p.reserve - 1), cs.maxWordsPerLine);
+            QVector<int> starts;
+            int first = 0;
+            const double space = fm.horizontalAdvance(QLatin1Char(' '));
+            for (const QString& line : cue.text.split(QLatin1Char('\n'))) {
+                const int count = Captions::words(line).size();
+                const auto wrapped = Captions::lineStarts(widths.mid(first, count), space,
+                                                          lineWidth - widest * (p.reserve - 1), cs.maxWordsPerLine);
+                for (int start : wrapped) starts << first + start;
+                first += count;
+            }
             for (int i = 0; i < words.size(); ++i) {
                 if (starts.contains(i)) p.lines.append(QVector<Text::Word>());
                 const bool now = i == active;
