@@ -234,7 +234,7 @@ bool isMusicTrackName(const QString& name)
     return nameHas(name, {"music", "musik", "musique", "música", "musica", "muzyk", "музык", "song", "bgm", "soundtrack"});
 }
 
-bool isSfxTrack(const Track& t) { return t.name.compare(QLatin1String("SFX"), Qt::CaseInsensitive) == 0; }
+bool isSfxTrack(const Track& t) { return t.name.startsWith(QLatin1String("SFX"), Qt::CaseInsensitive); } // also "SFX 2" …
 
 bool isMusicClip(const Track& t, const Clip& c)
 {
