@@ -2,7 +2,9 @@
 #include "core/JumpCut.h"
 
 #include "core/Keyframes.h"
+#include "core/Retime.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 
@@ -26,7 +28,71 @@ QVector<Jump> find(const Track& track, int minSkip)
     return out;
 }
 
-bool sameFraming(const Clip& a, const Clip& b)
+QVector<Back> backs(const Track& track, double minBack, int teaserEnd,
+                    const std::function<int(const QString&)>& fileLength)
+{
+    // What each clip plays of its file: [from, to) in source frames
+    struct Range {
+        bool ok = false;
+        double from = 0, to = 0;
+        double span() const { return to - from; }
+    };
+    const QVector<Clip>& clips = track.clips;
+    QVector<Range> played;
+    for (const Clip& c : clips) {
+        Range r;
+        r.ok = c.kind == ClipKind::Media && c.enabled && !c.mediaPath.isEmpty() && !c.reverse && !c.freeze
+               && c.keepRegion.isEmpty() && c.length() > 0 && fileLength(c.mediaPath) >= 0;
+        if (r.ok) {
+            const RetimeMap map(c, 0);
+            r.from = map.sourceAt(c.in);
+            r.to = map.sourceAt(c.out + 1);
+        }
+        played << r;
+    }
+    constexpr double kSame = 1.5; // source frames: a speed rounds the edges
+    const auto touching = [&](int i) { // clip i and the one after it, both from one file
+        return i >= 0 && i + 1 < clips.size() && played[i].ok && played[i + 1].ok && clips[i].end() == clips[i + 1].start
+               && clips[i].mediaPath == clips[i + 1].mediaPath;
+    };
+    const auto sameStart = [&](int i) { return touching(i) && std::abs(played[i].from - played[i + 1].from) <= kSame; };
+
+    QVector<Back> out;
+    for (int i = 0; i + 1 < clips.size(); ++i) {
+        if (!touching(i)) continue;
+        const Clip &a = clips[i], &b = clips[i + 1];
+        const Range &ra = played[i], &rb = played[i + 1];
+        const double back = ra.to - rb.from;
+        if (back < minBack || std::min(a.length(), b.length()) < minBack) continue;
+        const double va = ra.span() / a.length(), vb = rb.span() / b.length();
+        if (std::min(va, vb) < 0.7 * std::max(va, vb) - 0.01) continue; // storyboard slows down to 0.7x by itself
+        if (sameStart(i) && (sameStart(i - 1) || sameStart(i + 1))) continue;
+        if (a.end() <= teaserEnd && rb.from < ra.from - kSame) {
+            bool again = false;
+            for (int k = i + 1; k < clips.size() && !again; ++k)
+                again = played[k].ok && clips[k].mediaPath == a.mediaPath && played[k].from <= ra.from + kSame
+                        && played[k].to >= ra.to - kSame;
+            if (again) continue;
+        }
+        Back r{a.id, b.id, b.start, back};
+        r.next = ra.to;
+        r.need = rb.span();
+        const double from = std::max(ra.from, rb.from), to = std::min(ra.to, rb.to);
+        if (to - from >= minBack) {
+            const RetimeMap map(b, 0);
+            r.twice = to - from;
+            r.from = b.start + std::clamp(int(std::lround(map.materialAt(from))) - b.in, 0, b.length() - 1);
+            r.to = b.start + std::clamp(int(std::lround(map.materialAt(to))) - b.in, r.from - b.start + 1, b.length());
+            const int length = fileLength(a.mediaPath);
+            r.loop = sameStart(i) && sameFraming(a, b, false)
+                     && (std::abs(ra.to - rb.to) <= kSame || (length > 0 && ra.to >= length - kSame));
+        }
+        out << r;
+    }
+    return out;
+}
+
+bool sameFraming(const Clip& a, const Clip& b, bool atCut)
 {
     // A transform that is off shows the picture as it is (its kept values do not count)
     const auto at = [](const Clip& c, AnimParam p, bool end) {
@@ -35,7 +101,7 @@ bool sameFraming(const Clip& a, const Clip& b)
     };
     for (AnimParam p : {AnimParam::ZoomX, AnimParam::ZoomY, AnimParam::PosX, AnimParam::PosY, AnimParam::Rotation,
                         AnimParam::TiltX, AnimParam::TiltY})
-        if (std::abs(at(a, p, true) - at(b, p, false)) > 1e-3) return false;
+        if (std::abs(at(a, p, atCut) - at(b, p, false)) > 1e-3) return false;
     return true;
 }
 

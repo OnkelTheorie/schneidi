@@ -489,30 +489,70 @@ QVector<Issue> story(const Timeline& tl, int from, int to, const ProjectFormat& 
 
 // ---------- jump cuts
 
-QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectFormat& f)
+QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectFormat& f, const QVector<MediaInfo>& media)
 {
     QVector<Issue> out;
     int count = 0;
-    for (const Track& t : tl.video) {
+    const auto fileLength = [&media](const QString& path) {
+        for (const MediaInfo& m : media)
+            if (m.path == path) return m.isImage ? -1 : m.length;
+        return 0;
+    };
+    for (int v = 0; v < tl.video.size(); ++v) {
+        const Track& t = tl.video[v];
         if (t.hidden) continue;
-        for (const JumpCut::Jump& j : JumpCut::find(t, framesOf(0.3, f))) {
-            if (j.at <= from || j.at >= to) continue;
-            const Clip* a = TimelineOps::findClip(tl, j.left);
-            const Clip* b = TimelineOps::findClip(tl, j.right);
-            if (!a || !b || !JumpCut::sameFraming(*a, *b)) continue;
-            // Covered at the cut by a picture on a track above (B-roll): nobody sees the jump
-            bool covered = false;
-            for (int u = int(&t - tl.video.data()) + 1; u < tl.video.size() && !covered; ++u)
+        // Covered at the cut by a picture on a track above (B-roll): nobody sees it. The part of the picture a reframe
+        // keeps readable above its own clip covers nothing.
+        const auto seen = [&](int at) {
+            if (at <= from || at >= to) return false;
+            for (int u = v + 1; u < tl.video.size(); ++u)
                 if (!tl.video[u].hidden)
                     for (const Clip& c : tl.video[u].clips)
-                        covered |= c.enabled && !c.isGenerated() && c.start <= j.at && c.end() > j.at;
-            if (covered) continue;
-            if (++count <= 20)
-                out << issue(Severity::Info, "jump_cut",
-                             T("Sprung im Bild bei %1 s: dieselbe Aufnahme, %2 s ausgelassen – abwechselnd "
-                               "heranzoomen lässt ihn wie einen Kamerawechsel wirken")
-                                 .arg(num(secondsOf(j.at - from, f)), num(secondsOf(std::abs(j.skipped), f))),
-                             j.at, j.at + 1, j.right);
+                        if (c.enabled && !c.isGenerated() && c.keepRegion.isEmpty() && c.start <= at && c.end() > at)
+                            return false;
+            return true;
+        };
+        const auto add = [&](const Issue& i) {
+            if (++count <= 20) out << i;
+        };
+        const auto s = [&f](double frames) { return num(frames / f.rate.fps()); };
+
+        for (const JumpCut::Jump& j : JumpCut::find(t, framesOf(0.3, f))) {
+            if (j.skipped < 0 || !seen(j.at)) continue; // back in the file: below
+            const Clip* a = TimelineOps::findClip(tl, j.left);
+            const Clip* b = TimelineOps::findClip(tl, j.right);
+            if (!a || !b || fileLength(a->mediaPath) < 0 || !JumpCut::sameFraming(*a, *b)) continue;
+            add(issue(Severity::Info, "jump_cut",
+                      T("Sprung im Bild bei %1 s: dieselbe Aufnahme, %2 s ausgelassen – abwechselnd "
+                        "heranzoomen lässt ihn wie einen Kamerawechsel wirken")
+                          .arg(s(j.at - from), s(j.skipped)),
+                      j.at, j.at + 1, j.right));
+        }
+        for (const JumpCut::Back& r : JumpCut::backs(t, 0.4 * f.rate.fps(), from + framesOf(10, f), fileLength)) {
+            if (!seen(r.at)) continue;
+            if (r.twice > 0) {
+                const int length = fileLength(TimelineOps::findClip(tl, r.right)->mediaPath);
+                const bool goesOn = length <= 0 || r.next + r.need <= length + 1;
+                const QString what = T("Bei %1 s laufen %2 s derselben Aufnahme noch einmal, direkt hintereinander.")
+                                         .arg(s(r.at - from), s(r.twice));
+                const QString fix = goesOn ? T("Den zweiten Clip im Material ab %1 s weiterlaufen lassen oder eine "
+                                               "andere Aufnahme nehmen.")
+                                                 .arg(s(r.next))
+                                           : T("Eine andere Aufnahme nehmen: Nach dem ersten Clip ist von dieser nicht "
+                                               "mehr genug übrig.");
+                add(issue(r.loop ? Severity::Info : Severity::Warning, "shot_repeat", what + ' ' + fix, r.from, r.to,
+                          r.right));
+                continue;
+            }
+            // Far back in a long recording it is most likely another scene, unless the picture looks the same
+            const Clip* a = TimelineOps::findClip(tl, r.left);
+            const Clip* b = TimelineOps::findClip(tl, r.right);
+            if (r.back > 10 * f.rate.fps() && !JumpCut::sameFraming(*a, *b)) continue;
+            add(issue(Severity::Info, "jump_cut",
+                      T("Sprung im Bild bei %1 s: dieselbe Aufnahme springt %2 s zurück – der Reihe nach zeigen oder "
+                        "eine andere Aufnahme dazwischen setzen")
+                          .arg(s(r.at - from), s(r.back)),
+                      r.at, r.at + 1, r.right));
         }
     }
     if (count > 20)

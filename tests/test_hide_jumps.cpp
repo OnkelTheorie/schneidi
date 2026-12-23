@@ -2,10 +2,11 @@
 // Jump cuts (0.17 package "hide jumps"): core/JumpCut (clips of one take that skip a part of it, not a cut to
 // another file, a speed change or a gap), the edit op hide_jumps (every second clip of a run pushed in, the first
 // left, own zoom left out, centre on the subject of a synthetic clip with a skin-coloured patch) and the `check`
-// info jump_cut that it answers.
+// info jump_cut that it answers. Also shot_repeat: the second of two touching clips of one file plays a part again.
 #include "cli/Commands.h"
 #include "cli/CommandsDetail.h"
 #include "core/ExportCheck.h"
+#include "core/I18n.h"
 #include "core/JumpCut.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
@@ -59,6 +60,104 @@ void testFind()
     CHECK(JumpCut::sameFraming(a, b));
     b.transform.zoomX = b.transform.zoomY = 1.12;
     CHECK(!JumpCut::sameFraming(a, b));
+}
+
+// ---------- shot_repeat: the same seconds of a file twice in a row ----------
+
+// What `check` says about the clips on V1 (24 fps; every file has 240 frames, still.png is a picture)
+QVector<ExportCheck::Issue> said(const QVector<Clip>& clips, const QVector<Clip>& above = {}, int from = 0)
+{
+    Timeline tl;
+    tl.video.resize(2);
+    tl.video[0].clips = clips;
+    tl.video[1].clips = above;
+    ProjectFormat f;
+    f.rate = {24, 1};
+    const QVector<MediaInfo> pool{{"/x/a.mp4", "a.mp4", 240, true, false, false},
+                                  {"/x/b.mp4", "b.mp4", 240, true, false, false},
+                                  {"/x/still.png", "still.png", 0, true, false, true}};
+    return ExportCheck::jumpCuts(tl, from, 5000, f, pool);
+}
+
+Clip zoomed(Clip c, double zoom)
+{
+    c.transform.zoomX = c.transform.zoomY = zoom;
+    return c;
+}
+
+Clip atSpeed(Clip c, double speed)
+{
+    c.speed = speed;
+    return c;
+}
+
+bool isRepeat(const QVector<ExportCheck::Issue>& i, ExportCheck::Severity s)
+{
+    return i.size() == 1 && i[0].check == "shot_repeat" && i[0].severity == s;
+}
+
+// "3.0 s" as a message writes it
+QString secondsText(int whole, int tenth) { return QString::number(whole) + I18n::decimalPoint() + QString::number(tenth) + " s"; }
+
+void testRepeat()
+{
+    using ExportCheck::Severity;
+    // Source 0-71, then 48-95 pushed in: the zoom hides a jump forward, not the same second twice
+    const Clip first = zoomed(media(1, 480, 0, 72), 1.1), second = zoomed(media(2, 552, 48, 48), 1.6);
+    const QVector<ExportCheck::Issue> r = said({first, second});
+    if (CHECK(isRepeat(r, Severity::Warning))) {
+        CHECK(r[0].from == 552 && r[0].to == 576 && r[0].clip == 2); // where it plays the second time
+        CHECK(r[0].message.contains(secondsText(1, 0)));
+        CHECK(r[0].message.contains(secondsText(3, 0))); // go on there
+    }
+    CHECK(isRepeat(said({media(1, 480, 0, 72), media(2, 552, 48, 48)}), Severity::Warning)); // the same framing: one finding
+    // The file ends too soon to go on from there: no source time to offer
+    const QVector<ExportCheck::Issue> late = said({media(1, 480, 120, 100), zoomed(media(2, 580, 180, 48), 1.4)});
+    if (CHECK(isRepeat(late, Severity::Warning)))
+        CHECK(!late[0].message.contains(secondsText(9, 2)));
+    // A shot slowed a little to fill its slot (storyboard: down to 0.7x) is no replay; source 0-70 and 42-70
+    CHECK(isRepeat(said({media(1, 480, 0, 70), atSpeed(media(2, 550, 60, 40), 0.7)}), Severity::Warning));
+    // The same start twice with other framing or lengths: two lines with the same picture
+    CHECK(isRepeat(said({media(1, 480, 0, 72), media(2, 552, 0, 48)}), Severity::Warning));
+
+    // Goes on where the first ended, also pushed in or at another speed: nothing
+    CHECK(said({media(1, 480, 0, 72), zoomed(media(2, 552, 72, 48), 1.6), media(3, 600, 120, 48)}).isEmpty());
+    CHECK(said({media(1, 480, 0, 72), atSpeed(media(2, 552, 144, 48), 0.5)}).isEmpty());
+    // A few frames over the cut (rounding, an action cut): nothing
+    CHECK(said({media(1, 480, 0, 72), zoomed(media(2, 552, 66, 48), 1.6)}).isEmpty());
+
+    // Wanted repeats: slow-motion replay, backwards, a frozen frame, a stutter of short pieces
+    CHECK(said({media(1, 480, 0, 72), atSpeed(media(2, 552, 48, 96), 0.5)}).isEmpty());
+    Clip back = media(2, 552, 0, 72);
+    back.reverse = true;
+    CHECK(said({media(1, 480, 0, 72), back}).isEmpty());
+    Clip frozen = media(2, 552, 30, 48);
+    frozen.freeze = true;
+    CHECK(said({media(1, 480, 0, 72), frozen}).isEmpty());
+    CHECK(said({media(1, 480, 0, 40), media(2, 520, 34, 6), media(3, 526, 34, 6), media(4, 532, 34, 6), media(5, 538, 34, 60)})
+              .isEmpty());
+    CHECK(said({media(1, 480, 0, 60), media(2, 540, 40, 5), media(3, 545, 40, 5)}).isEmpty());
+    // A loop: three times from the same start; twice is said, but as an info
+    CHECK(said({media(1, 480, 0, 48), media(2, 528, 0, 48), media(3, 576, 0, 20)}).isEmpty());
+    CHECK(isRepeat(said({media(1, 480, 0, 48), media(2, 528, 0, 48)}), Severity::Info));
+    CHECK(isRepeat(said({media(1, 480, 0, 240), media(2, 720, 0, 100)}), Severity::Info)); // the whole file, then again
+    // The teaser in front of the video: its moment comes again, in the next clip or later
+    CHECK(said({media(1, 0, 100, 48), media(2, 48, 0, 200)}).isEmpty());
+    CHECK(said({media(1, 0, 100, 48), media(2, 48, 0, 90), media(3, 138, 90, 100)}).isEmpty());
+    CHECK(isRepeat(said({media(1, 480, 100, 48), media(2, 528, 0, 200)}), Severity::Warning)); // not later on
+    // A still picture has no time to go back in
+    CHECK(said({media(1, 480, 0, 72, "/x/still.png"), zoomed(media(2, 552, 0, 72, "/x/still.png"), 1.4)}).isEmpty());
+
+    // Back in the file without a repeat: an info that says so, whatever the framing
+    const QVector<ExportCheck::Issue> b = said({media(1, 480, 100, 72), zoomed(media(2, 552, 20, 48), 1.4)});
+    if (CHECK_EQ(b.size(), 1)) CHECK(b[0].check == "jump_cut" && b[0].severity == Severity::Info);
+
+    // Covered by another picture at the cut: nobody sees it; a readable part kept above its own clip covers nothing
+    CHECK(said({first, second}, {media(9, 540, 0, 30, "/x/b.mp4")}).isEmpty());
+    Clip kept1 = first, kept2 = second;
+    kept1.id = 11, kept2.id = 12;
+    kept1.keepRegion = kept2.keepRegion = "killfeed";
+    CHECK(isRepeat(said({first, second}, {kept1, kept2}), Severity::Warning));
 }
 
 // ---------- schneidi-cli ----------
@@ -192,6 +291,7 @@ int main(int argc, char** argv)
     Check::initApp("hide-jumps");
     QTemporaryDir dir;
     testFind();
+    testRepeat();
     testOp(dir.path());
     return Check::result();
 }

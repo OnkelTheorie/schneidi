@@ -1648,7 +1648,7 @@ void addAudioOps(QVector<OpDef>& ops)
                  "sync). The same effect is in `effects` (id voiceclean) for the generic effect op.",
                  opCleanVoice, kClipKeys}
         << OpDef{"speak", "{op:'speak', text, voice?, at?, track?, speed?, pause?, captions?, max_words?, name?}",
-                 "text to speech: a spoken voice clip (offline, Piper) at `at` on a free audio track",
+                 "text to speech: a spoken voice clip (offline, Piper: a stand-in, a recording sounds better) at `at` on a free audio track",
                  "voice: an installed voice ('de_DE-ramona', 'en_US-ljspeech', 'de_DE-thorsten'; `extensions` lists them, install:'piper,"
                  "de_DE-ramona' installs piper with a voice) or the path of a piper .onnx voice; default: an installed "
                  "voice of the app's language. at: default the app's playhead (0 on a file). track: that audio track "

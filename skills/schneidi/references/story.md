@@ -3,11 +3,22 @@
 Goal: a video with a shape (a hook that holds, a build, a resolution, a call to action) that you checked yourself
 before anyone else sees it. Everything here is an `edit` op or a `render`/`check` option; nothing runs by itself.
 
+## First the story, then the pictures
+Viewers hear each line once. Before any picture is cut:
+- Each line follows from the one before: "because", "but" or "therefore" fits between them, not just "and then".
+- Every surprise has its reason in the text. Every new figure comes with what it wants.
+- The end answers the question the opening raises.
+
+**Test it**: give only the lines to a reader who knows nothing else (a fresh agent, the user; else read them cold
+yourself). They retell the story in two sentences and answer "why?" for each turn. What the text does not answer needs
+a line or goes out; then test again.
+**The finished cut too**: each shot shows what its line says, and a zoom in shows something that matters there.
+
 ## From a script to pictures
 When you have a script and clips (not a recorded talking head), use `storyboard` instead of `speak` + `broll`:
 `{"op":"storyboard","lines":[{"text":"First line.","media":"/p/a.mp4","action":"3s","on":"line"},{"hold":"1.5s","media":"/p/b.png"}],"captions":"karaoke"}`.
-- Every line is spoken with Piper (cached per line) and gets a gapless picture until the next line starts (last line:
-  speech + `tail`, default 0.5 s). Use `pause` (seconds, default 0.2) for beats like a 0.8 s punch line, and `hold`
+- Every line is spoken with Piper (cached per line; a stand-in, see "A good voice") and gets a gapless picture until
+  the next line starts (last line: speech + `tail`, default 0.5 s). Use `pause` (seconds, default 0.2) for beats like a 0.8 s punch line, and `hold`
   without `text` for a silent beat.
 - `action` (source time, e.g. `action_s` or `motion_peak_s` from `index`) lands on `on` (word text or 1-based number,
   default last word); too little footage before/after clamps as little as needed, reports `off_ms`, and for
@@ -22,7 +33,8 @@ When you have a script and clips (not a recorded talking head), use `storyboard`
   turn) ducked to ~10 LU under the voice.
   Example with a music stop at line 3:
   `{"op":"storyboard","voice":"de_DE-ramona","captions":"karaoke","lines":[{"text":"Alles lief nach Plan.","media":"/p/a.mp4"},{"text":"Bis der Knopf klemmte.","media":"/p/b.mp4","action":"2.4s","on":"klemmte","sfx":[{"sound":"impact"}]},{"text":"Totenstille.","voice":"de_DE-thorsten","media":"/p/c.mp4","pause":0.8,"stress":["Totenstille"]},{"text":"Und dann ging es erst los!","media":"/p/d.mp4","sfx":[{"sound":"whoosh","at":"start"}]}],"music":[{"from_line":1,"to_line":2,"mood":"lofi"},{"from_line":4,"mood":"hype"}]}`.
-- Finished recordings instead of Piper: pass `lines[].audio` per line (may be mixed with Piper lines; `text` stays
+- **A good voice is your own audio**: the built-in Piper voice is only a stand-in to time the cut; tell the user so.
+  Pass a recording as `lines[].audio` per line (may be mixed with Piper lines; `text` stays
   recommended for captions and word matching, word times come from whisper or sound levels; without `text`, whisper
   supplies it) or top-level `audio` for one continuous recording split across all spoken lines in order (aligned to the
   script at quiet stretches, or without whisper at clearly longest pauses; all clips share one media entry). Lead-in

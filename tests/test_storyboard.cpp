@@ -1070,6 +1070,15 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
     QJsonObject res = runCmd("edit", {{"project", proj1}, {"ops", QJsonArray{op6}}});
     const QJsonObject sbNote = findStoryboardNote(res);
     CHECK(sbNote.value("length_s").toDouble() > 8.0);
+    // The lines as one text to test the story on a reader, and that the voice is a stand-in
+    {
+        QStringList told;
+        for (const QJsonValue& l : lines6) told << l.toObject().value("text").toString();
+        const QJsonObject st = sbNote.value("story_test").toObject();
+        CHECK_EQ(st.value("text").toString(), told.join(' '));
+        CHECK(st.value("ask").toString().contains("why"));
+        CHECK(sbNote.value("voice_note").toString().contains("lines[].audio"));
+    }
     const QJsonArray noteLines = sbNote.value("lines").toArray();
     if (CHECK_EQ(int(noteLines.size()), 6)) {
         CHECK_EQ(noteLines[0].toObject().value("n").toInt(), 1);

@@ -36,7 +36,7 @@ struct Issue {
                      // "story_open_question", "story_no_cta", "story_gap", "retention_drop", "comp_unused_input",
                      // "comp_output_mask", "comp_slow", "key_edges", "custom_effect_skipped", "custom_code_untrusted", "code_error",
                      // "tracker_lost", "tracker_ended", "shape_follow_missing", "mix_silent" (CLI), "loudness_range",
-                     // "audio_hole", "chapters_youtube"
+                     // "audio_hole", "chapters_youtube", "jump_cut", "shot_repeat"
     QString message; // for people, in the UI language
     int from = -1;   // frames (exclusive end), -1 = whole video
     int to = -1;
@@ -313,8 +313,12 @@ QVector<Issue> story(const Timeline& tl, int from, int to, const ProjectFormat& 
                      bool strongKnown, const QVector<int>& words, const Options& o = {});
 
 // Jump cuts in [from, to) (core/JumpCut): two clips of one take that touch and skip a part of it (at least 0.3 s)
-// with the same framing on a visible video track - jump_cut (info), one per cut; at most 20, then one summary
-QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectFormat& f);
+// with the same framing on a visible video track - jump_cut (info), one per cut; at most 20, then one summary.
+// The second one going back in the file (JumpCut::backs): shot_repeat when it plays at least 0.4 s of the first again
+// (warning, whatever the zoom; info when it may be a loop), else jump_cut (info; far back only with the same framing).
+// A zoom in and back out on one shot that runs on is not reported: on the beat or on a word it is a normal style, and
+// nothing in the timeline tells that from a pointless one.
+QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectFormat& f, const QVector<MediaInfo>& media = {});
 
 // ---- Retention curve (YouTube Studio / TikTok export): where viewers leave
 
