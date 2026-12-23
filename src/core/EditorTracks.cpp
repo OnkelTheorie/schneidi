@@ -282,7 +282,7 @@ void Editor::setMasterLimiterCeiling(double db)
     });
 }
 
-void Editor::addTrack(TrackKind kind, int index)
+int Editor::addTrack(TrackKind kind, int index)
 {
     const Project::MagnetHold hold(m_project); // (track structure: no other track becomes a packed V1)
     const int n = m_project->timeline().tracks(kind).size();
@@ -302,6 +302,7 @@ void Editor::addTrack(TrackKind kind, int index)
         this, kind, [index](int t) { return t >= index ? t + 1 : t; },
         [index, before](int t) { return t == index ? before : t > index ? t - 1 : t; }));
     undo->endMacro();
+    return index;
 }
 
 bool Editor::canRemoveTrack(TrackRef ref) const

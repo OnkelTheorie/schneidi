@@ -71,6 +71,6 @@ QVector<Reframe::Target> targets(const Clip& c, FrameRate rate, int fileLength, 
 QHash<int, QVector<Reframe::Key>> paths(const QVector<Clip>& clips, const ProjectFormat& format, double smoothness,
                                         const std::function<int(const QString&)>& lengthOf, QStringList* errors = nullptr,
                                         const std::atomic<bool>* cancel = nullptr, std::atomic<int>* progress = nullptr,
-                                        QHash<QString, QRectF>* contents = nullptr, const QString& game = {});
+                                        QHash<QString, QRectF>* contents = nullptr, const QString& game = {}, QVector<int>* unsure = nullptr);
 
 } // namespace ReframeAnalysis

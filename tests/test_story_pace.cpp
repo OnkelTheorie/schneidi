@@ -10,6 +10,7 @@
 // cut 6.8 s before a drop at 7 s; the help names the new ids and the output.
 #include "cli/Commands.h"
 #include "core/ExportCheck.h"
+#include "core/SfxSynth.h"
 #include "core/I18n.h"
 #include "core/Keyframes.h"
 #include "core/Project.h"
@@ -244,6 +245,51 @@ void testStory()
     CHECK_EQ(by, QString("loud"));
     CHECK_EQ(ExportCheck::strongMoments(late, 0, 500, v, nullptr, {90, 95}, &by), (QVector<int>{90, 100}));
     CHECK_EQ(by, QString("word"));
+    {
+        // A hit the edit makes itself is a strong moment too: an accent (a sharp jump of zoom or exposure, not a slow
+        // push-in) and a built-in sound, also in the first half second where no loud moment can be measured
+        Timeline t = plain;
+        Clip c;
+        c.id = 900;
+        c.mediaPath = "/x/a.mp4";
+        c.out = 499;
+        c.keys[AnimParam::ZoomX] = {{0, 1.0}, {2, 1.2}, {10, 1.05}, {100, 1.0}, {400, 1.4}};
+        if (t.video.isEmpty()) t.video.resize(1);
+        t.video[0].clips = {c};
+        CHECK_EQ(ExportCheck::strongMoments(t, 0, 500, v, nullptr, {}, &by).value(0, -1), 2);
+        CHECK_EQ(by, QString("accent"));
+        CHECK(!ExportCheck::strongMoments(t, 0, 500, v, nullptr, {}).contains(400));
+        CHECK(ExportCheck::story(t, 0, 500, v, ExportCheck::strongMoments(t, 0, 500, v, nullptr, {}), true, {}).isEmpty());
+        // No accent without a return: a fade-in from black, a zoom step that holds, the last step of a slow push-in,
+        // a tiny change of a zoom that starts at 0
+        const auto first = [&](AnimParam param, const KeyTrack& keys) {
+            Timeline x = t;
+            x.video[0].clips[0].keys = {{param, keys}};
+            return ExportCheck::strongMoments(x, 0, 500, v, nullptr, {}).value(0, -1);
+        };
+        CHECK_EQ(first(AnimParam::GradeExposure, {{0, -5.0}, {4, 0.0}}), -1);
+        CHECK_EQ(first(AnimParam::ZoomX, {{0, 1.0}, {4, 1.05}}), -1);
+        CHECK_EQ(first(AnimParam::ZoomX, {{0, 1.0}, {4, 1.05}, {100, 1.05}, {104, 1.0}}), -1);
+        CHECK_EQ(first(AnimParam::ZoomX, {{0, 1.0}, {100, 1.2}, {104, 1.23}}), -1);
+        CHECK_EQ(first(AnimParam::ZoomX, {{0, 0.0}, {4, 0.001}, {8, 0.0}}), -1);
+        // The keys of op 'accent' carry a mark: it counts on the clip's first frame too (nothing to rise from there)
+        KeyTrack marked{{0, 1.15}, {10, 1.0}};
+        for (Keyframe& k : marked) k.accent = true;
+        CHECK_EQ(first(AnimParam::ZoomX, marked), 0);
+        Timeline s = plain;
+        Clip hit;
+        hit.id = 901;
+        hit.mediaPath = SfxSynth::cachedFile(SfxSynth::Kind::Hit, 1, 0);
+        hit.start = 2;
+        hit.out = 11;
+        s.audio.resize(1);
+        s.audio[0].clips = {hit};
+        const QVector<int> found = ExportCheck::strongMoments(s, 0, 500, v, nullptr, {}, &by);
+        if (CHECK(!found.isEmpty())) CHECK(found.first() < 12);
+        CHECK_EQ(by, QString("sfx"));
+        s.audio[0].muted = true;
+        CHECK(ExportCheck::strongMoments(s, 0, 500, v, nullptr, {}).isEmpty());
+    }
 
     // Without sections, for a platform: a call to action is guessed from text or speech near the end
     ExportCheck::Options shorts;

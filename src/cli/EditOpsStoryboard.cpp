@@ -701,21 +701,20 @@ void opStoryboard(Session& s, const QJsonObject& op)
         speechResults[i] = res;
         mediaTranscriptWords[i] = res.words;
         voiceLanguages[i] = Speech::voiceLanguage(Extensions::voiceName(lineVoices[i]));
-        if (maxGapMs > 0) {
-            qint64 durMs = qint64(std::llround(double(vm.length) * 1000.0 / fps));
-            const QVector<double> lv = Tts::audioLevels(vm.path, &durMs, 10);
-            const bool wordsMeasured = (res.wordSource == QLatin1String("whisper")
-                                        || res.wordSource == QLatin1String("whisper-span"));
-            const Storyboard::VoiceEditResult edited = Storyboard::editVoiceRange(
-                vm.path, vm.length, lv, 10, 0, durMs, fps, false, maxGapMs, lineInputs[i].text, res.words, wordsMeasured);
-            lineInputs[i].voiceClips = edited.clips;
-            lineInputs[i].speechFrames = edited.totalFrames > 0 ? edited.totalFrames : vm.length;
-            lineInputs[i].words = needWordsForLine[i] && !edited.words.isEmpty() ? edited.words : res.words;
-            speechResults[i].words = lineInputs[i].words;
-        } else {
-            lineInputs[i].speechFrames = vm.length;
-            lineInputs[i].words = res.words;
-        }
+        // Piper's silence before and after is trimmed like a recording's
+        qint64 durMs = qint64(std::llround(double(vm.length) * 1000.0 / fps));
+        const QVector<double> lv = Tts::audioLevels(vm.path, &durMs, 10);
+        // "whisper-span" words are only spread over the span (whisper heard others): they protect no pause
+        const bool wordsMeasured = res.wordSource == QLatin1String("whisper");
+        const Storyboard::VoiceEditResult edited = Storyboard::editVoiceRange(
+            vm.path, vm.length, lv, 10, 0, durMs, fps, true, maxGapMs, lineInputs[i].text, res.words, wordsMeasured);
+        lineInputs[i].voiceClips = edited.clips;
+        lineInputs[i].speechFrames = edited.totalFrames > 0 ? edited.totalFrames : vm.length;
+        lineInputs[i].words = !edited.words.isEmpty() ? edited.words : res.words;
+        speechResults[i].words = lineInputs[i].words;
+        if (edited.totalMs > 0) speechResults[i].durationMs = edited.totalMs;
+        if (!wordsMeasured && edited.clips.size() > 1 && !res.words.isEmpty())
+            mediaTranscriptWords[i] = sourceEstimates(edited);
         if (wordSourceUsed.isEmpty() && !res.wordSource.isEmpty()) wordSourceUsed = res.wordSource;
     }
     }
@@ -1231,8 +1230,8 @@ void addStoryboardOps(QVector<OpDef>& ops)
         "between lines - or without whisper at clearly longest pauses - as ranges of one media entry; lines with and "
         "without lines[].audio may be mixed; audio with voice/speed is an error; text stays recommended with audio for "
         "captions and word matching, while word times come from whisper when installed or the recording's sound level, "
-        "and without text on lines[].audio the whisper transcript is used; lead-in and tail silence of recordings is "
-        "trimmed to 40 ms; without text or audio it is a silent beat and needs hold, e.g. \"2s\"). max_gap = optional "
+        "and without text on lines[].audio the whisper transcript is used; lead-in and tail silence of voices and "
+        "recordings is trimmed to 40 ms; without text or audio it is a silent beat and needs hold, e.g. \"2s\"). max_gap = optional "
         "seconds (> 0, default off): quiet stretches inside a line longer than this are shortened to max_gap by cutting "
         "the voice clip in the quiet stretch with short fades (word times, captions, sfx and actions follow). pause = silence after a line (seconds "
         "like 0.8 or time string \"0.8s\"; line value, else op pause, default 0.2 s). Picture: media (video or still "
@@ -1246,7 +1245,7 @@ void addStoryboardOps(QVector<OpDef>& ops)
         "needed, never below 0.7x (still too short = error naming the line, seconds needed and seconds available; stills "
         "take any length). sound:true keeps the clip's own audio on a free track under the line (default: picture only). "
         "sfx:[{sound, on?, at?, db?}] places sound effects on an own 'SFX' track (sound = built-in sfx name, pack/user "
-        "sound or audio file; on = word text or 1-based number; at:'action' lands on the shot's action - default when "
+        "sound or audio file; give 'on' or 'at', not both: on = word text or 1-based number; at:'action' lands on the shot's action - default when "
         "the line has an action - or at:'start' at line start; db = optional level like op sfx volume_db (recorded sounds get "
         "their evening-out offset on top), otherwise loudness-matched to the mix; repeated files reuse one media entry). "
         "music:[{from_line, to_line?, mood|media, db?, seed?}] adds non-overlapping music sections by 1-based line "

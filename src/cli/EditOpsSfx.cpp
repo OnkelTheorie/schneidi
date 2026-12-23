@@ -147,6 +147,9 @@ double rounded(double seconds) { return std::round(seconds * 1000) / 1000; }
 constexpr char kOverlapFix[] = "another clip (e.g. a riser) is on the track where the sound would play; min_gap does "
                                "not lift that - give it its own audio track (op add_track, then 'track')";
 
+constexpr char kImpactFix[] = "one impact per video: use kind 'hit' for further moments, or remove the impact that is "
+                              "there first";
+
 // Why an op placed nothing, in words (an empty `placed` alone reads like a silent failure): each reason once, with
 // what to change
 QString nothingPlaced(const QJsonArray& skipped, const SfxPlace::Rules& rules, double end)
@@ -162,7 +165,7 @@ QString nothingPlaced(const QJsonArray& skipped, const SfxPlace::Rules& rules, d
                        .arg(rounded(std::max(rules.minGap, rules.minGapLimit)));
         else if (why == "per_minute")
             out << QString("per_minute: already %1 sounds of this kind within a minute - give max_per_min").arg(rules.maxPerMinute);
-        else if (why == "impact_once") out << "impact_once: the video has its impact already (one per video)";
+        else if (why == "impact_once") out << "impact_once: " + QString::fromLatin1(kImpactFix);
         else if (why == "before_start") out << "before_start: the sound would begin before 0 (its lead-in is longer than the time before the moment)";
         else if (why == "after_end")
             out << QString("after_end: the sound would run past the picture's end (%1 s) - a shorter length or an earlier moment").arg(rounded(end));
@@ -387,8 +390,9 @@ void opSfx(Session& s, const QJsonObject& op)
     if (!skipped.isEmpty()) {
         for (QJsonValueRef v : skipped) {
             QJsonObject o = v.toObject();
-            if (o["why"].toString() != "overlaps") continue;
-            o["fix"] = QString::fromLatin1(kOverlapFix);
+            if (o["why"].toString() == "overlaps") o["fix"] = QString::fromLatin1(kOverlapFix);
+            else if (o["why"].toString() == "impact_once") o["fix"] = QString::fromLatin1(kImpactFix);
+            else continue;
             v = o;
         }
         note["skipped"] = skipped;

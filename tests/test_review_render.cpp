@@ -8,6 +8,7 @@
 #include "cli/Commands.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
+#include "core/SfxSynth.h"
 #include "core/ReviewSheet.h"
 
 #include "render_check.h"
@@ -236,6 +237,84 @@ int main(int argc, char** argv)
         const auto sheet = run("render", {{"project", beds}, {"out", dir.filePath("beds.png")}, {"review", "sheet"},
                                           {"beats_track", "A2"}, {"review_hits", false}});
         CHECK(std::abs(sheet["beats"]["bpm"].toDouble() - 100) < 1);
+    }
+
+    {
+        std::printf("review takes the music, not the speaker, for the beat grid\n");
+        const QString talk = dir.filePath("talk.schneidi");
+        const QString voice = dir.filePath("voice.wav"), hit = SfxSynth::cachedFile(SfxSynth::Kind::Hit, 1, 0);
+        CHECK(QFile::copy(song, voice));
+        CHECK(!run("new", {{"project", talk}, {"width", 640}, {"height", 360}, {"fps", 25},
+                           {"media", QJsonArray{voice, song, hit}}}).contains("error"));
+        CHECK(!run("edit", {{"project", talk},
+                            {"ops", QJsonArray{QJsonObject{{"op", "place"}, {"media", voice}, {"at", 0}, {"track", "A1"}},
+                                               QJsonObject{{"op", "place"}, {"media", hit}, {"at", 0}, {"track", "A2"}},
+                                               QJsonObject{{"op", "place"}, {"media", song}, {"at", 0}, {"track", "A3"}}}}})
+                   .contains("error"));
+        ProjectData d;
+        CHECK(ProjectFile::load(talk, &d, nullptr));
+        MediaTranscript tr{0, "en", {}};
+        for (int i = 0; i < 16; ++i) tr.words << TranscriptWord{i * 500, i * 500 + 400, "word"};
+        for (MediaInfo& m : d.media)
+            if (m.path.endsWith("voice.wav")) m.transcripts = {tr};
+        CHECK(ProjectFile::save(d, talk, nullptr));
+        const auto sheet = [&] {
+            return run("render", {{"project", talk}, {"out", dir.filePath("talk.png")}, {"review", "sheet"},
+                                  {"review_hits", false}, {"overwrite", true}});
+        };
+        CHECK_EQ(sheet().value("beats").toObject().value("track").toString(), QString("A3"));
+        // Sung words make no speaker of the song when the speaker has a track of their own
+        const ProjectData spoken = d;
+        d.timeline.audio[0].name = "Voice";
+        for (MediaInfo& m : d.media)
+            if (m.path == song) m.transcripts = {tr};
+        CHECK(ProjectFile::save(d, talk, nullptr));
+        CHECK_EQ(sheet().value("beats").toObject().value("track").toString(), QString("A3"));
+        d = spoken;
+        // Without music there is no grid
+        d.timeline.audio[2].clips.clear();
+        CHECK(ProjectFile::save(d, talk, nullptr));
+        const QJsonObject none = sheet();
+        CHECK(!none.contains("beats"));
+        CHECK(QJsonDocument(none).toJson().contains("no music track"));
+
+        // Several tracks that may be sung or spoken: none is guessed, the note names them for beats_track
+        const QString voice2 = dir.filePath("voice2.wav");
+        CHECK(QFile::copy(song, voice2));
+        const auto note = [&](const ProjectData& data) {
+            CHECK(ProjectFile::save(data, talk, nullptr));
+            const QJsonObject o = sheet();
+            CHECK(!o.contains("beats"));
+            return QString::fromUtf8(QJsonDocument(o.value("review_notes").toArray()).toJson());
+        };
+        {
+            ProjectData x = spoken; // an unnamed speaker on A1, a transcribed song on A3
+            for (MediaInfo& m : x.media)
+                if (m.path == song) m.transcripts = {tr};
+            const QString n = note(x);
+            CHECK(n.contains("beats_track") && n.contains("A1") && n.contains("A3"));
+            // ... and a named speaker, then a second unnamed one before the song
+            MediaInfo second{voice2, "voice2.wav", 200, false, true, false};
+            second.transcripts = {tr};
+            x.media << second;
+            x.timeline.audio[0].name = "Voice";
+            x.timeline.audio[1].clips.first().mediaPath = voice2;
+            x.timeline.audio[1].clips.first().out = 174;
+            const QString m = note(x);
+            CHECK(m.contains("A2") && m.contains("A3") && !m.contains("A1"));
+        }
+        {
+            // A muted or empty track named like a voice is no speaker
+            ProjectData x = spoken;
+            x.timeline.audio[2].clips.clear();
+            x.timeline.audio[1].clips.clear();
+            x.timeline.audio[1].name = "Voice";
+            note(x);
+            x.timeline.audio[1] = x.timeline.audio[0];
+            x.timeline.audio[1].name = "Voice";
+            x.timeline.audio[1].muted = true;
+            note(x);
+        }
     }
 
     const QByteArray before = fileHash(project);

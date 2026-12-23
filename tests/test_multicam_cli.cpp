@@ -191,6 +191,26 @@ void testAngleOpCutAndSwitch()
     CHECK_EQ(editError(R"([{"op":"angle","at":5000,"angle":1}])"), QString("NOT_FOUND")); // no multicam clip there
 }
 
+// add_track inside a multicam timeline puts the track on top (the angle table points at the tracks): that one gets
+// the name, not the angle track at 'at'
+void testAddNamedTrackInMulticam()
+{
+    writeProject();
+    const QJsonObject r = edit(R"([{"op":"multicam","name":"Match","sync":"start",
+                                   "files":["/x/pov1.mp4","/x/pov2.mp4"]}])");
+    const int id = multicamTimeline(r)["id"].toInt();
+    edit(QString(R"([{"op":"timeline","timeline":%1},{"op":"add_track","kind":"audio","at":"A1","name":"Laser"}])")
+             .arg(id).toUtf8().constData());
+    bool found = false;
+    for (const Sequence& q : saved().sequences)
+        if (q.id == id && CHECK(q.timeline.audio.size() >= 2)) {
+            found = true;
+            CHECK_EQ(q.timeline.audio.last().name, QString("Laser"));
+            CHECK(q.timeline.audio.first().name != "Laser");
+        }
+    CHECK(found);
+}
+
 void testAngleCutsList()
 {
     writeProject();
@@ -601,6 +621,7 @@ int main(int argc, char** argv)
     testMulticamOpStartSyncCreatesAndPlaces();
     testSourceMarkerAndMarkerSync();
     testAngleOpCutAndSwitch();
+    testAddNamedTrackInMulticam();
     testAngleCutsList();
     testFlattenNudgeAndAngleName();
     testMulticamErrors();

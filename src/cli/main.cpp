@@ -205,7 +205,12 @@ QJsonObject parseArgs(const Cli::Command& cmd, const QStringList& args)
             raw[name] = value;
             continue;
         }
-        if (next >= positional.size()) throw Cli::Error{"USAGE", "unexpected argument: " + a};
+        if (next >= positional.size()) {
+            const bool several = std::any_of(cmd.params.begin(), cmd.params.end(),
+                                             [](const Cli::Param& p) { return p.name == "files"; });
+            throw Cli::Error{"USAGE", "unexpected argument: " + a
+                                          + (several ? " (several files: --files a.mp4,b.mp4)" : "")};
+        }
         const Cli::Param* p = positional[next];
         const bool list = p->type == Cli::ParamType::Paths || p->type == Cli::ParamType::Times;
         if (list) {

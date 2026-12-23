@@ -11,9 +11,12 @@
 #include "core/PathKey.h"
 #include "core/Retime.h"
 #include "core/ReviewSheet.h"
+#include "core/SfxSynth.h"
 #include "core/TimelineOps.h"
 #include "core/TimelineStory.h"
+#include "core/Transcript.h"
 #include "core/TranscriptCut.h"
+#include "core/Voiceover.h"
 #include "engine/AudioAnalysis.h"
 #include "engine/picture/ReviewOverlay.h"
 #include "engine/Snapshot.h"
@@ -22,6 +25,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QRegularExpression>
+#include <QSet>
 
 #include <algorithm>
 #include <cmath>
@@ -69,9 +73,41 @@ int timelineAtSource(const Project& p, const Clip& c, double source)
     return t >= c.start && t < c.end() ? t : -1;
 }
 
+// Speech, not music: a voice-named track, or at least 40 % of its clips' time holds transcribed words or a speech file
+// (op 'speak', `storyboard`). heard = false: without the transcribed words, which may be sung
+bool isSpeechTrack(const Project& p, const Timeline& tl, int track, bool heard = true)
+{
+    const Track& t = tl.audio[track];
+    if (Transcript::isVoiceName(t.name) || Voiceover::isVoiceoverTrack(t)) return true;
+    static const QRegularExpression spoken("^speech-.*[0-9a-f]{16}\\.wav$");
+    qint64 total = 0, speech = 0;
+    QSet<int> whole;
+    for (const Clip& c : t.clips) {
+        total += c.length();
+        if (spoken.match(QFileInfo(c.mediaPath).fileName()).hasMatch()) {
+            speech += c.length();
+            whole << c.id;
+        }
+    }
+    const QVector<TranscriptCut::Word> words =
+        heard ? TranscriptCut::timelineWords(tl, p.media(), p.format().rate.fps(), track, true) : QVector<TranscriptCut::Word>();
+    for (const TranscriptCut::Word& w : words)
+        if (!whole.contains(w.clipId)) speech += std::max(0, w.spokenTo - w.from);
+    return total > 0 && speech >= 0.4 * total;
+}
+
+bool isSfxTrack(const Track& t)
+{
+    return std::all_of(t.clips.begin(), t.clips.end(), [](const Clip& c) {
+        return SfxSynth::parseCachedFile(c.mediaPath) || SfxSynth::recordedOfFile(c.mediaPath);
+    });
+}
+
 // The music track: given ("A2", "off"), else the first audio track with sound whose clips are all free (not linked to
-// a picture) and from files without video, else the first whose clips are all free
-int beatTrackOf(const Project& p, const Timeline& tl, const QJsonValue& v)
+// a picture) and from files without video, else the first whose clips are all free; never speech or effect sounds.
+// Only words make the others speech: with a speaker's track (voice name or speech file), the one other track with
+// transcribed words is a song with lyrics. Where that is not clear, none is taken and `unsure` names the candidates
+int beatTrackOf(const Project& p, const Timeline& tl, const QJsonValue& v, QStringList* unsure)
 {
     if (v.isString() && v.toString().compare("off", Qt::CaseInsensitive) == 0) return -1;
     if (!v.isUndefined() && !v.isNull()) {
@@ -83,18 +119,32 @@ int beatTrackOf(const Project& p, const Timeline& tl, const QJsonValue& v)
                                   .arg(tl.audio.size()));
         return i;
     }
-    for (int pass = 0; pass < 2; ++pass)
-        for (int i = 0; i < tl.audio.size(); ++i) {
-            const Track& t = tl.audio[i];
-            if (t.muted || t.clips.isEmpty()) continue;
-            const bool fits = std::all_of(t.clips.begin(), t.clips.end(), [&](const Clip& c) {
-                if (c.linkId != 0) return false;
-                if (pass == 1) return true;
-                const MediaInfo* m = p.mediaInfo(c.mediaPath);
-                return m && !m->hasVideo;
-            });
-            if (fits) return i;
-        }
+    // Heard tracks that are no effect sounds, all clips free (`video`: also sound from video files)
+    const auto fits = [&](int i, bool video) {
+        const Track& t = tl.audio[i];
+        return !t.muted && !t.clips.isEmpty() && !isSfxTrack(t)
+               && std::all_of(t.clips.begin(), t.clips.end(), [&](const Clip& c) {
+                      if (c.linkId != 0) return false;
+                      if (video) return true;
+                      const MediaInfo* m = p.mediaInfo(c.mediaPath);
+                      return m && !m->hasVideo;
+                  });
+    };
+    for (bool video : {false, true})
+        for (int i = 0; i < tl.audio.size(); ++i)
+            if (fits(i, video) && !isSpeechTrack(p, tl, i)) return i;
+    bool speaker = false;
+    for (int i = 0; i < tl.audio.size(); ++i)
+        speaker = speaker || (!tl.audio[i].muted && !tl.audio[i].clips.isEmpty() && isSpeechTrack(p, tl, i, false));
+    for (bool video : {false, true}) {
+        QVector<int> sung;
+        for (int i = 0; i < tl.audio.size(); ++i)
+            if (fits(i, video) && !isSpeechTrack(p, tl, i, false)) sung << i;
+        if (speaker && sung.size() == 1) return sung.first();
+        if (!video && sung.isEmpty()) continue;
+        for (int i : sung) *unsure << trackName({TrackKind::Audio, i});
+        break;
+    }
     return -1;
 }
 
@@ -283,7 +333,8 @@ std::shared_ptr<const ReviewSheet::Data> reviewData(const Project& p, const Proj
     if (info && !hitFiles.isEmpty()) (*info)["hits_from"] = hitFiles;
 
     // Beat grid of the music track; waveforms (the music track's, or every audio track's for the sheet)
-    const int beatTrack = beatTrackOf(p, tl, a["beats_track"]);
+    QStringList unsure;
+    const int beatTrack = beatTrackOf(p, tl, a["beats_track"], &unsure);
     for (int i = 0; i < tl.audio.size(); ++i) {
         const bool beats = i == beatTrack;
         if (!beats && (!allWaves || tl.audio[i].clips.isEmpty())) continue;
@@ -324,7 +375,9 @@ std::shared_ptr<const ReviewSheet::Data> reviewData(const Project& p, const Proj
         if (beats) d->musicWave = int(d->waves.size());
         d->waves << sound->wave;
     }
-    if (beatTrack < 0) notes << "no music track for the beat grid (every audio track has linked or video sound): pass beats_track";
+    if (beatTrack < 0)
+        notes << "no music track for the beat grid (only speech or sung words, effects, video sound): pass beats_track"
+                     + (unsure.isEmpty() ? QString() : " (the music among " + unsure.join(", ") + "?)");
     // Pace of the edit (the same measure as `check`)
     const ExportCheck::Pace pace = ExportCheck::pace(tl, 0, end, d->format);
     d->pace.assign(pace.curve.begin(), pace.curve.end());

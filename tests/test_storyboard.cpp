@@ -1109,12 +1109,49 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
             CHECK(!clips.contains(ac.mediaPath));
             CHECK(ac.mediaPath.endsWith(".wav"));
         }
+        // Piper's silence before and after (the fake one: 0.2 s each) is trimmed to 40 ms, like a recording's
+        const Clip& first = tl.audio[0].clips.first();
+        CHECK(first.in >= 4 && first.in <= 6);
+        CHECK(std::abs(first.length() - int(std::lround((0.06 * texts[0].size() + 0.08) * 30))) <= 2);
+        if (CHECK_EQ(int(tl.subtitles.size()), 1)) CHECK(tl.subtitles[0].cues.first().start <= 3);
         // ONE subtitle track covering all 6 lines
         if (CHECK_EQ(int(tl.subtitles.size()), 1)) {
             const SubtitleTrack& st = tl.subtitles[0];
             CHECK(st.captions.mode == CaptionMode::Karaoke);
             CHECK(st.cues.size() >= 6);
             CHECK(st.cues.last().end <= vEnd + 1);
+        }
+    }
+
+    // The help says that an sfx takes 'on' or 'at', not both
+    CHECK(QJsonDocument(runCmd("help", {{"command", "edit"}, {"op", "storyboard"}})).toJson().contains("'on' or 'at'"));
+
+    // Piper words that whisper heard differently ("whisper-span": spread over the span, not measured) protect no
+    // pause: max_gap cuts it, as in a recording
+    {
+        const QString proj = QDir(dir).filePath("span.schneidi");
+        const QJsonObject op{{"op", "storyboard"}, {"voice", voice}, {"captions", "word"}, {"max_gap", 0.3},
+                             {"lines", QJsonArray{QJsonObject{{"text", "Before the gap and after."}, {"media", clips[0]}}}}};
+        writeBlankProject(proj);
+        runCmd("edit", {{"project", proj}, {"ops", QJsonArray{op}}});
+        const QDir tts(Speech::folder(proj));
+        const QStringList wavs = tts.entryList({"*before*.wav"}, QDir::Files);
+        const QStringList sidecars = tts.entryList({"*before*.json"}, QDir::Files);
+        if (CHECK_EQ(int(wavs.size()), 1) && CHECK_EQ(int(sidecars.size()), 1)) {
+            writeSegmentedWav(tts.filePath(wavs[0]), 22050, {{0.2, false}, {0.8, true}, {1.5, false}, {0.8, true}, {0.2, false}});
+            QJsonArray words;
+            const QStringList said{"Before", "the", "gap", "and", "after."};
+            for (int i = 0; i < said.size(); ++i)
+                words << QJsonObject{{"from", 200 + i * 620}, {"to", 200 + (i + 1) * 620}, {"text", said[i]}};
+            QFile f(tts.filePath(sidecars[0]));
+            CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(QJsonDocument(QJsonObject{{"source", "whisper-span"}, {"words", words}}).toJson());
+            f.close();
+            writeBlankProject(proj);
+            runCmd("edit", {{"project", proj}, {"ops", QJsonArray{op}}});
+            ProjectData back;
+            CHECK(ProjectFile::load(proj, &back, nullptr));
+            CHECK_EQ(int(back.timeline.audio[0].clips.size()), 2);
         }
     }
 

@@ -653,7 +653,15 @@ int runTests(int argc, char** argv)
     edit(R"([{"op":"subtitles","cues":[{"from":0,"to":10,"text":"One"},{"from":20,"to":"1s","text":"Two"}],"name":"AI"},
              {"op":"subtitle","text":"Three","at":30,"duration":100},
              {"op":"add_track","kind":"audio"},
-             {"op":"remove_track","track":"V2"}])");
+             {"op":"add_track","kind":"audio","name":"Laser"},
+             {"op":"remove_track","track":"V2"},
+             {"op":"remove_track","track":"Laser"},
+             {"op":"add_track","kind":"audio","at":null,"name":"Last"}])");
+    {
+        const QJsonArray all = run("info", {{"project", g_path}})["timeline"].toObject()["tracks"].toArray();
+        CHECK_EQ(all.last().toObject()["name"].toString(), QString("Last"));
+    }
+    edit(R"([{"op":"remove_track","track":"Last"}])");
     QJsonObject tl = run("info", {{"project", g_path}})["timeline"].toObject();
     const QJsonArray cues = tl["subtitles"][0]["cues"].toArray();
     CHECK_EQ(tl["subtitles"][0]["name"].toString(), QString("AI"));
@@ -1512,6 +1520,14 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
             const QJsonObject r = render({second, "--format", "srt"});
             CHECK(r["cues"].toInt() >= 1 && QFileInfo::exists(second));
             CHECK_EQ(render({"--out", second, dir.filePath("other.srt")})["error"].toObject().value("code").toString(), QString("USAGE"));
+            // Several files as separate arguments: the message names the way that works
+            for (const char* name : {"index", "overview", "scenes"}) {
+                QProcess p;
+                p.start(Check::cliPath(), {name, "a.mp4", "b.mp4"});
+                p.waitForFinished(60000);
+                const QString message = QJsonDocument::fromJson(p.readAllStandardOutput())["error"]["message"].toString();
+                CHECK(message.contains("b.mp4") && message.contains("--files"));
+            }
         }
         QFile f(srt);
         CHECK(f.open(QIODevice::ReadOnly) && f.readAll().contains("Hi"));

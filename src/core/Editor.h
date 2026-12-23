@@ -171,7 +171,7 @@ public:
     // track at index `index` (0 = very bottom for video or A1 for audio), the others move up. Own names and
     // properties stay with their track, default names ("Video 2") follow the position. The last track of a type
     // and locked tracks cannot be deleted; clips on them are deleted too. Target tracks move along.
-    void addTrack(TrackKind kind, int index);
+    int addTrack(TrackKind kind, int index); // returns where it was inserted
     bool canRemoveTrack(TrackRef ref) const;
     void removeTrack(TrackRef ref);
     // Move a track within its type to index `to` (dragging the track header); clips, name, mute/solo/level etc.

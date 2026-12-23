@@ -6,6 +6,7 @@
 #include "core/I18n.h"
 #include "core/JumpCut.h"
 #include "core/Keyframes.h"
+#include "core/SfxSynth.h"
 #include "core/TimelineOps.h"
 
 #include <QRegularExpression>
@@ -279,6 +280,63 @@ int firstText(const Timeline& tl, int from, int to)
     return first;
 }
 
+namespace {
+
+// Accents: the peaks of zoom or exposure. Keys op 'accent' wrote carry a mark; keys set by hand count only when they
+// jump up within 0.2 s and come back within 1 s (no fade-in, no zoom step that holds, no push-in).
+QVector<int> accentMoments(const Timeline& tl, double fps)
+{
+    QVector<int> out;
+    for (const Track& t : tl.video) {
+        if (t.hidden) continue;
+        for (const Clip& c : t.clips) {
+            if (!c.enabled) continue;
+            for (AnimParam param : {AnimParam::ZoomX, AnimParam::GradeExposure}) {
+                const KeyTrack keys = c.keys.value(param);
+                for (int i = 0; i + 1 < keys.size(); ++i) {
+                    const Keyframe &k = keys[i], &next = keys[i + 1];
+                    if (next.value >= k.value) continue;
+                    const double rise = i > 0 ? k.value - keys[i - 1].value : 0.0;
+                    if (k.accent) {
+                        if (i > 0 && rise <= 0) continue;
+                    } else {
+                        const double least = param == AnimParam::ZoomX
+                                                 ? 0.02 * std::max(1.0, i > 0 ? std::abs(keys[i - 1].value) : 1.0)
+                                                 : 0.1;
+                        if (i == 0 || rise < least || k.frame - keys[i - 1].frame > 0.2 * fps) continue;
+                        if (k.value - next.value < 0.5 * rise || next.frame - k.frame > fps) continue;
+                    }
+                    const int at = c.start + k.frame - c.in;
+                    if (at >= c.start && at < c.end()) out << at;
+                }
+            }
+        }
+    }
+    return out;
+}
+
+// Where the built-in sounds on heard tracks land (a hit's start, a riser's end)
+QVector<int> soundMoments(const Timeline& tl, double fps)
+{
+    QVector<int> out;
+    const bool anySolo = std::any_of(tl.audio.begin(), tl.audio.end(), [](const Track& t) { return t.solo; });
+    for (const Track& t : tl.audio) {
+        if (t.muted || (anySolo && !t.solo)) continue;
+        for (const Clip& c : t.clips) {
+            if (!c.enabled) continue;
+            double anchor = 0;
+            if (const auto n = SfxSynth::parseCachedFile(c.mediaPath)) anchor = SfxSynth::anchorOf(n->kind, n->seed, n->asked);
+            else if (const auto r = SfxSynth::recordedOfFile(c.mediaPath)) anchor = r->anchor;
+            else continue;
+            const int at = c.start - c.in + int(std::lround(anchor * fps));
+            if (at >= c.start && at <= c.end()) out << at;
+        }
+    }
+    return out;
+}
+
+} // namespace
+
 QVector<int> strongMoments(const Timeline& tl, int from, int to, const ProjectFormat& f,
                            const std::vector<float>* framePeaks, const QVector<int>& words, QString* by)
 {
@@ -286,6 +344,10 @@ QVector<int> strongMoments(const Timeline& tl, int from, int to, const ProjectFo
     if (framePeaks)
         for (int x : loudMoments(*framePeaks, from, f.rate.fps()))
             if (x < to) all << qMakePair(x, QString("loud"));
+    for (int x : accentMoments(tl, f.rate.fps()))
+        if (x >= from && x < to) all << qMakePair(x, QString("accent"));
+    for (int x : soundMoments(tl, f.rate.fps()))
+        if (x >= from && x < to) all << qMakePair(x, QString("sfx"));
     int word = -1;
     for (int w : words)
         if (w >= from && w < to && (word < 0 || w < word)) word = w;
