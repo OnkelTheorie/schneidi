@@ -1179,12 +1179,20 @@ struct MediaTranscript {
 };
 
 // The beat grid of one audio stream of a media file, as `beats` found it (core/Beats.h): beat k lies at
-// phase + k * period seconds of the file, every fourth one from `downbeat` on starts a bar
+// phase + k * period seconds of the file, every fourth one from `downbeat` on starts a bar. A song that jumps or
+// changes its tempo has `sections` (at least two; the fields before are the first one's, count is that of all)
+struct BeatSection {
+    int first = 0; // its first beat, at `phase`; beat k of it lies at phase + (k - first) * period
+    double period = 0, phase = 0;
+    int downbeat = 0; // a bar one of it (counted from the song's first beat)
+    bool operator==(const BeatSection&) const = default;
+};
 struct MediaBeats {
     int audioStream = 0;
     double period = 0, phase = 0;
     int count = 0;
     int downbeat = 0;
+    QVector<BeatSection> sections = {};
     bool operator==(const MediaBeats&) const = default;
 };
 

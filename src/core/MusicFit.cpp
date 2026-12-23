@@ -19,22 +19,30 @@ struct Grid {
     double songLength = 0;
     int bars = 0;               // whole bars from the first bar one
     std::vector<double> start;  // bar b starts at start[b], b = 0..bars
-    double bar = 0, lead = 0;   // bar length; time before the first bar one
+    double bar = 0, lead = 0;   // bar length (the first section's); time before the first bar one
     int lastPhrase = 0;         // start of the last phrase (the song's end part)
 
     explicit Grid(const Beats::Result& res, double len) : r(res), songLength(len)
     {
-        bars = int(r.barEnergyDb.size());
+        bars = Beats::bars(r);
         bar = 4 * r.period;
-        for (int b = 0; b <= bars; ++b) start.push_back(Beats::beatTime(r, r.downbeat + 4 * b));
+        for (int b = 0; b <= bars; ++b) start.push_back(Beats::beatTime(r, Beats::barBeat(r, b)));
         lead = std::max(0.0, start.empty() ? 0.0 : start[0]);
         lastPhrase = 0;
         for (int b = 0; b < bars; ++b)
             if (phrase(b) && (bars - b) * 2 >= r.phraseBars) lastPhrase = b;
     }
+    // Seconds per beat where the song is at time t
+    double beat(double t) const
+    {
+        double period = r.period;
+        for (const Beats::Section& s : r.sections)
+            if (s.phase <= t) period = s.period;
+        return period;
+    }
     bool phrase(int b) const
     {
-        return b == 0 || (b >= r.phraseOffset && (b - r.phraseOffset) % std::max(1, r.phraseBars) == 0);
+        return Beats::phraseStart(r, b);
     }
     double energy(int b) const { return r.barEnergyDb[size_t(std::clamp(b, 0, bars - 1))]; }
     double bass(int b) const { return r.barBassDb[size_t(std::clamp(b, 0, bars - 1))]; }
@@ -61,7 +69,7 @@ struct Grid {
                 break;
             }
         *inBar = true;
-        return 20 + s0 / std::max(bar, 0.1);
+        return 20 + s0 / std::max(4 * beat(s0), 0.1);
     }
 };
 
@@ -152,13 +160,14 @@ Plan plan(const Beats::Result& r, double songLength, const Options& o)
         p.segments.push_back({s0, s0 + T});
         p.startTrim = s0;
         p.startInBar = inBar;
-        p.fadeOut = std::min({2 * g.bar > 0 ? 2 * g.bar : 4.0, T / 4, 5.0});
+        const double bars = 8 * g.beat(s0 + T); // two, of where it ends
+        p.fadeOut = std::min({bars > 0 ? bars : 4.0, T / 4, 5.0});
     } else {
         Candidate best;
         const auto consider = [&](Candidate c) {
             const std::vector<Segment> parts = partsOf(g, c);
             for (const Segment& s : parts)
-                if (s.to - s.from < g.bar * 0.99) return; // every part at least a bar
+                if (s.to - s.from < 4 * g.beat(s.from) * 0.99) return; // every part at least a bar
             bool inBar = false;
             double cost = g.startCost(c.s0, &inBar);
             if (cost == kBad) return;
@@ -193,7 +202,9 @@ Plan plan(const Beats::Result& r, double songLength, const Options& o)
                             const double rest = g.start[size_t(a1)] + g.start[size_t(a2)] - g.start[size_t(b1)] + E - T;
                             // The start of the last part that leaves the least to take off the song's start, and
                             // one bar earlier (a later bar one to start from)
-                            int b2 = int(std::floor((rest + kEps - g.start[0]) / g.bar));
+                            int b2 = r.sections.empty()
+                                         ? int(std::floor((rest + kEps - g.start[0]) / g.bar))
+                                         : int(std::upper_bound(g.start.begin(), g.start.end(), rest + kEps) - g.start.begin()) - 1;
                             for (int k = 0; k < 2; ++k, --b2)
                                 if (b2 > a2 && b2 < g.bars) consider({{a1, a2}, {b1, b2}, rest - g.start[size_t(b2)]});
                         }
@@ -222,11 +233,11 @@ Plan plan(const Beats::Result& r, double songLength, const Options& o)
             c.toBar = best.to[i];
             c.phrase = g.phrase(c.fromBar) && g.phrase(c.toBar);
             c.levelDb = g.level(c.fromBar, c.toBar);
-            c.crossfade = o.crossfade >= 0 ? o.crossfade : c.levelDb > kChangeDb ? 2 * r.period : kShortFade;
+            c.crossfade = o.crossfade >= 0 ? o.crossfade : c.levelDb > kChangeDb ? 2 * g.beat(c.from - kEps) : kShortFade;
             p.cuts.push_back(c);
         }
     }
-    if (p.startInBar) p.fadeIn = std::min(r.period > 0 ? r.period / 2 : 0.25, 0.25);
+    if (p.startInBar) p.fadeIn = std::min(r.period > 0 ? g.beat(p.startTrim) / 2 : 0.25, 0.25);
     p.length = 0;
     for (const Segment& s : p.segments) p.length += s.to - s.from;
     if (haveDrop) {

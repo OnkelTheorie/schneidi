@@ -266,6 +266,8 @@ schneidi_test(test_analysis_scan) # scenes/overview/region/colour events in-proc
 target_link_libraries(test_analysis_scan PRIVATE schneidi_cli_lib)
 schneidi_test(test_beats) # `beats`: tempo, bars, phrases, breaks, drops of a song
 target_link_libraries(test_beats PRIVATE schneidi_cli_lib)
+schneidi_test(test_beat_sections) # songs whose beat jumps, changes tempo or drifts: a grid per section, and all who read it
+target_link_libraries(test_beat_sections PRIVATE schneidi_cli_lib)
 # `fit_music` (a song cut to a length on its phrases, its own end, crossfades without clicks) and `snap_to_beat`;
 # live in the app one undo step, the same as on the file
 schneidi_test(test_fit_music)
