@@ -203,6 +203,15 @@ bool picturesInOrder(const QString& path, const char* name)
     return count > 0;
 }
 
+// Key frames of the picture stream: every encoded piece starts a new encoder and so with one
+int keyFrames(const QString& path)
+{
+    QProcess p;
+    p.start("ffprobe", {"-v", "error", "-select_streams", "v:0", "-show_entries", "packet=flags", "-of", "csv=p=0", path});
+    p.waitForFinished(60000);
+    return int(p.readAllStandardOutput().count('K'));
+}
+
 QByteArray sound(const QString& path)
 {
     QProcess p;
@@ -342,6 +351,9 @@ void testExports(const QString& dir)
         const Result low = render(cuts(a, b, false), s);
         CHECK(low.ok);
         CHECK_EQ(low.copiedPercent, 0);
+        // One encoder for all of it: a new one per clip and refused GOP let the picture workers run dry each time (a
+        // 56 s game cut took 27 s instead of 18)
+        CHECK_EQ(keyFrames(s.path), 1);
         s.path = dir + "/cap-high.mp4";
         s.maxBitrateK = 1'000'000;
         const Result high = render(cuts(a, b, false), s);
@@ -369,6 +381,15 @@ void testExports(const QString& dir)
     compare("601", dir, cuts(sd, sd, false), settings(dir + "/x.mp4"), 100, 120);
     // Open GOP: key frames are no IDR, nothing can be cut there
     compare("opengop", dir, cuts(open, open, false), settings(dir + "/x.mp4"), 0, 0);
+    // Nothing copied after all: found out before encoding, so it is one piece, not one per clip
+    CHECK_EQ(keyFrames(dir + "/opengop-smart.mp4"), 1);
+    // A recording far above the cap is told by its bit rate, without reading its GOPs; near or below it, it stays
+    {
+        const QVector<SmartRender::Span> spans{{0, 50, a, 0}, {50, 60, dir + "/missing.mp4", 0}};
+        CHECK(SmartRender::withinCap(spans, 1) == spans.mid(1)); // unknown: the writer decides
+        CHECK(SmartRender::withinCap(spans, 1'000'000) == spans);
+        CHECK(SmartRender::withinCap(spans, 0) == spans); // no cap
+    }
     if (avcodecHas("libx265")) {
         const QString h = Check::makeMedia(dir + "/hevc.mp4", QStringList(src) << "-c:v" << "libx265" << "-preset" << "ultrafast"
                                                                                 << "-x265-params"

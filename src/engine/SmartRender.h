@@ -33,6 +33,11 @@ QVector<Span> spans(const Timeline& tl, int first, int length, bool burnSubtitle
 int colorspace(const QVector<Span>& spans, const QString& videoCodec, QSize size,
                const std::atomic<bool>* cancel = nullptr);
 
+// spans without those of files whose picture stream runs far above maxBitrateK on average (kbit/s, the export's cap;
+// 0 = none): the writer would read a GOP of each and refuse it, and with no span left the export is a plain one.
+// Reads only the headers; a file that tells no rate stays (the writer looks at every GOP anyway). cancel: set = stop
+QVector<Span> withinCap(const QVector<Span>& spans, int maxBitrateK, const std::atomic<bool>* cancel = nullptr);
+
 // Wanted? SCHNEIDI_SMART_RENDER=off switches it off for tests and comparisons
 bool enabled();
 

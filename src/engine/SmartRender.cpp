@@ -5,8 +5,10 @@
 #include "core/Keyframes.h"
 #include "core/MediaAspect.h"
 #include "engine/ColorTransform.h"
+#include "engine/OpenMedia.h"
 #include "engine/video/Reader.h"
 
+#include <QFileInfo>
 #include <QHash>
 
 #include <algorithm>
@@ -66,6 +68,39 @@ int colorspace(const QVector<Span>& spans, const QString& videoCodec, QSize size
     for (auto it = votes.cbegin(); it != votes.cend(); ++it)
         if (!best || it.value() > votes.value(best)) best = it.key();
     return best;
+}
+
+QVector<Span> withinCap(const QVector<Span>& spans, int maxBitrateK, const std::atomic<bool>* cancel)
+{
+    if (maxBitrateK <= 0) return spans;
+    // A calm GOP of a file somewhat above the cap may still fit, one of a file this far above hardly
+    constexpr double kFarAbove = 1.5;
+    QHash<QString, bool> fits;
+    QVector<Span> out;
+    for (const Span& s : spans) {
+        if (cancel && cancel->load()) return {};
+        auto it = fits.constFind(s.file);
+        if (it == fits.cend()) {
+            int64_t rate = 0; // bit/s of the first picture stream, 0 = not told
+            AVFormatContext* fmt = nullptr;
+            if (OpenMedia::input(&fmt, s.file.toUtf8().constData()) >= 0) {
+                for (unsigned i = 0; i < fmt->nb_streams; ++i) {
+                    const AVStream* st = fmt->streams[i];
+                    if (st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO || (st->disposition & AV_DISPOSITION_ATTACHED_PIC)) continue;
+                    rate = st->codecpar->bit_rate;
+                    break;
+                }
+                avformat_close_input(&fmt);
+            }
+            const bool fit = double(rate) <= kFarAbove * 1000 * maxBitrateK;
+            if (!fit)
+                qInfo("Export: smart render encodes %s (%lld kbit/s, far above the cap of %d)",
+                      qPrintable(QFileInfo(s.file).fileName()), static_cast<long long>(rate / 1000), maxBitrateK);
+            it = fits.insert(s.file, fit);
+        }
+        if (*it) out << s;
+    }
+    return out;
 }
 
 bool enabled()

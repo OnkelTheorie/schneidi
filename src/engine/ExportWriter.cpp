@@ -1253,11 +1253,14 @@ struct ExportWriter::Impl {
         if (!g.whole) g.why = "gap before the next key frame";
     }
 
-    // Copy what fits of span, encode the rest
-    bool copySpan(const SmartRender::Span& span)
+    // Copy what fits of span. `pos` = first output frame not written yet: what comes before a copied GOP is encoded
+    // only once that GOP is known to fit, in one piece from pos on (clips before it, refused GOPs). A piece is a new
+    // encoder and new work for the picture workers: one per clip cost a third of an export's time. What does not fit
+    // stays behind pos, for the next copied GOP or the end.
+    bool copySpan(const SmartRender::Span& span, int& pos)
     {
         Source* src = sourceFor(span.file);
-        if (!src) return encodePiece(span.from, span.to);
+        if (!src) return true;
         const int64_t s0 = span.sourceFrame, s1 = s0 + (span.to - span.from);
         src->seek(s0);
         AVPacket* p = nullptr;
@@ -1271,13 +1274,9 @@ struct ExportWriter::Impl {
             av_packet_free(&p);
             qInfo("Export: smart render encodes %s at %d..%d (no IDR key frame there)", qPrintable(QFileInfo(span.file).fileName()),
                   span.from, span.to);
-            return encodePiece(span.from, span.to);
+            return true;
         }
         int out = span.from + int(src->position(p) - s0);
-        if (!encodePiece(span.from, out)) {
-            av_packet_free(&p);
-            return false;
-        }
         while (p && !stop) {
             auto g = std::make_unique<Gop>();
             AVPacket* next = nullptr;
@@ -1296,6 +1295,10 @@ struct ExportWriter::Impl {
                     qInfo("Export: smart render encodes %s from %d (%s)", qPrintable(QFileInfo(span.file).fileName()), out, g->why);
                 break;
             }
+            if (!encodePiece(pos, out)) {
+                av_packet_free(&p);
+                return false;
+            }
             Item item;
             item.frames = g->count;
             item.params = src->params;
@@ -1313,6 +1316,7 @@ struct ExportWriter::Impl {
                     return false;
                 }
             out += item.frames;
+            pos = out;
             copied += item.frames;
             if (!push(std::move(item))) {
                 av_packet_free(&p);
@@ -1321,7 +1325,7 @@ struct ExportWriter::Impl {
             if (!p || src->position(p) >= s1) break;
         }
         av_packet_free(&p);
-        return encodePiece(out, span.to);
+        return !stop;
     }
 
     void fetchSmart()
@@ -1332,8 +1336,7 @@ struct ExportWriter::Impl {
             if (!ok || stop) break;
             const int from = std::max(span.from, pos), to = std::min(span.to, s.length);
             if (from >= to) continue;
-            ok = encodePiece(pos, from) && copySpan({from, to, span.file, span.sourceFrame + (from - span.from)});
-            pos = to;
+            ok = copySpan({from, to, span.file, span.sourceFrame + (from - span.from)}, pos);
         }
         if (ok) encodePiece(pos, s.length);
         sources.clear();
