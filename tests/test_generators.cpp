@@ -9,6 +9,7 @@
 
 #include "cli/Commands.h"
 #include "cli/CommandsDetail.h"
+#include "core/EditDefaults.h"
 #include "core/Editor.h"
 #include "core/ExportCheck.h"
 #include "core/Generators.h"
