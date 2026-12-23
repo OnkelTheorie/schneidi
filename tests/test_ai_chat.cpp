@@ -1870,12 +1870,9 @@ void testMemory()
         emit panel->memoryRequested();
         CHECK(lastOf(chat, AiChat::Entry::Kind::Change)->state == AiChat::Entry::State::Stopped);
 
-        // Rule packs switch at once, also when the window around them is cancelled: the running chat hears it, once
-        QTimer::singleShot(0, &w, [&w] {
-            CHECK(RulePacks::setOn("builtin/talking-head", true));
-            if (auto* dlg = w.findChild<AiMemoryDialog*>(); CHECK(dlg)) dlg->reject();
-        });
-        emit panel->memoryRequested();
+        // Rule packs switched meanwhile, wherever that was (this window, a second one, a changed file): the running
+        // chat hears it with its next request, once
+        CHECK(RulePacks::setOn("builtin/talking-head", true));
         for (const bool told : {true, false}) {
             fake.script = {anthropicText("Ok.")};
             panel->sendText("Mit Paket");

@@ -291,6 +291,15 @@ bool AiChat::send(const QString& text, const Ai::Endpoint& endpoint, Mode mode)
                         "nicht. Ansehen: ⋯ › Regeln und Notizen…"));
         m_foreignSaid = rules.foreign;
     }
+    // Rule packs switched since (here, in a second window, or off because the file changed). A chat not begun yet has
+    // them in its instructions
+    if (!m_system.isEmpty()) {
+        const QString packs = RulePacks::prompt(m_compact ? kCompactPacks : 0);
+        if (packs != m_toldPacks)
+            m_notes << "the user changed their rule packs; this replaces what you were told about packs before:\n"
+                           + (packs.isEmpty() ? QString("(none is on)") : packs);
+        m_toldPacks = packs;
+    }
     if (!m_notes.isEmpty()) {
         QStringList notes;
         for (const QString& n : m_notes) notes << QString("[Note from the schneidi app: %1]").arg(n);
@@ -436,7 +445,8 @@ QString AiChat::systemPrompt(bool adaptOn, bool offered) const
     // The user's rules and notes (core/AiMemory.h), built from the exact adapt/offered values the caller cached
     if (const QString memory = AiMemory::prompt(m_compact ? kCompactMemory : 0, {}, adaptOn, offered); !memory.isEmpty())
         parts << memory;
-    if (const QString packs = RulePacks::prompt(m_compact ? kCompactMemory : 0); !packs.isEmpty()) parts << packs;
+    m_toldPacks = RulePacks::prompt(m_compact ? kCompactPacks : 0);
+    if (!m_toldPacks.isEmpty()) parts << m_toldPacks;
     return parts.join("\n\n");
 }
 
@@ -944,6 +954,7 @@ void AiChat::clear()
     m_entries.clear();
     m_notes.clear();
     m_toldRules.clear();
+    m_toldPacks.clear();
     m_foreignSaid.clear();
     m_system.clear();
     m_systemAdapt.reset();

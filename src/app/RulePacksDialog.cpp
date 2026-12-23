@@ -174,13 +174,13 @@ void RulePacksDialog::toggled(QListWidgetItem* item)
     const bool on = item->checkState() == Qt::Checked;
     if (on == p.on) return;
     // What is switched on is what was shown: a file changed since then is shown anew instead
-    bool same = false;
-    for (const RulePacks::Pack& now : RulePacks::all()) same = same || (now.id == p.id && now.text == p.text && now.name == p.name);
-    QString problem;
-    if (on && !same) problem = T("Die Datei hat sich geändert. Schau sie dir noch einmal an.");
-    else if (!RulePacks::setOn(p.id, on))
-        problem = T("Das passt nicht mehr dazu: Zusammen gehen höchstens %1 Zeichen. Schalte zuerst ein anderes Paket aus.")
-                      .arg(QLocale().toString(RulePacks::kMaxActive));
+    QString problem, code;
+    if (!RulePacks::setOn(p.id, on, nullptr, &code, &p))
+        problem = code == "CHANGED"     ? T("Die Datei hat sich geändert. Schau sie dir noch einmal an.")
+                  : code == "NOT_FOUND" ? T("Das Paket ist nicht mehr da.")
+                  : code == "WRITE"     ? T("Die Einstellung lässt sich nicht speichern.")
+                                        : T("Das passt nicht mehr dazu: Zusammen gehen höchstens %1 Zeichen. Schalte zuerst ein anderes Paket aus.")
+                                              .arg(QLocale().toString(RulePacks::kMaxActive));
     m_new.reset();
     fill(p.id);
     say(problem);

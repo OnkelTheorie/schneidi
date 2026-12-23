@@ -41,7 +41,8 @@ struct Pack {
 std::optional<Pack> parse(const QByteArray& data, const QString& fallbackName, QString* err = nullptr, QString* code = nullptr);
 QString toFile(const Pack& pack); // header and text, for passing it on
 
-// Characters nobody sees in a text field (zero width, direction marks, tags, control characters): a pack could hide
+// Characters nobody sees in a text field (zero width, direction marks, tags, control characters; the joiner and style
+// mark of an emoji are none): a pack could hide
 // words in them. shown() writes each as ‹U+200B›, so the preview shows what an AI would get.
 int hiddenCharacters(const QString& text);
 QString shown(const QString& text);
@@ -52,9 +53,10 @@ QVector<Pack> all();
 // Installs a pack (off). The id, or empty with *err; one with the same name and text is there already: its id
 QString install(const Pack& pack, QString* err = nullptr);
 bool remove(const QString& id, QString* err = nullptr); // installed ones only
-// On holds for exactly this text: a file changed or replaced afterwards is off again. False: not there, or all that are
-// on would be longer than kMaxActive
-bool setOn(const QString& id, bool on, QString* err = nullptr);
+// On holds for exactly this text: a file changed or replaced afterwards is off again (schneidi's own stay on). seen: the
+// pack as the user saw it, another text now is refused. False with *code: NOT_FOUND, CHANGED, TOO_LONG (all that are on
+// would be longer than kMaxActive), WRITE
+bool setOn(const QString& id, bool on, QString* err = nullptr, QString* code = nullptr, const Pack* seen = nullptr);
 
 QVector<Pack> active(); // those that are on, at most kMaxActive characters together
 // As a part of an AI's instructions; empty when none is on. maxChars > 0 (small models): whole packs that fit

@@ -15,7 +15,6 @@
 #include "app/VoiceoverRecorder.h"
 #include "core/I18n.h"
 #include "core/Relink.h"
-#include "core/RulePacks.h"
 #include "core/Project.h"
 #include "engine/Extensions.h"
 #include "ui/FullScreenViewer.h"
@@ -244,7 +243,6 @@ void MainWindow::forgetAiNote(int id)
 void MainWindow::editAiMemory()
 {
     AiMemoryDialog dlg(m_project->aiRules(), this);
-    const QString packsBefore = RulePacks::prompt();
     // The project's rules: one undo step; the chat hears them with its next request (AiChat::setProjectRules)
     if (dlg.exec() == QDialog::Accepted) m_project->setAiRules(dlg.projectRules());
     // Its line in the chat is done when nothing waits any more (a newer suggestion came meanwhile: that line stays)
@@ -258,14 +256,7 @@ void MainWindow::editAiMemory()
             m_chat->addNote("the user discarded the rules you suggested: do not follow them and do not suggest them again unasked");
     }
     // The instructions of a running chat stay as they are (providers cache them): it hears the new state as a note
-    if (!m_chat || m_chat->history().isEmpty()) return;
-    // Packs switch at once, also when the window around them is cancelled
-    if (RulePacks::prompt() != packsBefore) {
-        const QString packs = RulePacks::prompt(m_chat->compact() ? AiChat::kCompactMemory : 0);
-        m_chat->addNote("the user changed their rule packs; this replaces what you were told about packs before:\n"
-                        + (packs.isEmpty() ? QString("(none is on)") : packs));
-    }
-    if (!dlg.changed()) return;
+    if (!dlg.changed() || !m_chat || m_chat->history().isEmpty()) return;
     const QString now = AiMemory::prompt(m_chat->compact() ? AiChat::kCompactMemory : 0);
     m_chat->addNote("the user changed their rules and notes for AIs; this replaces what you were told about them before:\n"
                     + (now.isEmpty() ? QString("(none)") : now));

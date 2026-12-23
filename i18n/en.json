@@ -4530,6 +4530,8 @@
  "Achtung, unsichtbare Zeichen: %1. Sie stehen unten als ‹U+…›.": "Careful, invisible characters: %1. They are shown below as ‹U+…›.",
  "Die Datei hat sich geändert. Schau sie dir noch einmal an.": "The file has changed. Have another look at it.",
  "Das passt nicht mehr dazu: Zusammen gehen höchstens %1 Zeichen. Schalte zuerst ein anderes Paket aus.": "No room for this one: at most %1 characters together. Switch another pack off first.",
+ "Das Paket ist nicht mehr da.": "The pack is no longer there.",
+ "Die Einstellung lässt sich nicht speichern.": "The setting cannot be saved.",
  "Das Paket ist zu lang: höchstens %1 Zeichen.": "The pack is too long: at most %1 characters.",
  "In der Datei stehen keine Regeln.": "The file has no rules in it.",
  "Die Datei lässt sich nicht als Text lesen.": "The file cannot be read as text.",
