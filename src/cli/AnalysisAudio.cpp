@@ -36,46 +36,59 @@ namespace {
 // Raise when the per-frame peaks of the same file come out differently (old cache entries are then ignored)
 constexpr int kPeaksVersion = 1;
 
-// The loudest sample of every frame of the whole file's audio stream `stream`, counted in the frame rate of `f`: from
-// the analysis cache (silence, peaks, highlights and the moments of a second recipe read it once). nullopt = no sound
-// could be decoded; CANCELED when the thread's flag is set.
-std::optional<std::vector<float>> filePeaks(const MediaSource& m, int stream, const std::function<void(double)>& progress)
+// The loudest sample of every frame of [from, to) (to < 0 = whole file) of the file's audio stream `stream`, counted
+// in the frame rate of `f`: from the analysis cache when the whole file is cached (silence, peaks, highlights and the
+// moments of a second recipe read it once), otherwise only [from, to) is decoded. nullopt = no sound could be decoded;
+// CANCELED when the thread's flag is set.
+std::optional<std::vector<float>> filePeaks(const MediaSource& m, int stream, const std::function<void(double)>& progress,
+                                            int from = 0, int to = -1)
 {
     const ProjectFormat& f = m.format;
+    if (to < 0) to = m.info.length;
+    const bool whole = from == 0 && to == m.info.length;
     const QJsonObject options{{"rate", QString("%1/%2").arg(f.rate.num).arg(f.rate.den)}, {"stream", stream},
                               {"frames", m.info.length}};
     const AnalysisCache::Key key = AnalysisCache::key("frame-peaks", m.info.path, options, kPeaksVersion);
     if (const auto hit = AnalysisCache::get(key)) {
         std::vector<float> out = AnalysisCache::unpackFloats((*hit)["peaks"]);
         if (!out.empty()) {
-            if (progress) progress(1.0);
-            return out;
+            if (whole) {
+                if (progress) progress(1.0);
+                return out;
+            }
+            if (from < int(out.size())) {
+                if (progress) progress(1.0);
+                const int end = std::min(to, int(out.size()));
+                return std::vector<float>(out.begin() + from, out.begin() + end);
+            }
         }
     }
     Clip c;
     c.mediaPath = m.info.path;
-    c.out = m.info.length - 1;
+    c.in = from;
+    c.out = to - 1;
     c.audioStream = stream;
     const auto peaks = AudioAnalysis::clipFramePeaks(f, c, goOn(progress));
     failIfCanceled();
-    if (peaks && !peaks->empty())
+    if (whole && peaks && !peaks->empty())
         AnalysisCache::put(key, {{"peaks", AnalysisCache::pack(*peaks)}});
     return peaks;
 }
 
 } // namespace
 
-LoudPeaks loudPeaks(const MediaSource& m, const QJsonObject& a, const std::function<void(double)>& progress)
+LoudPeaks loudPeaks(const MediaSource& m, const QJsonObject& a, const std::function<void(double)>& progress,
+                    int from, int to)
 {
     if (!m.info.hasAudio) fail("NO_AUDIO", "file has no audio: " + m.info.path);
     const ProjectFormat& f = m.format;
-    const auto peaks = filePeaks(m, audioStreamArg(m.info, a), progress);
+    const auto peaks = filePeaks(m, audioStreamArg(m.info, a), progress, from, to);
     if (!peaks || peaks->empty()) fail("NO_AUDIO", "could not decode the audio of " + m.info.path);
     std::vector<double> db(peaks->size());
     for (size_t i = 0; i < db.size(); ++i) db[i] = 20 * std::log10(std::max(1e-6f, (*peaks)[i]));
     LoudPeaks out;
     out.db = db;
-    // Default threshold: well above the file's typical level (median), so it adapts to quiet recordings
+    // Default threshold: well above the range's typical level (median), so it adapts to quiet recordings
     std::vector<double> sorted = db;
     std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
     out.medianDb = sorted[sorted.size() / 2];
@@ -84,11 +97,12 @@ LoudPeaks loudPeaks(const MediaSource& m, const QJsonObject& a, const std::funct
     QVector<Peak>& hits = out.peaks;
     for (int i = 0; i < int(db.size()); ++i) {
         if (db[i] < out.thresholdDb) continue;
-        if (!hits.isEmpty() && i - hits.last().frame < minGap) {
-            if (db[i] > hits.last().db) hits.last() = {i, db[i]}; // the loudest frame of a burst counts
+        const int frame = from + i;
+        if (!hits.isEmpty() && frame - hits.last().frame < minGap) {
+            if (db[i] > hits.last().db) hits.last() = {frame, db[i]}; // the loudest frame of a burst counts
             continue;
         }
-        hits << Peak{i, db[i]};
+        hits << Peak{frame, db[i]};
     }
     return out;
 }
@@ -145,9 +159,11 @@ QJsonObject peaksOne(const QJsonObject& a, Context& ctx)
 {
     const MediaSource m = openMedia(a);
     const ProjectFormat& f = m.format;
+    const auto [rangeFrom, rangeTo] = analysisRange(a, m.info.length, f, "file");
+    const bool ranged = a.contains("from") || a.contains("to");
     LoudPeaks lp = loudPeaks(m, a, [&ctx](double p) {
         if (ctx.progress) ctx.progress(p);
-    });
+    }, rangeFrom, rangeTo);
     QVector<Peak>& hits = lp.peaks;
     if (a.contains("top")) {
         const int top = std::max(1, a["top"].toInt());
@@ -162,6 +178,7 @@ QJsonObject peaksOne(const QJsonObject& a, Context& ctx)
     QJsonObject out{{"file", m.info.path}, {"frames", m.info.length}, {"fps", formatJson(f)["fps"]},
                     {"median_db", std::round(lp.medianDb * 10) / 10}, {"threshold_db", std::round(lp.thresholdDb * 10) / 10},
                     {"peaks", list}};
+    if (ranged) out["range"] = range(rangeFrom, rangeTo, f);
     if (a.contains("group")) {
         const int gap = parseTime(a["group"], f, "group");
         if (gap <= 0) fail("BAD_ARGUMENT", "'group' must be > 0");
@@ -198,13 +215,17 @@ QJsonObject peaksOne(const QJsonObject& a, Context& ctx)
                     fail("NOT_INSTALLED", r.error + " - or use events:'heuristic'");
                 fail("DECODE_FAILED", r.error);
             }
-            QJsonArray events = AudioEvents::toJson(r.events);
+            const QJsonArray rawEvents = AudioEvents::toJson(r.events);
+            QJsonArray events;
             const double fps = f.rate.fps();
-            for (QJsonValueRef v : events) {
+            for (const QJsonValue& v : rawEvents) {
                 QJsonObject e = v.toObject();
-                e["from"] = int(std::lround(e["from_s"].toDouble() * fps));
-                e["to"] = std::max(e["from"].toInt() + 1, int(std::lround(e["to_s"].toDouble() * fps)));
-                v = e;
+                const int eFrom = int(std::lround(e["from_s"].toDouble() * fps));
+                const int eTo = std::max(eFrom + 1, int(std::lround(e["to_s"].toDouble() * fps)));
+                if (ranged && (eTo <= rangeFrom || eFrom >= rangeTo)) continue;
+                e["from"] = eFrom;
+                e["to"] = eTo;
+                events << e;
             }
             out["events"] = events;
             out["events_by"] = r.by;

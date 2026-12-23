@@ -35,6 +35,11 @@ Ranges soundRanges(const std::vector<float>& peaks, int first, const Params& p);
 // -35 and at most -6 dBFS. Frames below -70 dBFS (gaps, silence) are no sound. No sound at all: -35.
 double gameThreshold(const std::vector<float>& peaks);
 
+// Whether a track's per-frame peaks (linear, one per frame) look like constant sound (game ambience, steady noise)
+// rather than speech with pauses: at least 85 % of frames reach `thresholdDb` (default -35 dBFS). Empty or silent
+// peaks return false. If `aboveShare` is non-null, writes the fraction of frames >= `thresholdDb` (0..1).
+bool isConstantSound(const std::vector<float>& peaks, double thresholdDb = -35.0, double* aboveShare = nullptr);
+
 // Both lists of ranges as one, sorted, overlapping ones and those less than `bridge` frames apart joined
 Ranges unite(const Ranges& a, const Ranges& b, int bridge);
 

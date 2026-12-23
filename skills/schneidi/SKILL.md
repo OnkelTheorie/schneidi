@@ -67,7 +67,8 @@ static shots, random directions.
 - **MCP tools** (preferred when they are there): `new`, `info`, `edit`, `render`, `probe`, `frames`, … The tool names
   may carry a prefix such as `mcp__schneidi__`.
 - **`schneidi-cli`** in a terminal when the tools are missing: `schneidi-cli <command> [positional] --param value`.
-  Lists and objects are passed as JSON (`--ops '[{"op":"split","at":"4s"}]'`). Progress of long commands goes to
+  Lists and objects are passed as JSON (`--ops '[{"op":"split","at":"4s"}]'`). On Windows PowerShell, pass parameters
+  as a JSON object with `--params FILE` (or `--params -` on stdin) so quotes and spaces stay intact. Progress of long commands goes to
   **stderr** as lines like `{"progress":42,"stage":"transcribe","eta_s":30}` (step running now, rough seconds left);
   **stdout** carries only the JSON answer, and its **last line** is the
   result (exit code 0 ok, 1 error with `{"error":…}`, 2 usage error). Read the answer from stdout's last line. A
