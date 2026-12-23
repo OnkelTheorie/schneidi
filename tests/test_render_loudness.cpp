@@ -36,7 +36,8 @@ QJsonObject run(const QString& name, const QJsonObject& args)
 }
 
 // Stereo WAV (16 bit, 48 kHz) of noise pushed into the ceiling: dense, clipped sound, which lossy codecs overshoot
-bool noiseWav(const QString& path, double seconds, double drive)
+// tail > 0: silence, but for the last two samples at this level
+bool noiseWav(const QString& path, double seconds, double drive, double tail = 0)
 {
     QFile f(path);
     if (!f.open(QIODevice::WriteOnly)) return false;
@@ -53,7 +54,8 @@ bool noiseWav(const QString& path, double seconds, double drive)
     for (quint32 i = 0; i < frames * 2; ++i) {
         r = r * 1664525u + 1013904223u;
         const double v = (double(r >> 8) / double(1 << 23) - 1.0) * drive;
-        s << qint16(std::lround(std::clamp(v, -1.0, 1.0) * 32000));
+        s << (tail > 0 ? qint16(i >= frames * 2 - 4 ? tail * 32768 : 0)
+                       : qint16(std::lround(std::clamp(v, -1.0, 1.0) * 32000)));
     }
     return s.status() == QDataStream::Ok;
 }
@@ -79,6 +81,30 @@ QString project(const QString& dir, const QString& name, const QString& wav, dou
     QString error;
     CHECK(ProjectFile::save(p.data(), path, &error));
     return path;
+}
+
+// The answer's hint applied as it stands: its list of ops, or a single one
+bool applyHint(const QString& project, const QJsonObject& r)
+{
+    const QString hint = r["true_peak_hint"].toString();
+    const bool list = hint.contains('[');
+    const qsizetype open = hint.indexOf(list ? '[' : '{'), close = hint.lastIndexOf(list ? ']' : '}');
+    if (open < 0 || close < open) return false;
+    const QString ops = hint.mid(open, close - open + 1);
+    return !run("edit", {{"project", project}, {"ops", list ? ops : "[" + ops + "]"}}).contains("failed");
+}
+
+// Renders over the limit, applies the hint and renders again: under it, and not by far
+void checkHint(const char* what, const QString& project, const QJsonObject& args)
+{
+    QJsonObject r = run("render", args);
+    const double over = r["true_peak_db"].toDouble(-99);
+    CHECK(over > -1.0);
+    CHECK(applyHint(project, r));
+    r = run("render", args);
+    std::printf("  %s: %.1f dBTP, after the hint %.1f\n", what, over, r["true_peak_db"].toDouble(-99));
+    CHECK(r["true_peak_db"].isDouble() && r["true_peak_db"].toDouble() <= -1.0 && r["true_peak_db"].toDouble() > -8);
+    CHECK(!r.contains("true_peak_hint"));
 }
 
 bool near(double a, double b, double tol) { return std::abs(a - b) <= tol; }
@@ -111,21 +137,33 @@ int main(int argc, char** argv)
     std::printf("  mix %.1f dBTP, file %.1f, answer %.1f: %s\n", mix, file["true_peak_db"].toDouble(),
                 r["true_peak_db"].toDouble(), qPrintable(hint));
     CHECK(hint.contains("-1 dBTP") && hint.contains("limiter_db"));
-    // The hint's op as it stands, rendered again: under the limit, no hint any more
-    const qsizetype open = hint.indexOf('{'), close = hint.indexOf('}');
-    if (CHECK(open >= 0 && close > open)) {
-        run("edit", {{"project", loud}, {"ops", "[" + hint.mid(open, close - open + 1) + "]"}});
-        r = run("render", args);
-        CHECK(r["true_peak_db"].toDouble() <= -1.0 && r["true_peak_db"].toDouble() > -8);
-        CHECK(!r.contains("true_peak_hint"));
-    }
+    checkHint("limiter on", loud, args);
 
-    // Without the limiter: the hint switches it on. Audio only, lossless: measured too
+    // Without the limiter: audio only, lossless and lossy
     const QString open2 = project(dir.path(), "open.schneidi", wav, 0, false);
-    r = run("render", {{"project", open2}, {"out", dir.filePath("open.wav")}, {"format", "wav"}});
-    CHECK(r["true_peak_db"].toDouble() > -1.0 && r["true_peak_hint"].toString().contains("\"limiter\":true"));
-    r = run("render", {{"project", open2}, {"out", dir.filePath("open.m4a")}, {"format", "aac"}});
-    CHECK(r["true_peak_db"].toDouble() > -1.0 && r["true_peak_hint"].toString().contains("\"limiter\":true"));
+    checkHint("limiter off, WAV", open2, {{"project", open2}, {"out", dir.filePath("open.wav")}, {"format", "wav"}, {"overwrite", true}});
+    // The mix itself well under the limit, only the encoder goes over it: a usual ceiling would not touch the mix
+    for (const bool limiter : {false, true}) {
+        const QString low = project(dir.path(), limiter ? "low1.schneidi" : "low0.schneidi", wav, -8.5, limiter);
+        const double before = run("loudness", {{"source", low}})["loudness"].toObject()["true_peak_db"].toDouble();
+        CHECK(before < -2.0);
+        checkHint("mix under the limit, AAC", low, {{"project", low}, {"out", dir.filePath("low.m4a")}, {"format", "aac"},
+                                                    {"audio_bitrate", 96}, {"overwrite", true}});
+    }
+    // Another timeline than the open one: the hint's ops change that one
+    {
+        const QString two = project(dir.path(), "two.schneidi", wav, 0, false);
+        run("edit", {{"project", two}, {"ops", R"([{"op":"duplicate_timeline","name":"Second","switch":false}])"}});
+        const QJsonArray timelines = run("info", {{"project", two}})["timelines"].toArray();
+        if (CHECK_EQ(timelines.size(), 2)) {
+            QString other;
+            for (const QJsonValue& t : timelines)
+                if (!t["open"].toBool()) other = t["name"].toString();
+            CHECK(!other.isEmpty());
+            checkHint("another timeline", two, {{"project", two}, {"timeline", other}, {"out", dir.filePath("two.wav")},
+                                                {"format", "wav"}, {"overwrite", true}});
+        }
+    }
 
     // Quiet sound: the value, no hint
     const QString quiet = project(dir.path(), "quiet.schneidi", wav, -20, true);
@@ -145,6 +183,18 @@ int main(int argc, char** argv)
         const double s = double(std::clock() - t) / CLOCKS_PER_SEC;
         std::printf("  60 s of stereo AAC measured in %.2f s of processor time\n", s);
         CHECK(l && l->truePeakDb > -3 && s < 10);
+    }
+    // The peak between the last samples counts (the filter runs out after them)
+    const QString tail = dir.filePath("tail.wav");
+    CHECK(noiseWav(tail, 1, 0, 0.8));
+    const auto end = AudioAnalysis::fileLoudness(tail);
+    if (CHECK(end)) CHECK(end->truePeakDb > -0.5);
+    // A damaged file: no value rather than one of a part of it
+    if (QFile f(aac); CHECK(f.open(QIODevice::ReadWrite)) && CHECK(f.size() > 200000)) {
+        f.seek(f.size() / 2);
+        f.write(QByteArray(20000, '\xff'));
+        f.close();
+        CHECK(!AudioAnalysis::fileLoudness(aac));
     }
     CHECK(!AudioAnalysis::fileLoudness(aac, 5) && !AudioAnalysis::fileLoudness(dir.filePath("none.mp4")));
     CHECK(!AudioAnalysis::fileLoudness(minute, 0, [](double p) { return p < 0.5; })); // canceled

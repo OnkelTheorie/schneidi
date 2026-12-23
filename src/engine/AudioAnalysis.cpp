@@ -249,6 +249,10 @@ std::optional<Loudness> fileLoudness(const QString& path, int stream, const std:
         if (!reader->read(pos, n, out.data())) return std::nullopt;
         m.add(buf.data(), n, ch, kRate);
     }
+    // Silence where the file could not be read or decoded: no value rather than one of a part of it
+    if (reader->stats().readErrors > 0 || reader->stats().decodeErrors > 0) return std::nullopt;
+    // The peaks between the last samples: the meter's filter runs out (the loudness counts the file alone)
+    m.truePeak.add(TruePeakMeter::kTaps - 1, ch, kRate, [](int, int) { return 0.f; });
     return m.result();
 }
 
