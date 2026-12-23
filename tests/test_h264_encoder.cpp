@@ -1292,6 +1292,29 @@ bool refusesInvalidConfigs()
         } catch (const std::invalid_argument&) {
         }
     }
+    { // Both sides fit level 6.2 separately, but the picture exceeds MaxFS.
+        EncoderConfig c = base;
+        c.width = c.height = 16880;
+        try {
+            std::fprintf(stderr, "oversized picture assigned level %d\n", levelIdcFor(c));
+            ok = false;
+        } catch (const std::invalid_argument&) {
+        }
+        try {
+            FirstPass fp(c.width, c.height);
+            std::fprintf(stderr, "first pass accepted oversized picture\n");
+            ok = false;
+        } catch (const std::invalid_argument&) {
+        }
+        c.width = 8192;
+        c.height = 4352; // exactly 139264 macroblocks
+        c.fps = 120;
+        ok = CHECK(levelIdcFor(c) == 62) && ok;
+        c.width = 640;
+        c.height = 480;
+        c.fps = 20000; // exceeds MaxMBPS even for level 6.2
+        refused(c, "macroblock rate above level 6.2");
+    }
     for (const int qp : {-1, 52, 100}) {
         EncoderConfig c = base;
         c.qp = qp;
@@ -1311,6 +1334,16 @@ bool refusesInvalidConfigs()
         EncoderConfig c = base;
         c.crf = std::nan("");
         refused(c, "crf");
+    }
+    { // High level 5.0 allows 202500000 bit/s NAL HRD. The last 32 bits/s of the signalled rate need 5.1.
+        EncoderConfig c = base;
+        c.cabac = c.transform8x8 = true;
+        c.vbvBufsizeKbits = 100000;
+        c.vbvMaxrateKbps = 202499;
+        CHECK_EQ(levelIdcFor(c), 50);
+        c.vbvMaxrateKbps = 202500;
+        CHECK_EQ(levelIdcFor(c), 51);
+        CHECK_EQ(int(Encoder(c).headers()[7]), 51); // SPS level_idc
     }
     { // a VBV buffer of 500 s at its rate: initial_cpb_removal_delay (24 bits of 90 kHz) wrapped; 100 s still fits
         EncoderConfig c = base;

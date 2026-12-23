@@ -42,9 +42,8 @@ extern "C" {
 
 namespace {
 
-// Does the highest H.264 level (6.2, Table A-1) take this configuration? levelIdcFor (engine/encoder/h264) falls back
-// to 6.2 when no level fits (above 8K, 8K over 120 fps), the stream would then claim a level it breaks: its limits
-// checked here the way levelIdcFor checks every level
+// Does the highest H.264 level (6.2, Table A-1) take this configuration? levelIdcFor (engine/encoder/h264) throws
+// when no level fits (above 8K, 8K over 120 fps): checked here first, for a message that names the way out
 bool ownLevelFits(const schneidi::h264::EncoderConfig& c)
 {
     constexpr int64_t kMaxMbps = 16711680, kMaxFs = 139264, kMaxDpbMbs = 696320, kMaxBr = 800000;
