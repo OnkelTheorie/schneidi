@@ -674,7 +674,7 @@ bool fileMayBeSeeThrough(const QString& path)
 
 bool clipEffectsOpaque(const Clip& b)
 {
-    if (!b.isTitle() && fileMayBeSeeThrough(b.mediaPath)) return false;
+    if (b.isTitle() ? Keys::hasCrop(b) : fileMayBeSeeThrough(b.mediaPath)) return false; // a cropped title: cut away
     for (const EffectInstance& e : b.effects) {
         if (!e.enabled) continue;
         if (e.effectId == Comp::kEffectId || e.effectId == Shapes::kClipShapeEffect
@@ -704,7 +704,7 @@ bool clipIsOpaque(const Clip& b, int tFrom, int tTo)
     return true;
 }
 
-std::optional<QPair<int, int>> clipOpaqueTimeSpan(const Clip& b, const Track& track, int lo, int hi)
+std::optional<QPair<int, int>> clipOpaqueTimeSpan(const Clip& b, const Track& track, int lo, int hi, double fps)
 {
     if (!b.enabled || b.isAdjustment() || b.isNested() || b.end() <= lo || b.start >= hi) return std::nullopt;
     int opA = b.start + std::max(0, b.fadeIn);
@@ -721,6 +721,11 @@ std::optional<QPair<int, int>> clipOpaqueTimeSpan(const Clip& b, const Track& tr
                                              [&](const Clip& o) { return o.enabled && o.id != b.id && o.start == b.end(); });
         if (!hasRight) opB = std::min(opB, b.end() - b.transOut);
     }
+    // The entry/exit animation of a title (fade, pop, slide): not in its place or see-through meanwhile
+    // (Generators::titleMotion's frames)
+    const auto animated = [&](double seconds) { return int(std::max(1.0, std::round(seconds * (fps > 0 ? fps : 25)))); };
+    if (b.isTitle() && b.title.enter != TitleAnim::None) opA = std::max(opA, b.start + animated(b.title.enterLen));
+    if (b.isTitle() && b.title.exit != TitleAnim::None) opB = std::min(opB, b.end() - animated(b.title.exitLen));
     opA = std::max(lo, opA);
     opB = std::min(hi, opB);
     if (opB <= opA) return std::nullopt;
@@ -728,9 +733,9 @@ std::optional<QPair<int, int>> clipOpaqueTimeSpan(const Clip& b, const Track& tr
 }
 
 std::optional<QPair<int, int>> opaqueFullFrameSpan(const Clip& b, const Track& track, int lo, int hi, QSizeF frame,
-                                                   const std::function<double(const Clip&)>& aspectOf)
+                                                   double fps, const std::function<double(const Clip&)>& aspectOf)
 {
-    const auto span = clipOpaqueTimeSpan(b, track, lo, hi);
+    const auto span = clipOpaqueTimeSpan(b, track, lo, hi, fps);
     if (!span) return std::nullopt;
     const auto [opA, opB] = *span;
 
@@ -824,7 +829,7 @@ bool clipOpaqueAt(const Clip& b, int ct)
 
 // Sub-intervals of [lo, hi) where the union of opaque, unrotated, unmasked pictures across all visible tracks does
 // not cover the frame (split screen on V1..Vn covering the frame leaves none; a real gap or faded/rotated tile stays)
-QVector<QPair<int, int>> frameUncoveredSpans(const Timeline& tl, int lo, int hi, QSizeF frame,
+QVector<QPair<int, int>> frameUncoveredSpans(const Timeline& tl, int lo, int hi, QSizeF frame, double fps,
                                              const std::function<double(const Clip&)>& aspectOf)
 {
     if (hi <= lo || frame.isEmpty()) return {};
@@ -837,7 +842,7 @@ QVector<QPair<int, int>> frameUncoveredSpans(const Timeline& tl, int lo, int hi,
     for (int tk = 0; tk < tl.video.size(); ++tk) {
         if (tl.video[tk].hidden) continue;
         for (const Clip& b : tl.video[tk].clips) {
-            const auto span = clipOpaqueTimeSpan(b, tl.video[tk], lo, hi);
+            const auto span = clipOpaqueTimeSpan(b, tl.video[tk], lo, hi, fps);
             if (!span || !clipStaticCoverCandidate(b)) continue;
             const double aspect = b.isTitle() ? 0.0 : (aspectOf ? aspectOf(b) : MediaAspect::ofClip(b));
             if (!b.isTitle() && !b.transform.hasBlurFill() && aspect <= 0) continue;
@@ -910,7 +915,7 @@ QVector<QPair<int, int>> hiddenAbove(const Timeline& tl, int track, int lo, int 
     for (int t = track + 1; t < tl.video.size(); ++t) {
         if (tl.video[t].hidden) continue;
         for (const Clip& c : tl.video[t].clips)
-            if (const auto span = opaqueFullFrameSpan(c, tl.video[t], lo, hi, QSizeF(f.width, f.height), aspectOf))
+            if (const auto span = opaqueFullFrameSpan(c, tl.video[t], lo, hi, QSizeF(f.width, f.height), f.rate.fps(), aspectOf))
                 out.append(*span);
     }
     return joined(out);
@@ -973,7 +978,7 @@ QVector<Issue> bars(const Timeline& tl, int from, int to, const ProjectFormat& f
                 const int tFrom = std::max(0, ua - c.start);
                 const int tTo = std::max(tFrom, ub - 1 - c.start);
                 if (!clipLeavesBars(c, aspect, frame, tFrom, tTo)) continue;
-                for (const auto& [ba, bb] : frameUncoveredSpans(tl, ua, ub, frame, aspectOf))
+                for (const auto& [ba, bb] : frameUncoveredSpans(tl, ua, ub, frame, fps, aspectOf))
                     segs.append({ba, bb, c.id, c.mediaPath, aspect});
             }
         }

@@ -677,6 +677,43 @@ int main(int argc, char** argv)
                     }
                 }
 
+                // A plain rectangle as the lower half covers; not where it is cropped or still fades/pops in or out
+                {
+                    Clip box = solid;
+                    box.id = 2;
+                    box.start = 0;
+                    box.title.shape.height = 960;
+                    box.title.posY = -480;
+                    Timeline tBox = split2;
+                    tBox.video[1].clips = {box};
+                    CHECK(ExportCheck::bars(tBox, 0, 100, v, aspectOf).isEmpty());
+                    // Zoomed and moved with the transform: the same half from a rectangle in the middle
+                    Clip moved = box;
+                    moved.title.posY = 0;
+                    moved.title.shape.width = 540;
+                    moved.title.shape.height = 480;
+                    moved.transform.zoomX = moved.transform.zoomY = 2;
+                    moved.transform.posY = -480;
+                    tBox.video[1].clips = {moved};
+                    CHECK(ExportCheck::bars(tBox, 0, 100, v, aspectOf).isEmpty());
+                    moved.transform.posY = 480; // over the upper half: the lower one is empty
+                    CHECK(checkNotCovered(moved));
+                    Clip cut = box;
+                    cut.transform.cropLeft = 200;
+                    CHECK(checkNotCovered(cut));
+                    Clip anim = box;
+                    anim.title.enter = TitleAnim::Fade;
+                    anim.title.enterLen = 10 / v.rate.fps();
+                    anim.title.exit = TitleAnim::Pop;
+                    anim.title.exitLen = 20 / v.rate.fps();
+                    tBox.video[1].clips = {anim};
+                    const auto res = ExportCheck::bars(tBox, 0, 100, v, aspectOf);
+                    if (CHECK_EQ(checks(res), QStringList({"bars", "bars"}))) {
+                        CHECK(res[0].from == 0 && res[0].to == 10);
+                        CHECK(res[1].from == 80 && res[1].to == 100);
+                    }
+                }
+
                 // Keyframes: seam moves together -> covered; V2 opens a gap at a middle keyframe -> warns
                 {
                     Timeline tAnim = split2;
