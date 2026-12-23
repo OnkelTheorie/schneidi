@@ -114,6 +114,19 @@ int main(int argc, char** argv)
     settle(50);
     CHECK_EQ(text->toPlainText(), CodeClip::starter());
 
+    // A picture that is gone is said when the draft is taken, not hidden behind a gray stand-in
+    project->edit(QStringLiteral("setup"), [&](Timeline& tl) {
+        TimelineOps::findClip(tl, id)->title.code.images = {{"logo", QStringLiteral("/nowhere/logo.png")}};
+    });
+    settle(50);
+    text->setPlainText("function draw(ctx, t, w, h) {\n  ctx.drawImage('logo', 0, 0, w, h);\n}");
+    take->click();
+    settle(50);
+    CHECK(error->isVisibleTo(&w) && error->text().startsWith("Zeile 2:"));
+    CHECK_EQ(code().source, CodeClip::starter());
+    project->undoStack()->undo();
+    settle(50);
+
     // A color with opacity (CSS: last) is shown as the script draws it
     text->setPlainText("const params = {tint: '#ff000080'};\nfunction draw(ctx, t, w, h, input) {\n  ctx.fillStyle = input.tint; ctx.fillRect(0, 0, w, h);\n}");
     take->click();

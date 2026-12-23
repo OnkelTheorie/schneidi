@@ -1,6 +1,10 @@
 // What every code clip script finds besides `ctx` (src/engine/picture/CodeScene.cpp evaluates this once per engine):
 // the helpers, a seeded Math.random, size limits for lists and texts, then everything is frozen, so that nothing a
 // script leaves behind can reach the next picture. Returns what the C++ side calls.
+// `ctx` is a plain frozen object made here (facade): the program's own object behind it has more than drawing commands
+// (signals that would call a script back at any time), so no script ever gets hold of it.
+// The size limits keep one call of the engine from running for minutes, where the time limit cannot stop it. They do
+// not limit the memory of a script as a whole.
 (function (global) {
   "use strict";
   const MAX = 1000000; // entries of a list, characters of a text
@@ -115,22 +119,32 @@
     return out;
   });
   const realReplace = String.prototype.replace, realMatch = String.prototype.match;
+  delete RegExp.prototype[Symbol.replace]; // the same without a limit; the engine's replace does not need it
   define(String.prototype, "replace", function (what, by) {
-    const s = String(this);
-    let size = s.length;
+    const s = String(this), pattern = what instanceof RegExp;
+    if (!pattern) what = String(what);
+    let size = 0;
     if (typeof by === "function") {
-      return realReplace.call(s, what, function () {
+      const out = realReplace.call(s, what, function () {
         const part = String(by.apply(undefined, arguments));
         size += part.length;
         if (size > MAX) throw tooBig("a text");
         return part;
       });
+      if (out.length > MAX) throw tooBig("a text");
+      return out;
     }
-    const insert = String(by);
-    const times = what instanceof RegExp && what.global ? (realMatch.call(s, what) || []).length : 1;
-    size += times * insert.length;
+    const insert = String(by), last = pattern ? what.lastIndex : 0;
+    let found = pattern ? realMatch.call(s, what) || [] : s.indexOf(what) >= 0 ? [what] : [];
+    if (pattern) {
+      what.lastIndex = last;
+      if (!what.global) found = found.slice(0, 1); // the others are its groups
+    }
+    const times = found.length;
+    size = s.length + times * insert.length;
+    found.forEach(function (part) { size -= part.length; });
     // $&, $1: all matches together are at most the whole text; $`, $' and a group in a lookahead: each one is
-    const wide = /\$[`']/.test(insert) || (what instanceof RegExp && what.source.indexOf("(?") >= 0);
+    const wide = /\$[`']/.test(insert) || (pattern && what.source.indexOf("(?") >= 0);
     size += (insert.split("$").length - 1) * s.length * (wide ? times : 1);
     if (size > MAX) throw tooBig("a text");
     return realReplace.call(s, what, insert);
@@ -142,7 +156,7 @@
     return realStringify(value, function (key, v) {
       if (list && key !== "" && !RealArray.isArray(this) && list.indexOf(key) < 0) return undefined;
       if (typeof pick === "function") v = pick.call(this, key, v);
-      size += key.length + (typeof v === "string" ? v.length : 1);
+      size += key.length + (typeof v === "string" || v instanceof String ? v.length : 1);
       if (size > MAX) throw tooBig("a text");
       return v;
     }, space);
@@ -194,28 +208,81 @@
    "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array",
    "Float64Array"].forEach(function (name) { delete global[name]; });
 
+  delete Function.prototype.connect; // Qt's signals
+  delete Function.prototype.disconnect;
+
   // Everything a script can reach, functions and their properties too: one left open keeps state between pictures
-  const freeze = Object.freeze, seen = new Set(), open = [global];
+  const freeze = Object.freeze, seen = new Set(), open = [];
   const reach = function (v) {
     if (v === null || (typeof v !== "object" && typeof v !== "function") || seen.has(v)) return;
     seen.add(v);
     open.push(v);
   };
-  seen.add(global);
+  const freezeAll = function () {
+    while (open.length > 0) {
+      const o = open.pop();
+      reach(Object.getPrototypeOf(o));
+      Object.getOwnPropertyNames(o).concat(Object.getOwnPropertySymbols(o)).forEach(function (name) {
+        const d = Object.getOwnPropertyDescriptor(o, name);
+        if (!d) return;
+        reach(d.value);
+        reach(d.get);
+        reach(d.set);
+      });
+      freeze(o);
+    }
+  };
+  reach(global);
   [[][Symbol.iterator](), ""[Symbol.iterator](), new Map()[Symbol.iterator](), new Set()[Symbol.iterator](),
    function* () {}, (function* () {})()].forEach(reach);
-  while (open.length > 0) {
-    const o = open.pop();
-    reach(Object.getPrototypeOf(o));
-    Object.getOwnPropertyNames(o).concat(Object.getOwnPropertySymbols(o)).forEach(function (name) {
-      const d = Object.getOwnPropertyDescriptor(o, name);
-      if (!d) return;
-      reach(d.value);
-      reach(d.get);
-      reach(d.set);
+  freezeAll();
+
+  // ---- ctx ----
+  // The commands of `canvas` (CodeCanvas.h) on a plain object. A gradient is a plain object too, with the
+  // number the canvas knows it by (one made up is checked there). Not in a WeakMap: Qt 6.8 crashes in it after a
+  // garbage collection
+  const facade = function (canvas) {
+    const ctx = {}, number = Symbol("number");
+    const property = function (name, get, set) {
+      Object.defineProperty(ctx, name, {get: get, set: set, enumerable: true});
+    };
+    ["lineWidth", "lineCap", "lineJoin", "miterLimit", "lineDashOffset", "globalAlpha", "globalCompositeOperation", "font",
+     "textAlign", "textBaseline", "letterSpacing", "shadowBlur", "shadowColor", "shadowOffsetX", "shadowOffsetY"].forEach(function (name) {
+      property(name, function () { return canvas[name]; }, function (v) { canvas[name] = v; });
     });
-    freeze(o);
-  }
+    const paint = function (name, set) {
+      property(name, function () { return canvas[name]; }, function (v) {
+        const n = typeof v === "object" && v !== null ? v[number] : undefined;
+        set.call(canvas, v, n === undefined ? -1 : n);
+      });
+    };
+    paint("fillStyle", canvas.setFill);
+    paint("strokeStyle", canvas.setStroke);
+    ["save", "restore", "translate", "rotate", "scale", "transform", "setTransform", "resetTransform", "beginPath", "closePath",
+     "moveTo", "lineTo", "bezierCurveTo", "quadraticCurveTo", "arc", "ellipse", "arcTo", "rect", "roundRect", "fill", "stroke",
+     "clip", "fillRect", "strokeRect", "clearRect", "setLineDash", "getLineDash", "fillText", "strokeText", "measureText",
+     "drawImage", "imageSize"].forEach(function (name) {
+      const real = canvas[name];
+      ctx[name] = function () { return real.apply(canvas, arguments); };
+    });
+    ["createLinearGradient", "createRadialGradient", "createConicGradient"].forEach(function (name) {
+      const real = canvas[name];
+      ctx[name] = function () {
+        const n = real.apply(canvas, arguments);
+        const gradient = {addColorStop: freeze(function (at, color) {
+          if (arguments.length < 2) throw new TypeError("addColorStop(place, color)");
+          canvas.addColorStop(n, at, color);
+        })};
+        freeze(gradient.addColorStop.prototype);
+        gradient[number] = n;
+        return freeze(gradient);
+      };
+    });
+    Object.defineProperty(ctx, Symbol.toStringTag, {value: "ctx"}); // what messages call it
+    reach(ctx);
+    freezeAll();
+    return ctx;
+  };
 
   // Errors only leave as Error objects (anything else thrown would look like a result)
   const guarded = function (fn) {
@@ -229,7 +296,7 @@
   };
   return {
     seed: function (s) { seed = s | 0; state = Math.imul(s | 0, 0x9e3779b1) ^ 0x5bd1e995; },
-    open: function (ctx) { Object.preventExtensions(ctx); return ctx; },
+    open: facade,
     params: function (script) { return guarded(function () { return script().params; }); },
     draw: function (script, ctx, t, w, h, input) {
       return guarded(function () {

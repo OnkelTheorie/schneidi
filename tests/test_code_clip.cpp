@@ -10,6 +10,7 @@
 #include "core/CodeTrust.h"
 #include "core/Editor.h"
 #include "core/ExportCheck.h"
+#include "core/PathKey.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
 #include "core/ProjectRefs.h"
@@ -19,11 +20,13 @@
 #include "engine/picture/CodeScene.h"
 
 #include <QApplication>
+#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QUndoStack>
 
@@ -202,14 +205,81 @@ void testDeterminism()
         const Drawn d = drawn(style(body(QString("if (%1) throw new Error('kept')").arg(found))));
         if (!CHECK(d.outcome.ok || !d.outcome.error.contains("kept"))) std::printf("       %s\n", keep);
     }
-    CHECK(drawn(style(body("if (ctx.fillStyle !== '#000000' || ctx.objectName) throw new Error('left over'); ctx.fillStyle='red'; ctx.objectName='x'"))).outcome.ok);
-    CHECK(drawn(style(body("if (ctx.fillStyle !== '#000000' || ctx.objectName) throw new Error('left over'); ctx.fillStyle='red'; ctx.objectName='x'"))).outcome.ok);
+    CHECK(drawn(style(body("if (ctx.fillStyle !== '#000000') throw new Error('left over'); ctx.fillStyle='red'"))).outcome.ok);
+    CHECK(drawn(style(body("if (ctx.fillStyle !== '#000000') throw new Error('left over'); ctx.fillStyle='red'"))).outcome.ok);
     // No clock, no file, no network
     for (const char* name : {"Date", "XMLHttpRequest", "fetch", "require", "Qt", "setTimeout", "ArrayBuffer", "Promise"})
         CHECK(drawn(style(body(QString("if (typeof %1 !== 'undefined') throw new Error('there')").arg(name)))).outcome.ok);
     // The same text on every computer
     CHECK(drawn(style(body("const s = (1234567.5).toLocaleString(); if (s !== '1,234,567.5') throw new Error(s)"))).outcome.ok);
     CHECK(drawn(style(body("const a=[1,[2,[3]]].flat(); if (a.length!==3 || a.at(-2)!==2 || 'a-b-c'.replaceAll('-','')!=='abc' || Object.fromEntries([['x',4]]).x!==4) throw new Error('x')"))).outcome.ok);
+}
+
+// A script reaches drawing commands and nothing of the program behind them: everything reachable from ctx, a gradient and
+// what the commands return is listed, less what the language itself has
+void testFacade()
+{
+    QImage logo(10, 10, QImage::Format_RGB32);
+    logo.fill(Qt::green);
+    const char* walk = R"JS(
+  const seen = new Set(), extra = [];
+  const allowed = new Set(("fillStyle strokeStyle lineWidth lineCap lineJoin miterLimit lineDashOffset globalAlpha globalCompositeOperation " +
+    "font textAlign textBaseline letterSpacing shadowBlur shadowColor shadowOffsetX shadowOffsetY save restore translate rotate scale " +
+    "transform setTransform resetTransform beginPath closePath moveTo lineTo bezierCurveTo quadraticCurveTo arc ellipse arcTo rect " +
+    "roundRect fill stroke clip fillRect strokeRect clearRect setLineDash getLineDash fillText strokeText measureText " +
+    "createLinearGradient createRadialGradient createConicGradient drawImage imageSize addColorStop " +
+    "width height actualBoundingBoxAscent actualBoundingBoxDescent fontBoundingBoxAscent fontBoundingBoxDescent").split(" "));
+  const walk = (first, path, note) => {
+    const open = [[first, path]];
+    while (open.length > 0) {
+      const [o, where] = open.pop();
+      if (o === null || (typeof o !== "object" && typeof o !== "function") || seen.has(o)) continue;
+      seen.add(o);
+      open.push([Object.getPrototypeOf(o), where + ".__proto__"]);
+      const names = Object.getOwnPropertyNames(o).concat(Object.getOwnPropertySymbols(o));
+      for (const k in o) if (names.indexOf(k) < 0) names.push(k); // what an object of the program answers to
+      for (const k of names) {
+        const plain = typeof o === "function" && ["name", "length", "prototype"].indexOf(k) >= 0 || k === "constructor";
+        if (note && !plain && !allowed.has(k) && k !== Symbol.toStringTag && String(k) !== "Symbol(number)" && !(Array.isArray(o) && (k === "length" || k >= 0)))
+          extra.push(where + "." + String(k));
+        const d = Object.getOwnPropertyDescriptor(o, k) || {value: o[k]};
+        open.push([d.value, where + "." + String(k)], [d.get, where + ".get " + String(k)], [d.set, where + ".set " + String(k)]);
+      }
+    }
+  };
+  walk(Function("return this")(), "", false);
+  const g = ctx.createLinearGradient(0, 0, 1, 1), r = ctx.createRadialGradient(0, 0, 0, 0, 0, 1), c = ctx.createConicGradient(0, 0, 0);
+  ctx.fillStyle = g; ctx.strokeStyle = r; ctx.setLineDash([1, 2]); ctx.letterSpacing = "2px";
+  if (ctx.fillStyle !== g || ctx.strokeStyle !== r) throw new Error("another gradient comes back");
+  const things = {ctx: ctx, g: g, r: r, c: c, fill: ctx.fillStyle, text: ctx.measureText("x"), size: ctx.imageSize("logo"), dash: ctx.getLineDash()};
+  for (const name in things) walk(things[name], name, true);
+  for (const name in things)
+    for (const o of [things[name], things[name].fillRect || {}, things[name].addColorStop || {}])
+      for (const k of ["objectName", "objectNameChanged", "destroyed", "deleteLater", "connect", "disconnect"])
+        if (k in o) extra.push(name + " has " + k);
+  if (extra.length > 0) throw new Error("reachable: " + extra.join(" "));
+)JS";
+    const Drawn d = drawn(style(body(walk)), 0, {{"logo", logo}});
+    if (!CHECK(d.outcome.ok)) std::printf("       %s\n", qPrintable(d.outcome.text()));
+    // A signal of the object behind ctx called the script back before the next picture, where no time limit ran
+    CodeScene::setTimeLimit(200);
+    const CodeStyle hook = style(body("try { ctx.objectName = 'x' + t; ctx.objectNameChanged.connect(() => { while (true) {} }); } catch (e) {}"));
+    drawn(hook, 0);
+    QElapsedTimer clock;
+    clock.start();
+    drawn(hook, 1);
+    CHECK(clock.elapsed() < 1500);
+    CodeScene::setTimeLimit(2000);
+    // Many gradients, collected as garbage in between (Qt's own weak table crashed there)
+    CHECK(drawn(style(body("for (let i = 0; i < 20000; i++) { const g = ctx.createLinearGradient(0,0,i,1); g.addColorStop(0,'red'); ctx.fillStyle = g; const junk = [i, {}]; }"
+                           "ctx.fillRect(0,0,9,9)"))).outcome.ok);
+    // A made-up number is no way to anything
+    CHECK(drawn(style(body("const g = ctx.createLinearGradient(0,0,1,1), k = Object.getOwnPropertySymbols(g)[0];\n"
+                           "for (const n of [-5, 7, 1e9, NaN]) { let ok = false; try { ctx.fillStyle = {[k]: n}; ok = isNaN(n); } catch (e) { ok = true; } if (!ok) throw new Error('taken: ' + n); }"))).outcome.ok);
+    // A gradient made with what is none, a stop at no place
+    CHECK(!drawn(style(body("ctx.fillStyle = {addColorStop: 1}"))).outcome.ok);
+    CHECK(!drawn(style(body("ctx.createLinearGradient(0,0,1,1).addColorStop(2, 'red')"))).outcome.ok);
+    CHECK(!drawn(style(body("for (;;) ctx.createLinearGradient(0,0,1,1)"))).outcome.ok);
 }
 
 void testLimits()
@@ -323,6 +393,8 @@ void testOutputLimits()
                              "'a'.repeat(3000).replace(/a/g, () => 'b'.repeat(1000))", "'a'.repeat(3000).replace(/a+/, '$&'.repeat(1000))",
                              "'a'.repeat(3000).replaceAll('a', 'b'.repeat(1000))", "''.concat('a'.repeat(600000), 'a'.repeat(600000))",
                              "JSON.stringify(Array(2000).fill('a'.repeat(1000)))", "const a = Array(600000).fill(0); a.concat(a)",
+                             "/a/g[Symbol.replace]('a'.repeat(2000), 'b'.repeat(1000))",
+                             "JSON.stringify(Array(10).fill(new String('x'.repeat(200000))))",
                              "Math.max.apply(null, {length: 4e9})", "Reflect.apply(Math.max, null, {length: 4e9})"}) {
         QElapsedTimer clock;
         clock.start();
@@ -336,6 +408,9 @@ void testOutputLimits()
         "eq('John Smith'.replace(/(\\w+) (\\w+)/, '$2 $1'), 'Smith John'); eq('aXbX'.replace(/x/gi, (m, i) => m + i), 'aX1bX3');\n"
         "eq('a'.concat('b', 1), 'ab1'); eq(JSON.stringify({a: [1, 'x'], b: undefined}), '{\"a\":[1,\"x\"]}');\n"
         "eq(JSON.stringify({a: 1, b: 2}, ['a']), '{\"a\":1}'); eq(JSON.stringify([1], null, 1), '[\\n 1\\n]'); eq(JSON.stringify(undefined), undefined);\n"
+        "eq('a'.repeat(600000).replace(/a+/, 'b'.repeat(600000)).length, 600000); eq('a'.repeat(600000).replace(/a+/, () => 'b'.repeat(600000)).length, 600000);\n"
+        "eq('a'.repeat(600000).replace(/a+/, '$&').length, 600000); eq('abab'.replace('b', 'x'), 'axab'); eq('ab'.replace('c', 'x'), 'ab');\n"
+        "eq('aab'.replace(/a/y, 'x'), 'xab'); eq('abc'.replace(/b/g, 'x'), 'axc');\n"
         "eq([1].concat([2], 3).length, 3); eq(Math.max.apply(null, [1, 5]), 5); eq(Math.max.apply(null), -Infinity); eq('a-b'.replaceAll('-', '$'), 'a$b');")));
     if (!CHECK(d.outcome.ok)) std::printf("       %s\n", qPrintable(d.outcome.text()));
 }
@@ -429,6 +504,31 @@ void testTrustLanguage()
         CHECK(CodeTrust::untrusted(*approved).isEmpty());
         CodeTrust::forget(path);
     }
+    // A filter chain and a shader are two languages too
+    ProjectData filter = shader;
+    filter.timeline.video[0].clips[0].effects[0] = EffectInstance{"ffmpeg_filter", {{"chain", text}}, true};
+    CodeTrust::resetForTests();
+    CodeTrust::trust(CodeTrust::codes(shader));
+    CHECK_EQ(CodeTrust::untrusted(filter).size(), 1);
+    // A record from before 0.30 (sha1 over the bare texts, no language): it speaks for effects, never for a script -
+    // also when a shader's text was made to look like one
+    const auto oldRecord = [&](const QString& bare) {
+        const QByteArray b = bare.toUtf8();
+        const auto sha1 = [](const QByteArray& x) { return QString::fromLatin1(QCryptographicHash::hash(x, QCryptographicHash::Sha1).toHex()); };
+        QSettings().setValue("trust/" + sha1(PathKey::of(path).toUtf8()), sha1(QByteArray::number(b.size()) + ':' + b));
+    };
+    for (const QString& bare : QStringList{text, "\x01script\x01" + text, "\x01" "code\x01" + text}) {
+        oldRecord(bare);
+        CodeTrust::resetForTests();
+        CHECK(!CodeTrust::admit(path, CodeTrust::codes(script)));
+        CHECK_EQ(CodeTrust::untrusted(script).size(), 1);
+        ProjectData approved = shader;
+        approved.timeline.video[0].clips[0].effects[0].params["code"] = bare;
+        CHECK(CodeTrust::admit(path, CodeTrust::codes(approved)));
+        CHECK(CodeTrust::untrusted(approved).isEmpty());
+        CHECK_EQ(CodeTrust::untrusted(script).size(), 1);
+    }
+    CodeTrust::forget(path);
     CodeTrust::resetForTests();
 }
 
@@ -451,7 +551,45 @@ void testNeighbours()
     for (int i = 0; i < 2; ++i) CHECK(!at(Check::renderFrame(timelineOf({a}), kFormat, i), 160, 90, kLime));
     CHECK(at(Check::renderFrame(timelineOf({b}), kFormat, 3), 160, 90, kLime));
     CHECK(at(Check::renderFrame(timelineOf({a}), {640, 360, {25, 1}}, 3), 160, 90, kLime)); // another format: tried again
+    // Another frame rate or length: tried again as well, the script sees both
+    for (const char* loop : {"if (input.fps === 25) while (true) {}\n", "if (input.duration < 3) while (true) {}\n"}) {
+        const QString fragile = body(QString(loop) + "ctx.fillStyle = '#0f0'; ctx.fillRect(0, 0, w, h)");
+        CodeTrust::trustScript(fragile);
+        Clip c = codeClip(3, fragile);
+        for (int i = 0; i < 2; ++i) CHECK(!at(Check::renderFrame(timelineOf({c}), kFormat, i), 160, 90, kLime));
+        if (QByteArray(loop).contains("fps")) {
+            CHECK(at(Check::renderFrame(timelineOf({c}), {320, 180, {30, 1}}, 3), 160, 90, kLime));
+        } else {
+            c.out = 149;
+            CHECK(at(Check::renderFrame(timelineOf({c}), kFormat, 3), 160, 90, kLime));
+        }
+    }
     CodeScene::setTimeLimit(2000);
+}
+
+// In an export of another size a script keeps the pixels of its sequence, whatever the rounding of the smaller one
+void testNestedSize()
+{
+    CodeTrust::resetForTests();
+    const QString source = body("ctx.fillStyle = w === 1280 && h === 720 ? '#0f0' : '#f00'; ctx.fillRect(0, 0, w, h)");
+    CodeTrust::trustScript(source);
+    Timeline inner = timelineOf({codeClip(1, source)});
+    inner.frameSize = QSize(1280, 720);
+    Clip compound;
+    compound.id = 2;
+    compound.kind = ClipKind::Compound;
+    compound.sequenceId = 7;
+    compound.out = 49;
+    Timeline tl = timelineOf({compound});
+    tl.frameSize = QSize(1920, 1080);
+    tl.nested = std::make_shared<const NestedTimelines>(NestedTimelines{{7, inner}});
+    ProjectFormat small{640, 360, {25, 1}};
+    scaleTimeline(tl, QSize(1920, 1080), small.size());
+    Options o;
+    o.format = small;
+    o.mode = Mode::Export;
+    o.timelineSize = QSize(1920, 1080);
+    CHECK(at(Renderer(tl, o).render(5).toImage(), 320, 180, kLime));
 }
 
 // Trusted meanwhile: a cached render of the placeholder is not used any more
@@ -587,8 +725,8 @@ int main(int argc, char** argv)
         return Check::fails() ? 1 : Check::kSkip;
     }
     const std::pair<const char*, void (*)()> parts[] = {
-        {"commands", testCommands}, {"determinism", testDeterminism}, {"limits", testLimits}, {"output", testOutputLimits},
-        {"watchdog", testWatchdog}, {"errors", testErrors}, {"trust", testTrustLanguage}, {"neighbours", testNeighbours},
+        {"commands", testCommands}, {"determinism", testDeterminism}, {"facade", testFacade}, {"limits", testLimits}, {"output", testOutputLimits},
+        {"watchdog", testWatchdog}, {"errors", testErrors}, {"trust", testTrustLanguage}, {"neighbours", testNeighbours}, {"nested", testNestedSize},
         {"cache", testCacheKey}, {"render", testRender}, {"pace", testPace}, {"file", testFile}, {"editor", testEditor},
         {"scenes", testScenes}};
     for (const auto& [name, run] : parts) // one alone: test_code_clip <name>

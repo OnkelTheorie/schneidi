@@ -57,14 +57,13 @@ const QString& frozenMarker()
     return m;
 }
 
-const QString& scriptMark()
+// The text of an identity (identityOf: \x01 + language + \x01 + text; no language has a \x01 in it)
+QString textOf(const QString& id)
 {
-    static const QString m = QStringLiteral("\x01script\x01");
-    return m;
+    const qsizetype end = id.startsWith(QLatin1Char('\x01')) ? id.indexOf(QLatin1Char('\x01'), 1) : -1;
+    return end < 0 ? QString() : id.mid(end + 1);
 }
-QString scriptIdentity(const QString& source) { return scriptMark() + source; }
-// An effect's text that begins like a script's identity gets a mark of its own: it must not pass for one
-QString effectIdentity(const QString& code) { return code.startsWith(QLatin1Char('\x01')) && code != frozenMarker() ? QStringLiteral("\x01effect\x01") + code : code; }
+QString scriptIdentity(const QString& source) { return identityOf(QString::fromLatin1(kCodeId), source); }
 
 bool identityTrusted(const QString& id);
 
@@ -170,13 +169,15 @@ QStringList codes(const QVector<Item>& items)
 
 QStringList codes(const ProjectData& d) { return codes(items(d)); }
 
-QString identityOf(const Item& it) { return it.effect == QLatin1String(kCodeId) ? scriptIdentity(it.code) : effectIdentity(it.code); }
+QString identityOf(const QString& effect, const QString& code) { return QLatin1Char('\x01') + effect + QLatin1Char('\x01') + code; }
+QString identityOf(const Item& it) { return identityOf(it.effect, it.code); }
 
 namespace {
 bool identityTrusted(const QString& id)
 {
-    if (id.trimmed().isEmpty() || id == scriptMark()) return true;
-    if (id == frozenMarker() || id == scriptIdentity(frozenMarker())) return false;
+    const QString text = textOf(id);
+    if (text == frozenMarker()) return false;
+    if (text.trimmed().isEmpty()) return id.isEmpty() || id.count(QLatin1Char('\x01')) >= 2; // no code; else no identity
     if (bundled().contains(id)) return true;
     std::shared_lock lock(mutex());
     return trusted().contains(id);
@@ -184,17 +185,17 @@ bool identityTrusted(const QString& id)
 } // namespace
 
 bool isTrusted(const Item& it) { return identityTrusted(identityOf(it)); }
-bool isTrusted(const QString& code) { return identityTrusted(effectIdentity(code)); }
-bool isScriptTrusted(const QString& source) { return source.trimmed().isEmpty() || identityTrusted(scriptIdentity(source)); }
+bool isTrusted(const QString& effect, const QString& code) { return identityTrusted(identityOf(effect, code)); }
+bool isScriptTrusted(const QString& source) { return identityTrusted(scriptIdentity(source)); }
 
-void trust(const QString& code) { trust(QStringList{effectIdentity(code)}); }
+void trust(const QString& effect, const QString& code) { trust(QStringList{identityOf(effect, code)}); }
 void trustScript(const QString& source) { trust(QStringList{scriptIdentity(source)}); }
 
 void trust(const QStringList& codes)
 {
     std::unique_lock lock(mutex());
     for (const QString& c : codes)
-        if (!c.trimmed().isEmpty() && c != frozenMarker() && c != scriptIdentity(frozenMarker())) {
+        if (const QString text = textOf(c); !text.trimmed().isEmpty() && text != frozenMarker()) {
             if (!trusted().contains(c)) ++g_epoch;
             trusted().insert(c);
             foreign().remove(c);
@@ -259,7 +260,7 @@ bool identityWritten(const QString& id, const ProjectData& before)
     return true;
 }
 } // namespace
-bool trustWritten(const QString& code, const ProjectData& before) { return identityWritten(effectIdentity(code), before); }
+bool trustWritten(const QString& effect, const QString& code, const ProjectData& before) { return identityWritten(identityOf(effect, code), before); }
 bool trustWrittenScript(const QString& source, const ProjectData& before) { return identityWritten(scriptIdentity(source), before); }
 
 QVector<Item> untrusted(const ProjectData& d)
@@ -283,10 +284,27 @@ QString hashOf(const QStringList& codes)
     return QString::fromLatin1(h.result().toHex());
 }
 
+namespace {
+const QString kRecordVersion = QStringLiteral("2:");
+// Is it what a version before 0.30 wrote for these codes: the bare texts of effects (a project's each once)? It knew no
+// scripts: with one, no match
+bool oldRecordOf(const QString& record, const QStringList& codes)
+{
+    QStringList texts;
+    for (const QString& c : codes) {
+        if (c.startsWith(scriptIdentity({}))) return false;
+        texts << textOf(c);
+    }
+    if (record == hashOf(texts)) return true;
+    return texts.removeDuplicates() > 0 && record == hashOf(texts);
+}
+} // namespace
+
 bool remembered(const QString& path, const QStringList& codes)
 {
     if (path.isEmpty() || codes.isEmpty()) return false;
-    return QSettings().value(settingsKey(path)).toString() == hashOf(codes);
+    const QString record = QSettings().value(settingsKey(path)).toString();
+    return record.startsWith(kRecordVersion) ? record == kRecordVersion + hashOf(codes) : !record.isEmpty() && oldRecordOf(record, codes);
 }
 
 namespace {
@@ -300,7 +318,7 @@ void remember(const QString& path, const QStringList& codes)
 {
     if (path.isEmpty() || codes.isEmpty() || g_sessionOnly) return;
     QSettings s;
-    s.setValue(settingsKey(path), hashOf(codes));
+    s.setValue(settingsKey(path), QString(kRecordVersion + hashOf(codes)));
     s.setValue(fileKey(path), QFileInfo(path).absoluteFilePath());
 }
 
@@ -342,7 +360,7 @@ bool admit(const QString& path, const QStringList& codes)
     std::unique_lock lock(mutex());
     bool all = true;
     for (const QString& c : codes)
-        if (!c.trimmed().isEmpty() && !own.contains(c) && !trusted().contains(c)) {
+        if (!textOf(c).trimmed().isEmpty() && !own.contains(c) && !trusted().contains(c)) {
             foreign().insert(c);
             all = false;
         }

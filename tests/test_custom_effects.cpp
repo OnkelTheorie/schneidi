@@ -426,7 +426,7 @@ void projectScale(const QString& dir)
     for (const QString chain : {QStringLiteral("pixelize=w=40:h=40"), QStringLiteral("crop=480:270"),
                                 QStringLiteral("drawbox=x=100:y=60:w=200:h=100:color=red:t=fill"),
                                 QStringLiteral("gblur=sigma=12")}) {
-        CodeTrust::trust(chain);
+        CodeTrust::trust("ffmpeg_filter", chain);
         const auto [same, changed] = previewVsExport(still, PC::kFilterId, {{PC::kChainKey, chain}});
         std::printf("%s: preview vs export %.2f (vs no effect %.2f)\n", qPrintable(chain), same, changed);
         CHECK(same < 3.5); // scaled twice (to project size and back): soft edges differ a little
@@ -458,7 +458,7 @@ void fxNode()
     // Code nobody trusted passes the picture through (core/CodeTrust.h); trusted, it runs
     CHECK(Picture::Comp::runNode("fx", {{"effect", "ffmpeg_filter"}, {"e_chain", "negate"}}, {{"src", src}}, opt, &out));
     if (CHECK_EQ(out.px.size(), g.size())) CHECK_EQ(int(out.px[4 * 5]), int(g[4 * 5]));
-    CodeTrust::trust(QStringLiteral("negate"));
+    CodeTrust::trust("ffmpeg_filter", QStringLiteral("negate"));
     CHECK(Picture::Comp::runNode("fx", {{"effect", "ffmpeg_filter"}, {"e_chain", "negate"}}, {{"src", src}}, opt, &out));
     if (CHECK_EQ(out.px.size(), g.size())) CHECK_EQ(int(out.px[4 * 5]), 255 - g[4 * 5]);
     // The fx node with a custom effect is never cached as static (the chain may use the time)

@@ -68,41 +68,41 @@ int main(int argc, char** argv)
     {
         const QString mine = dir.filePath("mine.xml");
         CodeTrust::resetForTests();
-        CodeTrust::trust("negate");
+        CodeTrust::trust("ffmpeg_filter", "negate");
         QString err;
         CHECK(Presets::save(filterClip("negate"), "Mine", mine, &err));
-        CHECK(CodeTrust::remembered(mine, {"negate"}));
+        CHECK(CodeTrust::remembered(mine, {CodeTrust::identityOf("ffmpeg_filter", "negate")}));
         CodeTrust::resetForTests(); // a new run
-        CHECK(!CodeTrust::isTrusted("negate"));
+        CHECK(!CodeTrust::isTrusted("ffmpeg_filter", "negate"));
         const Presets::Preset p = Presets::load(mine);
         const Presets::Mapped m = Presets::map(p);
         CHECK_EQ(m.effects.size(), 1);
         CHECK_EQ(m.effects.value(0).params.value("chain").toString(), QString("negate"));
-        CHECK(CodeTrust::isTrusted("negate"));
+        CHECK(CodeTrust::isTrusted("ffmpeg_filter", "negate"));
     }
     // Someone else's preset (no record; or code the user never trusted): stays untrusted when loaded
     {
         const QString other = dir.filePath("other.xml");
         CodeTrust::resetForTests();
         CHECK(Presets::save(filterClip("hue=s=0"), "Other", other, nullptr));
-        CHECK(!CodeTrust::remembered(other, {"hue=s=0"}));
+        CHECK(!CodeTrust::remembered(other, {CodeTrust::identityOf("ffmpeg_filter", "hue=s=0")}));
         Presets::load(other);
-        CHECK(!CodeTrust::isTrusted("hue=s=0"));
-        CHECK(!CodeTrust::trustWritten("hue=s=0", {})); // seen untrusted in a file: not the caller's own
+        CHECK(!CodeTrust::isTrusted("ffmpeg_filter", "hue=s=0"));
+        CHECK(!CodeTrust::trustWritten("ffmpeg_filter", "hue=s=0", {})); // seen untrusted in a file: not the caller's own
     }
 
     // A template with trusted code: a record for the template's project only, none for the staging file
     {
         clearRecords();
         CodeTrust::resetForTests();
-        CodeTrust::trust("negate");
+        CodeTrust::trust("ffmpeg_filter", "negate");
         ProjectData d;
         d.timeline = emptyTimeline();
         d.timeline.video[0].clips << filterClip("negate");
         QString err, code;
         const auto saved = TemplateLibrary::save(d, "Trust record test", {}, &err, &code);
         if (CHECK(saved.has_value())) {
-            CHECK(CodeTrust::remembered(saved->project, {"negate"}));
+            CHECK(CodeTrust::remembered(saved->project, {CodeTrust::identityOf("ffmpeg_filter", "negate")}));
             CHECK_EQ(recordCount(), 1);
             for (const QString& f : recordFiles())
                 if (!CHECK(QFileInfo::exists(f))) std::printf("       record of a missing file %s\n", qPrintable(f));
@@ -117,20 +117,20 @@ int main(int argc, char** argv)
         for (const QString& f : {kept, gone}) {
             QFile file(f);
             CHECK(file.open(QIODevice::WriteOnly));
-            CodeTrust::remember(f, {"negate"});
+            CodeTrust::remember(f, {CodeTrust::identityOf("ffmpeg_filter", "negate")});
         }
         CHECK_EQ(recordCount(), 2);
         CHECK_EQ(CodeTrust::prune(), 0); // all files there
         QFile::remove(gone);
         CHECK_EQ(CodeTrust::prune(), 0); // done today already
-        CHECK(CodeTrust::remembered(gone, {"negate"}));
+        CHECK(CodeTrust::remembered(gone, {CodeTrust::identityOf("ffmpeg_filter", "negate")}));
         CHECK_EQ(CodeTrust::prune(true), 1);
-        CHECK(!CodeTrust::remembered(gone, {"negate"}));
-        CHECK(CodeTrust::remembered(kept, {"negate"}));
+        CHECK(!CodeTrust::remembered(gone, {CodeTrust::identityOf("ffmpeg_filter", "negate")}));
+        CHECK(CodeTrust::remembered(kept, {CodeTrust::identityOf("ffmpeg_filter", "negate")}));
         CHECK_EQ(recordCount(), 1);
         CHECK_EQ(recordFiles().size(), 1);
         CodeTrust::forget(kept);
-        CHECK(!CodeTrust::remembered(kept, {"negate"}));
+        CHECK(!CodeTrust::remembered(kept, {CodeTrust::identityOf("ffmpeg_filter", "negate")}));
         CHECK_EQ(recordCount(), 0);
     }
     clearRecords();

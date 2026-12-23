@@ -526,6 +526,7 @@ struct Renderer::Impl {
         std::shared_ptr<const Timeline> root;
         int W = 0, H = 0;   // output
         double PW = 0, PH = 0; // project
+        QSize unscaled;        // the same of a nested sequence before the timeline was scaled for an export; empty = as `options` say
         double fps = 25;
         bool preview = false;
         bool bypassGrade = false;
@@ -2002,7 +2003,7 @@ struct Renderer::Impl {
         if (const QSize was = options.timelineSize; !was.isEmpty() && was != options.format.size()) {
             const QSize now = options.format.size();
             const double x = double(was.width()) / now.width(), y = double(was.height()) / now.height();
-            if (std::abs(x / y - 1) < 0.01) at.size = QSizeF(std::round(ctx.PW * x), std::round(ctx.PH * y));
+            if (std::abs(x / y - 1) < 0.01) at.size = ctx.unscaled.isEmpty() ? QSizeF(std::round(ctx.PW * x), std::round(ctx.PH * y)) : QSizeF(ctx.unscaled);
             else at.size *= double(std::min(was.width(), was.height())) / std::min(now.width(), now.height());
         }
         CodeScene::Images images;
@@ -2322,6 +2323,7 @@ struct Renderer::Impl {
                 sub.end = TimelineOps::endFrame(*inner);
                 sub.PW = own.width();
                 sub.PH = own.height();
+                sub.unscaled = it->unscaledSize;
                 sub.W = std::max(1, int(std::lround(fit.width() * sx)));
                 sub.H = std::max(1, int(std::lround(fit.height() * sy)));
                 src = Image(sub.W, sub.H);

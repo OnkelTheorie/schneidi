@@ -1088,6 +1088,9 @@ struct Timeline {
     // For rendering only, in the entries of `nested`: the sequence's resolution (Project::sequenceFormat). A nested
     // sequence of another size than the timeline it lies in is rendered at its own size and fitted in like a clip.
     QSize frameSize;
+    // For rendering only, in the entries of `nested`: the resolution before scaleTimeline made it smaller or larger for
+    // an export of another size (empty = not scaled). A code clip's script keeps these pixels
+    QSize unscaledSize;
     // For editing only: the project's frame rate, set by Project::edit/editSequences before an edit runs, so that
     // values in seconds from a clip's start (comp text from/until, Comp::followHead) follow a cut or head trim.
     // 0 = unknown (a timeline edited outside a Project): those values stay. Never saved, not part of undo.
@@ -1100,7 +1103,7 @@ struct Timeline {
     const QVector<Track>& tracks(TrackKind k) const { return k == TrackKind::Video ? video : audio; }
     Track& track(TrackRef r) { return tracks(r.kind)[r.index]; }
     const Track& track(TrackRef r) const { return tracks(r.kind)[r.index]; }
-    // Same cut (without `nested`/`angles`/`frameSize`/`frameRate`/`audioChannels`, which only serve rendering and editing).
+    // Same cut (without `nested`/`angles`/`frameSize`/`unscaledSize`/`frameRate`/`audioChannels`, which only serve rendering and editing).
     // By hand: enter new fields here, otherwise changes to them do not end up in undo
     bool operator==(const Timeline& o) const
     {

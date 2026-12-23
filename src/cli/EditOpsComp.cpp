@@ -112,7 +112,8 @@ QVariantMap nodeValues(Session& s, const PC::NodeType& k, const QJsonValue& v, c
             // Written by the caller: trusted in this run, unless it is the project's untrusted code sent back; a
             // recipe's code only through its own record (CompRecipes::apply)
             if ((key == QLatin1String("e_chain") || key == QLatin1String("e_code")) && !t_recipeValues)
-                CodeTrust::trustWritten(it.value().toString(), s.project.data());
+                CodeTrust::trustWritten(QLatin1String(key == QLatin1String("e_chain") ? Picture::Custom::kFilterId : Picture::Custom::kShaderId),
+                                        it.value().toString(), s.project.data());
             continue;
         }
         if (!p) {
@@ -857,8 +858,8 @@ QJsonObject compJson(const EffectInstance& e, const ProjectFormat& f, const Clip
             if (r.keyed) o["range_keyframed"] = true; // from/until have keyframes: the range at the clip's start
         }
         if (!PC::find(n.type)) o["available"] = false; // a newer version's kind: passed through
-        for (const char* key : {"e_chain", "e_code"}) // custom code not confirmed (core/CodeTrust.h): passed through
-            if (!CodeTrust::isTrusted(values.value(n.id).value(QLatin1String(key)).toString())) o["untrusted"] = true;
+        for (const auto& [key, language] : {std::pair{"e_chain", Picture::Custom::kFilterId}, std::pair{"e_code", Picture::Custom::kShaderId}}) // custom code not confirmed (core/CodeTrust.h): passed through
+            if (!CodeTrust::isTrusted(QLatin1String(language), values.value(n.id).value(QLatin1String(key)).toString())) o["untrusted"] = true;
         if (clip && n.type == QLatin1String(::Comp::kTrackerType)) // where it lost the point (keys n<id>.seen)
             if (const QVector<::Comp::TrackGap> gaps = ::Comp::trackGaps(*clip, n.id); !gaps.isEmpty()) {
                 QJsonArray lost;

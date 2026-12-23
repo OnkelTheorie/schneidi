@@ -254,9 +254,9 @@ void testInk()
     CHECK_EQ(e.effectId, QString("shader"));
     const QString code = e.params.value("code").toString();
     CHECK(code.contains("vec4 effect(vec2 uv)"));
-    CHECK(CodeTrust::isTrusted(code));
-    CHECK(CodeTrust::admit("/somewhere/of-a-friend.schneidi", {code}));
-    CHECK(!CodeTrust::isTrusted(code + "\n// changed"));
+    CHECK(CodeTrust::isTrusted("shader", code));
+    CHECK(CodeTrust::admit("/somewhere/of-a-friend.schneidi", {CodeTrust::identityOf("shader", code)}));
+    CHECK(!CodeTrust::isTrusted("shader", code + "\n// changed"));
     CHECK_EQ(e.params.value("p3").toDouble(), 0.0); // no strips until a tempo is set
 
     if (QString why; !Picture::Custom::shaderRenderable(&why)) {

@@ -799,7 +799,7 @@ QJsonObject clipJson(const Project& p, const Clip& c, TrackRef ref)
             // Custom code the user did not confirm (core/CodeTrust.h): kept, skipped until trusted
             if (e.effectId != QLatin1String(::Comp::kEffectId))
                 for (const CodeTrust::Item& it : CodeTrust::itemsOf(e))
-                    if (!CodeTrust::isTrusted(it.code)) eo["untrusted"] = true;
+                    if (!CodeTrust::isTrusted(it)) eo["untrusted"] = true;
             fx << eo;
         }
         o["effects"] = fx;

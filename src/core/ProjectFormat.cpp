@@ -272,6 +272,7 @@ void scaleTimeline(Timeline& tl, QSize from, QSize to)
     if (tl.nested) {
         auto nested = std::make_shared<NestedTimelines>(*tl.nested);
         for (Timeline& n : *nested) {
+            if (n.unscaledSize.isEmpty()) n.unscaledSize = n.frameSize;
             if (n.frameSize.isEmpty() || n.frameSize == from) {
                 scaleTimeline(n, from, to);
                 if (!n.frameSize.isEmpty()) n.frameSize = to;

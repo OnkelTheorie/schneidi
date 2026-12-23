@@ -182,7 +182,7 @@ int main(int argc, char** argv)
         const QImage before = frameWhere(
             engine, [&] { set = w.editor()->setCompGraph({clipId}, g, values, CompUi::kinds(), &why); }, hasPicture);
         if (!CHECK(set)) continue;
-        CHECK(!CodeTrust::isTrusted(code)); // set by an op of someone else's file: not trusted
+        CHECK(!CodeTrust::isTrusted(effect, code)); // set by an op of someone else's file: not trusted
         w.openComp(clipId);
         CompPage* page = w.compPage();
         if (!CHECK(page)) return Check::result();
@@ -203,7 +203,7 @@ int main(int argc, char** argv)
                                         [&](const QImage& i) { return !negates || negativeOf(before, i); });
         if (negates) CHECK(negativeOf(before, after));
         settle();
-        CHECK(CodeTrust::isTrusted(code));
+        CHECK(CodeTrust::isTrusted(effect, code));
         CHECK_EQ(undo->index(), idx); // trust is no project change
         CHECK(!allow->isVisibleTo(ins));
         CHECK(!skipped->isVisibleTo(ins));
@@ -227,7 +227,7 @@ int main(int argc, char** argv)
             edit->setPlainText("hflip");
             applyButton->click();
             settle();
-            CHECK(CodeTrust::isTrusted("hflip"));
+            CHECK(CodeTrust::isTrusted("ffmpeg_filter", "hflip"));
             auto* allow = ins->findChild<QPushButton*>("allowCode");
             CHECK(allow && !allow->isVisibleTo(ins));
         }
@@ -256,7 +256,7 @@ int main(int argc, char** argv)
         return Check::result();
     }
     const QStringList codes = CompRecipes::customCode(*r);
-    CHECK_EQ(codes, QStringList{"vflip"});
+    CHECK_EQ(codes, QStringList{CodeTrust::identityOf("ffmpeg_filter", "vflip")});
     {
         // "Nicht ausführen": applied (one undo step), the code stays skipped and is not remembered
         bool asked = false;
@@ -267,7 +267,7 @@ int main(int argc, char** argv)
         CHECK(asked);
         CHECK(g_asked.startsWith("Dieses Rezept enthält Code")); // a recipe, not a project
         CHECK_EQ(undo->index(), idx + 1);
-        CHECK(!CodeTrust::isTrusted("vflip"));
+        CHECK(!CodeTrust::isTrusted("ffmpeg_filter", "vflip"));
         CHECK(!CodeTrust::remembered(r->file, codes));
         CHECK_EQ(CompUi::untrustedCode(*clip(), 2), QString("vflip"));
         undo->undo();
@@ -279,7 +279,7 @@ int main(int argc, char** argv)
         settle();
         CHECK(asked);
         CHECK_EQ(undo->index(), idx + 1);
-        CHECK(CodeTrust::isTrusted("vflip"));
+        CHECK(CodeTrust::isTrusted("ffmpeg_filter", "vflip"));
         CHECK(CodeTrust::remembered(r->file, codes));
         CHECK(CompUi::untrustedCode(*clip(), 2).isEmpty());
         undo->undo();
@@ -290,7 +290,7 @@ int main(int argc, char** argv)
         w.applyRecipe({clipId}, recipe);
         settle();
         CHECK(!asked);
-        CHECK(CodeTrust::isTrusted("vflip"));
+        CHECK(CodeTrust::isTrusted("ffmpeg_filter", "vflip"));
         undo->undo();
 
         // A recipe without custom code asks nothing

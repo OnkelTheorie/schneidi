@@ -6,7 +6,8 @@
 //   random() and noise() come from the clip's seed, there is no Date. Seeking, playing and exporting give the same.
 // - One engine per thread; any number of threads may draw at once.
 // - The script reaches no file and no network. A picture taking longer than the time limit is stopped; a script that
-//   was stopped kStrikes times is not run again until check() or retry(). Lists and texts have a size limit.
+//   was stopped kStrikes times is not run again until check() or retry(). Lists and texts have a size limit, so that no
+//   single call blocks; the memory of a script is NOT limited (many texts, many lists): trust is what protects.
 // - Never decides about trust itself except in paint() (core/CodeTrust.h): callers of draw()/check() ask first.
 
 #include "core/ProjectFormat.h"

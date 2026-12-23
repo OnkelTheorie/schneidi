@@ -65,10 +65,11 @@ void placeholder(QPainter& p, QSizeF size, const QString& title, const QString& 
 // Errors of this run, one per clip: they count while `key` (script, values, seed, files) is what the clip has now
 struct Record {
     QString key;
-    QSizeF size;
+    Moment at; // the size, frame rate and length it ran with: a script sees them, others are tried again
     Outcome last;
     int strikes = 0;
 };
+bool sameShape(const Moment& a, const Moment& b) { return a.size == b.size && a.fps == b.fps && a.duration == b.duration; }
 std::mutex g_recordMutex;
 QHash<int, Record>& records()
 {
@@ -95,7 +96,7 @@ void noteError(const CodeStyle& c, const Moment& at, const Outcome& o)
     std::lock_guard lock(g_recordMutex);
     if (records().size() > 200) records().clear();
     Record& r = records()[at.clip];
-    if (const QString key = keyOf(c); r.key != key || r.size != at.size) r = Record{key, at.size, {}, 0};
+    if (const QString key = keyOf(c); r.key != key || !sameShape(r.at, at)) r = Record{key, at, {}, 0};
     const bool first = r.last.ok;
     r.last = o;
     if (o.timeout) ++r.strikes;
@@ -270,7 +271,7 @@ Outcome failed(const QString& error, int line = 0)
 Outcome outcomeOf(const QJSValue& e, int lines)
 {
     QString text = e.toString().section(QLatin1Char('\n'), 0, 0);
-    static const QRegularExpression address(QStringLiteral("(object )?\\S*Canvas\\(0x[0-9a-fA-F]+\\)"));
+    static const QRegularExpression address(QStringLiteral("\\S*Canvas\\(0x[0-9a-fA-F]+\\)|(object )?\\[object ctx\\]"));
     text.replace(address, QStringLiteral("ctx"));
     if (text.contains(QLatin1String("Unable to determine callable overload")))
         text = QStringLiteral("TypeError: a ctx command got too few or wrong values");
@@ -374,8 +375,10 @@ Host::Script script(const QString& source)
     s.outcome = limited(h, lines, [&] { return h.js.evaluate(wrapped, QStringLiteral("scene")); }, &s.factory);
     if (s.outcome.ok && !s.factory.isCallable()) s.outcome = failed(QStringLiteral("the script closes more brackets than it opens"));
     if (s.outcome.ok) {
-        h.seed.call({1});
-        s.outcome = limited(h, lines, [&] { return h.params.call({s.factory}); }, nullptr,
+        s.outcome = limited(h, lines, [&] {
+            h.seed.call({1});
+            return h.params.call({s.factory});
+        }, nullptr,
                             [&](const QJSValue& declared) { return readParams(declared, s.params); });
     }
     if (s.outcome.timeout) {
@@ -413,22 +416,22 @@ Outcome draw(QPainter& painter, const CodeStyle& code, const Moment& at, const I
     Host::Script s = script(code.source);
     if (!s.outcome.ok) return s.outcome;
     Host& h = host();
-    QJSValue input = h.js.newObject();
-    for (const Param& p : s.params) input.setProperty(p.name, h.js.toScriptValue(valueOf(p, code.values)));
-    input.setProperty(QStringLiteral("duration"), at.duration);
-    input.setProperty(QStringLiteral("fps"), at.fps);
-    input.setProperty(QStringLiteral("seed"), code.seed);
-    h.seed.call({code.seed});
     painter.save();
     painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
-    h.canvas.begin(&painter, &images);
+    // Everything that touches the engine is within the limit, the preparation too
     const Outcome o = limited(h, lineCount(code.source), [&] {
+        QJSValue input = h.js.newObject();
+        for (const Param& p : s.params) input.setProperty(p.name, h.js.toScriptValue(valueOf(p, code.values)));
+        input.setProperty(QStringLiteral("duration"), at.duration);
+        input.setProperty(QStringLiteral("fps"), at.fps);
+        input.setProperty(QStringLiteral("seed"), code.seed);
+        h.seed.call({code.seed});
+        h.canvas.begin(&painter, &images);
         return h.draw.call({s.factory, h.ctx, at.t, at.size.width(), at.size.height(), input});
     });
     h.canvas.finish();
     painter.restore();
     if (o.timeout) {
-        input = {};
         // s.factory still belongs to the engine: it goes with this scope, the engine right after its last value
         s.factory = {};
         hostSlot().reset();
@@ -570,7 +573,7 @@ void paint(uint8_t* rgba, int w, int h, QPoint origin, QSize output, const CodeS
         {
             std::lock_guard lock(g_recordMutex);
             known = recordOf(at.clip, code);
-            if (known.size != at.size) known = {}; // another format: tried again
+            if (!sameShape(known.at, at)) known = {};
         }
         Outcome o = known.last;
         if (known.strikes < kStrikes) {

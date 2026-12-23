@@ -486,7 +486,7 @@ QVariant effectValue(const EffectDescriptor& d, const QString& key, const QJsonV
         else if (d.id == QLatin1String(Picture::Custom::kShaderId)) why = Picture::Custom::checkShader(text);
         if (!why.isEmpty()) fail("BAD_ARGUMENT", QString("%1.%2: %3").arg(d.id, key, why));
         // The caller's own code (core/CodeTrust.h); the project's untrusted code sent back stays untrusted
-        if (Picture::Custom::isCustom(d.id)) CodeTrust::trustWritten(text, project.data());
+        if (Picture::Custom::isCustom(d.id)) CodeTrust::trustWritten(d.id, text, project.data());
         return text;
     }
     }

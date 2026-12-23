@@ -19,6 +19,7 @@ constexpr double kFar = 1e6;        // coordinates beyond it are drawn at it
 constexpr int kMaxElements = 200000; // of one path
 constexpr int kMaxSaves = 500;
 constexpr int kMaxText = 5000;      // characters of one text
+constexpr size_t kMaxGradients = 50000; // of one picture
 constexpr double kRefPx = 200;      // font size the outlines are made at
 
 double limited(double v) { return std::clamp(v, -kFar, kFar); }
@@ -106,8 +107,8 @@ bool parseColor(const QString& text, QColor* out)
 
 QBrush CanvasGradient::brush() const
 {
-    if (m_stops.isEmpty()) return Qt::NoBrush;
-    QGradientStops stops = m_stops;
+    if (this->stops.isEmpty()) return Qt::NoBrush;
+    QGradientStops stops = this->stops;
     std::stable_sort(stops.begin(), stops.end(), [](const QGradientStop& a, const QGradientStop& b) { return a.first < b.first; });
     bool reversed = false;
     const auto with = [&](QGradient g) {
@@ -121,9 +122,9 @@ QBrush CanvasGradient::brush() const
         g.setStops(stops);
         return QBrush(g);
     };
-    const std::vector<double>& v = m_values;
-    if (m_kind == Linear) return with(QLinearGradient(v[0], v[1], v[2], v[3]));
-    if (m_kind == Conic) {
+    const std::vector<double>& v = values;
+    if (kind == Linear) return with(QLinearGradient(v[0], v[1], v[2], v[3]));
+    if (kind == Conic) {
         // Canvas runs clockwise from the angle, Qt counter-clockwise
         reversed = true;
         return with(QConicalGradient(v[1], v[2], -v[0] * 180 / M_PI));
@@ -135,19 +136,19 @@ QBrush CanvasGradient::brush() const
                                 QPointF(v[inner], v[inner + 1]), std::max(0.0, v[inner + 2])));
 }
 
-void CanvasGradient::addColorStop(double at, const QString& color)
+void Canvas::addColorStop(int gradient, double at, const QString& color)
 {
     QColor c;
-    QJSEngine* js = qjsEngine(this);
+    if (gradient < 0 || size_t(gradient) >= m_gradients.size()) return;
     if (!(at >= 0 && at <= 1)) {
-        if (js) js->throwError(QJSValue::RangeError, QStringLiteral("addColorStop: the place must be 0..1"));
+        m_js->throwError(QJSValue::RangeError, QStringLiteral("addColorStop: the place must be 0..1"));
         return;
     }
     if (!parseColor(color, &c)) {
-        if (js) js->throwError(QJSValue::TypeError, QStringLiteral("addColorStop: unknown color '%1'").arg(color.left(40)));
+        error(QStringLiteral("addColorStop: unknown color '%1'").arg(color.left(40)));
         return;
     }
-    if (m_stops.size() < 256) m_stops.append({at, c});
+    if (QGradientStops& stops = m_gradients[size_t(gradient)].stops; stops.size() < 256) stops.append({at, c});
 }
 
 void Canvas::begin(QPainter* painter, const QHash<QString, QImage>* images)
@@ -160,7 +161,7 @@ void Canvas::begin(QPainter* painter, const QHash<QString, QImage>* images)
     m_stack.clear();
     m_path = {};
     m_pathCtm = {};
-    setObjectName({}); // the only property of the object itself a script could leave something in
+    m_gradients.clear();
     if (m_faces.size() > 64) m_faces.clear();
     if (m_smaller.size() > 16) m_smaller.clear();
 }
@@ -172,14 +173,15 @@ void Canvas::finish()
     m_p = &m_idle;
     m_images = nullptr;
     m = State{};
+    m_gradients.clear();
 }
 
 void Canvas::error(const QString& what) { m_js->throwError(QJSValue::TypeError, what); }
 
-void Canvas::setPaint(Paint& p, const QJSValue& v, const char* name)
+void Canvas::setPaint(Paint& p, const QJSValue& v, int gradient, const char* name)
 {
-    if (auto* g = qobject_cast<CanvasGradient*>(v.toQObject())) {
-        p.gradient = g;
+    if (gradient >= 0 && size_t(gradient) < m_gradients.size()) {
+        p.gradient = gradient;
         p.value = v;
         return;
     }
@@ -188,7 +190,7 @@ void Canvas::setPaint(Paint& p, const QJSValue& v, const char* name)
         error(QStringLiteral("%1: unknown color '%2'").arg(QLatin1String(name), v.toString().left(40)));
         return;
     }
-    p.gradient = nullptr;
+    p.gradient = -1;
     p.color = c;
     p.value = v;
 }
@@ -510,13 +512,13 @@ void Canvas::drawShaded(const QRectF& bounds, const std::function<void(QPainter&
 void Canvas::fillPath(const QPainterPath& path, const Paint& paint)
 {
     if (path.isEmpty()) return;
-    const QBrush brush = paint.brush();
+    const QBrush brush = this->brush(paint);
     drawShaded(path.controlPointRect(), [&](QPainter& p) { p.fillPath(path, brush); });
 }
 
 QPen Canvas::pen(double pathLength) const
 {
-    QPen pen(m.stroke.brush(), m.lineWidth, Qt::SolidLine, m.cap, m.join);
+    QPen pen(brush(m.stroke), m.lineWidth, Qt::SolidLine, m.cap, m.join);
     pen.setMiterLimit(m.miter);
     double sum = 0;
     for (double d : m.dash) sum += d;
@@ -668,7 +670,7 @@ void Canvas::drawText(const QString& given, double x, double y, double maxWidth,
     t.translate(limited(x), limited(y));
     t.scale(k * squeeze, k);
     if (!stroke && hasEmoji(text)) {
-        const QPen pen(m.fill.brush(), 0);
+        const QPen pen(brush(m.fill), 0);
         drawShaded(t.mapRect(QRectF(dx, dy - fm.ascent() * 1.2, width, fm.height() * 1.4)), [&](QPainter& p) {
             p.save();
             p.setTransform(t, true);
@@ -708,29 +710,38 @@ QJSValue Canvas::measureText(const QString& text)
     return o;
 }
 
-QJSValue Canvas::createLinearGradient(double x0, double y0, double x1, double y1)
+int Canvas::addGradient(CanvasGradient::Kind kind, std::vector<double> values)
+{
+    if (m_gradients.size() >= kMaxGradients) {
+        error(QStringLiteral("more than %1 gradients in one picture").arg(kMaxGradients));
+        return -1;
+    }
+    m_gradients.push_back({kind, std::move(values), {}});
+    return int(m_gradients.size()) - 1;
+}
+int Canvas::createLinearGradient(double x0, double y0, double x1, double y1)
 {
     if (!finite(x0, y0, x1, y1)) {
         error(QStringLiteral("createLinearGradient: x0, y0, x1, y1 must be numbers"));
-        return {};
+        return -1;
     }
-    return m_js->newQObject(new CanvasGradient(CanvasGradient::Linear, {x0, y0, x1, y1})); // owned by the script engine
+    return addGradient(CanvasGradient::Linear, {x0, y0, x1, y1});
 }
-QJSValue Canvas::createRadialGradient(double x0, double y0, double r0, double x1, double y1, double r1)
+int Canvas::createRadialGradient(double x0, double y0, double r0, double x1, double y1, double r1)
 {
     if (!finite(x0, y0, r0, x1, y1, r1) || r0 < 0 || r1 < 0) {
         error(QStringLiteral("createRadialGradient: x0, y0, r0, x1, y1, r1 must be numbers, the radii not negative"));
-        return {};
+        return -1;
     }
-    return m_js->newQObject(new CanvasGradient(CanvasGradient::Radial, {x0, y0, r0, x1, y1, r1}));
+    return addGradient(CanvasGradient::Radial, {x0, y0, r0, x1, y1, r1});
 }
-QJSValue Canvas::createConicGradient(double from, double x, double y)
+int Canvas::createConicGradient(double from, double x, double y)
 {
     if (!finite(from, x, y)) {
         error(QStringLiteral("createConicGradient: angle, x, y must be numbers"));
-        return {};
+        return -1;
     }
-    return m_js->newQObject(new CanvasGradient(CanvasGradient::Conic, {from, x, y}));
+    return addGradient(CanvasGradient::Conic, {from, x, y});
 }
 
 const QImage* Canvas::image(const QString& name)

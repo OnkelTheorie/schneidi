@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
-// What the script of a code clip gets as `ctx` (CodeScene.h): the Canvas-2D commands on a QPainter. Coordinates are
+// The Canvas-2D commands a code clip's script calls (CodeScene.h) on a QPainter. The script never holds this object: its
+// `ctx` is a plain one in front of it (assets/codeclip/prelude.js, facade: a new command must be listed there), because
+// every QObject also answers to connect(), objectName, deleteLater() … Coordinates are
 // project pixels whatever the size drawn; a path keeps its place when the transform changes afterwards, like in a
 // browser. Unknown colours, modes and pictures are errors (a browser ignores them silently). Text is drawn as
 // outlines of one large reference size: the same letters at every size, no jumping while it grows.
@@ -26,25 +28,18 @@ class QJSEngine;
 
 namespace Picture::CodeScene {
 
-
-class CanvasGradient : public QObject {
-    Q_OBJECT
-public:
+struct CanvasGradient {
     enum Kind { Linear, Radial, Conic };
-    CanvasGradient(Kind kind, std::vector<double> values) : m_kind(kind), m_values(std::move(values)) {}
+    Kind kind = Linear;
+    std::vector<double> values;
+    QGradientStops stops;
     QBrush brush() const;
-    Q_INVOKABLE void addColorStop(double at, const QString& color);
-
-private:
-    Kind m_kind;
-    std::vector<double> m_values;
-    QGradientStops m_stops;
 };
 
 class Canvas : public QObject {
     Q_OBJECT
-    Q_PROPERTY(QJSValue fillStyle READ fillStyle WRITE setFillStyle)
-    Q_PROPERTY(QJSValue strokeStyle READ strokeStyle WRITE setStrokeStyle)
+    Q_PROPERTY(QJSValue fillStyle READ fillStyle)
+    Q_PROPERTY(QJSValue strokeStyle READ strokeStyle)
     Q_PROPERTY(double lineWidth READ lineWidth WRITE setLineWidth)
     Q_PROPERTY(QString lineCap READ lineCap WRITE setLineCap)
     Q_PROPERTY(QString lineJoin READ lineJoin WRITE setLineJoin)
@@ -69,9 +64,10 @@ public:
     void finish();
 
     QJSValue fillStyle() const { return m.fill.value; }
-    void setFillStyle(const QJSValue& v) { setPaint(m.fill, v, "fillStyle"); }
     QJSValue strokeStyle() const { return m.stroke.value; }
-    void setStrokeStyle(const QJSValue& v) { setPaint(m.stroke, v, "strokeStyle"); }
+    // `v` as the script gave it; gradient = its number when it is one, else -1
+    Q_INVOKABLE void setFill(const QJSValue& v, int gradient) { setPaint(m.fill, v, gradient, "fillStyle"); }
+    Q_INVOKABLE void setStroke(const QJSValue& v, int gradient) { setPaint(m.stroke, v, gradient, "strokeStyle"); }
     double lineWidth() const { return m.lineWidth; }
     void setLineWidth(double v) { if (v > 0) m.lineWidth = std::min(v, 1e5); }
     QString lineCap() const;
@@ -138,9 +134,11 @@ public:
     Q_INVOKABLE void strokeText(const QString& text, double x, double y, double maxWidth = 0);
     Q_INVOKABLE QJSValue measureText(const QString& text);
 
-    Q_INVOKABLE QJSValue createLinearGradient(double x0, double y0, double x1, double y1);
-    Q_INVOKABLE QJSValue createRadialGradient(double x0, double y0, double r0, double x1, double y1, double r1);
-    Q_INVOKABLE QJSValue createConicGradient(double from, double x, double y);
+    // Numbers of the picture's gradients
+    Q_INVOKABLE int createLinearGradient(double x0, double y0, double x1, double y1);
+    Q_INVOKABLE int createRadialGradient(double x0, double y0, double r0, double x1, double y1, double r1);
+    Q_INVOKABLE int createConicGradient(double from, double x, double y);
+    Q_INVOKABLE void addColorStop(int gradient, double at, const QString& color);
 
     // The pictures of the project given to the clip, by name: (name, x, y), (name, x, y, w, h) or
     // (name, sx, sy, sw, sh, x, y, w, h)
@@ -150,10 +148,9 @@ public:
 
 private:
     struct Paint {
-        QJSValue value;                     // as set: keeps a gradient alive
+        QJSValue value; // as set
         QColor color = Qt::black;
-        const CanvasGradient* gradient = nullptr;
-        QBrush brush() const { return gradient ? gradient->brush() : QBrush(color); }
+        int gradient = -1; // its number, -1 = the color
     };
     struct State {
         Paint fill, stroke;
@@ -176,7 +173,9 @@ private:
     };
 
     void error(const QString& what);
-    void setPaint(Paint& p, const QJSValue& v, const char* name);
+    void setPaint(Paint& p, const QJSValue& v, int gradient, const char* name);
+    int addGradient(CanvasGradient::Kind kind, std::vector<double> values);
+    QBrush brush(const Paint& p) const { return p.gradient >= 0 ? m_gradients[size_t(p.gradient)].brush() : QBrush(p.color); }
     bool usable() const; // the transform can draw (not scaled to nothing)
     void place();        // the path in the coordinates of the current transform
     bool room();         // the path may grow
@@ -199,6 +198,7 @@ private:
     QTransform m_base;
     State m;
     std::vector<State> m_stack;
+    std::vector<CanvasGradient> m_gradients; // of this picture
     QPainterPath m_path;
     QTransform m_pathCtm;
     QHash<QString, Face> m_faces;

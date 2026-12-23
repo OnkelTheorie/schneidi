@@ -1252,7 +1252,7 @@ void Inspector::buildCodeSection(QVBoxLayout* page,
         if (CodeScene::available()) {
             const ProjectFormat f = m_editor->project()->timelineFormat();
             const double fps = f.rate.fps();
-            const CodeScene::Report r = CodeScene::check(code, f, c->in / fps, c->length() / fps, CodeScene::readImages(code, true));
+            const CodeScene::Report r = CodeScene::check(code, f, c->in / fps, c->length() / fps, CodeScene::readImages(code, false));
             if (!r.outcome.ok) {
                 shown->failed = code.source;
                 error->setText(errorText(r.outcome));

@@ -86,12 +86,12 @@ int main(int argc, char** argv)
         answer("trustSkip", &asked);
         CHECK(!TrustDialog::askForProject(nullptr, d, path));
         CHECK(asked);
-        CHECK(!CodeTrust::isTrusted("negate\nhue=s=0"));
+        CHECK(!CodeTrust::isTrusted("ffmpeg_filter", "negate\nhue=s=0"));
         CHECK(!CodeTrust::remembered(path, CodeTrust::codes(d)));
         answer("trustRun", &asked);
         CHECK(TrustDialog::askForProject(nullptr, d, path));
         CHECK(asked);
-        CHECK(CodeTrust::isTrusted("negate\nhue=s=0"));
+        CHECK(CodeTrust::isTrusted("ffmpeg_filter", "negate\nhue=s=0"));
         CHECK(CodeTrust::remembered(path, CodeTrust::codes(d)));
         // Trusted now: no question
         answer("trustSkip", &asked);
@@ -115,13 +115,13 @@ int main(int argc, char** argv)
     w.disableAutosave();
     const QString shared = dir.filePath("shared.schneidi");
     CHECK(ProjectFile::save(project("negate"), shared, nullptr));
-    CHECK(!CodeTrust::remembered(shared, {"negate"})); // nobody trusted it: no record written
+    CHECK(!CodeTrust::remembered(shared, {CodeTrust::identityOf("ffmpeg_filter", "negate")})); // nobody trusted it: no record written
     {
         bool asked = false;
         answer("trustSkip", &asked);
         CHECK(w.openProject(shared));
         CHECK(asked);
-        CHECK(!CodeTrust::isTrusted("negate"));
+        CHECK(!CodeTrust::isTrusted("ffmpeg_filter", "negate"));
         // The inspector of the clip: "Code erlauben" shown, allowing trusts the code
         w.liveSelection()->set({1});
         QApplication::processEvents();
@@ -129,7 +129,7 @@ int main(int argc, char** argv)
         if (CHECK(allow)) {
             CHECK(!allow->isHidden());
             allow->click();
-            CHECK(CodeTrust::isTrusted("negate"));
+            CHECK(CodeTrust::isTrusted("ffmpeg_filter", "negate"));
             CHECK(allow->isHidden());
         }
     }
@@ -139,13 +139,13 @@ int main(int argc, char** argv)
         answer("trustRun", &asked);
         CHECK(w.openProject(shared));
         CHECK(asked);
-        CHECK(CodeTrust::isTrusted("negate"));
+        CHECK(CodeTrust::isTrusted("ffmpeg_filter", "negate"));
         CodeTrust::resetForTests(); // the next run: remembered
         answer("trustSkip", &asked);
         CHECK(w.openProject(shared));
         QApplication::processEvents();
         CHECK(!asked);
-        CHECK(CodeTrust::isTrusted("negate"));
+        CHECK(CodeTrust::isTrusted("ffmpeg_filter", "negate"));
     }
     // An AI passing trust_custom_code:true in the app: the user is asked, a "no" keeps the code skipped
     resetAll();
@@ -153,7 +153,7 @@ int main(int argc, char** argv)
         bool asked = false;
         answer("trustSkip", &asked);
         CHECK(w.openProject(shared));
-        CHECK(!CodeTrust::isTrusted("negate"));
+        CHECK(!CodeTrust::isTrusted("ffmpeg_filter", "negate"));
         Cli::Live::Server server(&w);
         if (CHECK(server.start(&err))) {
             const auto editTrusting = [&server] {
@@ -165,12 +165,12 @@ int main(int argc, char** argv)
             answer("trustSkip", &asked);
             const QString refused = editTrusting();
             CHECK(asked);
-            CHECK(!CodeTrust::isTrusted("negate"));
+            CHECK(!CodeTrust::isTrusted("ffmpeg_filter", "negate"));
             if (!CHECK(refused.contains("did not allow"))) std::printf("       %s\n", qPrintable(refused));
             answer("trustRun", &asked);
             editTrusting();
             CHECK(asked);
-            CHECK(CodeTrust::isTrusted("negate"));
+            CHECK(CodeTrust::isTrusted("ffmpeg_filter", "negate"));
             // Trusted now: asks no more
             answer("trustSkip", &asked);
             editTrusting();
