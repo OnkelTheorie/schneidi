@@ -964,6 +964,31 @@ bool gameSoundTrack(Session& s, const Track& t)
     return any;
 }
 
+enum class TrackRoleHint { Unknown, Voice, Game };
+
+// What a track's names say for `duck` with threshold_db:'auto':
+// - Voice: track name, a clip's stream title, or a single-stream untitled file's base name says microphone/voice;
+//   always stays voice (-35 dBFS), never reclassified by sound.
+// - Game: gameSoundTrack() recognizes game sound by stream title or game folder/file name.
+// - Unknown: names say nothing (e.g. Medal's "Track 1/2/3", untitled tracks) -> decided by Ducking::isConstantSound.
+TrackRoleHint duckTrackHint(Session& s, const Track& t)
+{
+    if (Transcript::isVoiceName(t.name)) return TrackRoleHint::Voice;
+    bool any = false;
+    for (const Clip& c : t.clips) {
+        if (c.kind != ClipKind::Media || !c.enabled || c.mediaPath.isEmpty()) continue;
+        any = true;
+        const MediaInfo* m = s.project.mediaInfo(c.mediaPath);
+        const QString title = m ? m->audioStreams.value(c.audioStream).title : QString();
+        if (Transcript::isVoiceName(title)) return TrackRoleHint::Voice;
+        const int streams = m ? m->audioStreamCount() : 1;
+        if (streams <= 1 && title.isEmpty() && Transcript::isVoiceName(QFileInfo(c.mediaPath).completeBaseName()))
+            return TrackRoleHint::Voice;
+    }
+    if (!any) return TrackRoleHint::Unknown;
+    return gameSoundTrack(s, t) ? TrackRoleHint::Game : TrackRoleHint::Unknown;
+}
+
 // Ducking: lower the music (target clips) while the voice/game tracks (`under`) have sound, with volume keyframes
 // (ramps of `attack` before and `release` after each sound; pauses shorter than `hold` stay ducked)
 void opDuck(Session& s, const QJsonObject& op)
@@ -1037,30 +1062,78 @@ void opDuck(Session& s, const QJsonObject& op)
     if (op.contains("release")) params.release = timeOf(s, op, "release");
     if (op.contains("hold")) params.hold = timeOf(s, op, "hold");
     if (TimelineOps::endFrame(tl) <= 0) s.failEmpty();
-    QVector<int> game, rest = voice;
-    if (autoThreshold)
-        for (const int v : voice)
-            if (gameSoundTrack(s, cur.audio.value(v))) game << v;
-    for (const int g : game) rest.removeAll(g);
+    const int bridge = params.hold + params.attack + params.release;
     const auto names = [](const QVector<int>& l) {
         QStringList n;
         for (const int i : l) n << QString("A%1").arg(i + 1);
         return n.join(',');
     };
+    QVector<int> game, rest;
+    QStringList gameDbs, decisions;
     std::optional<Ducking::Ranges> ranges = Ducking::Ranges{};
-    if (!rest.isEmpty()) ranges = AudioAnalysis::soundRanges(f, tl, rest, params);
     int restCovered = 0; // the voice and recorded sound alone (the hint about a higher threshold is about them)
-    if (ranges)
-        for (const auto& [from, to] : *ranges) restCovered += to - from;
-    double gameDb = params.thresholdDb;
-    if (ranges && !game.isEmpty()) {
-        const auto peaks = AudioAnalysis::tracksFramePeaks(f, tl, game);
-        if (!peaks) ranges.reset();
-        else {
-            Ducking::Params gp = params;
-            gp.thresholdDb = gameDb = Ducking::gameThreshold(*peaks);
-            ranges = Ducking::unite(*ranges, Ducking::soundRanges(*peaks, 0, gp), params.hold + params.attack + params.release);
+    if (!autoThreshold) {
+        rest = voice;
+        ranges = AudioAnalysis::soundRanges(f, tl, rest, params);
+        if (ranges)
+            for (const auto& [from, to] : *ranges) restCovered += to - from;
+    } else {
+        Ducking::Ranges restRanges;
+        for (const int v : voice) {
+            const Track& tr = cur.audio.value(v);
+            const QString ref = QString("A%1").arg(v + 1);
+            const auto peaks = AudioAnalysis::tracksFramePeaks(f, tl, {v});
+            if (!peaks) {
+                ranges.reset();
+                break;
+            }
+            const TrackRoleHint hint = duckTrackHint(s, tr);
+            bool asGame = hint == TrackRoleHint::Game;
+            double share = 0;
+            if (hint == TrackRoleHint::Unknown) {
+                // Only inspect frames covered by enabled clips on this track so empty timeline tails don't dilute it
+                std::vector<bool> onTrack(peaks->size(), false);
+                for (const Clip& c : tr.clips) {
+                    if (!c.enabled) continue;
+                    const int a = std::max(0, c.start);
+                    const int b = std::min(int(peaks->size()), c.start + c.length());
+                    for (int i = a; i < b; ++i) onTrack[size_t(i)] = true;
+                }
+                std::vector<float> active;
+                active.reserve(peaks->size());
+                for (size_t i = 0; i < peaks->size(); ++i)
+                    if (onTrack[i]) active.push_back((*peaks)[i]);
+                asGame = Ducking::isConstantSound(active, params.thresholdDb, &share);
+            }
+            if (asGame) {
+                game << v;
+                Ducking::Params gp = params;
+                gp.thresholdDb = Ducking::gameThreshold(*peaks);
+                gameDbs << QString::number(gp.thresholdDb, 'f', 1);
+                ranges = Ducking::unite(*ranges, Ducking::soundRanges(*peaks, 0, gp), bridge);
+                decisions << (hint == TrackRoleHint::Game
+                                  ? QString("%1: game sound (by name, threshold_db %2)").arg(ref).arg(gp.thresholdDb, 0, 'f', 1)
+                                  : QString("%1: game sound (constant sound, %2% above %3 dBFS, threshold_db %4)")
+                                        .arg(ref)
+                                        .arg(int(std::lround(share * 100)))
+                                        .arg(params.thresholdDb, 0, 'f', 0)
+                                        .arg(gp.thresholdDb, 0, 'f', 1));
+            } else {
+                rest << v;
+                const Ducking::Ranges r = Ducking::soundRanges(*peaks, 0, params);
+                restRanges = Ducking::unite(restRanges, r, bridge);
+                ranges = Ducking::unite(*ranges, r, bridge);
+                decisions << (hint == TrackRoleHint::Voice
+                                  ? QString("%1: voice (by name, threshold_db %2)").arg(ref).arg(params.thresholdDb, 0, 'f', 0)
+                                  : QString("%1: voice (%2% above %3 dBFS, threshold_db %4)")
+                                        .arg(ref)
+                                        .arg(int(std::lround(share * 100)))
+                                        .arg(params.thresholdDb, 0, 'f', 0)
+                                        .arg(params.thresholdDb, 0, 'f', 0));
+            }
         }
+        if (ranges)
+            for (const auto& [from, to] : restRanges) restCovered += to - from;
     }
     if (!ranges) fail("DECODE_FAILED", "could not mix the sound");
     if (!op.value("replace").toBool(true)) // keep clips that already have volume keyframes
@@ -1075,15 +1148,19 @@ void opDuck(Session& s, const QJsonObject& op)
     const int length = TimelineOps::endFrame(tl);
     const double fps = f.rate.fps();
     QString threshold = QString("threshold_db %1").arg(params.thresholdDb, 0, 'f', 0);
-    if (!game.isEmpty())
-        threshold = rest.isEmpty() ? QString("threshold_db %1 (auto: the loud moments of the game sound %2)")
-                                         .arg(gameDb, 0, 'f', 1)
-                                         .arg(names(game))
-                                   : QString("threshold_db %1 for %2, %3 (auto: the loud moments) for the game sound %4")
-                                         .arg(params.thresholdDb, 0, 'f', 0)
-                                         .arg(names(rest))
-                                         .arg(gameDb, 0, 'f', 1)
-                                         .arg(names(game));
+    if (autoThreshold) {
+        const QString detail =
+            QString("auto: %1; set threshold_db to override, e.g. -35 for voice or -20 for loud moments")
+                .arg(decisions.join(", "));
+        if (game.isEmpty())
+            threshold = QString("threshold_db %1 (%2)").arg(params.thresholdDb, 0, 'f', 0).arg(detail);
+        else if (rest.isEmpty())
+            threshold = QString("threshold_db %1 (%2)").arg(gameDbs.join("/"), detail);
+        else
+            threshold = QString("threshold_db %1 for %2, %3 for %4 (%5)")
+                            .arg(params.thresholdDb, 0, 'f', 0)
+                            .arg(names(rest), gameDbs.join("/"), names(game), detail);
+    }
     QString note = QString("ducked %1 of %2 clip(s) by %3 dB during %4 sound range(s) of %5: %6 s of %7 s above %8")
                        .arg(ducked)
                        .arg(ids.size())
@@ -1618,10 +1695,10 @@ void addAudioOps(QVector<OpDef>& ops)
                  "(solo wins). amount_db: how far down (default -12), threshold_db: what counts as "
                  "sound on 'under' (sample peak in dBFS, or 'auto' = the default: -35 dBFS for voice and recorded "
                  "sound - every word ducks; for the game sound of game recordings (a game's folder or name, their "
-                 "game stream) only its loud moments: 2 dB under the level its loudest tenth reaches, -35..-6 - "
-                 "shots, explosions, shouts - so commentary mixed into a game's only stream ducks the music only at its "
-                 "loud moments: give threshold_db -35 then; of a recording with several untitled streams only the "
-                 "first counts as game sound; a number applies to all of 'under'), attack/release: ramp before/after "
+                 "game stream) or unnamed tracks with constant sound above -35 dBFS nearly all the time (e.g. Medal "
+                 "Track 1/2/3) only its loud moments: 2 dB under the level its loudest tenth reaches, -35..-6 - "
+                 "shots, explosions, shouts; tracks named as microphone/voice always stay voice at -35 dBFS; a number "
+                 "applies to all of 'under' and overrides auto), attack/release: ramp before/after "
                  "a sound, hold: pauses shorter than this stay ducked - these three are times: a plain number is "
                  "frames (project rate), seconds are written \"0.3s\" (defaults 0.15s / 0.4s / 0.5s). "
                  "replace (default true): replaces the clips' volume keyframes (replace:false skips clips that already "
