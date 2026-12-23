@@ -9,6 +9,7 @@
 #include "cli/Commands.h"
 #include "cli/Sandbox.h"
 #include "core/AiMemory.h"
+#include "core/I18n.h"
 #include "core/RulePacks.h"
 
 #include <QApplication>
@@ -248,6 +249,7 @@ int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
     Theme::apply(app);
+    I18n::install(qEnvironmentVariable("RULE_PACKS_LANG", "de")); // with RULE_PACKS_SHOT: do the texts fit?
     format();
     hidden();
     packs();
