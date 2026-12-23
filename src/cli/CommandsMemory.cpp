@@ -6,6 +6,7 @@
 #include "cli/Sandbox.h"
 
 #include "core/AiMemory.h"
+#include "core/RulePacks.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -56,6 +57,7 @@ void addUserMemory(QJsonObject& guide, const QString& scope)
         if (const QString pg = AiMemory::preferenceGuidance(adaptOn, AiMemory::adaptOffered()); !pg.isEmpty())
             guide["preference_guide"] = pg;
     }
+    if (const QString packs = RulePacks::prompt(); !packs.isEmpty()) guide["rule_packs"] = packs; // brings its own frame
     if (guide.contains("user_rules") || guide.contains("user_notes") || guide.contains("preference_scopes"))
         guide["user_note"] = "user_rules (written by the user) and user_notes (kept in earlier chats) hold for every "
                              "edit; what the user asks for right now goes before them";
@@ -132,6 +134,7 @@ QJsonObject cmdMemory(const QJsonObject& a, Context&)
     if (action == "show") {
         if (const QString s = AiMemory::suggestedRules(); !s.isEmpty()) out["suggested_rules"] = s; // not accepted yet
         out["rules"] = AiMemory::rules();
+        if (const QString packs = RulePacks::prompt(); !packs.isEmpty()) out["rule_packs"] = packs;
         out["rules_file"] = QDir::toNativeSeparators(AiMemory::rulesPath());
         if (AiMemory::rulesCut())
             out["rules_cut"] = QString("the file is longer: only its first %1 characters count").arg(AiMemory::kMaxRules);

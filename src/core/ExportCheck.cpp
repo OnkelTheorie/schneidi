@@ -1322,8 +1322,25 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
         const bool speechPause = leftClips > 0 && rightClips > 0 && leftAllSpeech && rightAllSpeech && pictureContinuous;
         musicEndsAtA = musicEndsAtA && !musicGoesOn(tl, a + 1);
         musicStartsAtB = musicStartsAtB && !musicGoesOn(tl, b - 1);
+        // A piece taken out of one file whose rest stayed in step (a stop cut into a song on any track): wanted, a
+        // slip of placing moves the rest. A few frames are none
+        bool pieceOut = gap && b - a >= int(std::lround(kCutOutMinS * fps));
+        if (pieceOut) {
+            pieceOut = false;
+            for (const Track& t : tl.audio) {
+                if (!heard(t)) continue;
+                for (const Clip& l : t.clips)
+                    for (const Clip& c : t.clips)
+                        pieceOut = pieceOut
+                                   || (l.enabled && c.enabled && l.kind == ClipKind::Media && c.kind == ClipKind::Media
+                                       && std::abs(l.end() - a) <= 1 && std::abs(c.start - b) <= 1
+                                       && l.start - l.in == c.start - c.in && l.speed == c.speed
+                                       && l.reverse == c.reverse && l.audioStream == c.audioStream
+                                       && PathKey::same(l.mediaPath, c.mediaPath));
+            }
+        }
         const bool musicStop = pictureContinuous && (b - a <= maxMusicStop)
-                               && ((musicEndsAtA && leftAllSpeechOrMusic)
+                               && (pieceOut || (musicEndsAtA && leftAllSpeechOrMusic)
                                    || (musicStartsAtB && leftClips > 0 && leftAllSpeechOrMusic && rightAllSpeechOrMusic));
         const QString s = num((b - a) / fps, 2);
         if (speechPause) {

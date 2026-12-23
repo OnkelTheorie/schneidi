@@ -17,7 +17,7 @@
    tools: `denoise` effect (steady hiss/fans only), `mixer` EQ (band 1 high pass ~80 Hz against rumble), `mixer`
    `compressor` for uneven speakers or shouting in games.
 3. **Music under speech**: music on its own track, then `duck` (music = `track`/`clips`, `under` = the voice
-   track) so it dips while someone talks; a music bed sits ~15-20 dB below the voice. Without a music file:
+   track) so it dips while someone talks. Without a music file:
    `{"op":"music_bed","mood":"lofi"}` makes one in the timeline's length, set 7 LU under the
    voice and recorded sound of the other tracks (measured; alone about -16 LUFS; `gain` = your own clip volume) and
    already ducked under them (`duck` false to leave it; game sound ducks it only at its loud moments). Pick the
@@ -25,6 +25,7 @@
    cooking), `funk` (slap bass, clavinet: fashion, food, dance, playful product), `hype`
    (EDM drops: gaming highlights, shorts, sport), `epic` (strings, taiko, horns: trailer, intro, reveal). `effects`
    kind `music` lists them; `seed` 2, 3 … gives another piece in the same mood.
+   Its note has the times to cut on: `bpm`, `beat_s`, `bar_s`, `sections`, `final_hit_s`.
 4. **Master**: `mixer` on `"master"` with `limiter` true first, then `target_lufs` -14 - it measures the mix and
    sets the fader. The limiter keeps the peaks below -1 dBTP. With the limiter on it measures after it and steps
    until the target is reached (also on peaky game sound: shots at 0 dBFS over quiet ambience), no compressor loop

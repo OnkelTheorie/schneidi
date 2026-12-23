@@ -124,6 +124,7 @@ QVector<Issue> sound(const std::vector<float>& framePeaks, int offset, double in
 inline constexpr double kMaxHoleS = 1.0;
 inline constexpr double kSpeechPauseInfoS = 1.2;
 inline constexpr double kMusicStopMaxS = 4.0;
+inline constexpr double kCutOutMinS = 0.2; // a piece cut out of a file on purpose is at least this long
 inline constexpr double kHoleDb = -80;
 inline constexpr double kHoleEdgeDb = -40;
 QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePeaks, int offset, const ProjectFormat& f,

@@ -1,6 +1,6 @@
 # Short, Reel, TikTok (vertical 9:16)
 
-Goal: a vertical video that works on a phone, muted, in the first two seconds.
+From recordings or an edit to a vertical video, and what the platforms cover, take and expect.
 
 ## One call: `short`
 From recordings to a finished short in one step, e.g. a game clip:
@@ -105,17 +105,14 @@ template - `templates` `fill` with the clips and the hook text ([templates.md](t
     stretched: `{"op":"media","media":"<file>","picture_aspect":"4:3"}` makes clips placed from it from then on
     come in at 4:3; a recorder that always stretches: `watch` `add` with `picture_aspect` `"4:3"` does that for
     each new recording of the folder (default: the file's shape).
-- Keep text and faces inside the safe area: platforms cover roughly the bottom 20 % (caption, buttons), a strip
-  on the right and a bar at the top. Titles and subtitles about 25-35 % up from the bottom, or in the upper third.
+- Safe area: platforms cover roughly the bottom 20 % (caption, buttons), a strip
+  on the right and a bar at the top.
   `check` on the project lists text in those zones (`safe_area`, `subtitle_safe_area`); `frames` with
   `"guides":true` draws them (red) with title/action safe on the stills, to see where things sit.
 
-## Content
-- **Hook in the first 1-2 s**: start with the strongest moment or a bold question/claim as a `title` (pop-in:
-  `"enter":"pop"`, no size keyframes needed); the first
-  frame already moves and shows the payoff, not the build-up; no slow intros, no logo first. `check` gives a
-  `slow_hook` hint when the first second hardly moves, `story_hook_late` when the first hit, word or text comes
-  after 2 s, and `pace_slow` for every stretch over 3 s without a cut, zoom or text.
+## Structure and elements
+- `check` gives a `slow_hook` hint when the first second hardly moves, `story_hook_late` when the first hit, word or text
+  comes after 2 s, and `pace_slow` for every stretch over 3 s without a cut, zoom or text: measurements, not orders.
 - **Story sections** make the structure checkable: `{"op":"sections","auto":true}` suggests hook / build /
   resolution from the cuts, `{"op":"section","kind":"question","from":"4s","to":"7s"}` adds one (kinds hook, build,
   question, turn, resolution, cta, free). Not sure which opening works: `{"op":"hook_variants","at":["12.4s"],
@@ -124,18 +121,16 @@ template - `templates` `fill` with the clips and the hook text ([templates.md](t
   its hook section by default (`hook` `"chronological"` keeps the order).
 - **Notes**: "faster at 0:07" from the user becomes `{"op":"note","at":"0:07","text":"faster"}`; `info` lists open
   notes, tick each off when done (`{"op":"note","done":<id>}`).
-- Length: what the user asks; otherwise 15-45 s. Cut tight, every second must earn its place.
-- **Subtitles burned in** - most people watch muted ([subtitles.md](subtitles.md)): short lines (`max_chars` ~20-28),
-  big font, outline or box. Word-by-word captions (karaoke or one word at a time) hold attention best: `transcribe`
-  with `apply` true and `captions` `"karaoke"`.
+- **Captions** ([subtitles.md](subtitles.md)): `transcribe` with `apply` true and `captions` `"karaoke"` (word by word)
+  or `length` `"short"` (one line).
 - **Narration without a recording** (no voice in the material, a story over gameplay, a product short): `edit` op
   `speak` with the text turns it into a spoken voice clip (offline, Piper), e.g.
   `{"op":"speak","text":"Drei Kills in fünf Sekunden.","at":"0.5s","captions":"karaoke"}` - `captions` makes the word
   captions of it in the same step. Needs the extension once: `extensions` `install` `"piper,de_DE-ramona"`
-  (English: `en_US-ljspeech`; ask the user first, about 90 MB). Keep lines short, one thought per `speak`; duck the
-  game sound under it ([audio.md](audio.md)).
+  (English: `en_US-ljspeech`; ask the user first, about 90 MB). Duck the game sound
+  under it ([audio.md](audio.md)).
 - Loud enough: about -14 LUFS ([audio.md](audio.md)).
-- **Motion that keeps people watching** (use a few, not all):
+- **Moving elements**:
   - A **progress bar** shows how much is left: `{"op":"title","kind":"progress"}` spans the whole timeline at the
     top edge (yellow bar on a dark track; `color`, `box_color`, `thickness`, `margin`, `rounded`). Keep it at the
     top: at the bottom the apps draw their own bar, caption and buttons (`check` warns). `span` `"clip"` fills over
@@ -148,8 +143,7 @@ template - `templates` `fill` with the clips and the hook text ([templates.md](t
     `{"stops":[…],"angle":0}`), `texture` (a picture file the letters show), `edge3d` (an extruded 2.5D edge, `true` or
     `{"depth":12,"angle":45,"color":"#3c3c3c"}`), `shadow` (`true` or `{"x":6,"y":6,"soft":6,"opacity":0.6}`), `glow`
     (`{"radius":16,"strength":0.5}`), `text3d` (real 3D letters: `true` or `{"depth":30,"bevel":2,"rot_y":-25,
-    "side":"#8c8c8c","shine":0.3}`; to animate the turn use the comp node `text3d` with keyframes). One or two per
-    title; glow, a deep edge or 3D only for the big moment.
+    "side":"#8c8c8c","shine":0.3}`; to animate the turn use the comp node `text3d` with keyframes).
   - **A flash or zoom punch over everything** on a beat (dance edits, several tracks: picture, facecam, sticker):
     an adjustment clip around the hit and the accent on it, not on each clip -
     `{"op":"adjustment","at":"7.0s","duration":"0.6s"}`, then `{"op":"accent","clips":[<id>],"at":["7.2s"],
@@ -158,17 +152,17 @@ template - `templates` `fill` with the clips and the hook text ([templates.md](t
   - **Pose edit / dance power-up** (a person poses or dances on the beat; the edit only adds effects and speed - the
     person made the moves): `beats` of the music for the hit times; `speed_ramp` slow (0.3-0.5) into a pose and fast
     (1.5-2) between them, the change on a beat (`smooth` a few frames); one `adjustment` clip over the whole part and
-    `accent` with its id on the beats (`pulse` on beats, `drop` on the drop, `flash` only when asked); on the person
+    `accent` with its id on the beats (`pulse` on beats, `drop` on the drop, `flash`); on the person
     (comp graph, [compositing.md](compositing.md)): `cutout` → `echo` (clones on the moves: the node's `range`) →
     `aura` (color per beat section) → `sparkle`, merged over the clip; a big title with `glow` or `text3d` and
-    `"enter":"pop"` for the name or the drop. Few at a time: a power-up on every beat wears off.
-  - **Pushes and whip pans** between shots instead of dissolves: `transition` with `type` `push_left`/`push_up` …
-    (the new shot pushes the old one out) or `whip_left` … (a fast push with motion blur; `blur` 0-100), 0.2-0.4 s
-    on the beat. `ease` (`in_out` is the default for whips) shapes the speed; wipes (`wipe_*`, `softness`) work too.
-  - **Hits on the cut** for fast edits: `transition` with `type` `impact` (both shots as a hard negative, then the new
+    `"enter":"pop"` for the name or the drop.
+  - **Pushes and whip pans**: `transition` with `type` `push_left`/`push_up` …
+    (the new shot pushes the old one out) or `whip_left` … (a fast push with motion blur; `blur` 0-100). `ease`
+    (`in_out` is the default for whips) shapes the speed; wipes (`wipe_*`, `softness`) work too.
+  - **Hits on the cut**: `transition` with `type` `impact` (both shots as a hard negative, then the new
     one inverted; 4 frames), `zoom_in`/`zoom_out`, `spin_left`/`spin_right` (motion blur `blur` 0-100) or `glitch`.
     The picture changes exactly on the cut, so put the cut on the beat; they need no spare material and are short by
-    default (leave `length` out). One kind as the edit's signature, `impact` only for the drop or the hardest beats.
+    default (leave `length` out).
 
 ## Render
 `render` with `preset` `"shorts"`, `"reels"` or `"tiktok"` (YouTube Shorts, Instagram Reels, TikTok: 1080x1920

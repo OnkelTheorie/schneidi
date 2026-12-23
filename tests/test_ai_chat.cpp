@@ -41,6 +41,7 @@
 #include "cli/Live.h"
 #include "app/AiMemoryDialog.h"
 #include "core/AiMemory.h"
+#include "core/RulePacks.h"
 #include "core/AppPaths.h"
 #include "core/I18n.h"
 #include "core/Project.h"
@@ -1018,7 +1019,7 @@ void test(const QString& dir)
         const qint64 compactChars = sys.size() + QJsonDocument(o1.body["tools"].toArray()).toJson(QJsonDocument::Compact).size();
         std::printf("       request: full %lld, short %lld characters\n", (long long)fullChars, (long long)compactChars);
         // The short request saves mainly the guide now (the tool list itself is short since cli/ToolText.h)
-        CHECK(compactChars * 3 < fullChars * 2);
+        CHECK(compactChars + 5000 < fullChars); // the main guide is short itself since 0.30: a third less is not possible any more
         if (const QString d = qEnvironmentVariable("AI_CHAT_DUMP"); !d.isEmpty()) {
             QFile f(d + "/request-compact.json");
             if (f.open(QIODevice::WriteOnly)) f.write(QJsonDocument(o1.body).toJson());
@@ -1868,6 +1869,18 @@ void testMemory()
         });
         emit panel->memoryRequested();
         CHECK(lastOf(chat, AiChat::Entry::Kind::Change)->state == AiChat::Entry::State::Stopped);
+
+        // Rule packs switched meanwhile, wherever that was (this window, a second one, a changed file): the running
+        // chat hears it with its next request, once
+        CHECK(RulePacks::setOn("builtin/talking-head", true));
+        for (const bool told : {true, false}) {
+            fake.script = {anthropicText("Ok.")};
+            panel->sendText("Mit Paket");
+            CHECK(waitFor([&] { return !chat->busy(); }));
+            const QString last = lastUserText(fake.requests.last().body);
+            CHECK_EQ(last.contains("the user changed their rule packs") && last.contains("## Talking head"), told);
+        }
+        CHECK(RulePacks::setOn("builtin/talking-head", false));
 
         // The project's own rules: foreign ones are only announced (once), accepted ones told once and again when changed
         Project* project = w.liveProject();

@@ -683,6 +683,29 @@ int closeTinyGap(Session& s, const QJsonObject& op, int at, int track, const QSt
     return before->end();
 }
 
+// A retimed clip has whole frames and never shows a picture past `out`: depending on where `in` falls it can be more
+// than half a frame shorter than the range / speed. Said with the `out` that gives the frame back (a cut meant for a
+// beat ended one frame early without a word)
+void noteRoundedLength(Session& s, const QString& opName, const MediaInfo& m, int in, int out, double speed, int len)
+{
+    if (m.isImage || speed == 1.0) return;
+    const double exact = (out - in) / speed;
+    if (exact - len < 0.5) return;
+    QString more;
+    for (int o = out + 1; o <= m.length && o <= out + int(std::ceil(speed)) + 1 && more.isEmpty(); ++o)
+        if (RetimeMap::materialForPicture(o, speed) - RetimeMap::materialForPicture(in, speed) > len)
+            more = QString("; out %1 makes it %2")
+                       .arg(o)
+                       .arg(RetimeMap::materialForPicture(o, speed) - RetimeMap::materialForPicture(in, speed));
+    s.notes << QString("%1: %2 source frames at speed %3 are %4 frames (%5 rounded down: nothing past 'out' is shown)%6")
+                   .arg(opName)
+                   .arg(out - in)
+                   .arg(speed)
+                   .arg(len)
+                   .arg(exact, 0, 'f', 2)
+                   .arg(more);
+}
+
 void opPlace(Session& s, const QJsonObject& op, bool append)
 {
     const PresetsScope presets(s, op);
@@ -696,6 +719,7 @@ void opPlace(Session& s, const QJsonObject& op, bool append)
     checkPlacedEnd(at, in, out, speed, m);
     const Placing before(s.project.timeline());
     const int len = s.editor.placeSourceRange(m.path, in, out - 1, at, track, speed, partsOf(op, m));
+    if (len > 0) noteRoundedLength(s, opName, m, in, out, speed, len);
     onlyStreams(s, op, m, before);
     noteMovedSound(s, op, m, before);
     noteDoubledMix(s, m, at, at + len);

@@ -265,6 +265,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/StreamPresets.h      src/core/StreamPresets.cpp
     src/core/StartTemplates.h     src/core/StartTemplates.cpp
     src/core/AiMemory.h           src/core/AiMemory.cpp
+    src/core/RulePacks.h          src/core/RulePacks.cpp
     src/core/BrandKit.h           src/core/BrandKit.cpp
     src/core/ProjectRefs.h        src/core/ProjectRefs.cpp
     src/core/ProjectCollect.h     src/core/ProjectCollect.cpp
@@ -476,6 +477,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/app/StreamPresetsDialog.h src/app/StreamPresetsDialog.cpp
     src/app/StartTemplatesPage.h src/app/StartTemplatesPage.cpp
     src/app/AiMemoryDialog.h src/app/AiMemoryDialog.cpp
+    src/app/RulePacksDialog.h src/app/RulePacksDialog.cpp
     src/app/BrandKitDialog.h src/app/BrandKitDialog.cpp
     src/app/TemplateDialogs.h src/app/TemplateDialogs.cpp
     src/app/DuckingDialog.h src/app/DuckingDialog.cpp
@@ -623,6 +625,9 @@ qt_add_resources(schneidi_lib "luts" PREFIX "/" BASE assets FILES ${SCHNEIDI_LUT
 # Bundled looks: effect presets (LUT + effects) in the preset format of core/Presets, names in core/EffectFolders
 file(GLOB SCHNEIDI_LOOKS RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/assets/presets/*.xml)
 qt_add_resources(schneidi_lib "presets" PREFIX "/" BASE assets FILES ${SCHNEIDI_LOOKS})
+# schneidi's own rule packs (core/RulePacks.h): taste as files to switch on, off by default
+file(GLOB SCHNEIDI_RULEPACKS RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/rulepacks/*.md)
+qt_add_resources(schneidi_lib "rulepacks" PREFIX "/" FILES ${SCHNEIDI_RULEPACKS})
 # Recorded effect sounds (CC0, op 'sfx'): built into the program, so every package and the tests have them
 file(GLOB_RECURSE SCHNEIDI_SFX RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/assets/sfx/*)
 qt_add_resources(schneidi_lib "sfx" PREFIX "/" BASE assets FILES ${SCHNEIDI_SFX})

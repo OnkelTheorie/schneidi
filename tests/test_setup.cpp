@@ -12,6 +12,7 @@
 #include "engine/picture/CompNodes.h"
 #include "engine/picture/CustomEffects.h"
 
+#include "core/AiMemory.h"
 #include "check.h"
 
 #include <QCoreApplication>
@@ -63,6 +64,30 @@ int main(int argc, char** argv)
         CHECK(!Cli::Guide::text().contains("description:"));
         CHECK_EQ(Cli::Guide::title("ad"), QString("Ad, product or marketing clip"));
         for (const QString& t : topics) CHECK(!Cli::Guide::text(t).isEmpty());
+        // Every AI reads the main guide before it starts: it stays short (23,000 characters until 0.30), what only some
+        // tasks need is in a topic
+        CHECK(Cli::Guide::text().size() < 12000);
+        // Links in the guide lead to topics that exist
+        static const QRegularExpression link("\\]\\((?:references/)?([a-z-]+)\\.md\\)");
+        QStringList linked{Cli::Guide::text()};
+        for (const QString& t : topics) linked << Cli::Guide::text(t);
+        for (const QString& text : linked)
+            for (auto it = link.globalMatch(text); it.hasNext();)
+                if (const QString t = it.next().captured(1); !CHECK(topics.contains(t)))
+                    std::printf("       the guide links to a topic '%s' that does not exist\n", qPrintable(t));
+        for (const QString& t : topics) CHECK(Cli::Guide::text().contains("(references/" + t + ".md)"));
+
+        // Rule packs: taste stays out of the guide, in files the user can take as rules - so each fits there
+        const QDir packs(Check::buildPath("SCHNEIDI_SOURCE_DIR") + "/rulepacks");
+        const QStringList packFiles = packs.entryList({"*.md"}, QDir::Files);
+        CHECK(packFiles.size() >= 5);
+        static const QRegularExpression head("^---\nname: [^\n:]+\ndescription: [^\n:]+\nauthor: [^\n:]+\n---\n\n");
+        for (const QString& name : packFiles) {
+            const QString pack = QString::fromUtf8(readFile(packs.filePath(name))).replace("\r\n", "\n");
+            const QRegularExpressionMatch m = head.match(pack);
+            if (!CHECK(m.hasMatch() && pack.size() - m.capturedLength() <= AiMemory::kMaxRules))
+                std::printf("       rule pack %s: header or length\n", qPrintable(name));
+        }
         CHECK(Cli::Guide::text("../SKILL").isEmpty());
         CHECK(Cli::Guide::text("nope").isEmpty());
 

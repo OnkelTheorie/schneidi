@@ -8,7 +8,7 @@ cast in % (+ = too much of that channel), saturation. Measure a typical frame of
 The `color` op (Color page grade) per clip, small steps:
 - too dark/bright → `exposure` (stops) or `gain`; crushed/flat → `contrast` (1 = neutral) around `pivot`;
 - color cast → `temperature` (+ warmer) / `tint` (+ magenta) until the cast in `scopes` is near 0;
-- dull → `saturation` (50 = neutral), rarely above 60-65 for natural footage.
+- dull → `saturation` (50 = neutral; above 60-65 footage stops looking natural).
 Neutral values: lift 0, gamma 0, gain 1, offset 25. `reset` true removes the grade.
 
 ## Match shots

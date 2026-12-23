@@ -1136,6 +1136,28 @@ int main(int argc, char** argv)
             voiceHole.audio[0].clips << clip(1, 0, 100, "/x/cam1.mp4") << clip(2, 120, 220, "/x/cam2.mp4");
             CHECK(hasWarning(ExportCheck::audioHoles(voiceHole, pShort, 0, f)));
 
+            // 8d. A piece cut out of one file (the rest stays in step) while the picture goes on is a wanted stop, on
+            // any track; a few frames, a file that does not go on in step or a gap in the picture too stay a Warning
+            Timeline cutOut = voiceHole;
+            cutOut.audio[0].clips = {clip(1, 0, 100, "/x/song.wav"), clip(2, 120, 100, "/x/song.wav")};
+            cutOut.audio[0].clips[1].in = 120;
+            cutOut.audio[0].clips[1].out = 219;
+            CHECK(!hasWarning(ExportCheck::audioHoles(cutOut, pShort, 0, f)));
+            Timeline slipped = cutOut;
+            slipped.audio[0].clips[1].in = 100;
+            slipped.audio[0].clips[1].out = 199;
+            CHECK(hasWarning(ExportCheck::audioHoles(slipped, pShort, 0, f)));
+            Timeline blackToo = cutOut;
+            blackToo.video[0].clips[0].out = 109;
+            CHECK(hasWarning(ExportCheck::audioHoles(blackToo, pShort, 0, f)));
+            Timeline tiny = cutOut;
+            tiny.audio[0].clips[1].start = 103;
+            tiny.audio[0].clips[1].in = 103;
+            tiny.audio[0].clips[1].out = 219;
+            std::vector<float> pTiny(220, lin(-20));
+            for (int i = 100; i < 103; ++i) pTiny[size_t(i)] = 0;
+            CHECK(hasWarning(ExportCheck::audioHoles(tiny, pTiny, 0, f)));
+
             // 9. A loop seam is not the end of the music (the next slice goes on): a silent head / tail stays a warning
             Timeline seam = ms;
             seam.audio[0].clips = {clip(1, 0, 100, "/x/loop.wav"), clip(2, 100, 220, "/x/loop.wav")};

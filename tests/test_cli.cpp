@@ -17,6 +17,7 @@
 #include <QLockFile>
 
 #include "check.h"
+#include <QDir>
 
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -155,6 +156,12 @@ int runTests(int argc, char** argv)
         }
         QStringList texts{Cli::detail::editHelp(), Cli::Guide::text()};
         for (const QString& t : Cli::Guide::topics()) texts << Cli::Guide::text(t);
+        // The rule packs (taste, kept out of the guide) write ops too
+        const QDir packs(Check::buildPath("SCHNEIDI_SOURCE_DIR") + "/rulepacks");
+        for (const QString& name : packs.entryList({"*.md"}, QDir::Files)) {
+            QFile f(packs.filePath(name));
+            if (CHECK(f.open(QIODevice::ReadOnly))) texts << QString::fromUtf8(f.readAll()).replace("\r\n", "\n");
+        }
         for (const Cli::detail::OpDef& d : Cli::detail::editOps()) texts << d.usage << d.summary << d.details;
         int checked = 0;
         for (const QString& text : texts)
@@ -1380,6 +1387,24 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK_EQ(master["ops"][0]["op"].toString(), QString("mixer"));
         CHECK(master["hint"].toString().contains("'master' is no op") && master["hint"].toString().contains("mixer"));
         CHECK(!run("help", {{"op", "mixer"}})["commands"][0].toObject().contains("hint"));
+        // A value of another key is no op: 'audio' showed add_track (kind:'video'|'audio') without a word (blind test
+        // 23.12.); it names the ops that are meant instead
+        CHECK_EQ(errorOf("help", {{"command", "edit"}, {"op", "audio"}}), QString("NOT_FOUND"));
+        CHECK(messageOf("help", {{"command", "edit"}, {"op", "audio"}}).contains("op 'volume'"));
+        CHECK_EQ(errorOf("help", {{"command", "edit"}, {"op", "video"}}), QString("NOT_FOUND"));
+        // Some known, some not: the answer says which one it left out
+        CHECK(run("help", {{"op", "trim,audio"}})["commands"][0]["hint"].toString().contains("'audio' is no op"));
+        // Several commands (or ops) in one call: all of them
+        const auto namesOf = [](const QJsonObject& r) {
+            QStringList out;
+            for (const QJsonValue& c : r["commands"].toArray()) out << c["name"].toString();
+            return out;
+        };
+        CHECK_EQ(namesOf(run("help", {{"command", "render,frames"}})), QStringList({"render", "frames"}));
+        const QJsonObject mixed = run("help", {{"command", "edit sfx frames"}});
+        CHECK_EQ(namesOf(mixed), QStringList({"frames", "edit"}));
+        CHECK_EQ(mixed["commands"][1]["ops"][0]["op"].toString(), QString("sfx"));
+        CHECK_EQ(errorOf("help", {{"command", "render,nope"}}), QString("NOT_FOUND"));
         // An unknown effect names the close ones, and a blur the background fill
         const QString blur = messageOf("edit", {{"project", g_path}, {"dry_run", true},
                                                 {"ops", R"([{"op":"effect","clips":[1],"effect":"Gaussian Blur"}])"}});
@@ -1459,6 +1484,33 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK_EQ(slow["src_in"].toInt(), 10);
         CHECK_EQ(slow["src_out"].toInt(), 30);
         // keep: per range or for all; the next range follows the retimed length
+        // A retimed length that is rounded down by more than half a frame is told, with the `out` that gives the frame
+        // back (cuts on a beat ended one frame early: blind test 23.12.); a length that comes out even is not
+        const auto roundedNote = [](const QJsonObject& r) {
+            for (const QJsonValue& v : r["notes"].toArray())
+                if (v.toString().contains("rounded down")) return v.toString();
+            return QString();
+        };
+        CHECK(roundedNote(ed(R"([{"op":"clear"},{"op":"place","media":"/x/a.mp4","at":0,"in":4,"out":36,"speed":1.3}])"))
+                  .contains("24 frames (24.62 rounded down: nothing past 'out' is shown); out 37 makes it 25"));
+        CHECK_EQ(run("info", {{"project", g_path}})["timeline"]["length"].toInt(), 24);
+        CHECK_EQ(roundedNote(ed(R"([{"op":"clear"},{"op":"append","media":"/x/a.mp4","in":4,"out":37,"speed":1.3}])")), QString());
+        CHECK_EQ(run("info", {{"project", g_path}})["timeline"]["length"].toInt(), 25);
+        CHECK_EQ(roundedNote(ed(R"([{"op":"clear"},{"op":"place","media":"/x/a.mp4","at":0,"in":10,"out":30,"speed":2}])")), QString());
+        // A frozen clip keeps its length: a single frame stays one, and the note says how to stretch it
+        {
+            const QJsonObject one = ed(R"([{"op":"clear"},{"op":"place","media":"/x/a.mp4","at":0,"in":10,"out":11}])");
+            const int id = one["changes"]["added"][0]["id"].toInt();
+            const auto stretch = [](const QJsonObject& r) {
+                for (const QJsonValue& v : r["notes"].toArray())
+                    if (v.toString().contains("keeps the clip's length")) return v.toString();
+                return QString();
+            };
+            CHECK(stretch(ed(QString(R"([{"op":"speed","clips":[%1],"freeze":true}])").arg(id))).contains("{op:'trim', clip:"));
+            ed(QString(R"([{"op":"trim","clip":%1,"edge":"end","to":40}])").arg(id));
+            CHECK_EQ(run("info", {{"project", g_path}})["timeline"]["tracks"][0]["clips"][0]["end"].toInt(), 40);
+            CHECK_EQ(stretch(ed(QString(R"([{"op":"speed","clips":[%1],"freeze":true}])").arg(id))), QString());
+        }
         ed(R"([{"op":"clear"},{"op":"keep","media":"/x/a.mp4","ranges":[[0,10],{"from":20,"to":40,"speed":2}]}])");
         CHECK_EQ(track(0), QString("V1: a[0-10|0-9] a[10-20|10-19]"));
         CHECK_EQ(clipsOf(0)[1].toObject()["src_in"].toInt(), 20);
@@ -1611,6 +1663,21 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
                 p.waitForFinished(60000);
                 const QString message = QJsonDocument::fromJson(p.readAllStandardOutput())["error"]["message"].toString();
                 CHECK(message.contains("b.mp4") && message.contains("--files"));
+            }
+            // `help a b` as separate words; an action given as a word names the option it is
+            const auto cli = [](const QStringList& args) {
+                QProcess p;
+                p.start(Check::cliPath(), args);
+                p.waitForFinished(60000);
+                return QJsonDocument::fromJson(p.readAllStandardOutput()).object();
+            };
+            CHECK_EQ(cli({"help", "render", "frames"})["commands"].toArray().size(), 2);
+            CHECK_EQ(cli({"help", "edit", "sfx"})["commands"][0]["ops"][0]["op"].toString(), QString("sfx"));
+            for (const QStringList& args : {QStringList{"extensions", "--action", "install", "whisper"},
+                                            QStringList{"extensions", "--action", "install"},
+                                            QStringList{"extensions", "install", "whisper"}}) {
+                const QString message = cli(args)["error"].toObject()["message"].toString();
+                if (!CHECK(message.contains("--install"))) std::printf("       %s\n", qPrintable(message));
             }
         }
         QFile f(srt);

@@ -382,6 +382,8 @@ schneidi_test(test_start_templates) # how new projects look: start templates (ap
 target_link_libraries(test_start_templates PRIVATE schneidi_cli_lib)
 schneidi_test(test_ai_memory) # rules and notes for AIs: files, limits, CLI memory/guide, work folder, dialog
 target_link_libraries(test_ai_memory PRIVATE schneidi_cli_lib)
+schneidi_test(test_rule_packs) # rule packs: file format, hidden characters, on/off, limits, what guide and memory hand on
+target_link_libraries(test_rule_packs PRIVATE schneidi_cli_lib)
 schneidi_test(test_brand_kit) # brand kit: JSON, global file, project file, applyBrand, logo/intro, CLI brand
 target_link_libraries(test_brand_kit PRIVATE schneidi_cli_lib)
 schneidi_test(test_template_cli) # `templates`: list, info, fill, edit ops slot/fill, ZIP export/import, live fill

@@ -156,6 +156,7 @@ public:
     static constexpr int kMaxRecalls = 3; // calls of a removed result again per request, then it ends
     static const QString kRemovedResult;
     static constexpr qsizetype kCompactMemory = 1000; // characters of rules and notes in the short request
+    static constexpr qsizetype kCompactPacks = 3000;  // and of rule packs: the longest of schneidi's own fits
 
 signals:
     void entryAdded(int index);
@@ -194,6 +195,7 @@ private:
     QStringList m_notes;
     std::function<ProjectRules()> m_projectRules;
     QString m_toldRules;       // what the model was told of them
+    mutable QString m_toldPacks; // the rule packs as the model knows them (in its instructions or by a note)
     QString m_foreignSaid;     // the unaccepted rules the user was told about
     QString m_request;
     Ai::Endpoint m_endpoint;
