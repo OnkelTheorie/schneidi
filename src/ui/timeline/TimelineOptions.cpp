@@ -195,7 +195,7 @@ std::optional<TransitionStyle> transitionStyle()
     const TransitionType type = transitionType();
     if (type == TransitionType::CrossDissolve) return std::nullopt;
     TransitionStyle s;
-    s.type = type;
+    s.choose(type);
     return s;
 }
 

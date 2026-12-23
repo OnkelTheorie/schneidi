@@ -290,7 +290,7 @@ void TimelineView::contextMenuEvent(QContextMenuEvent* e)
             a->setChecked(s.style.type == i.type);
             connect(a, &QAction::triggered, this, [this, s, type = i.type] {
                 TransitionStyle st = s.style;
-                st.type = type;
+                st.choose(type);
                 m_editor->setTransitionStyle(s.leftId, s.rightId, st);
             });
         }

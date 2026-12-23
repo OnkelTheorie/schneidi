@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Shorts building blocks: push/whip transitions and eased wipes (pixels at 0/50/100 % per direction), the animated
+// Shorts building blocks: push/whip transitions, hits on the cut (impact, zoom, spin, glitch) and eased wipes (pixels at 0/50/100 % per direction), the animated
 // counter (value and text at given frames, easing, decimals, German vs English separators, drawn like a text title
 // with that text), the progress bar (filled width at given frames in both spans), project file round trip, the CLI
 // ops and `check` on a progress bar at the bottom of a vertical timeline; undo steps of the Inspector's title page (per
@@ -230,6 +230,130 @@ void testWhip()
     }
     CHECK(soft > 10);
     CHECK_EQ(qAlpha(smear.pixel(300, 90)), 255);
+}
+
+// Hits: the picture changes exactly on the cut (frame 25), whatever the alignment, without material beyond it
+void testHits()
+{
+    std::printf("hits\n");
+    const TransitionType types[] = {TransitionType::Impact, TransitionType::ZoomIn, TransitionType::ZoomOut,
+                                    TransitionType::SpinRight, TransitionType::SpinLeft, TransitionType::Glitch};
+    const auto share = [](const QImage& img, const std::function<bool(QRgb)>& is) {
+        int n = 0;
+        for (int y = 0; y < img.height(); ++y)
+            for (int x = 0; x < img.width(); ++x) n += is(img.pixel(x, y));
+        return double(n) / (img.width() * img.height());
+    };
+    const auto reddish = [](QRgb p) { return qRed(p) > 120 && qBlue(p) < 100; };
+    const auto bluish = [](QRgb p) { return qBlue(p) > 120 && qRed(p) < 100; };
+    const auto dark = [](QRgb p) { return qRed(p) + qGreen(p) + qBlue(p) < 90 || qAlpha(p) < 255; };
+    for (TransitionType t : types) {
+        const Timeline tl = cut(t);
+        const char* name = transitionTypeInfo(t).id;
+        // Untouched outside the span, different inside
+        CHECK(render(tl, 19) == render(cut(TransitionType::PushUp), 19));
+        CHECK(render(tl, 30) == render(cut(TransitionType::PushUp), 30));
+        const QImage before = render(tl, 24), after = render(tl, 25);
+        CHECK(before != render(tl, 19));
+        CHECK(after != render(tl, 30));
+        if (t != TransitionType::Impact) {
+            if (!CHECK(share(before, reddish) > 0.5 && share(before, bluish) < 0.35)) std::printf("       %s\n", name);
+            if (!CHECK(share(after, bluish) > 0.5 && share(after, reddish) < 0.05)) std::printf("       %s\n", name);
+        }
+        // Zoomed out or turned: no empty corners
+        if (TransitionStyle{t}.isZoom() || TransitionStyle{t}.isSpin())
+            for (int f = 20; f < 30; ++f)
+                if (!CHECK(share(render(tl, f), dark) == 0)) std::printf("       %s frame %d\n", name, f);
+        // The same frame is the same picture, whoever renders it and in whatever order
+        CHECK(render(tl, 24) == before);
+        // Only after / only before the cut
+        const Timeline start = cut(t, [](TransitionStyle& s) { s.align = TransitionAlign::Start; });
+        CHECK(render(start, 24) == render(tl, 19));
+        CHECK(render(start, 25) != render(tl, 30));
+        const Timeline end = cut(t, [](TransitionStyle& s) { s.align = TransitionAlign::End; });
+        CHECK(render(end, 24) != render(tl, 19));
+        CHECK(render(end, 25) == render(tl, 30));
+        // From nothing: the clip alone hits at its start
+        Clip only = media(1, g_b, 0, 25);
+        only.transIn = 10;
+        only.transInAlone = true;
+        only.transInStyle.type = t;
+        Timeline lone;
+        lone.video.resize(1);
+        lone.video[0].clips << only;
+        CHECK(render(lone, 0) != render(lone, 12));
+        CHECK(render(lone, 10) == render(lone, 12));
+    }
+    // Impact: both pictures at once before the cut, then the new one as a negative, then as it is
+    const Timeline impact = cut(TransitionType::Impact);
+    const QImage neg = render(impact, 25);
+    CHECK(all(neg, QRect(20, 20, 280, 140), QColor(255 - 30, 255 - 60, 255 - 220)));
+    CHECK(render(impact, 29) == render(impact, 30));
+    // Zoom and spin: without blur the picture is sharp; the blur setting smears it
+    for (TransitionType t : {TransitionType::ZoomOut, TransitionType::SpinLeft}) {
+        const QImage sharp = render(cut(t, [](TransitionStyle& s) { s.blur = 0; }), 24);
+        const QImage soft = render(cut(t, [](TransitionStyle& s) { s.blur = 100; }), 24);
+        CHECK(sharp != soft);
+    }
+    // The two directions differ
+    CHECK(render(cut(TransitionType::ZoomIn), 24) != render(cut(TransitionType::ZoomOut), 24));
+    CHECK(render(cut(TransitionType::SpinLeft), 24) != render(cut(TransitionType::SpinRight), 24));
+    // A picture with transparency keeps it (no black where nothing is)
+    Timeline small = cut(TransitionType::Glitch);
+    for (Clip& c : small.video[0].clips) c.transform.zoomX = c.transform.zoomY = 0.5;
+    const QImage alpha = Check::renderFrame(small, kFormat, 24, {}, true);
+    CHECK_EQ(qAlpha(alpha.pixel(4, 4)), 0);
+    CHECK_EQ(qAlpha(alpha.pixel(160, 90)), 255);
+}
+
+// The Inspector on a hit: speed and blur for zoom and spin, neither for impact and glitch; picking another kind from
+// the list changes the length with it, one that does not fit leaves the list on what is there
+void testHitInspector()
+{
+    std::printf("hit inspector\n");
+    Project p;
+    ProjectData d;
+    d.timeline = cut(TransitionType::ZoomIn);
+    for (Clip& c : d.timeline.video[0].clips) c.mediaPath = "/x/a.mp4";
+    d.timeline.video[0].clips[0].transOutStyle.ease = d.timeline.video[0].clips[1].transInStyle.ease = MotionEase::InOut;
+    MediaInfo m;
+    m.path = "/x/a.mp4";
+    m.length = 35; // no material after the first clip ...
+    m.hasVideo = true;
+    d.media << m;
+    d.timeline.video[0].clips[1].in = 0; // ... nor before the second
+    d.timeline.video[0].clips[1].out = 24;
+    p.load(d);
+    Selection sel;
+    Editor e(&p, &sel);
+    Inspector insp(&e);
+    insp.resize(360, 420);
+    sel.setTransition({1, 2});
+    insp.show();
+    QApplication::processEvents();
+    QComboBox* types = nullptr;
+    QComboBox* ease = nullptr;
+    for (QComboBox* c : insp.findChildren<QComboBox*>()) {
+        if (c->findText(T("Wirbel nach links")) >= 0) types = c;
+        if (c->count() == int(std::size(kMotionEases)) && c->itemText(3) == T("Ease In and Out") && c->isVisible()) ease = c;
+    }
+    if (!CHECK(types && ease)) return;
+    if (const QString dump = qEnvironmentVariable("SCHNEIDI_PICTURE_DUMP"); !dump.isEmpty()) insp.grab().save(dump + "/inspector.png");
+    const auto pick = [&](TransitionType t) {
+        types->setCurrentIndex(types->findData(int(t)));
+        emit types->activated(types->currentIndex());
+        QApplication::processEvents();
+    };
+    pick(TransitionType::Impact);
+    CHECK(p.timeline().video[0].clips[0].transOutStyle.type == TransitionType::Impact);
+    CHECK_EQ(p.timeline().video[0].clips[1].transIn, 4);
+    CHECK(!ease->isVisible());
+    pick(TransitionType::SpinLeft);
+    CHECK_EQ(p.timeline().video[0].clips[1].transIn, 8);
+    CHECK(ease->isVisible());
+    pick(TransitionType::CrossDissolve); // needs material
+    CHECK(p.timeline().video[0].clips[0].transOutStyle.type == TransitionType::SpinLeft);
+    CHECK_EQ(types->currentData().toInt(), int(TransitionType::SpinLeft));
 }
 
 void testCounterValues()
@@ -791,7 +915,9 @@ void testCli(const QString& dir)
     }
     // `effects` lists the new transition types
     const QJsonArray types = run("effects", {}).value("transition_types").toArray();
-    for (const char* t : {"push_right", "push_up", "whip_left", "whip_down"}) CHECK(types.contains(QString(t)));
+    for (const char* t : {"push_right", "push_up", "whip_left", "whip_down", "impact", "zoom_in", "zoom_out", "spin_left",
+                          "spin_right", "glitch"})
+        CHECK(types.contains(QString(t)));
 
     // Push and whip at the cut; a whip is eased in_out unless told otherwise
     edit(R"([{"op":"transition","at":50,"type":"push_left","length":8}])");
@@ -807,6 +933,23 @@ void testCli(const QString& dir)
     CHECK(saved().timeline.video[0].clips[0].transOutStyle.ease == MotionEase::Out);
     CHECK_EQ(errorOf("edit", {{"project", g_path}, {"ops", R"([{"op":"transition","at":50,"ease":"fast"}])"}}),
              QString("BAD_ARGUMENT"));
+
+    // Hits: short unless told otherwise, a zoom eased in and out; without material at the cut as well
+    edit(R"([{"op":"transition","at":50,"remove":true},{"op":"transition","at":50,"type":"impact"}])");
+    d = saved();
+    CHECK(d.timeline.video[0].clips[0].transOutStyle.type == TransitionType::Impact);
+    CHECK_EQ(d.timeline.video[0].clips[0].transOut, 4);
+    edit(R"([{"op":"transition","at":50,"type":"zoom_in"}])"); // an existing one: the new type's length
+    d = saved();
+    CHECK(d.timeline.video[0].clips[1].transInStyle.type == TransitionType::ZoomIn);
+    CHECK(d.timeline.video[0].clips[1].transInStyle.ease == MotionEase::InOut);
+    CHECK_EQ(d.timeline.video[0].clips[1].transIn, 8);
+    edit(R"([{"op":"transition","at":50,"type":"spin_left","ease":"linear","blur":80,"length":6}])");
+    d = saved();
+    CHECK(d.timeline.video[0].clips[1].transInStyle.ease == MotionEase::Linear);
+    CHECK_EQ(d.timeline.video[0].clips[1].transInStyle.blur, 80.0);
+    CHECK_EQ(d.timeline.video[0].clips[1].transIn, 6);
+    edit(R"([{"op":"transition","at":50,"type":"whip_up","blur":70,"length":10}])");
 
     // Counter: a title of its own kind with its settings
     edit(R"([{"op":"title","kind":"counter","from":0,"to":1000,"suffix":" kills","at":"1s","duration":"2s","ease":"linear"}])");
@@ -904,6 +1047,8 @@ int main(int argc, char** argv)
     testPush();
     testWipes();
     testWhip();
+    testHits();
+    testHitInspector();
     testCounterValues();
     testCounterPicture();
     testProgress();

@@ -51,7 +51,7 @@ void Inspector::changeTransition(const std::function<void(TransitionStyle&)>& fn
     if (!selectedTransition(&kind, &span)) return;
     TransitionStyle st = span.style;
     fn(st);
-    m_editor->setTransitionStyle(span.leftId, span.rightId, st, mergeKey);
+    if (!m_editor->setTransitionStyle(span.leftId, span.rightId, st, mergeKey)) refreshTransition(); // the lists back
 }
 
 void Inspector::buildTransitionPage(QVBoxLayout* page)
@@ -159,7 +159,7 @@ void Inspector::buildTransitionPage(QVBoxLayout* page)
            swatchRow(m_transBorderColor, T("Randfarbe"), [](TransitionStyle& st) -> QColor& { return st.borderColor; }),
            &m_wipeRows);
 
-    // Wipe/push/whip/gradient wipe: speed over the transition; whip: motion blur
+    // Wipe/push/whip/zoom/spin/gradient wipe: speed over the transition; whip/zoom/spin: motion blur
     m_transEase = combo();
     for (const auto& e : kMotionEases) m_transEase->addItem(T(e.name), int(e.ease));
     addRow(T("Tempo"), m_transEase, &m_easeRows);
@@ -179,10 +179,7 @@ void Inspector::buildTransitionPage(QVBoxLayout* page)
     connect(m_transType, &QComboBox::activated, this, [this] {
         const auto type = TransitionType(m_transType->currentData().toInt());
         changeTransition([type](TransitionStyle& st) {
-            // A whip is a fast move: eased in and out when chosen
-            if (type != st.type && TransitionStyle{type}.isWhip() && st.ease == MotionEase::Linear)
-                st.ease = MotionEase::InOut;
-            st.type = type;
+            st.choose(type);
             if (st.isLuma() && st.luma.isEmpty()) st.luma = EffectFolders::builtinTransitions().value(0).path;
         });
     });
@@ -241,8 +238,8 @@ bool Inspector::refreshTransition()
     for (QWidget* w : m_lumaRows) w->setVisible(video && span.style.isLuma());
     for (QWidget* w : m_softRows) w->setVisible(video && (span.style.isWipe() || span.style.isLuma()));
     for (QWidget* w : m_easeRows)
-        w->setVisible(video && (span.style.isWipe() || span.style.isLuma() || span.style.isSlide()));
-    for (QWidget* w : m_whipRows) w->setVisible(video && span.style.isWhip());
+        w->setVisible(video && span.style.hasEase());
+    for (QWidget* w : m_whipRows) w->setVisible(video && span.style.hasBlur());
     m_transEase->setCurrentIndex(m_transEase->findData(int(span.style.ease)));
     m_transBlur->setValue(span.style.blur);
     if (video && span.style.isLuma()) {

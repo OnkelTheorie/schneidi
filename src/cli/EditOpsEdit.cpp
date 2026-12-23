@@ -645,9 +645,10 @@ TransitionStyle parseTransitionStyle(const QJsonObject& op, TransitionStyle st)
                                      [&](const TransitionTypeInfo& i) { return id == QLatin1String(i.id); });
         if (it == std::end(kTransitionTypes))
             fail("BAD_ARGUMENT", "type must be cross_dissolve, dip_color, wipe_right, wipe_left, wipe_down, wipe_up, luma, "
-                                 "push_right, push_left, push_down, push_up, whip_right, whip_left, whip_down or whip_up");
-        // A whip is a fast move: eased in and out unless told otherwise
-        if (it->type != st.type && TransitionStyle{it->type}.isWhip() && !op.contains("ease")) st.ease = MotionEase::InOut;
+                                 "push_right, push_left, push_down, push_up, whip_right, whip_left, whip_down, whip_up, impact, "
+                                 "zoom_in, zoom_out, spin_right, spin_left or glitch");
+        // A whip, zoom or spin is a fast move: eased in and out unless told otherwise
+        if (it->type != st.type && TransitionStyle{it->type}.hasBlur() && !op.contains("ease")) st.ease = MotionEase::InOut;
         st.type = it->type;
     }
     if (op.contains("ease")) st.ease = easeOf(op, "ease");
@@ -688,8 +689,13 @@ void opTransition(Session& s, const QJsonObject& op)
         if (k != "video" && k != "audio") fail("BAD_ARGUMENT", "kind must be 'video' or 'audio'");
         only = k == "audio" ? TrackKind::Audio : TrackKind::Video;
     }
-    // The style first: a bad type at a cut without spare material was answered "no spare material" (12-B7)
-    if (!op.value("remove").toBool()) parseTransitionStyle(op, TransitionStyle{});
+    // The style first: a bad type at a cut without spare material was answered "no spare material" (12-B7). Given, it
+    // decides the default length and whether the cut needs spare material (hits do not)
+    std::optional<TransitionStyle> wanted;
+    if (!op.value("remove").toBool()) {
+        const TransitionStyle st = parseTransitionStyle(op, TransitionStyle{});
+        if (op.contains("type") || op.contains("luma")) wanted = st;
+    }
     // Which transitions: both edges of the clips, or the cut nearest to `at` (on every track)
     QSet<int> clips;
     int cut = -1;
@@ -763,8 +769,8 @@ void opTransition(Session& s, const QJsonObject& op)
                         fail("BAD_ARGUMENT", QString("length %1 frames is longer than clip %2 (%3 frames)")
                                                  .arg(length).arg(c.id).arg(c.length()));
         }
-    QSet<QPair<int, int>> had;
-    for (const auto& sp : spans()) had.insert({sp.leftId, sp.rightId});
+    QHash<QPair<int, int>, TransitionStyle> had;
+    for (const auto& sp : spans()) had.insert({sp.leftId, sp.rightId}, sp.style);
     std::optional<TransitionAlign> align;
     if (op.contains("align")) {
         const int a = QStringList{"center", "start", "end"}.indexOf(op.value("align").toString());
@@ -772,10 +778,11 @@ void opTransition(Session& s, const QJsonObject& op)
     }
     QVector<QPair<int, int>> lacking;
     if (clips.isEmpty()) {
-        lacking = ed.addTransitions(cut, std::nullopt, only, trim, length, align);
+        s.selection.clear();
+        lacking = ed.addTransitions(cut, wanted, only, trim, length, align);
     } else {
         s.selection.set(clips);
-        lacking = ed.addTransitions(0, std::nullopt, only, trim, length, align);
+        lacking = ed.addTransitions(0, wanted, only, trim, length, align);
         s.selection.clear();
     }
     QVector<TimelineOps::TransitionSpan> found = spans();
@@ -793,8 +800,12 @@ void opTransition(Session& s, const QJsonObject& op)
         found = kept;
     }
     for (const auto& sp : found) {
-        const TransitionStyle st = parseTransitionStyle(op, sp.style);
-        if (st != sp.style) ed.setTransitionStyle(sp.leftId, sp.rightId, st);
+        if (TimelineOps::isLocked(s.project.timeline(), sp.leftId ? sp.leftId : sp.rightId)) continue;
+        TransitionStyle base = had.value({sp.leftId, sp.rightId}); // (addTransitions has set the type already)
+        base.align = sp.style.align;
+        const TransitionStyle st = parseTransitionStyle(op, base);
+        if (st != sp.style && !ed.setTransitionStyle(sp.leftId, sp.rightId, st))
+            fail("FAILED", "no spare material at the cut for that ('trim':true shortens the clips so it fits)");
         if (length > 0) ed.setTransitionLength(sp.leftId, sp.rightId, length);
     }
 }
@@ -1534,7 +1545,7 @@ QJsonObject transitionStyleJson(const TransitionStyle& st)
     }
     if (st.audio != def.audio) o["audio_curve"] = audioCurveInfo(st.audio).id;
     if (st.ease != def.ease) o["ease"] = motionEaseInfo(st.ease).id;
-    if (st.isWhip()) o["blur"] = st.blur;
+    if (st.hasBlur()) o["blur"] = st.blur;
     return o;
 }
 
@@ -1595,7 +1606,11 @@ void addEditOps(QVector<OpDef>& ops)
                  "border px, border_color), luma (luma: built-in name from `effects` or an image file, softness, "
                  "invert), push_right/left/down/up (the new shot pushes the old one out in that direction), "
                  "whip_right/left/down/up (a fast push with motion blur, blur 0..100, default 50; eased in_out). "
-                 "ease (wipes, pushes, whips, luma): linear (default), in, out, in_out. align: center, start, end (relative to the cut). audio_curve: plus3, zero, minus3. "
+                 "Hits for cuts on a beat, the picture changes exactly on the cut and they need no spare material: "
+                 "impact (both pictures as a hard negative, then the new one inverted, then normal; default 4 frames), "
+                 "zoom_in/zoom_out (rushes towards/away from the viewer through the cut), spin_right/spin_left (turns "
+                 "through the cut) - both 1/3 s, blur 0..100, eased in_out -, glitch (torn strips, split colours; 1/4 s). "
+                 "ease (wipes, pushes, whips, zooms, spins, luma): linear (default), in, out, in_out. align: center, start, end (relative to the cut). audio_curve: plus3, zero, minus3. "
                  "kind: only 'video' or 'audio' tracks. Alone at a clip edge it fades from/to black (silence). "
                  "remove:true removes them; existing ones change their style/length. A cut without spare material "
                  "(clips used to their ends) gets none; trim:true ripple-trims the clips there so it fits.",
