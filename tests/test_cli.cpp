@@ -1477,6 +1477,33 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK_EQ(clipsOf(0)[0].toObject()["interpolate"].toString(), QString("flow"));
         CHECK_EQ(clipsOf(0)[0].toObject()["speed"].toDouble(), 0.25);
         hinted = ed(QString(R"([{"op":"speed","clips":[%1],"speed":0.3}])").arg(v));
+        // A retimed length that is rounded down by more than half a frame is told, with the `out` that gives the frame
+        // back (cuts on a beat ended one frame early: blind test 23.12.); a length that comes out even is not
+        const auto roundedNote = [](const QJsonObject& r) {
+            for (const QJsonValue& v : r["notes"].toArray())
+                if (v.toString().contains("rounded down")) return v.toString();
+            return QString();
+        };
+        CHECK(roundedNote(ed(R"([{"op":"clear"},{"op":"place","media":"/x/a.mp4","at":0,"in":4,"out":36,"speed":1.3}])"))
+                  .contains("24 frames (24.62 rounded down: nothing past 'out' is shown); out 37 makes it 25"));
+        CHECK_EQ(run("info", {{"project", g_path}})["timeline"]["length"].toInt(), 24);
+        CHECK_EQ(roundedNote(ed(R"([{"op":"clear"},{"op":"append","media":"/x/a.mp4","in":4,"out":37,"speed":1.3}])")), QString());
+        CHECK_EQ(run("info", {{"project", g_path}})["timeline"]["length"].toInt(), 25);
+        CHECK_EQ(roundedNote(ed(R"([{"op":"clear"},{"op":"place","media":"/x/a.mp4","at":0,"in":10,"out":30,"speed":2}])")), QString());
+        // A frozen clip keeps its length: a single frame stays one, and the note says how to stretch it
+        {
+            const QJsonObject one = ed(R"([{"op":"clear"},{"op":"place","media":"/x/a.mp4","at":0,"in":10,"out":11}])");
+            const int id = one["changes"]["added"][0]["id"].toInt();
+            const auto stretch = [](const QJsonObject& r) {
+                for (const QJsonValue& v : r["notes"].toArray())
+                    if (v.toString().contains("keeps the clip's length")) return v.toString();
+                return QString();
+            };
+            CHECK(stretch(ed(QString(R"([{"op":"speed","clips":[%1],"freeze":true}])").arg(id))).contains("{op:'trim', clip:"));
+            ed(QString(R"([{"op":"trim","clip":%1,"edge":"end","to":40}])").arg(id));
+            CHECK_EQ(run("info", {{"project", g_path}})["timeline"]["tracks"][0]["clips"][0]["end"].toInt(), 40);
+            CHECK_EQ(stretch(ed(QString(R"([{"op":"speed","clips":[%1],"freeze":true}])").arg(id))), QString());
+        }
         if (!CHECK(!hinted.contains("notes"))) std::printf("       %s\n", QJsonDocument(hinted["notes"].toArray()).toJson().constData()); // flow already on
         CHECK_EQ(errorOf("edit", {{"project", g_path}, {"ops", QString(R"([{"op":"speed","clips":[%1],"interpolate":"smooth"}])").arg(v)}}),
                  QString("BAD_ARGUMENT"));
