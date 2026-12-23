@@ -23,6 +23,8 @@
 #include <QJsonDocument>
 #include <QStandardPaths>
 
+#include <QSet>
+
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -123,6 +125,24 @@ void storeSongBeats(const QString& path, int stream, const Beats::Result& r)
     if (file.open(QIODevice::WriteOnly))
         file.write(QJsonDocument(QJsonObject{{"version", kCacheVersion}, {"file", path}, {"beats", beatsJson(r)}})
                        .toJson(QJsonDocument::Compact));
+}
+
+void keepBeats(Project& project, bool current)
+{
+    QSet<QPair<QString, int>> files;
+    for (const Sequence& s : project.sequences()) {
+        const Timeline& tl = s.id == project.currentSequence() ? project.timeline() : s.timeline;
+        const bool code = std::any_of(tl.video.begin(), tl.video.end(), [](const Track& t) {
+            return std::any_of(t.clips.begin(), t.clips.end(), [](const Clip& c) { return c.isTitle() && c.title.isCode(); });
+        });
+        if (!code && !(current && s.id == project.currentSequence())) continue;
+        for (const Track& t : tl.audio)
+            for (const Clip& c : t.clips)
+                if (c.kind == ClipKind::Media && !c.mediaPath.isEmpty()) files.insert({c.mediaPath, c.audioStream});
+    }
+    for (const auto& [path, stream] : std::as_const(files))
+        if (const std::optional<Beats::Result> r = cachedSongBeats(path, stream); r && r->found && r->period > 0)
+            project.setBeats(path, MediaBeats{stream, r->period, r->phase, r->beats, r->downbeat});
 }
 
 Beats::Result songBeats(const ProjectFormat& f, const MediaInfo& m, int stream, const QJsonObject& given, Context* ctx)

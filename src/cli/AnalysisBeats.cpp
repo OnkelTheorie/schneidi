@@ -90,6 +90,8 @@ QJsonObject cmdBeats(const QJsonObject& a, Context& ctx)
     ProjectFormat f;
     int from = 0, to = 0;
     QJsonObject out;
+    bool whole = false; // a whole file with the usual tempo range, analysed now: kept for the ops that use its beats
+    int stream = 0;
     std::optional<Beats::Result> known; // a whole file whose beats are cached (op 'music_bed' stores its grid there)
     if (isProject) {
         // The timeline's sound as exported (optionally some tracks); times in timeline frames
@@ -132,11 +134,14 @@ QJsonObject cmdBeats(const QJsonObject& a, Context& ctx)
             const bool decoded = AudioAnalysis::clipSound(f, c, sink, progress);
             failIfCanceled();
             if (!decoded) fail("NO_AUDIO", "could not decode the audio of " + m.info.path);
+            whole = !a.contains("from") && !a.contains("to") && !a.contains("min_bpm") && !a.contains("max_bpm");
         }
+        stream = c.audioStream;
         out["file"] = m.info.path;
     }
     if (!known && !sound.features) fail("NO_AUDIO", "no sound in the range");
     const Beats::Result r = known ? *known : Beats::analyze(sound.features->take(), options);
+    if (whole) storeSongBeats(out["file"].toString(), stream, r);
     if (!r.found) fail("NO_BEAT", "no beat found (silence, or shorter than four beats)");
 
     // Times of the range start on: seconds and frames in the frame rate of the answer

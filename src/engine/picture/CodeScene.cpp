@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/picture/CodeScene.h"
 
+#include "core/CodeTiming.h"
 #include "core/CodeTrust.h"
 #include "core/I18n.h"
 #include "engine/video/Compose.h"
@@ -83,7 +84,7 @@ QString keyOf(const CodeStyle& c)
         const QFileInfo f(it.value());
         files += QStringLiteral("%1=%2:%3:%4|").arg(it.key(), it.value()).arg(f.size()).arg(f.lastModified().toMSecsSinceEpoch());
     }
-    return QString::number(c.seed) + QLatin1Char('|') + files
+    return QString::number(c.seed) + QLatin1Char('|') + QString::fromLatin1(c.times.key()) + QLatin1Char('|') + files
            + QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(c.values)).toJson(QJsonDocument::Compact)) + c.source;
 }
 Record recordOf(int clip, const CodeStyle& c) // g_recordMutex held
@@ -216,7 +217,8 @@ private:
 struct Host {
     QJSEngine js;
     Canvas canvas{&js};
-    QJSValue ctx, seed, params, draw;
+    Sound sound{&js};
+    QJSValue ctx, heard, seed, params, draw;
     QString broken; // the prelude itself failed
     struct Script {
         QJSValue factory;
@@ -238,6 +240,8 @@ struct Host {
             broken = QStringLiteral("prelude line %1: %2").arg(api.property("lineNumber").toInt()).arg(api.toString());
             return;
         }
+        QJSEngine::setObjectOwnership(&sound, QJSEngine::CppOwnership);
+        heard = js.newQObject(&sound);
         ctx = api.property(QStringLiteral("open")).call({js.newQObject(&canvas)});
         seed = api.property(QStringLiteral("seed"));
         params = api.property(QStringLiteral("params"));
@@ -419,7 +423,7 @@ Outcome draw(QPainter& painter, const CodeStyle& code, const Moment& at, const I
     painter.save();
     painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
     // Everything that touches the engine is within the limit, the preparation too
-    const Outcome o = limited(h, lineCount(code.source), [&] {
+    Outcome o = limited(h, lineCount(code.source), [&] {
         QJSValue input = h.js.newObject();
         for (const Param& p : s.params) input.setProperty(p.name, h.js.toScriptValue(valueOf(p, code.values)));
         input.setProperty(QStringLiteral("duration"), at.duration);
@@ -427,9 +431,12 @@ Outcome draw(QPainter& painter, const CodeStyle& code, const Moment& at, const I
         input.setProperty(QStringLiteral("seed"), code.seed);
         h.seed.call({code.seed});
         h.canvas.begin(&painter, &images);
-        return h.draw.call({s.factory, h.ctx, at.t, at.size.width(), at.size.height(), input});
+        h.sound.begin(code.times, at.fps);
+        return h.draw.call({s.factory, h.ctx, at.t, at.size.width(), at.size.height(), input, h.heard});
     });
+    if (!o.ok && code.times.data) o.error = CodeTiming::withoutSpoken(o.error, *code.times.data);
     h.canvas.finish();
+    h.sound.finish();
     painter.restore();
     if (o.timeout) {
         // s.factory still belongs to the engine: it goes with this scope, the engine right after its last value

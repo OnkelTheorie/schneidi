@@ -36,6 +36,24 @@ struct CanvasGradient {
     QBrush brush() const;
 };
 
+// The words and beats of the clip being drawn, for the prelude alone (it makes input.words and input.beats of them when a
+// script asks). Seconds, divided like the picture's t: what starts at a frame is there in exactly that frame
+class Sound : public QObject {
+    Q_OBJECT
+public:
+    explicit Sound(QJSEngine* js) : m_js(js) {}
+    void begin(const CodeTimesRef& times, double fps);
+    void finish() { m_times = {}; }
+    Q_INVOKABLE QString key() const; // the same = the same lists
+    Q_INVOKABLE QJSValue words() const; // [{text, start, end}]
+    Q_INVOKABLE QJSValue beats() const; // [{t, strong}]
+
+private:
+    QJSEngine* m_js;
+    CodeTimesRef m_times;
+    double m_fps = 25;
+};
+
 class Canvas : public QObject {
     Q_OBJECT
     Q_PROPERTY(QJSValue fillStyle READ fillStyle)

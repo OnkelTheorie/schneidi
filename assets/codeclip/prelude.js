@@ -55,6 +55,91 @@
     return 1 - Math.exp(-(11 - 6 * bounce) * x) * Math.cos(14 * bounce * x);
   };
 
+  // ---- the sound: input.words and input.beats ----
+  // Made when a picture first asks for them and kept for the pictures after it (an hour of talk is 9000 objects); `sound`
+  // (CodeCanvas.h) says for which times. Only open while a picture is drawn: what runs before draw() hears nothing.
+  // The words and beats themselves are frozen; a script only gets a copy of the list, its own for this picture (Qt's
+  // push() adds to a frozen list too)
+  const kept = [], copy = Array.prototype.slice;
+  let now = 0, sound = null, heard = null;
+  const bare = function (s) { return String(s).toLowerCase().replace(/^[\s.,;:!?…"'„“”‚‘’«»()\[\]¿¡-]+|[\s.,;:!?…"'„“”‚‘’«»()\[\]¿¡-]+$/g, ""); };
+  const fixed = function (list) {
+    for (let i = 0; i < list.length; i++) Object.freeze(list[i]);
+    return list;
+  };
+  // (Through a local name: Qt 6.8 loses the value in `heard.words || (heard.words = call())`)
+  const wordsNow = function () {
+    const h = heard;
+    if (h === null) return [];
+    if (h.words === null) h.words = fixed(sound.words());
+    return h.words;
+  };
+  const beatsNow = function () {
+    const h = heard;
+    if (h === null) return [];
+    if (h.beats === null) h.beats = fixed(sound.beats());
+    return h.beats;
+  };
+  // What input.words and input.beats are: the same list each time a picture asks
+  let givenWords = null, givenBeats = null;
+  const giveWords = function () {
+    if (givenWords === null) givenWords = copy.call(wordsNow());
+    return givenWords;
+  };
+  const giveBeats = function () {
+    if (givenBeats === null) givenBeats = copy.call(beatsNow());
+    return givenBeats;
+  };
+  const hear = function (from, t) {
+    now = t;
+    sound = from;
+    const key = from.key();
+    heard = kept.find(function (h) { return h.key === key; }) || null;
+    if (heard !== null) return;
+    heard = {key: key, words: null, beats: null, places: null};
+    if (kept.length >= 4) kept.shift(); // clips drawn in turn
+    kept.push(heard);
+  };
+  const silence = function () { now = 0; sound = heard = givenWords = givenBeats = null; };
+  // The first word of a text
+  const wordNamed = function (name) {
+    const words = wordsNow();
+    if (words.length === 0) return undefined;
+    const h = heard;
+    if (h.places === null) {
+      h.places = new Map();
+      for (let i = 0; i < words.length; i++) {
+        const b = bare(words[i].text);
+        if (!h.places.has(b)) h.places.set(b, words[i]);
+      }
+    }
+    return h.places.get(bare(name));
+  };
+  // Seconds since a word began (its text: the first one of it; its place in the list, -1 = the last; a word or beat
+  // itself), negative before it, -Infinity when it is not there
+  const since = function (what) {
+    let item = what;
+    if (typeof what === "number") item = wordsNow()[what < 0 ? wordsNow().length + what : what];
+    else if (typeof what === "string") item = wordNamed(what);
+    const at = item ? (item.start === undefined ? item.t : item.start) : undefined;
+    return typeof at === "number" ? now - at : -Infinity;
+  };
+  // 1 on a beat, falling to 0 within `length` seconds; strong = only the first beat of each bar
+  const pulse = function (length, strong) {
+    length = length === undefined ? 0.3 : length;
+    const beats = beatsNow();
+    let lo = 0, hi = beats.length; // the first beat after now
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (beats[mid].t <= now) lo = mid + 1;
+      else hi = mid;
+    }
+    let i = lo - 1;
+    while (strong && i >= 0 && !beats[i].strong) i--;
+    const k = i >= 0 && length > 0 ? clamp(1 - (now - beats[i].t) / length) : 0;
+    return k * k;
+  };
+
   // ---- limits: these run inside the engine, where the time limit cannot stop them ----
   const RealArray = Array;
   const LimitedArray = function () {
@@ -71,14 +156,24 @@
   const define = function (object, name, value) {
     Object.defineProperty(object, name, {value: value, writable: true, configurable: true, enumerable: false});
   };
+  // Qt 6.8 changes a frozen list all the same (Array.prototype is one): that would stay for the next picture
+  const extensible = Object.isExtensible, changes = ["pop", "shift", "unshift", "splice", "fill", "copyWithin", "sort", "reverse"];
+  const fixedList = function () { return new TypeError("a fixed list cannot be changed"); };
   define(RealArray.prototype, "constructor", LimitedArray);
   Object.getOwnPropertyNames(RealArray.prototype).forEach(function (name) {
     const real = RealArray.prototype[name];
-    if (typeof real !== "function" || name === "constructor" || name === "push" || name === "pop") return;
+    if (typeof real !== "function" || name === "constructor" || name === "push") return;
+    const writes = changes.indexOf(name) >= 0;
     define(RealArray.prototype, name, function () {
+      if (writes && !extensible(this)) throw fixedList();
       if (this.length > MAX) throw tooBig("a list");
       return real.apply(this, arguments);
     });
+  });
+  const realPush = RealArray.prototype.push;
+  define(RealArray.prototype, "push", function (x) {
+    if (!extensible(this)) throw fixedList();
+    return arguments.length === 1 ? realPush.call(this, x) : realPush.apply(this, arguments);
   });
   define(RealArray.prototype, Symbol.iterator, RealArray.prototype.values || RealArray.prototype[Symbol.iterator]);
   ["repeat", "padStart", "padEnd"].forEach(function (name) {
@@ -203,6 +298,8 @@
   global.progress = progress;
   global.ease = ease;
   global.spring = spring;
+  global.since = since;
+  global.pulse = pulse;
   // The clock, raw memory and threads
   ["Date", "ArrayBuffer", "SharedArrayBuffer", "DataView", "Atomics", "Promise", "WeakMap", "WeakSet", "Int8Array",
    "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array",
@@ -234,7 +331,7 @@
   };
   reach(global);
   [[][Symbol.iterator](), ""[Symbol.iterator](), new Map()[Symbol.iterator](), new Set()[Symbol.iterator](),
-   function* () {}, (function* () {})()].forEach(reach);
+   function* () {}, (function* () {})(), giveWords, giveBeats].forEach(reach);
   freezeAll();
 
   // ---- ctx ----
@@ -297,13 +394,24 @@
   return {
     seed: function (s) { seed = s | 0; state = Math.imul(s | 0, 0x9e3779b1) ^ 0x5bd1e995; },
     open: facade,
-    params: function (script) { return guarded(function () { return script().params; }); },
-    draw: function (script, ctx, t, w, h, input) {
-      return guarded(function () {
-        const s = script();
-        if (typeof s.draw !== "function") throw new Error("the script has no function draw(ctx, t, w, h, input)");
-        s.draw(ctx, t, w, h, input);
-      });
+    params: function (script) {
+      silence();
+      return guarded(function () { return script().params; });
+    },
+    draw: function (script, ctx, t, w, h, input, from) {
+      hear(from, t);
+      // A param of that name takes the place
+      if (!("words" in input)) Object.defineProperty(input, "words", {get: giveWords, enumerable: true});
+      if (!("beats" in input)) Object.defineProperty(input, "beats", {get: giveBeats, enumerable: true});
+      try {
+        return guarded(function () {
+          const s = script();
+          if (typeof s.draw !== "function") throw new Error("the script has no function draw(ctx, t, w, h, input)");
+          s.draw(ctx, t, w, h, input);
+        });
+      } finally {
+        silence();
+      }
     }
   };
 })(this)
