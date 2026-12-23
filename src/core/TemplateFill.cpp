@@ -596,7 +596,7 @@ void fillMedia(ProjectData& d, Timeline& tl, const SlotRef& r, const MediaInfo& 
 
     const int delta = parts.length - r.length;
     if (r.slot.length == SlotLength::Flexible && delta) {
-        // Titles and stills on other video tracks that end with the slot (a topic title, a logo over the whole clip, a
+        // Titles, adjustment clips and stills on other video tracks that end with the slot (a topic title, a logo over the whole clip, a
         // lower third up to its end) keep ending with it when it grows (when it shrinks, the ripple shortens them at
         // their end anyway); their fades stay as they are
         QVector<int> covering;
@@ -608,7 +608,7 @@ void fillMedia(ProjectData& d, Timeline& tl, const SlotRef& r, const MediaInfo& 
                     const bool still = std::any_of(d.media.cbegin(), d.media.cend(), [&c](const MediaInfo& mi) {
                         return mi.path == c.mediaPath && mi.isImage;
                     });
-                    if (c.isTitle() || (c.kind == ClipKind::Media && still)) covering << c.id;
+                    if (c.isGenerated() || (c.kind == ClipKind::Media && still)) covering << c.id;
                 }
             }
         ripple(tl, r.start + r.length, delta, newId);

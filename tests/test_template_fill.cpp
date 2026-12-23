@@ -381,6 +381,21 @@ void testClipFlexible()
         CHECK_EQ(d.timeline.markers, (QVector<int>{50, 350}));
         CHECK_EQ(s.details.value("ripple_s").toDouble(), 8.0);
     }
+    { // longer: a title and an adjustment clip that end with the slot still end with it
+        ProjectData d = project();
+        slotOf(d, 1).length = SlotLength::Flexible;
+        TimelineOps::findClip(d.timeline, 5)->out = 99;
+        Clip layer;
+        layer.id = 20;
+        layer.kind = ClipKind::Adjustment;
+        layer.out = 99;
+        Track above;
+        above.clips = {layer};
+        d.timeline.video.append(above);
+        apply(d, {{"clip1", Value::ofFile(kLong)}}, ctx);
+        CHECK_EQ(find(d, 5)->length(), 300);
+        CHECK_EQ(find(d, 20)->length(), 300);
+    }
     { // shorter: later clips move up, a clip reaching over the slot's end gets shorter at its end
         ProjectData d = project();
         slotOf(d, 1).length = SlotLength::Flexible;

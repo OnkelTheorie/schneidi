@@ -85,14 +85,6 @@ MusicBed::Options bedOptions(Session& s, const QJsonObject& op, int* at, int* fr
     return o;
 }
 
-bool isMusicName(const QString& name)
-{
-    const QString t = name.trimmed();
-    return !t.isEmpty()
-           && (t.compare(T("Musik"), Qt::CaseInsensitive) == 0 || t.compare("Musik", Qt::CaseInsensitive) == 0
-               || t.compare("Music", Qt::CaseInsensitive) == 0);
-}
-
 bool isBedFile(const QString& path) { return QFileInfo(path).fileName().startsWith("music-bed-"); }
 
 // How far a new bed sits under the program sound (LU): background, not a second foreground
@@ -109,7 +101,7 @@ QStringList duckUnder(Session& s, int bedTrack)
     for (int i = 0; i < tl.audio.size(); ++i) {
         const Track& t = tl.audio[i];
         if (i == bedTrack || t.clips.isEmpty() || (solo ? !t.solo : t.muted)) continue;
-        if (t.name == kSfxTrackName || isMusicName(t.name)) continue;
+        if (t.name == kSfxTrackName || Speech::isMusicTrackName(t.name)) continue;
         bool any = false, songs = true;
         for (const Clip& c : t.clips) {
             if (c.kind != ClipKind::Media || !c.enabled) continue;
@@ -180,7 +172,7 @@ void opMusicBed(Session& s, const QJsonObject& op)
                 for (const Clip& c : tl.audio[i].clips)
                     if (isBedFile(c.mediaPath)) track = i;
         for (int i = 0; i < tl.audio.size() && track < 0; ++i)
-            if (!tl.audio[i].locked && tl.audio[i].clips.isEmpty() && isMusicName(tl.audio[i].name)) track = i;
+            if (!tl.audio[i].locked && tl.audio[i].clips.isEmpty() && Speech::isMusicTrackName(tl.audio[i].name)) track = i;
         if (track < 0) track = int(tl.audio.size());
     }
     const bool newTrack = track >= tl.audio.size();

@@ -363,6 +363,17 @@ void testFreeTrack()
     CHECK_EQ(Speech::freeAudioTrack(tl, 50, 80, 4), 4); // a new track asked for
     tl.audio[1].locked = true;
     CHECK_EQ(Speech::freeAudioTrack(tl, 50, 80), 2); // all busy or locked -> new one
+    // Not onto the track of the sound effects, a muted one or (a voice) the music's: the bed would not go down under it.
+    // Asked for, they are taken
+    tl.audio[1].locked = false;
+    tl.audio[1].name = "SFX";
+    CHECK_EQ(Speech::freeAudioTrack(tl, 50, 80), 2);
+    CHECK_EQ(Speech::freeAudioTrack(tl, 50, 80, 1), 1);
+    tl.audio[1].name = "Music";
+    CHECK_EQ(Speech::freeAudioTrack(tl, 50, 80), 2);
+    tl.audio[1].name.clear();
+    tl.audio[1].muted = true;
+    CHECK_EQ(Speech::freeAudioTrack(tl, 50, 80), 2);
 }
 
 void testWav(const QString& dir)

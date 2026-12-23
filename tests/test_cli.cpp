@@ -2972,6 +2972,10 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK_EQ(run("render", {{"project", proj}, {"out", dir.filePath("subok.VTT")}, {"format", "vtt"}})["cues"].toInt(), 1);
         CHECK(run("render", {{"project", proj}, {"out", dir.filePath("subok2")}, {"format", "srt"}})["out"].toString()
                   .endsWith("subok2.srt"));
+        // A range counts what it wrote; without a subtitle in it nothing is written
+        CHECK_EQ(errorOf("render", {{"project", proj}, {"out", dir.filePath("none.srt")}, {"format", "srt"}, {"from", 12}, {"to", 20}}),
+                 QString("EMPTY"));
+        CHECK(!QFileInfo::exists(dir.filePath("none.srt")));
         // Round trip: schneidi's own WebVTT read back by op subtitles (the WEBVTT header took the first cue's place,
         // and &amp;/&lt; stayed escaped)
         run("edit", {{"project", proj}, {"ops", R"([{"op":"subtitles","name":"two","cues":[{"from":12,"to":18,"text":"A & <b> --> c"},

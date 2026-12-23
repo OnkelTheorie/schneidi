@@ -248,14 +248,19 @@ bool allTrusted(const QStringList& codes)
 }
 
 namespace {
+QString withoutSpaces(QString s) { return s.removeIf([](QChar c) { return c.isSpace(); }); }
+
 bool identityWritten(const QString& id, const ProjectData& before)
 {
     if (identityTrusted(id)) return true;
+    const QString bare = withoutSpaces(id); // (an AI sends a text back with a line break more or less)
+    const auto same = [&bare](const QString& other) { return withoutSpaces(other) == bare; };
     {
         std::shared_lock lock(mutex());
-        if (foreign().contains(id)) return false;
+        if (std::any_of(foreign().cbegin(), foreign().cend(), same)) return false;
     }
-    if (codes(before).contains(id)) return false; // someone else's code sent back unchanged
+    const auto held = codes(before);
+    if (std::any_of(held.cbegin(), held.cend(), [&](const QString& c) { return !identityTrusted(c) && same(c); })) return false; // someone else's code sent back unchanged
     trust(QStringList{id});
     return true;
 }
