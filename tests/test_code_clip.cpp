@@ -357,7 +357,7 @@ void testFile()
     d.timeline = timelineOf({c});
     CHECK_EQ(version(), 10); // an older version would open it as an empty title and lose the script with the next save
     QString error;
-    CHECK(ProjectFile::save(path, d, &error));
+    CHECK(ProjectFile::save(d, path, &error));
     ProjectData back;
     CHECK(ProjectFile::load(path, &back, &error));
     if (CHECK(!back.timeline.video.isEmpty() && back.timeline.video[0].clips.size() == 1))

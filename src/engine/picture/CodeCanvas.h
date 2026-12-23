@@ -6,8 +6,6 @@
 // outlines of one large reference size: the same letters at every size, no jumping while it grows.
 // Not there: Path2D, getImageData/putImageData, filter, patterns, isPointInPath.
 
-#ifdef SCHNEIDI_HAVE_QML
-
 #include <QColor>
 #include <QFont>
 #include <QGradient>
@@ -205,5 +203,3 @@ private:
 };
 
 } // namespace Picture::CodeScene
-
-#endif // SCHNEIDI_HAVE_QML

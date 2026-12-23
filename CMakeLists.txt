@@ -368,8 +368,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/engine/picture/TitleLook.h src/engine/picture/TitleLook.cpp
     src/engine/picture/ShapePaint.h src/engine/picture/ShapePaint.cpp
     src/engine/picture/DrawPaint.h src/engine/picture/DrawPaint.cpp
-    src/engine/picture/CodeScene.h src/engine/picture/CodeScene.cpp src/engine/picture/CodeCanvas.h
-    src/engine/picture/CodeCanvas.cpp
+    src/engine/picture/CodeScene.h src/engine/picture/CodeScene.cpp
     src/engine/picture/CustomEffects.h src/engine/picture/FilterEffect.cpp src/engine/picture/ShaderEffect.cpp
     src/engine/picture/CustomEffectsClip.cpp
     src/core/Masks.h              src/core/Masks.cpp
@@ -678,6 +677,7 @@ option(SCHNEIDI_CODE_CLIPS "Code clips: pictures drawn by a script (needs Qt6Qml
 if(SCHNEIDI_CODE_CLIPS)
     find_package(Qt6 QUIET COMPONENTS Qml)
     if(TARGET Qt6::Qml)
+        target_sources(schneidi_lib PRIVATE src/engine/picture/CodeCanvas.cpp src/engine/picture/CodeCanvas.h)
         target_link_libraries(schneidi_lib PRIVATE Qt6::Qml)
         target_compile_definitions(schneidi_lib PRIVATE SCHNEIDI_HAVE_QML)
         message(STATUS "Code clips: Qt6Qml ${Qt6Qml_VERSION}")

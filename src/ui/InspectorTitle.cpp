@@ -33,6 +33,7 @@
 #include <QFontDatabase>
 #include <QImageReader>
 #include <QShortcut>
+#include <QTextBlock>
 #include <QDir>
 #include <QFontMetricsF>
 #include <QComboBox>

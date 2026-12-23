@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/picture/CodeCanvas.h"
 
-#ifdef SCHNEIDI_HAVE_QML
-
 #include "core/Types.h"
 #include "engine/video/Text.h"
 
@@ -780,5 +778,3 @@ QJSValue Canvas::imageSize(const QString& name)
 }
 
 } // namespace Picture::CodeScene
-
-#endif // SCHNEIDI_HAVE_QML
