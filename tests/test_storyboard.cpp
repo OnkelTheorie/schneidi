@@ -1109,6 +1109,11 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
             CHECK(!clips.contains(ac.mediaPath));
             CHECK(ac.mediaPath.endsWith(".wav"));
         }
+        // Piper's silence before and after (the fake one: 0.2 s each) is trimmed to 40 ms, like a recording's
+        const Clip& first = tl.audio[0].clips.first();
+        CHECK(first.in >= 4 && first.in <= 6);
+        CHECK(std::abs(first.length() - int(std::lround((0.06 * texts[0].size() + 0.08) * 30))) <= 2);
+        if (CHECK_EQ(int(tl.subtitles.size()), 1)) CHECK(tl.subtitles[0].cues.first().start <= 3);
         // ONE subtitle track covering all 6 lines
         if (CHECK_EQ(int(tl.subtitles.size()), 1)) {
             const SubtitleTrack& st = tl.subtitles[0];
@@ -1117,6 +1122,9 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
             CHECK(st.cues.last().end <= vEnd + 1);
         }
     }
+
+    // The help says that an sfx takes 'on' or 'at', not both
+    CHECK(QJsonDocument(runCmd("help", {{"command", "edit"}, {"op", "storyboard"}})).toJson().contains("'on' or 'at'"));
 
     // ---- 2. Occupied track refused with NOTHING changed ----
     {
