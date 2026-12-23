@@ -13,6 +13,11 @@
 #if defined(__x86_64__) || defined(_M_X64)
 #define SCHNEIDI_HITS_SSE2 1
 #include <emmintrin.h>
+// AVX2 is compiled for its function only and picked at run time (GCC/Clang)
+#if defined(__GNUC__)
+#define SCHNEIDI_HITS_AVX2 1
+#include <immintrin.h>
+#endif
 #endif
 
 namespace Picture::Hits {
@@ -162,6 +167,70 @@ struct Pyramid {
 #endif
     }
 
+#if SCHNEIDI_HITS_AVX2
+    // mirror() for one reflection at either edge; negative where the place is further out
+    __attribute__((target("avx2"))) static __m256i fold8(__m256i v, int n)
+    {
+        v = _mm256_xor_si256(v, _mm256_srai_epi32(v, 31)); // -1 - v below 0
+        v = _mm256_min_epi32(v, _mm256_sub_epi32(_mm256_set1_epi32(2 * n * 256 - 1), v));
+        const __m256i inside = _mm256_max_epi32(_mm256_sub_epi32(v, _mm256_set1_epi32(128)), _mm256_setzero_si256());
+        return _mm256_or_si256(_mm256_min_epi32(inside, _mm256_set1_epi32(n * 256 - 256)), _mm256_srai_epi32(v, 31));
+    }
+
+    // addLine() eight at a time; returns how many are done
+    __attribute__((target("avx2"))) static int addLine8(const Level& l, float k, uint64_t* sum, int count, float dx, float x0,
+                                                       float cx, float ox, float y0, float cy, float oy)
+    {
+        const __m256 vk = _mm256_set1_ps(k), vx0 = _mm256_set1_ps(x0), vcx = _mm256_set1_ps(cx), vox = _mm256_set1_ps(ox);
+        const __m256 vy0 = _mm256_set1_ps(y0), vcy = _mm256_set1_ps(cy), voy = _mm256_set1_ps(oy);
+        const __m256 eight = _mm256_set1_ps(8);
+        const __m256i round = _mm256_set1_epi16(128);
+        __m256 vd = _mm256_add_ps(_mm256_set1_ps(dx), _mm256_setr_ps(0, 1, 2, 3, 4, 5, 6, 7));
+        int i = 0;
+        for (; i + 8 <= count; i += 8, vd = _mm256_add_ps(vd, eight)) {
+            const __m256i px = _mm256_cvttps_epi32(
+                _mm256_mul_ps(_mm256_add_ps(_mm256_add_ps(vx0, _mm256_mul_ps(vcx, vd)), vox), vk));
+            const __m256i py = _mm256_cvttps_epi32(
+                _mm256_mul_ps(_mm256_add_ps(_mm256_add_ps(vy0, _mm256_mul_ps(vcy, vd)), voy), vk));
+            const __m256i mx = fold8(px, l.w), my = fold8(py, l.h);
+            alignas(32) int fx[8], fy[8];
+            _mm256_store_si256(reinterpret_cast<__m256i*>(fx), mx);
+            _mm256_store_si256(reinterpret_cast<__m256i*>(fy), my);
+            if (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_or_si256(mx, my)))) {
+                _mm256_store_si256(reinterpret_cast<__m256i*>(fx), px);
+                _mm256_store_si256(reinterpret_cast<__m256i*>(fy), py);
+                for (int j = 0; j < 8; ++j) fx[j] = mirror(fx[j], l.w), fy[j] = mirror(fy[j], l.h);
+            }
+            // Two samples at once, one in each half of the registers
+            __m256i two[4];
+            for (int j = 0; j < 4; ++j) {
+                const int a = 2 * j, b = a + 1;
+                const uint64_t* qa = l.px.get() + size_t(fy[a] >> 8) * l.w + (fx[a] >> 8);
+                const uint64_t* qb = l.px.get() + size_t(fy[b] >> 8) * l.w + (fx[b] >> 8);
+                const auto* wa = kWeights.w;
+                const __m256i wx = _mm256_loadu2_m128i(reinterpret_cast<const __m128i*>(wa[fx[b] & 255]),
+                                                       reinterpret_cast<const __m128i*>(wa[fx[a] & 255]));
+                const __m256i wy = _mm256_loadu2_m128i(reinterpret_cast<const __m128i*>(wa[fy[b] & 255]),
+                                                       reinterpret_cast<const __m128i*>(wa[fy[a] & 255]));
+                const __m256i top = _mm256_mullo_epi16(_mm256_loadu2_m128i(reinterpret_cast<const __m128i*>(qb),
+                                                                           reinterpret_cast<const __m128i*>(qa)), wx);
+                const __m256i bottom = _mm256_mullo_epi16(_mm256_loadu2_m128i(reinterpret_cast<const __m128i*>(qb + l.w),
+                                                                              reinterpret_cast<const __m128i*>(qa + l.w)), wx);
+                __m256i v = _mm256_add_epi16(_mm256_unpacklo_epi64(top, bottom), _mm256_unpackhi_epi64(top, bottom));
+                v = _mm256_mullo_epi16(_mm256_srli_epi16(_mm256_add_epi16(v, round), 8), wy);
+                v = _mm256_add_epi16(_mm256_add_epi16(v, _mm256_unpackhi_epi64(v, v)), round);
+                two[j] = _mm256_srli_epi16(v, 8); // the sample in the lower number of each half
+            }
+            for (int j = 0; j < 2; ++j) {
+                const __m256i v = _mm256_permute4x64_epi64(_mm256_unpacklo_epi64(two[2 * j], two[2 * j + 1]), 0xd8);
+                __m256i* d = reinterpret_cast<__m256i*>(sum + i + 4 * j);
+                _mm256_storeu_si256(d, _mm256_add_epi64(_mm256_loadu_si256(d), v));
+            }
+        }
+        return i;
+    }
+#endif
+
     // Adds a line of samples to sum[0..count): the i-th at (x0 + cx * (dx + i) + ox, y0 + cy * (dx + i) + oy) (pixels of
     // level 0, centres at .5)
     void addLine(uint64_t* sum, int count, int level, float dx, float x0, float cx, float ox, float y0, float cy, float oy) const
@@ -169,10 +238,14 @@ struct Pyramid {
         const Level& l = levels[size_t(level)];
         const float k = 256.0f / float(1 << level);
         int i = 0;
+#if SCHNEIDI_HITS_AVX2
+        static const bool avx2 = __builtin_cpu_supports("avx2");
+        if (avx2) i = addLine8(l, k, sum, count, dx, x0, cx, ox, y0, cy, oy);
+#endif
 #if SCHNEIDI_HITS_SSE2
         const __m128 vk = _mm_set1_ps(k), vx0 = _mm_set1_ps(x0), vcx = _mm_set1_ps(cx), vox = _mm_set1_ps(ox);
         const __m128 vy0 = _mm_set1_ps(y0), vcy = _mm_set1_ps(cy), voy = _mm_set1_ps(oy), four = _mm_set1_ps(4);
-        __m128 vd = _mm_add_ps(_mm_set1_ps(dx), _mm_setr_ps(0, 1, 2, 3));
+        __m128 vd = _mm_add_ps(_mm_set1_ps(dx + float(i)), _mm_setr_ps(0, 1, 2, 3));
         // mirror() for one reflection at either edge; further out (rare) one by one
         const auto fold = [](__m128i v, int n, bool& far) {
             const __m128i last = _mm_set1_epi32(n * 256 - 1);
