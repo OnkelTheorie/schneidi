@@ -176,6 +176,12 @@ void testRepeat()
     faint.transform.opacity = 50;
     logo.mediaPath = "/x/logo.png";
     for (const Clip& c : {cropped, faint, logo}) CHECK(isRepeat(said({first, second}, {c}), Severity::Warning));
+    // Recordings as OBS and cameras write them hide it like an .mp4
+    for (const char* file : {"/x/obs.mkv", "/x/old.avi", "/x/cam.mxf"}) {
+        Clip recording = over;
+        recording.mediaPath = file;
+        CHECK(said({first, second}, {recording}).isEmpty());
+    }
     // Source 48-71 plays at 528-552 and again at 552-576: only what is seen both times counts
     CHECK(said({first, second}, {media(9, 520, 0, 32, "/x/b.mp4")}).isEmpty()); // the first time is hidden
     CHECK(isRepeat(said({first, second}, {media(9, 550, 0, 4, "/x/b.mp4")}), Severity::Warning)); // only the cut is

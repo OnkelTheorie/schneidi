@@ -576,10 +576,10 @@ bool clipLeavesBars(const Clip& c, double aspect, QSizeF frame, int tFrom, int t
 }
 
 // Whether a media file's picture can let the clips below show through. Video: only containers that carry no alpha in
-// practice count as opaque (ProRes 4444 in .mov, VP9 in .webm/.mkv may); pictures are read and looked at.
+// practice count as opaque (ProRes 4444 in .mov, VP9 in .webm may; .mkv is a recording); pictures are read and looked at.
 bool fileMayBeSeeThrough(const QString& path)
 {
-    static const QStringList kOpaque{"mp4", "m4v", "mts", "m2ts", "jpg", "jpeg", "bmp"};
+    static const QStringList kOpaque{"mp4", "m4v", "mts", "m2ts", "mkv", "avi", "mxf", "mpg", "mpeg", "wmv", "flv", "3gp", "jpg", "jpeg", "bmp"};
     const QFileInfo fi(path);
     if (kOpaque.contains(fi.suffix().toLower())) return false;
     static QMutex mutex;
