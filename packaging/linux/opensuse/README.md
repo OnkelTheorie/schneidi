@@ -11,6 +11,9 @@ need the same steps.
   Test (only for the tests). The GPU viewer uses Qt's private RHI headers (openSUSE `qt6-gui-private-devel`, Debian
   `qt6-base-private-dev`); without them it is built with the QPainter viewer only (`-DSCHNEIDI_RHI=OFF` turns it
   off on purpose).
+- Qt6Qml (openSUSE `cmake(Qt6Qml)`, Debian `qt6-declarative-dev`; only the library, no QML modules): code clips.
+  Optional: without it the build works and code clips show a placeholder. The spec passes
+  `-DSCHNEIDI_CODE_CLIPS=REQUIRED` so that configure fails instead of dropping them.
 - FFmpeg libraries: libavformat, libavcodec, libswresample, libswscale, libavutil (tested: FFmpeg 7.1 on Debian 13,
   9.0 on Tumbleweed)
 - miniaudio (a single header): the system's `miniaudio.h` when there is one (Debian `libminiaudio-dev`, MSYS2),

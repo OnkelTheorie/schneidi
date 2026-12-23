@@ -28,6 +28,8 @@ for tool in cmake:mingw-w64-ucrt-x86_64-cmake ninja:mingw-w64-ucrt-x86_64-ninja 
     ntldd:mingw-w64-ucrt-x86_64-ntldd zip:zip; do
     command -v "${tool%%:*}" >/dev/null || MISSING+=("${tool#*:}")
 done
+# Libraries without a program of their own: Qt6Qml (code clips)
+[ -f "$UCRT/bin/Qt6Qml.dll" ] || MISSING+=(mingw-w64-ucrt-x86_64-qt6-declarative)
 if [ ${#MISSING[@]} -gt 0 ]; then
     echo "!! missing build packages, install them with:" >&2
     echo "   pacman -S --needed ${MISSING[*]}" >&2
@@ -79,7 +81,7 @@ mkdir -p "$BUILD"
 printf '%s' "$FFMPEG_PREFIX" >"$STAMP"
 
 # --- Release build ---
-cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release "${CMAKE_EXTRA[@]}"
+cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCHNEIDI_CODE_CLIPS=REQUIRED "${CMAKE_EXTRA[@]}"
 cmake --build "$BUILD"
 
 # --- Programmordner ---
@@ -122,8 +124,10 @@ fi
 
 
 # --- Qt (Plugins: platforms, styles, imageformats, …) ---
+# (--no-quick-import: of Qt6Qml only the script engine is used, no QML modules; its debugger plugins go too)
 windeployqt6 --release --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime \
-    --dir "$OUT" "$OUT/schneidi.exe"
+    --no-quick-import --dir "$OUT" "$OUT/schneidi.exe"
+rm -rf "$OUT/qmltooling"
 
 # Qt's own texts (Save/Discard/Cancel, context menus) in the UI languages: the app looks in translations/ next to
 # the exe (core/I18n.cpp); windeployqt runs with --no-translations (it would take every language there is)
@@ -160,6 +164,7 @@ TARGETS=("$OUT"/*.exe)
 while IFS= read -r -d '' f; do TARGETS+=("$f"); done < <(find "$OUT" -mindepth 2 -name '*.dll' -not -path '*/lib/*' -print0)
 collect "${TARGETS[@]}"
 collect "$OUT"/*.dll # DLLs der eben kopierten DLLs (ntldd -R findet manche über Umwege nicht)
+[ -f "$OUT/Qt6Qml.dll" ] || { echo "!! Qt6Qml.dll missing in $OUT (code clips)" >&2; exit 1; }
 
 # --- GPL_ENCODERS=0: nothing GPL in the package: FFmpeg's license and the libraries in the process (exit code 1
 # otherwise), plus the DLLs in the folder by name (the bundled ffmpeg.exe is a process of its own) ---

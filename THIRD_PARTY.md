@@ -23,7 +23,7 @@ x264, x265 and libnuma) is the release asset `schneidi-<version>-gpl-sources.tar
 
 | Part | License | What for |
 |---|---|---|
-| [Qt 6](https://www.qt.io) (Core, Gui, Widgets, Network, Svg, DBus; platform plugins) | LGPL-3.0 | user interface |
+| [Qt 6](https://www.qt.io) (Core, Gui, Widgets, Network, Qml, Svg, DBus; platform plugins) | LGPL-3.0 | user interface; Qml: the script engine of code clips |
 | [FFmpeg 7.1](https://ffmpeg.org) libraries and the `ffmpeg`/`ffprobe` programs, built by `packaging/linux/build-ffmpeg-lgpl.sh` with `--enable-gpl` for x264/x265, without `--enable-nonfree` | GPL-2.0+ (GPL-free variant: LGPL-2.1+) | reading and writing media |
 | [x264](https://code.videolan.org/videolan/x264) (Debian 13 / MSYS2 package, shared library) | GPL-2.0+ | H.264 software encoder (not in the GPL-free variant) |
 | [x265](https://bitbucket.org/multicoreware/x265_git) (Debian 13 / MSYS2 package, shared library; Linux with libnuma, LGPL-2.1) | GPL-2.0+ | H.265 software encoder (not in the GPL-free variant) |

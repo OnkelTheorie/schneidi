@@ -88,7 +88,9 @@ export APPIMAGE_EXTRACT_AND_RUN=1
 
 # --- Release-Build und Installation ins AppDir ---
 rm -rf "$APPDIR"
-cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr "${CMAKE_EXTRA[@]}"
+# REQUIRED: no package without code clips (Qt6Qml; Debian: qt6-declarative-dev)
+cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DSCHNEIDI_CODE_CLIPS=REQUIRED \
+    "${CMAKE_EXTRA[@]}"
 cmake --build "$BUILD"
 DESTDIR="$APPDIR" cmake --install "$BUILD"
 
@@ -185,6 +187,8 @@ mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 cp "$ROOT/assets/schneidi-256.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/schneidi.png"
 rm -f "$APPDIR/.DirIcon"
 cp "$ROOT/assets/schneidi-256.png" "$APPDIR/.DirIcon"
+# Code clips: the script engine is in the package
+find "$APPDIR" -name 'libQt6Qml.so*' | grep -q . || { echo "!! libQt6Qml missing in the AppDir" >&2; exit 1; }
 # Readable for everyone: the AppImage is mounted root-owned, a 0700 folder (an AppDir made from an extracted
 # AppImage, a strict umask) keeps AppRun from starting for the user (the catalog test fails with "Permission denied")
 chmod -R a+rX "$APPDIR"

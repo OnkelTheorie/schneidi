@@ -32,7 +32,7 @@ RUN git clone --depth 1 --branch "v$KVAZAAR_VERSION" https://github.com/ultravid
  && cmake -S /tmp/kvazaar -B /tmp/kvazaar/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
         -DBUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=/usr/local \
  && cmake --build /tmp/kvazaar/build && cmake --install /tmp/kvazaar/build && ldconfig && rm -rf /tmp/kvazaar
-# Qt (with private headers; qtwayland and qtsvg are part of the base archives) under /opt/qt
+# Qt (with private headers; qtwayland, qtsvg and qtdeclarative (Qt6Qml) are part of the base archives) under /opt/qt
 RUN python3 -m venv /opt/aqt \
  && /opt/aqt/bin/pip install --no-cache-dir aqtinstall \
  && /opt/aqt/bin/aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -O /opt/qt \

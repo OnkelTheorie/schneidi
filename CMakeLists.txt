@@ -675,9 +675,15 @@ if(SCHNEIDI_AVFILTER)
 endif()
 # Code clips (0.30, engine/picture/CodeScene.cpp): Qt's JavaScript engine is optional (Debian: qt6-declarative-dev).
 # Without it a code clip stays in the project, shows a placeholder and op 'code' says why.
-option(SCHNEIDI_CODE_CLIPS "Code clips: pictures drawn by a script (needs Qt6Qml)" ON)
+# ON: with Qt6Qml when it is there; REQUIRED: configure fails without it (schneidi's own packages); OFF: never.
+set(SCHNEIDI_CODE_CLIPS ON CACHE STRING "Code clips: pictures drawn by a script, needs Qt6Qml (ON, REQUIRED, OFF)")
+set_property(CACHE SCHNEIDI_CODE_CLIPS PROPERTY STRINGS ON REQUIRED OFF)
 if(SCHNEIDI_CODE_CLIPS)
     find_package(Qt6 QUIET COMPONENTS Qml)
+    if(SCHNEIDI_CODE_CLIPS STREQUAL "REQUIRED" AND NOT TARGET Qt6::Qml)
+        message(FATAL_ERROR "SCHNEIDI_CODE_CLIPS=REQUIRED: Qt6Qml not found (Debian: qt6-declarative-dev, Arch: "
+                            "qt6-declarative, MSYS2: mingw-w64-ucrt-x86_64-qt6-declarative)")
+    endif()
     if(TARGET Qt6::Qml)
         target_sources(schneidi_lib PRIVATE src/engine/picture/CodeCanvas.cpp src/engine/picture/CodeCanvas.h)
         target_link_libraries(schneidi_lib PRIVATE Qt6::Qml)
@@ -886,7 +892,7 @@ if(UNIX AND NOT APPLE)
 endif()
 
 # Debian package (slim, system libraries instead of bundling), from a Release build folder of its own (static programs):
-#   cmake -S . -B build-deb -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-deb && cpack --config build-deb/CPackConfig.cmake -G DEB
+#   cmake -S . -B build-deb -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCHNEIDI_CODE_CLIPS=REQUIRED && cmake --build build-deb && cpack --config build-deb/CPackConfig.cmake -G DEB
 # Output into dist/ (gitignored). dpkg-shlibdeps finds the dependencies from the binaries.
 if(UNIX AND NOT APPLE)
     set(CPACK_GENERATOR "DEB")

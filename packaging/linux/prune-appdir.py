@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Takes Qt plugins out of an AppDir that linuxdeploy's Qt plugin copied only because they are installed on the build
 # machine (KDE's kimageformats - EXR, HEIF, JPEG XL, RAW …, the virtual keyboard), and the libraries that only they
-# needed. Libraries the rest of the AppDir needs, and ones nothing links (loaded at run time), stay.
+# needed. QML debugger plugins (qmltooling) go too: schneidi only uses the script engine of Qt6Qml. Libraries the rest of the AppDir needs, and ones nothing links (loaded at run time), stay.
 #   prune-appdir.py <AppDir>
 import os
 import subprocess
@@ -50,7 +50,7 @@ drop = []
 for p in roots:
     rel = os.path.relpath(p, plugins)
     kind, name = (rel.split(os.sep, 1) + [""])[:2]
-    if kind == "imageformats" and name not in KEEP_IMAGEFORMATS or name in DROP.get(kind, set()):
+    if kind == "imageformats" and name not in KEEP_IMAGEFORMATS or kind == "qmltooling" or name in DROP.get(kind, set()):
         drop.append(p)
 before = closure(roots)
 after = closure([p for p in roots if p not in drop])

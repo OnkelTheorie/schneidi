@@ -404,7 +404,7 @@ the same tasks, against an AI without an editor.
 C++20, Qt 6 Widgets, FFmpeg 7 libraries (own picture and audio engine), CMake. The short version for Debian:
 
 ```bash
-sudo apt install git build-essential cmake ninja-build pkg-config qt6-base-dev qt6-base-private-dev libavformat-dev libavcodec-dev libswresample-dev libswscale-dev libavutil-dev libminiaudio-dev
+sudo apt install git build-essential cmake ninja-build pkg-config qt6-base-dev qt6-base-private-dev qt6-declarative-dev libavformat-dev libavcodec-dev libswresample-dev libswscale-dev libavutil-dev libminiaudio-dev
 git clone https://github.com/OnkelTheorie/schneidi.git && cd schneidi
 cmake -S . -B build -G Ninja && cmake --build build && ./build/schneidi
 ```
