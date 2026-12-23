@@ -16,6 +16,7 @@
 #include "cli/Setup.h"
 #include "core/AppPaths.h"
 #include "core/CodeTrust.h"
+#include "core/DataRows.h"
 #include "core/I18n.h"
 #include "core/SettingsIsolation.h"
 #include "engine/Engine.h"
@@ -24,6 +25,8 @@
 #include "engine/picture/gpu/Gpu.h"
 
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QLoggingCategory>
 #include <QJsonArray>
@@ -37,14 +40,14 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <mutex>
-#include <iostream>
-#include <iterator>
 #include <string>
 
 #ifdef Q_OS_WIN
-#include <io.h> // _isatty
+#include <fcntl.h> // _O_BINARY
+#include <io.h> // _isatty, _setmode
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -151,20 +154,75 @@ QJsonObject errorJson(const QString& code, const QString& message)
     return {{"ok", false}, {"error", QJsonObject{{"code", code}, {"message", message}}}};
 }
 
+QByteArray readStdinBytes()
+{
+#ifdef Q_OS_WIN
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
+    QByteArray out;
+    char buf[16384];
+    while (const size_t n = std::fread(buf, 1, sizeof(buf), stdin)) out.append(buf, qsizetype(n));
+    return out;
+}
+
+// Load a JSON object of command parameters from a file or stdin ("-"). Decodes UTF-8 (with or without BOM) and
+// UTF-16 LE/BE with BOM (as Windows PowerShell 5.1 writes).
+QJsonObject readParamsJson(const QString& path, const std::function<QByteArray()>& readStdinRaw)
+{
+    if (path.isEmpty()) throw Cli::Error{"USAGE", "missing value for --params"};
+    QByteArray bytes;
+    QString source;
+    if (path == "-") {
+        bytes = readStdinRaw();
+        source = "stdin ('-')";
+    } else {
+        const QFileInfo fi(path);
+        if (!fi.exists()) throw Cli::Error{"NOT_FOUND", "--params file not found: " + path};
+        if (fi.isDir()) throw Cli::Error{"USAGE", "--params path is a folder, not a file: " + path};
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly))
+            throw Cli::Error{"USAGE", QString("cannot read --params file '%1': %2").arg(path, f.errorString())};
+        bytes = f.readAll();
+        source = path;
+    }
+    const QString text = DataRows::decodeText(bytes);
+    const QByteArray utf8 = text.trimmed().toUtf8();
+    if (utf8.isEmpty())
+        throw Cli::Error{"BAD_ARGUMENT", QString("--params (%1): empty (expected a JSON object)").arg(source)};
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(utf8, &err);
+    if (err.error != QJsonParseError::NoError || doc.isNull()) {
+        // Qt's QJsonDocument accepts only objects/arrays at root: check if it is a valid JSON primitive instead
+        QJsonParseError wrapErr;
+        if (!QJsonDocument::fromJson("[" + utf8 + "]", &wrapErr).isNull() && wrapErr.error == QJsonParseError::NoError)
+            throw Cli::Error{"BAD_ARGUMENT", QString("--params (%1): expected a JSON object").arg(source)};
+        throw Cli::Error{"BAD_ARGUMENT", QString("--params (%1): invalid JSON (%2)").arg(source, err.errorString())};
+    }
+    if (!doc.isObject())
+        throw Cli::Error{"BAD_ARGUMENT", QString("--params (%1): expected a JSON object").arg(source)};
+    return doc.object();
+}
+
 // Command line -> raw JSON arguments: positional values fill the positional parameters in order
-// (the last one takes all remaining values if it is a list), --name value / --flag set the others.
-// "-" as a value reads it from stdin (e.g. edit operations).
+// (the last one takes all remaining values if it is a list), --name value / --flag set the others,
+// --params FILE / --params - loads a JSON object with MCP-typed parameters.
+// "-" as a value reads it from stdin (decoded as UTF-8 or UTF-16 with BOM).
 QJsonObject parseArgs(const Cli::Command& cmd, const QStringList& args)
 {
     QJsonObject raw;
+    QJsonObject fromParams;
+    bool hasParams = false;
+    bool stdinUsed = false;
     QVector<const Cli::Param*> positional;
     for (const Cli::Param& p : cmd.params)
         if (p.positional) positional << &p;
     int next = 0;
-    const auto readStdin = [] {
-        std::string s((std::istreambuf_iterator<char>(std::cin)), std::istreambuf_iterator<char>());
-        return QString::fromStdString(s);
+    const auto readStdinRaw = [&]() -> QByteArray {
+        if (stdinUsed) throw Cli::Error{"USAGE", "stdin ('-') can only be read once"};
+        stdinUsed = true;
+        return readStdinBytes();
     };
+    const auto readStdin = [&]() { return DataRows::decodeText(readStdinRaw()); };
     for (int i = 0; i < args.size(); ++i) {
         const QString& a = args[i];
         if (a.startsWith("--") && a.size() > 2) {
@@ -178,6 +236,16 @@ QJsonObject parseArgs(const Cli::Command& cmd, const QStringList& args)
                 name = name.left(eq);
             }
             name.replace('-', '_');
+            if (name == "params") {
+                if (hasParams) throw Cli::Error{"USAGE", "--params is given twice"};
+                if (eq <= 0) {
+                    if (i + 1 < args.size()) value = args[++i];
+                    else throw Cli::Error{"USAGE", "missing value for --params"};
+                }
+                fromParams = readParamsJson(value, readStdinRaw);
+                hasParams = true;
+                continue;
+            }
             if (eq <= 0) {
                 const Cli::Param* p = nullptr;
                 for (const Cli::Param& x : cmd.params)
@@ -226,6 +294,13 @@ QJsonObject parseArgs(const Cli::Command& cmd, const QStringList& args)
             ++next;
         }
     }
+    if (hasParams) {
+        for (auto it = raw.begin(); it != raw.end(); ++it)
+            if (fromParams.contains(it.key()))
+                throw Cli::Error{"USAGE", QString("parameter '%1' is given both in --params and on the command line")
+                                              .arg(it.key())};
+        for (auto it = fromParams.begin(); it != fromParams.end(); ++it) raw[it.key()] = it.value();
+    }
     return raw;
 }
 
@@ -247,11 +322,16 @@ int main(int argc, char* argv[])
     std::setlocale(LC_NUMERIC, "C"); // C libraries (FFmpeg option parsing) read numbers with a dot
     CodeTrust::prune(); // trust records of deleted files (at most once a day)
 
-    QStringList args = given.mid(1);
-    bool pretty = false;
-    if (args.removeAll("--pretty")) pretty = true;
+    QStringList args;
+    bool pretty = false, verbose = false;
+    for (int i = 1; i < given.size(); ++i) {
+        const bool afterParams = i > 1 && given[i - 1] == "--params";
+        if (!afterParams && given[i] == "--pretty") pretty = true;
+        else if (!afterParams && given[i] == "--verbose") verbose = true;
+        else args << given[i];
+    }
     // Progress notes ("Export: libx264, 12 threads ...") only with --verbose; warnings and errors always go to stderr
-    if (args.removeAll("--verbose")) qputenv("SCHNEIDI_VERBOSE", "1");
+    if (verbose) qputenv("SCHNEIDI_VERBOSE", "1");
     else QLoggingCategory::setFilterRules(QStringLiteral("*.debug=false\n*.info=false"));
     if (args.isEmpty() || args.first() == "--help" || args.first() == "-h") args = {"help"};
     if (args.first() == "--version") {

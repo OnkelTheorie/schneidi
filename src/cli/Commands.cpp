@@ -2666,9 +2666,10 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
         return {{"program", "schneidi-cli"},
                 {"version", QCoreApplication::applicationVersion()},
                 {"api_version", ApiVersion},
-                {"usage", "schneidi-cli <command> [positional…] [--param value]; output is JSON on stdout, exit code "
+                {"usage", "schneidi-cli <command> [positional…] [--param value] [--params FILE|-]; output is JSON on stdout, exit code "
                           "0 = ok, 1 = error, 2 = usage error"},
-                {"more", QJsonArray{"schneidi-cli help <command>: all parameters of one command",
+                {"more", QJsonArray{"schneidi-cli <command> --params FILE (or - for stdin): pass parameters as a JSON object (same types as MCP; UTF-8 or UTF-16 with BOM)",
+                                    "schneidi-cli help <command>: all parameters of one command",
                                     "schneidi-cli help edit --op <name>: details of edit ops (\"all\" = every op)",
                                     "schneidi-cli help --all: every command with all its parameters",
                                     "schneidi-cli guide: how to edit well with schneidi (workflow, how-tos per task)",
@@ -2676,8 +2677,9 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
                                     "schneidi-cli setup claude: connect Claude Code and Claude Desktop"}},
                 {"commands", brief}};
     }
-    o["usage"] = "schneidi-cli <command> [positional…] [--param value]; output is JSON on stdout, exit code 0 = ok, 1 = "
-                 "error, 2 = usage error. `schneidi-cli mcp` runs an MCP server on stdio, `schneidi-cli serve` one over "
+    o["usage"] = "schneidi-cli <command> [positional…] [--param value] [--params FILE|-]; output is JSON on stdout, exit code 0 = ok, 1 = "
+                 "error, 2 = usage error. --params FILE (or - for stdin) reads parameters from a JSON object (same types as MCP; UTF-8 or UTF-16 with BOM). "
+                 "`schneidi-cli mcp` runs an MCP server on stdio, `schneidi-cli serve` one over "
                  "HTTP (see 'servers'); `schneidi-cli setup claude` connects Claude Code and Claude Desktop to it. "
                  "Long commands (render, transcribe, highlights, short …) write progress lines on stderr: "
                  "{\"progress\":45,\"stage\":\"transcribe\",\"eta_s\":30} (percent, the step running now, "
