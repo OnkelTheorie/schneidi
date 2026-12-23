@@ -27,8 +27,9 @@ struct Word {
 // inside the clip. The same word heard on two tracks (same file and stream) appears once.
 // retimed = also clips that play forward at another speed or with a speed ramp (word captions: the words follow
 // the speed; cutting by text keeps to normal speed).
+// within = only words that start in one of these ranges [from, to) of the timeline (null = all).
 QVector<Word> timelineWords(const Timeline& tl, const QVector<MediaInfo>& media, double fps, int audioTrack = -1,
-                            bool retimed = false);
+                            bool retimed = false, const QVector<QPair<int, int>>* within = nullptr);
 
 // Clips on the track(s) whose source has no transcript yet: (media path, audio stream), each once
 QVector<QPair<QString, int>> missingTranscripts(const Timeline& tl, const QVector<MediaInfo>& media, int audioTrack = -1);

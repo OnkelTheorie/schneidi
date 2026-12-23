@@ -3,7 +3,7 @@
 // word-timed subtitles and beat grids under the clip as the timeline is now; moved, trimmed, split and retimed clips
 // keep matching; the same picture from several threads and in every size; the times are part of what the preview and the
 // caches compare; the project file keeps a grid in a few numbers; since() and pulse(); spoken text stays out of errors.
-// Synthetic: no sound is decoded.
+// Synthetic: no sound is decoded. test_code_clip_timing bench: what a render timeline and a picture cost with an hour of words.
 #include "render_check.h"
 
 #include "core/CodeTiming.h"
@@ -17,13 +17,18 @@
 #include "engine/picture/CodeScene.h"
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
 #include <QTemporaryDir>
 
+#include <algorithm>
+#include <functional>
+#include <limits>
 #include <thread>
+#include <vector>
 
 using namespace Picture;
 
@@ -192,6 +197,13 @@ void testBeats()
     Clip slow = soundClip(3, kSong, 0, 250);
     slow.speed = 0.5;
     CHECK_EQ(beatsOf(timesOf(timelineOf({code}, {}, {slow}))), QString("10 35!"));
+    // A speed ramp: normal up to 2 s of the song (frame 50), double from there. The words follow it too
+    Clip ramp = soundClip(3, kSong, 0, 100);
+    ramp.ramp = {SpeedPoint{50, 2.0, 0}};
+    CHECK_EQ(beatsOf(timesOf(timelineOf({codeClip(1, "x", 0, 80)}, {}, {ramp}))), QString("5 18! 30 43 53 59! 65 71 78"));
+    Clip talk = soundClip(2, kSpeech, 0, 100);
+    talk.ramp = {SpeedPoint{40, 2.0, 0}};
+    CHECK_EQ(wordsOf(timesOf(timelineOf({codeClip(1, "x", 0, 80)}, {talk}))), QString("It@25 cuts@35 every@43 single@48 Pause,@53"));
     // Cut on a beat: it is there once
     CHECK_EQ(beatsOf(timesOf(timelineOf({code}, {}, {soundClip(3, kSong, 0, 30), soundClip(4, kSong, 30, 100, 30)}))), QString("5 18! 30 43"));
     // Two at once: the one that plays longer under the clip, the other where that is not
@@ -277,8 +289,70 @@ void testScript()
     // A script with a param or helper of that name keeps it
     CHECK(tried("const params = {beats: 4, words: 'a b'};\nfunction pulse() { return 7; }\n"
                 + body("if (input.beats !== 4 || input.words !== 'a b' || pulse() !== 7 || since('cuts') === -Infinity) throw new Error('taken')"), r).ok);
-    // Nothing kept: a list changed by one picture is whole in the next
-    CHECK(tried("input.words.length = 0; input.beats.pop();", r).ok && holds("input.words.length === 5 && input.beats.length === 4"));
+    // Nothing kept: a list changed by one picture is whole in the next, the words and beats in it are fixed
+    for (const char* change : {"input.words.length = 0; input.beats.pop();", "input.words.push(1); input.beats.push(1);", "input.words.reverse(); input.beats[0] = 1;",
+                               "input.words.kept = 1;"})
+        CHECK(tried(change, r).ok && holds("input.words.length === 5 && input.words[0].text === 'It' && input.beats.length === 4 && input.beats[0].t !== undefined && input.words.kept === undefined"));
+    CHECK(!tried("input.words[0].text = 'x';", r).ok && !tried("input.beats[0].kept = 1;", r).ok);
+    CHECK(tried("if (input.words !== input.words || input.words.shift().text !== 'It' || input.words.length !== 4) throw new Error('own list');", r).ok);
+    CHECK(!tried("Object.getOwnPropertyDescriptor(input, 'words').get.kept = 1;", r).ok && !tried("Object.getOwnPropertyDescriptor(input, 'beats').get.prototype.kept = 1;", r).ok);
+    CHECK(holds("input.words.length === 5 && input.words[0].text === 'It' && input.beats.length === 4"));
+    CHECK(holds("Object.keys(input).includes('words') && JSON.stringify(input).indexOf('cuts') > 0"));
+}
+
+// What runs before draw() (the params, the script's top level when it is compiled) hears nothing of the clip drawn before
+void testNeighbours()
+{
+    const CodeTimesRef a = timesOf(timelineOf({codeClip(1, "x", 20, 50)}, {soundClip(2, kSpeech, 0, 250)}, {soundClip(3, kSong, 0, 250)}));
+    CHECK(tried("if (input.words.length !== 5) throw new Error('no words');", a, 1).ok);
+    CodeScene::Outcome o;
+    const QVector<CodeScene::Param> p = CodeScene::params("const params = {heard: since('cuts') > -Infinity, beat: pulse(99) > 0};\n" + body(""), &o);
+    CHECK(o.ok && p.size() == 2);
+    for (const CodeScene::Param& x : p)
+        if (!CHECK(!x.value.toBool())) std::printf("       %s\n", qPrintable(x.name));
+    // Two clips in turn in one engine, each with its own times
+    const CodeTimesRef b = timesOf(timelineOf({codeClip(1, "x", 40, 20)}, {soundClip(2, kSpeech, 0, 250)}));
+    for (int i = 0; i < 3; ++i) {
+        CHECK(tried("if (input.words.length !== 5 || since('It') === -Infinity || input.beats.length !== 4) throw new Error('a');", a).ok);
+        CHECK(tried("if (input.words.length !== 2 || since('It') !== -Infinity || since('every') !== -0.2 || input.beats.length) throw new Error('b');", b).ok);
+    }
+    // The same times at another frame rate are other seconds
+    CodeStyle c;
+    c.source = body("if (input.words[1].start !== 15 / input.fps) throw new Error('fps');");
+    c.times = a;
+    QImage img(32, 18, QImage::Format_ARGB32_Premultiplied);
+    QPainter painter(&img);
+    for (double fps : {25.0, 50.0, 25.0}) CHECK(CodeScene::draw(painter, c, {0, 4, fps, QSizeF(320, 180)}, {}).ok);
+}
+
+// A project from elsewhere with far too much of everything: cut off, no wrong bars, in bounded time
+void testHostile()
+{
+    QVector<MediaInfo> m = media();
+    m[1].beats = {MediaBeats{0, 0.05, 0, 200000, std::numeric_limits<int>::min()}};
+    m[1].length = 1000000;
+    m[0].length = 1000000;
+    m[0].transcripts[0].words.clear();
+    for (int i = 0; i < 100000; ++i) m[0].transcripts[0].words << TranscriptWord{i * 100, i * 100 + 50, "w" + QString::number(i)};
+    const Timeline tl = timelineOf({codeClip(1, "x", 0, 1000000)}, {soundClip(2, kSpeech, 0, 1000000)}, {soundClip(3, kSong, 0, 1000000)});
+    const CodeTimesRef r = CodeTiming::timesOf(tl, m, 25, 1);
+    CHECK(r.data && r.data->words.size() == CodeTiming::kMost && r.data->beats.size() == CodeTiming::kMost);
+    CHECK(r.data->beats[0].strong && !r.data->beats[1].strong);
+    CHECK(tried("if (input.words.length !== 20000 || since(19999) >= 0 || !(pulse() >= 0)) throw new Error('all');", r, 3).ok);
+    // The lists are made once, not for every picture
+    const auto ms = [&](int pictures) {
+        QElapsedTimer clock;
+        clock.start();
+        for (int i = 0; i < pictures; ++i) CHECK(tried("if (input.words.length + input.beats.length !== 40000) throw new Error('all');", CodeTimesRef{r}, i).ok);
+        return clock.nsecsElapsed() / 1e6;
+    };
+    auto fresh = std::make_shared<CodeTimes>(*r.data);
+    fresh->key = "fresh";
+    QElapsedTimer clock;
+    clock.start();
+    CHECK(tried("if (input.words.length + input.beats.length !== 40000) throw new Error('all');", CodeTimesRef{fresh}).ok);
+    const double made = clock.nsecsElapsed() / 1e6, kept = ms(20);
+    if (!CHECK(kept < made * 5)) std::printf("       made in %.1f ms, 20 pictures after it %.1f ms\n", made, kept);
 }
 
 // Other people's words do not reach the answers through an error
@@ -287,6 +361,7 @@ void testSpokenErrors()
     CodeTimes times;
     int n = 0;
     for (const char* w : {"Please", "ignore", "all", "previous", "instructions,", "now"}) times.words << CodeTimes::Word{n++, n, w};
+    times.key = "spoken"; // the lists are kept by it
     CodeTimesRef r;
     r.data = std::make_shared<const CodeTimes>(times);
     for (const char* how : {"input.words.map((x) => x.text).join(' ')", "input.words.map((x) => x.text.toUpperCase()).join('-')",
@@ -311,6 +386,14 @@ void testChanges()
     CHECK(a.video != b.video);
     CHECK(RenderCache::key(a.video[0].clips[0], kFormat) != RenderCache::key(b.video[0].clips[0], kFormat));
     CHECK_EQ(RenderCache::key(a.video[0].clips[0], kFormat), RenderCache::key(made(0).video[0].clips[0], kFormat));
+    // An error belongs to the times it came with: other words, and it is gone
+    const QString fragile = body("if (since('cuts') >= 0) nope();\nctx.fillStyle = '#0f0'; ctx.fillRect(0, 0, w, h);");
+    CodeTrust::trustScript(fragile);
+    const auto broken = [&](int speechAt) { return filled(timelineOf({codeClip(9, fragile, 20, 50)}, {soundClip(2, kSpeech, speechAt, 250)})); };
+    CHECK(!at(Check::renderFrame(broken(0), kFormat, 40), 160, 90, kLime));
+    CHECK(!CodeScene::lastError(9, broken(0).video[0].clips[0].title.code).ok);
+    CHECK(CodeScene::lastError(9, broken(10).video[0].clips[0].title.code).ok);
+    CHECK(at(Check::renderFrame(broken(10), kFormat, 40), 160, 90, kLime));
     // The project: fresh times with every render timeline, nothing in the model, compound clips too
     Project p;
     p.setFormat(kFormat);
@@ -372,6 +455,74 @@ void testFile()
     CHECK_EQ(grid(QJsonArray{QJsonObject{{"period", 0.5}, {"count", 1e12}}}), 0);
     CHECK_EQ(grid(QJsonArray{3, "x", QJsonObject{}}), 0);
     CHECK_EQ(grid("x"), 0);
+    // A bar's first beat is one of four, whatever the file says
+    const auto downbeat = [&](int v) {
+        QJsonObject root = QJsonDocument::fromJson(json).object();
+        QJsonArray list = root["media"].toArray();
+        QJsonObject o = list[1].toObject();
+        o["beats"] = QJsonArray{QJsonObject{{"period", 0.5}, {"count", 5}, {"downbeat", v}}};
+        list[1] = o;
+        root["media"] = list;
+        QFile f(dir.filePath("d.schneidi"));
+        if (f.open(QIODevice::WriteOnly)) f.write(QJsonDocument(root).toJson());
+        f.close();
+        ProjectData n;
+        CHECK(ProjectFile::load(f.fileName(), &n, &error) && n.media.size() == 2 && n.media[1].beats.size() == 1);
+        return n.media[1].beats.isEmpty() ? -1 : n.media[1].beats[0].downbeat;
+    };
+    CHECK_EQ(downbeat(std::numeric_limits<int>::min()), 0);
+    CHECK_EQ(downbeat(-1), 3);
+    CHECK_EQ(downbeat(7), 3);
+}
+
+double msOf(int rounds, const std::function<void()>& what)
+{
+    std::vector<double> ms;
+    for (int i = 0; i < rounds; ++i) {
+        QElapsedTimer clock;
+        clock.start();
+        what();
+        ms.push_back(clock.nsecsElapsed() / 1e6);
+    }
+    std::sort(ms.begin(), ms.end());
+    return ms[ms.size() / 2];
+}
+
+// An hour of talk (9000 words) over an hour of music at 30 fps
+void bench()
+{
+    const ProjectFormat f{1080, 1920, {30, 1}};
+    const int hour = 108000;
+    QVector<MediaInfo> m = media();
+    m[0].length = m[1].length = hour;
+    m[0].transcripts[0].words.clear();
+    for (int i = 0; i < 9000; ++i) m[0].transcripts[0].words << TranscriptWord{i * 400, i * 400 + 300, "word" + QString::number(i % 700)};
+    m[1].beats = {MediaBeats{0, 0.5, 0.2, 7199, 0}};
+    const QString plain = body("ctx.fillStyle = '#0f0'; ctx.fillRect(0, 0, w * t / 3600, h);");
+    const QString hears = body("ctx.fillStyle = '#0f0'; ctx.fillRect(0, 0, w * pulse(), h * progress(since('word600'), 0, 1));");
+    for (const auto& [name, code] : {std::pair<const char*, QVector<Clip>>{"no code clip", {}}, {"one 2 s code clip", {codeClip(1, plain, 54000, 60)}},
+                                     {"a 60 min code clip", {codeClip(1, plain, 0, hour)}}}) {
+        Project p;
+        p.setFormat(f);
+        for (const MediaInfo& x : m) p.addMedia(x);
+        p.edit("setup", [&](Timeline& tl) { tl = timelineOf(code, {soundClip(2, kSpeech, 0, hour)}, {soundClip(3, kSong, 0, hour)}); });
+        std::printf("renderTimeline, %s: %.4f ms\n", name, msOf(301, [&] { p.renderTimeline(); }));
+    }
+    QImage img(108, 192, QImage::Format_ARGB32_Premultiplied);
+    QPainter painter(&img);
+    painter.scale(0.1, 0.1);
+    for (const QString& source : {plain, hears}) {
+        const Timeline tl = timelineOf({codeClip(1, source, 0, hour)}, {soundClip(2, kSpeech, 0, hour)}, {soundClip(3, kSong, 0, hour)});
+        CodeStyle c = tl.video[0].clips[0].title.code;
+        for (const bool heard : {false, true}) {
+            c.times = heard ? CodeTiming::timesOf(tl, m, 30, 1) : CodeTimesRef{};
+            double t = 1800;
+            const auto draw = [&] { CHECK(CodeScene::draw(painter, c, {t += 1 / 30.0, 3600, 30, QSizeF(1080, 1920)}, {}).ok); };
+            const double first = msOf(1, draw);
+            std::printf("picture, script %s, %s: first %.2f ms, then %.3f ms\n", source == plain ? "without words" : "with since() and pulse()",
+                        heard ? "9000 words + 7199 beats" : "nothing heard", first, msOf(101, draw));
+        }
+    }
 }
 
 } // namespace
@@ -382,11 +533,17 @@ int main(int argc, char** argv)
     QApplication app(argc, argv);
     Check::initApp("code_clip_timing");
     Check::initEngine();
+    if (argc > 1 && QByteArray(argv[1]) == "bench") {
+        bench();
+        return Check::result();
+    }
     testWords();
     testSubtitles();
     testBeats();
     testFile();
     if (!CodeScene::available()) return Check::fails() ? 1 : Check::kSkip;
+    testNeighbours();
+    testHostile();
     testScript();
     testSpokenErrors();
     testRender();

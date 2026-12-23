@@ -36,10 +36,15 @@ void forClips(const Timeline& tl, int audioTrack, Fn fn, bool retimed = false)
 
 } // namespace
 
-QVector<Word> timelineWords(const Timeline& tl, const QVector<MediaInfo>& media, double fps, int audioTrack, bool retimed)
+QVector<Word> timelineWords(const Timeline& tl, const QVector<MediaInfo>& media, double fps, int audioTrack, bool retimed,
+                            const QVector<QPair<int, int>>* within)
 {
+    const auto wanted = [within](int from, int to) { // a range touches [from, to)
+        return !within || std::any_of(within->begin(), within->end(), [&](const auto& r) { return from < r.second && to > r.first; });
+    };
     QVector<Word> out;
     forClips(tl, audioTrack, [&](const Clip& c, int track) {
+        if (!wanted(c.start, c.end())) return;
         const MediaInfo* m = findMedia(media, c.mediaPath);
         const MediaTranscript* tr = m ? m->transcript(c.audioStream) : nullptr;
         if (!tr) return;
@@ -53,7 +58,7 @@ QVector<Word> timelineWords(const Timeline& tl, const QVector<MediaInfo>& media,
         for (const TranscriptWord& w : tr->words) {
             if (w.text.isEmpty()) continue; // placeholder of a transcript without speech
             const int sf = frame(w.from);
-            if (sf < c.in || sf > c.out) continue;
+            if (sf < c.in || sf > c.out || !wanted(c.start + sf - c.in, c.start + sf - c.in + 1)) continue;
             Word word;
             word.from = c.start + sf - c.in;
             word.to = std::clamp(c.start + frame(w.to) - c.in, word.from + 1, std::max(word.from + 1, c.end()));

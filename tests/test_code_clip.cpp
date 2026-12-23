@@ -188,7 +188,10 @@ void testDeterminism()
     CHECK(drawn(other, 0).image != played[0]);
     // Ways to keep something for the next picture: refused, or gone in it (found = what the next picture looks for)
     const QPair<const char*, const char*> keeps[] = {
-        {"Math.kept = 1", "Math.kept"}, {"Array.prototype.kept = 1", "[].kept"}, {"kept = 1", "typeof kept !== 'undefined'"},
+        {"Math.kept = 1", "Math.kept"}, {"Array.prototype.kept = 1", "[].kept"},
+        {"Array.prototype.push(1)", "Array.prototype.length"}, {"Array.prototype.push(1)", "[][0]"},
+        {"Array.prototype[0] = 1", "[][0]"}, {"Array.prototype.unshift(1)", "[][0]"}, {"Array.prototype.splice(0, 0, 1)", "[][0]"}, {"Array.prototype.fill.call(Array.prototype, 1)", "[][0]"},
+        {"((s) => { if (s.length > 1) throw new Error('kept'); s.push(1); })`a`", "false"}, {"kept = 1", "typeof kept !== 'undefined'"},
         {"ctx.kept = 1", "ctx.kept"}, {"random.kept = 1", "random.kept"}, {"ease.out.kept = 1", "ease.out.kept"},
         {"Math.random.kept = 1", "Math.random.kept"}, {"Math.random.prototype.kept = 1", "(Math.random.prototype || {}).kept"},
         {"[].map.kept = 1", "[].map.kept"}, {"''.replace.kept = 1", "''.replace.kept"}, {"Object.keys.kept = 1", "Object.keys.kept"},

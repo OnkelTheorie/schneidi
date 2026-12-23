@@ -791,4 +791,44 @@ QJSValue Canvas::imageSize(const QString& name)
     return o;
 }
 
+void Sound::begin(const CodeTimesRef& times, double fps)
+{
+    m_times = times;
+    m_fps = fps > 0 ? fps : 25;
+}
+
+QString Sound::key() const
+{
+    return m_times.data ? QString::number(m_fps, 'g', 17) + ' ' + m_times.key() : QString();
+}
+
+QJSValue Sound::words() const
+{
+    const int n = m_times.data ? int(m_times.data->words.size()) : 0;
+    QJSValue list = m_js->newArray(uint(n));
+    for (int i = 0; i < n; ++i) {
+        const CodeTimes::Word& w = m_times.data->words[i];
+        QJSValue o = m_js->newObject();
+        o.setProperty(QStringLiteral("text"), w.text);
+        o.setProperty(QStringLiteral("start"), w.from / m_fps);
+        o.setProperty(QStringLiteral("end"), w.to / m_fps);
+        list.setProperty(quint32(i), o);
+    }
+    return list;
+}
+
+QJSValue Sound::beats() const
+{
+    const int n = m_times.data ? int(m_times.data->beats.size()) : 0;
+    QJSValue list = m_js->newArray(uint(n));
+    for (int i = 0; i < n; ++i) {
+        const CodeTimes::Beat& b = m_times.data->beats[i];
+        QJSValue o = m_js->newObject();
+        o.setProperty(QStringLiteral("t"), b.at / m_fps);
+        o.setProperty(QStringLiteral("strong"), b.strong);
+        list.setProperty(quint32(i), o);
+    }
+    return list;
+}
+
 } // namespace Picture::CodeScene

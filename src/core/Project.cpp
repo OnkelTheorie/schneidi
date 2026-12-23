@@ -932,12 +932,13 @@ Timeline Project::renderTimeline(int sequenceId) const
     CodeTiming::fill(tl, m_media, m_format.rate.fps()); // the words and beats under code clips, as they lie now
     auto nested = std::make_shared<NestedTimelines>();
     for (const Sequence& x : m_sequences) {
-        Timeline t = x.timeline;
+        const bool open = s && x.id == s->id; // tl: its code clips have their words and beats already
+        Timeline t = open ? tl : x.timeline;
         t.nested.reset();
         t.angles = x.multicam ? x.angles : QVector<MulticamAngle>{};
         t.frameSize = sequenceFormat(x.id).size();
         t.audioChannels = m_format.audioChannels;
-        CodeTiming::fill(t, m_media, m_format.rate.fps());
+        if (!open) CodeTiming::fill(t, m_media, m_format.rate.fps());
         nested->insert(x.id, t);
     }
     tl.nested = std::move(nested);

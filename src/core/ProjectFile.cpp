@@ -1636,7 +1636,7 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
         for (const QJsonValue& v : o.value("beats").toArray()) {
             const QJsonObject bo = v.toObject();
             const MediaBeats b{std::max(0, bo.value("stream").toInt()), bo.value("period").toDouble(), bo.value("phase").toDouble(),
-                               bo.value("count").toInt(), bo.value("downbeat").toInt()};
+                               bo.value("count").toInt(), (bo.value("downbeat").toInt() % 4 + 4) % 4};
             if (b.period >= 0.05 && b.period <= 10 && std::abs(b.phase) < 1e6 && b.count > 0 && b.count <= 1000000 && !m.beatsOf(b.audioStream))
                 m.beats << b;
         }

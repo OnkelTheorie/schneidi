@@ -33,14 +33,31 @@ struct Music { // one audio track: where its clips with a grid play, and their b
 bool isCode(const Clip& c) { return c.isTitle() && c.title.isCode(); }
 int origin(const Clip& c) { return c.start - c.in; } // where the script's t is 0
 
-// What is heard on a timeline, worked out once for all its code clips
+using Ranges = QVector<QPair<int, int>>; // [from, to) of the timeline
+
+// The timeline under a code clip that counts: from the script's t 0 to its end, with the other parts of it after a split
+QPair<int, int> under(const Timeline& tl, const Clip& clip)
+{
+    const int zero = origin(clip);
+    QPair<int, int> r{std::min(zero, clip.start), clip.end()};
+    for (const Track& t : tl.video)
+        for (const Clip& c : t.clips)
+            if (isCode(c) && origin(c) == zero && c.title.code.source == clip.title.code.source) {
+                r.first = std::min(r.first, c.start);
+                r.second = std::max(r.second, c.end());
+            }
+    return r;
+}
+
+// What is heard in some ranges of a timeline, worked out once for all its code clips
 class Heard {
 public:
-    Heard(const Timeline& tl, const QVector<MediaInfo>& media, double fps) : m_tl(tl), m_fps(fps)
+    Heard(const Timeline& tl, const QVector<MediaInfo>& media, double fps, const Ranges& ranges)
+        : m_tl(tl), m_fps(fps), m_ranges(TranscriptCut::mergeRanges(ranges))
     {
         for (int i = 0; i < tl.audio.size(); ++i) {
             if (tl.audio[i].muted) continue;
-            for (const TranscriptCut::Word& w : TranscriptCut::timelineWords(tl, media, fps, i, true))
+            for (const TranscriptCut::Word& w : TranscriptCut::timelineWords(tl, media, fps, i, true, &m_ranges))
                 m_words << Said{w.from, w.spokenTo, w.text};
             if (Music m = musicOf(tl.audio[i], media); !m.spans.isEmpty()) m_music << m;
         }
@@ -53,14 +70,7 @@ public:
     CodeTimesRef of(const Clip& clip) const
     {
         const int zero = origin(clip);
-        int from = std::min(zero, clip.start), to = clip.end();
-        // The other parts of the clip after a split
-        for (const Track& t : m_tl.video)
-            for (const Clip& c : t.clips)
-                if (isCode(c) && origin(c) == zero && c.title.code.source == clip.title.code.source) {
-                    from = std::min(from, c.start);
-                    to = std::max(to, c.end());
-                }
+        const auto [from, to] = under(m_tl, clip);
         auto times = std::make_shared<CodeTimes>();
         for (const Said& w : words(from, to)) {
             if (times->words.size() >= kMost) break;
@@ -72,9 +82,15 @@ public:
         }
         if (!times->words.isEmpty() || !times->beats.isEmpty()) {
             QCryptographicHash hash(QCryptographicHash::Sha1);
-            for (const CodeTimes::Word& w : times->words)
-                hash.addData(QStringLiteral("%1 %2 %3 %4|").arg(w.from).arg(w.to).arg(w.text.size()).arg(w.text).toUtf8());
-            for (const CodeTimes::Beat& b : times->beats) hash.addData(QByteArray::number(b.at) + (b.strong ? "!" : ";"));
+            const auto number = [&hash](int n) { hash.addData(QByteArrayView(reinterpret_cast<const char*>(&n), sizeof n)); };
+            number(int(times->words.size()));
+            for (const CodeTimes::Word& w : times->words) {
+                number(w.from);
+                number(w.to);
+                number(int(w.text.size()));
+                hash.addData(QByteArrayView(reinterpret_cast<const char*>(w.text.constData()), w.text.size() * qsizetype(sizeof(QChar))));
+            }
+            for (const CodeTimes::Beat& b : times->beats) number(b.at * 2 + b.strong);
             times->key = hash.result().toHex();
         }
         return {times};
@@ -117,15 +133,23 @@ private:
             const MediaBeats* grid = m == media.end() ? nullptr : m->beatsOf(c.audioStream);
             if (!grid || !(grid->period > 0)) continue;
             out.spans << qMakePair(c.start, c.end());
+            const int bar = (grid->downbeat % 4 + 4) % 4;
             // As TranscriptCut::timelineWords places words: the nearest frame, the speed followed
             std::optional<RetimeMap> map;
             if (c.isRetimed()) map.emplace(c, 0);
-            const double first = std::max(0.0, std::floor(((map ? map->sourceAt(c.in) : c.in) / m_fps - grid->phase) / grid->period) - 1);
-            for (int k = int(std::min<double>(first, grid->count)); k < grid->count; ++k) {
-                const double s = (grid->phase + k * grid->period) * m_fps;
-                const double frame = std::floor((map ? map->materialAt(s) : s) + 0.5);
-                if (frame > c.out) break;
-                if (frame >= c.in) out.hits << Hit{c.start + int(frame) - c.in, ((k - grid->downbeat) % 4 + 4) % 4 == 0};
+            const auto source = [&](int frame) { return (map ? map->sourceAt(frame) : double(frame)) / m_fps; };
+            int next = 0; // the ranges are sorted: no beat twice
+            for (const auto& [from, to] : m_ranges) {
+                const int a = std::max(c.in, from - c.start + c.in), b = std::min(c.out, to - 1 - c.start + c.in); // material frames
+                if (a > b) continue;
+                const double first = std::floor((source(a) - grid->phase) / grid->period) - 1;
+                for (int k = std::max(next, int(std::clamp<double>(first, 0, grid->count))); k < grid->count; ++k) {
+                    const double s = (grid->phase + k * grid->period) * m_fps;
+                    const double frame = std::floor((map ? map->materialAt(s) : s) + 0.5);
+                    if (frame > b) break;
+                    next = k + 1;
+                    if (frame >= a) out.hits << Hit{c.start + int(frame) - c.in, (k - bar) % 4 == 0};
+                }
             }
         }
         return out;
@@ -160,6 +184,7 @@ private:
 
     const Timeline& m_tl;
     double m_fps;
+    Ranges m_ranges;
     QVector<Said> m_words;
     QVector<Music> m_music;
 };
@@ -169,15 +194,19 @@ private:
 void fill(Timeline& tl, const QVector<MediaInfo>& media, double fps)
 {
     if (fps <= 0) return;
+    const Timeline& as = tl; // (reading through tl would copy the shared tracks)
     QVector<QPair<int, int>> found; // track, clip
-    for (int t = 0; t < tl.video.size(); ++t)
-        for (int i = 0; i < tl.video[t].clips.size(); ++i)
-            if (isCode(tl.video[t].clips.at(i))) found << qMakePair(t, i);
+    Ranges ranges;
+    for (int t = 0; t < as.video.size(); ++t)
+        for (int i = 0; i < as.video[t].clips.size(); ++i)
+            if (const Clip& c = as.video[t].clips[i]; isCode(c)) {
+                found << qMakePair(t, i);
+                ranges << under(as, c);
+            }
     if (found.isEmpty()) return;
     QVector<CodeTimesRef> times;
     {
-        const Timeline& as = tl;
-        const Heard heard(as, media, fps);
+        const Heard heard(as, media, fps, ranges);
         for (const auto& [t, i] : found) times << heard.of(as.video[t].clips[i]);
     }
     for (int n = 0; n < found.size(); ++n) tl.video[found[n].first].clips[found[n].second].title.code.times = times[n];
@@ -188,7 +217,7 @@ CodeTimesRef timesOf(const Timeline& tl, const QVector<MediaInfo>& media, double
     if (fps > 0)
         for (const Track& t : tl.video)
             for (const Clip& c : t.clips)
-                if (c.id == id && isCode(c)) return Heard(tl, media, fps).of(c);
+                if (c.id == id && isCode(c)) return Heard(tl, media, fps, {under(tl, c)}).of(c);
     return {std::make_shared<const CodeTimes>()};
 }
 
