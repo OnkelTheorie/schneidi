@@ -525,6 +525,25 @@ void testOp(const QString& dir)
     CHECK(SfxSynth::writeWav(own, SfxSynth::make(SfxSynth::Kind::Click, 1).samples));
     r = edit(project, {QJsonObject{{"op", "sfx"}, {"at", "0.5s"}, {"kind", own}, {"level", "normal"}}});
     CHECK_EQ(sfxNote(r)["kind"].toString(), QString("ding.wav"));
+    // The track by its name, as the help names it: 'SFX' is the one the op makes, also when there is none yet
+    {
+        const QString p3 = dir + "/named.schneidi";
+        run("new", {{"project", p3}, {"fps", 25}});
+        edit(p3, {QJsonObject{{"op", "place"}, {"media", video}, {"at", 0}},
+                  QJsonObject{{"op", "add_track"}, {"kind", "audio"}, {"name", "Laser"}}});
+        const auto trackOf = [&](const char* at, const char* track) {
+            return sfxNote(edit(p3, {QJsonObject{{"op", "sfx"}, {"at", at}, {"kind", "hit"}, {"level", "normal"}, {"track", track}}}))["track"].toString();
+        };
+        const QString made = trackOf("2s", "SFX");
+        CHECK(made.startsWith("A"));
+        CHECK_EQ(trackOf("4s", "sfx"), made); // no second one
+        const QString own = trackOf("6s", "Laser");
+        CHECK(own.startsWith("A") && own != made);
+        CHECK_EQ(edit(p3, {QJsonObject{{"op", "sfx"}, {"at", "8s"}, {"kind", "hit"}, {"track", "Nope"}}}, true)["failed"].toString(), QString("NOT_FOUND"));
+        // The limits of max_per_min are in the help
+        const QString details = QJsonDocument(run("help", {{"op", "sfx"}})).toJson();
+        CHECK(details.contains("max_per_min in any minute (mild 3, normal 6; up to 60, 0 = no cap)"));
+    }
     // A video file as the sound: only its sound is placed, the picture stays; a file without sound is refused
     {
         const QString clip = Check::makeMedia(dir + "/boom.mp4", {"-f", "lavfi", "-i", "testsrc=size=160x90:rate=25:duration=1",

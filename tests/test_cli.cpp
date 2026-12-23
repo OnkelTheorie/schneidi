@@ -1387,6 +1387,24 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK_EQ(master["ops"][0]["op"].toString(), QString("mixer"));
         CHECK(master["hint"].toString().contains("'master' is no op") && master["hint"].toString().contains("mixer"));
         CHECK(!run("help", {{"op", "mixer"}})["commands"][0].toObject().contains("hint"));
+        // A value of another key is no op: 'audio' showed add_track (kind:'video'|'audio') without a word (blind test
+        // 23.12.); it names the ops that are meant instead
+        CHECK_EQ(errorOf("help", {{"command", "edit"}, {"op", "audio"}}), QString("NOT_FOUND"));
+        CHECK(messageOf("help", {{"command", "edit"}, {"op", "audio"}}).contains("op 'volume'"));
+        CHECK_EQ(errorOf("help", {{"command", "edit"}, {"op", "video"}}), QString("NOT_FOUND"));
+        // Some known, some not: the answer says which one it left out
+        CHECK(run("help", {{"op", "trim,audio"}})["commands"][0]["hint"].toString().contains("'audio' is no op"));
+        // Several commands (or ops) in one call: all of them
+        const auto namesOf = [](const QJsonObject& r) {
+            QStringList out;
+            for (const QJsonValue& c : r["commands"].toArray()) out << c["name"].toString();
+            return out;
+        };
+        CHECK_EQ(namesOf(run("help", {{"command", "render,frames"}})), QStringList({"render", "frames"}));
+        const QJsonObject mixed = run("help", {{"command", "edit sfx frames"}});
+        CHECK_EQ(namesOf(mixed), QStringList({"frames", "edit"}));
+        CHECK_EQ(mixed["commands"][1]["ops"][0]["op"].toString(), QString("sfx"));
+        CHECK_EQ(errorOf("help", {{"command", "render,nope"}}), QString("NOT_FOUND"));
         // An unknown effect names the close ones, and a blur the background fill
         const QString blur = messageOf("edit", {{"project", g_path}, {"dry_run", true},
                                                 {"ops", R"([{"op":"effect","clips":[1],"effect":"Gaussian Blur"}])"}});
@@ -1466,6 +1484,33 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK_EQ(slow["src_in"].toInt(), 10);
         CHECK_EQ(slow["src_out"].toInt(), 30);
         // keep: per range or for all; the next range follows the retimed length
+        // A retimed length that is rounded down by more than half a frame is told, with the `out` that gives the frame
+        // back (cuts on a beat ended one frame early: blind test 23.12.); a length that comes out even is not
+        const auto roundedNote = [](const QJsonObject& r) {
+            for (const QJsonValue& v : r["notes"].toArray())
+                if (v.toString().contains("rounded down")) return v.toString();
+            return QString();
+        };
+        CHECK(roundedNote(ed(R"([{"op":"clear"},{"op":"place","media":"/x/a.mp4","at":0,"in":4,"out":36,"speed":1.3}])"))
+                  .contains("24 frames (24.62 rounded down: nothing past 'out' is shown); out 37 makes it 25"));
+        CHECK_EQ(run("info", {{"project", g_path}})["timeline"]["length"].toInt(), 24);
+        CHECK_EQ(roundedNote(ed(R"([{"op":"clear"},{"op":"append","media":"/x/a.mp4","in":4,"out":37,"speed":1.3}])")), QString());
+        CHECK_EQ(run("info", {{"project", g_path}})["timeline"]["length"].toInt(), 25);
+        CHECK_EQ(roundedNote(ed(R"([{"op":"clear"},{"op":"place","media":"/x/a.mp4","at":0,"in":10,"out":30,"speed":2}])")), QString());
+        // A frozen clip keeps its length: a single frame stays one, and the note says how to stretch it
+        {
+            const QJsonObject one = ed(R"([{"op":"clear"},{"op":"place","media":"/x/a.mp4","at":0,"in":10,"out":11}])");
+            const int id = one["changes"]["added"][0]["id"].toInt();
+            const auto stretch = [](const QJsonObject& r) {
+                for (const QJsonValue& v : r["notes"].toArray())
+                    if (v.toString().contains("keeps the clip's length")) return v.toString();
+                return QString();
+            };
+            CHECK(stretch(ed(QString(R"([{"op":"speed","clips":[%1],"freeze":true}])").arg(id))).contains("{op:'trim', clip:"));
+            ed(QString(R"([{"op":"trim","clip":%1,"edge":"end","to":40}])").arg(id));
+            CHECK_EQ(run("info", {{"project", g_path}})["timeline"]["tracks"][0]["clips"][0]["end"].toInt(), 40);
+            CHECK_EQ(stretch(ed(QString(R"([{"op":"speed","clips":[%1],"freeze":true}])").arg(id))), QString());
+        }
         ed(R"([{"op":"clear"},{"op":"keep","media":"/x/a.mp4","ranges":[[0,10],{"from":20,"to":40,"speed":2}]}])");
         CHECK_EQ(track(0), QString("V1: a[0-10|0-9] a[10-20|10-19]"));
         CHECK_EQ(clipsOf(0)[1].toObject()["src_in"].toInt(), 20);
@@ -1618,6 +1663,21 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
                 p.waitForFinished(60000);
                 const QString message = QJsonDocument::fromJson(p.readAllStandardOutput())["error"]["message"].toString();
                 CHECK(message.contains("b.mp4") && message.contains("--files"));
+            }
+            // `help a b` as separate words; an action given as a word names the option it is
+            const auto cli = [](const QStringList& args) {
+                QProcess p;
+                p.start(Check::cliPath(), args);
+                p.waitForFinished(60000);
+                return QJsonDocument::fromJson(p.readAllStandardOutput()).object();
+            };
+            CHECK_EQ(cli({"help", "render", "frames"})["commands"].toArray().size(), 2);
+            CHECK_EQ(cli({"help", "edit", "sfx"})["commands"][0]["ops"][0]["op"].toString(), QString("sfx"));
+            for (const QStringList& args : {QStringList{"extensions", "--action", "install", "whisper"},
+                                            QStringList{"extensions", "--action", "install"},
+                                            QStringList{"extensions", "install", "whisper"}}) {
+                const QString message = cli(args)["error"].toObject()["message"].toString();
+                if (!CHECK(message.contains("--install"))) std::printf("       %s\n", qPrintable(message));
             }
         }
         QFile f(srt);
@@ -2427,6 +2487,61 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
             CHECK(groups[0]["from_s"].toDouble() > 1.9 && groups[0]["from_s"].toDouble() < 2.6);
             CHECK(groups[0]["to_s"].toDouble() < 3.2);
             CHECK(groups[0]["hits"].toInt() >= 2);
+        }
+        // peaks time range (from / to): seconds, MM:SS, timecode, frames, open-ended, clamped, file-relative times,
+        // bad ranges, help and MCP
+        {
+            const QJsonObject second =
+                run("peaks", {{"file", clip}, {"from", "4s"}, {"to", "9s"}, {"threshold_db", -20}, {"min", "2s"}});
+            CHECK_EQ(second.value("range")["from"].toInt(), 100);
+            CHECK_EQ(second.value("range")["to"].toInt(), 225);
+            const QJsonArray sp = second["peaks"].toArray();
+            if (CHECK_EQ(sp.size(), 1)) {
+                CHECK(std::abs(sp[0]["s"].toDouble() - 6.5) < 0.6); // file time, not relative to from
+                CHECK(sp[0]["frame"].toInt() >= 150 && sp[0]["frame"].toInt() <= 175);
+            }
+            const QJsonObject first =
+                run("peaks", {{"file", clip}, {"to", "0:04"}, {"threshold_db", -20}, {"min", "2s"}});
+            CHECK_EQ(first.value("range")["from"].toInt(), 0);
+            CHECK_EQ(first.value("range")["to"].toInt(), 100);
+            const QJsonArray fp = first["peaks"].toArray();
+            if (CHECK_EQ(fp.size(), 1)) CHECK(std::abs(fp[0]["s"].toDouble() - 2.5) < 0.6);
+
+            const QJsonObject tcRange =
+                run("peaks", {{"file", clip}, {"from", "00:00:05:00"}, {"threshold_db", -20}, {"group", "1s"}});
+            CHECK_EQ(tcRange.value("range")["from"].toInt(), 125);
+            CHECK_EQ(tcRange.value("range")["to"].toInt(), 250);
+            const QJsonArray tg = tcRange["groups"].toArray();
+            if (CHECK_EQ(tg.size(), 1)) {
+                CHECK(tg[0]["from_s"].toDouble() > 5.9 && tg[0]["from_s"].toDouble() < 6.6);
+                CHECK(tg[0]["to_s"].toDouble() < 7.2);
+            }
+
+            const QJsonObject clamped =
+                run("peaks", {{"file", clip}, {"from", 100}, {"to", 999}, {"threshold_db", -20}, {"min", "2s"}});
+            CHECK_EQ(clamped.value("range")["from"].toInt(), 100);
+            CHECK_EQ(clamped.value("range")["to"].toInt(), 250);
+            CHECK_EQ(clamped["peaks"].toArray().size(), 1);
+
+            CHECK_EQ(errorOf("peaks", {{"file", clip}, {"from", "5s"}, {"to", "3s"}}), QString("BAD_ARGUMENT"));
+            CHECK_EQ(errorOf("peaks", {{"file", clip}, {"from", "15s"}}), QString("BAD_ARGUMENT"));
+
+            const QJsonObject h = run("help", {{"command", "peaks"}});
+            const QJsonObject props = h["commands"].toArray()[0].toObject()["params"].toObject()["properties"].toObject();
+            CHECK(props.contains("from"));
+            CHECK(props.contains("to"));
+
+            const QJsonObject mcpReply = Cli::Mcp::callTool(
+                {{"name", "peaks"},
+                 {"arguments", QJsonObject{{"file", clip}, {"from", "4s"}, {"to", "9s"}, {"threshold_db", -20}, {"min", "2s"}}}},
+                {}, {});
+            CHECK(!mcpReply["isError"].toBool());
+            const QJsonObject mcpBody =
+                QJsonDocument::fromJson(mcpReply["content"].toArray()[0].toObject()["text"].toString().toUtf8()).object();
+            CHECK_EQ(mcpBody.value("range")["from"].toInt(), 100);
+            CHECK_EQ(mcpBody.value("range")["to"].toInt(), 225);
+            if (CHECK_EQ(mcpBody["peaks"].toArray().size(), 1))
+                CHECK(std::abs(mcpBody["peaks"].toArray()[0].toObject()["s"].toDouble() - 6.5) < 0.6);
         }
         // Colour events (0.10): a yellow mark that appears at 3 s and stays counts, a yellow flash at 6 s and a
         // white box do not

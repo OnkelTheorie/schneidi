@@ -1138,6 +1138,10 @@ void opSpeed(Session& s, const QJsonObject& op)
     if (op.contains("reverse")) r.reverse = op.value("reverse").toBool();
     if (op.contains("freeze")) r.freeze = op.value("freeze").toBool();
     if (op.contains("keep_pitch")) r.keepPitch = op.value("keep_pitch").toBool();
+    // A freeze lasts as long as the clip did: of a clip one frame long that is one frame, hardly what was meant
+    if (r.freeze && !first.freeze && first.length() == 1)
+        s.notes << QString("freeze keeps the clip's length: clip %1 is one frame long - stretch it with {op:'trim', "
+                           "clip:%1, edge:'end', to:<time>}").arg(first.id);
     s.editor.setClipSpeed(ids, r, op.value("ripple").toBool(true));
     applyInterpolate(s, op, ids, op.contains("speed") ? r.speed : 1.0);
 }
@@ -1686,7 +1690,8 @@ void addEditOps(QVector<OpDef>& ops)
                  "(each frame shown again, default), 'blend' (cross-fade of the two neighbouring frames, cheap) or "
                  "'flow' (computes the motion: smooth slow motion; a static HUD stays sharp, no in-between across a "
                  "cut). Use 'flow' for slow motion of game clips and sports. freeze:true stops the named pictures "
-                 "only, their linked sound plays on (linked:true: silent too).",
+                 "only, their linked sound plays on (linked:true: silent too); the clip keeps its length, `trim` makes a "
+                 "still longer or shorter.",
                  opSpeed, kClipKeys}
         << OpDef{"speed_ramp", "{op:'speed_ramp', clip, points:[{at, speed, smooth?}], speed?, interpolate?} or {…, clear:true}",
                  "speed ramp: from each point on its own speed (speed = before the first point)",

@@ -6,6 +6,7 @@
 // and warm (DIRECT_MEASURE=1 makes them 30 s long as in the plan's target).
 #include "cli/Commands.h"
 #include "cli/DirectDetail.h"
+#include "cli/Guide.h"
 #include "engine/AnalysisCache.h"
 #include "core/AppPaths.h"
 #include "core/Direction.h"
@@ -150,18 +151,30 @@ QString twoMics(const QString& dir)
     return project;
 }
 
-// schneidi-cli as a process: {stdout lines, stderr lines}
-std::pair<QStringList, QStringList> cli(const QStringList& args)
+// schneidi-cli as a process: {exitCode, stdout lines, stderr lines}
+struct CliRun {
+    int exitCode = -1;
+    QStringList out, err;
+};
+CliRun cliRun(const QStringList& args, const QByteArray& input = {})
 {
     QProcess p;
     p.start(Check::cliPath(), args);
+    if (!input.isEmpty()) p.write(input);
     p.closeWriteChannel();
     if (!p.waitForFinished(120000)) {
         p.kill();
         p.waitForFinished(1000);
     }
     const auto lines = [](const QByteArray& b) { return QString::fromUtf8(b).split('\n', Qt::SkipEmptyParts); };
-    return {lines(p.readAllStandardOutput()), lines(p.readAllStandardError())};
+    return {p.exitCode(), lines(p.readAllStandardOutput()), lines(p.readAllStandardError())};
+}
+
+// schneidi-cli as a process: {stdout lines, stderr lines}
+std::pair<QStringList, QStringList> cli(const QStringList& args)
+{
+    const CliRun r = cliRun(args);
+    return {r.out, r.err};
 }
 
 QStringList labelsOf(const QJsonArray& suggestions)
@@ -205,6 +218,157 @@ int main(int argc, char** argv)
         }
         const auto [out3, err3] = cli({"help", "edit", "--op", "title", "--reverse"});
         if (CHECK(!out3.isEmpty())) CHECK(out3.last().contains("reverse")); // refused as unknown: it got here
+    }
+    // ---- --params FILE / --params - and BOM/UTF-16 decoding (PowerShell 5.1 writes UTF-8/UTF-16 with BOM)
+    {
+        const auto utf16 = [](const QString& text, bool bigEndian) {
+            QByteArray data = bigEndian ? QByteArray("\xFE\xFF") : QByteArray("\xFF\xFE");
+            for (QChar c : text) {
+                const char hi = char(c.unicode() >> 8), lo = char(c.unicode() & 0xff);
+                data += bigEndian ? QByteArray{&hi, 1} + QByteArray{&lo, 1} : QByteArray{&lo, 1} + QByteArray{&hi, 1};
+            }
+            return data;
+        };
+        const auto writeBytes = [&](const QString& rel, const QByteArray& data) {
+            const QString path = dir.filePath(rel);
+            QFile f(path);
+            CHECK(f.open(QIODevice::WriteOnly));
+            f.write(data);
+            return path;
+        };
+        const auto jsonOf = [](const CliRun& r) {
+            return QJsonDocument::fromJson(r.out.join('\n').toUtf8()).object();
+        };
+        const QString proj = dir.filePath("params-test.schneidi");
+        const QString titleText = QString::fromUtf8("Hallo \"Welt\" – Übung");
+        const QJsonObject newObj{{"project", proj}, {"width", 640}, {"height", 360}, {"fps", 25}, {"overwrite", true}};
+        const QString newJson = QString::fromUtf8(QJsonDocument(newObj).toJson(QJsonDocument::Compact));
+
+        // UTF-8 without BOM, UTF-8 with BOM, UTF-16 LE with BOM, UTF-16 BE with BOM
+        const QVector<QPair<QString, QByteArray>> encoded{
+            {"new-utf8.json", newJson.toUtf8()},
+            {"new-utf8-bom.json", QByteArray("\xEF\xBB\xBF") + newJson.toUtf8()},
+            {"new-utf16le.json", utf16(newJson, false)},
+            {"new-utf16be.json", utf16(newJson, true)},
+        };
+        for (const auto& [fileName, bytes] : encoded) {
+            const QString pFile = writeBytes(fileName, bytes);
+            const CliRun r = cliRun({"new", "--params", pFile});
+            CHECK_EQ(r.exitCode, 0);
+            const QJsonObject o = jsonOf(r);
+            CHECK(o["ok"].toBool());
+            CHECK_EQ(o["format"]["width"].toInt(), 640);
+        }
+
+        // --params=FILE syntax + MCP array/object types + quotes/spaces/umlauts preserved
+        const QJsonObject editObj{
+            {"project", proj},
+            {"ops", QJsonArray{QJsonObject{{"op", "title"}, {"text", titleText}, {"at", 0}, {"duration", "1s"}}}},
+        };
+        const QString editJson = QString::fromUtf8(QJsonDocument(editObj).toJson(QJsonDocument::Compact));
+        {
+            const QString pFile = writeBytes("edit-utf16le.json", utf16(editJson, false));
+            const CliRun r = cliRun({"edit", "--params=" + pFile});
+            CHECK_EQ(r.exitCode, 0);
+            CHECK(jsonOf(r)["ok"].toBool());
+            const CliRun info = cliRun({"info", proj});
+            CHECK_EQ(info.exitCode, 0);
+            const QJsonObject infoJson = jsonOf(info);
+            CHECK_EQ(infoJson["timeline"]["tracks"][0]["clips"][0]["text"].toString(), titleText);
+        }
+
+        // --params - from stdin (UTF-8 with BOM and UTF-16 LE with BOM)
+        for (const QByteArray& bytes : {QByteArray("\xEF\xBB\xBF") + newJson.toUtf8(), utf16(newJson, false)}) {
+            const CliRun r = cliRun({"new", "--params", "-"}, bytes);
+            CHECK_EQ(r.exitCode, 0);
+            CHECK(jsonOf(r)["ok"].toBool());
+        }
+
+        // Single value read from "-" decodes UTF-8 BOM and UTF-16 LE/BE BOM too
+        const QString opsJson = QString::fromUtf8(
+            QJsonDocument(QJsonArray{QJsonObject{{"op", "title"}, {"text", titleText}, {"at", 0}, {"duration", "1s"}}})
+                .toJson(QJsonDocument::Compact));
+        for (const QByteArray& bytes :
+             {QByteArray("\xEF\xBB\xBF") + opsJson.toUtf8(), utf16(opsJson, false), utf16(opsJson, true)}) {
+            const CliRun r = cliRun({"edit", proj, "--ops", "-"}, bytes);
+            CHECK_EQ(r.exitCode, 0);
+            CHECK(jsonOf(r)["ok"].toBool());
+        }
+
+        // Positional arg + non-overlapping --params file + --pretty; --help still wins without reading the file
+        {
+            const QString opsOnly = writeBytes(
+                "ops-only.json",
+                QJsonDocument(QJsonObject{{"ops", QJsonArray{QJsonObject{{"op", "marker"}, {"at", "1s"}}}}}).toJson());
+            const CliRun r = cliRun({"edit", proj, "--params", opsOnly, "--pretty"});
+            CHECK_EQ(r.exitCode, 0);
+            CHECK(r.out.size() > 1);
+            CHECK(jsonOf(r)["ok"].toBool());
+
+            const CliRun h = cliRun({"edit", "--params", dir.filePath("does-not-exist.json"), "--help"});
+            CHECK_EQ(h.exitCode, 0);
+            CHECK(jsonOf(h)["ok"].toBool());
+            CHECK(jsonOf(h)["commands"].toArray()[0].toObject()["name"].toString() == "edit");
+        }
+
+        // Clear errors: missing file, invalid JSON, not an object, duplicate with CLI (--name and positional), --params twice
+        {
+            const CliRun missing = cliRun({"new", "--params", dir.filePath("missing-params.json")});
+            CHECK_EQ(missing.exitCode, 2);
+            const QJsonObject mObj = jsonOf(missing);
+            CHECK(!mObj["ok"].toBool());
+            CHECK(mObj["error"]["message"].toString().contains("not found"));
+
+            const QString badJson = writeBytes("bad.json", "{not json");
+            const CliRun bad = cliRun({"new", "--params", badJson});
+            CHECK_EQ(bad.exitCode, 2);
+            const QJsonObject bObj = jsonOf(bad);
+            CHECK(!bObj["ok"].toBool());
+            CHECK(bObj["error"]["message"].toString().contains("JSON"));
+
+            const QString arrJson = writeBytes("arr.json", "[1, 2, 3]");
+            const CliRun arr = cliRun({"new", "--params", arrJson});
+            CHECK_EQ(arr.exitCode, 2);
+            const QJsonObject aObj = jsonOf(arr);
+            CHECK(!aObj["ok"].toBool());
+            CHECK(aObj["error"]["message"].toString().contains("object"));
+
+            const QString numJson = writeBytes("num.json", "42");
+            const CliRun num = cliRun({"new", "--params", numJson});
+            CHECK_EQ(num.exitCode, 2);
+            const QJsonObject nObj = jsonOf(num);
+            CHECK(!nObj["ok"].toBool());
+            CHECK(nObj["error"]["message"].toString().contains("object"));
+
+            const QString dupFile = writeBytes("dup.json", newJson.toUtf8());
+            const CliRun dupOpt = cliRun({"new", "--params", dupFile, "--width", "320"});
+            CHECK_EQ(dupOpt.exitCode, 2);
+            const QJsonObject dObj = jsonOf(dupOpt);
+            CHECK(!dObj["ok"].toBool());
+            CHECK(dObj["error"]["message"].toString().contains("width") && dObj["error"]["message"].toString().contains("both"));
+
+            const CliRun dupPos = cliRun({"new", proj, "--params", dupFile});
+            CHECK_EQ(dupPos.exitCode, 2);
+            const QJsonObject dpObj = jsonOf(dupPos);
+            CHECK(!dpObj["ok"].toBool());
+            CHECK(dpObj["error"]["message"].toString().contains("project") && dpObj["error"]["message"].toString().contains("both"));
+
+            const CliRun twice = cliRun({"new", "--params", dupFile, "--params", dupFile});
+            CHECK_EQ(twice.exitCode, 2);
+            CHECK(!jsonOf(twice)["ok"].toBool());
+        }
+
+        // General help and SKILL.md document --params
+        {
+            const CliRun h = cliRun({"help"});
+            CHECK_EQ(h.exitCode, 0);
+            CHECK(h.out.join('\n').contains("--params"));
+            const CliRun hall = cliRun({"help", "--all"});
+            CHECK_EQ(hall.exitCode, 0);
+            CHECK(hall.out.join('\n').contains("--params"));
+            const QString guide = Cli::Guide::text("");
+            CHECK(guide.contains("--params") && guide.contains("PowerShell"));
+        }
     }
     if (!Check::haveFfmpeg()) return Check::result();
 

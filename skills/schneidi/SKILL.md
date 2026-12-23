@@ -18,7 +18,8 @@ answer fields and the errors for the installed version. A guessed key costs a fa
 
 - **MCP tools** when they are there (`new`, `info`, `edit`, `render` …; a prefix such as `mcp__schneidi__` is possible),
   else **`schneidi-cli`** in a terminal with the same parameters: `schneidi-cli <command> [positional] --param value`,
-  lists and objects as JSON (`--ops '[{"op":"split","at":"4s"}]'`). The answer is the last line of stdout; progress
+  lists and objects as JSON (`--ops '[{"op":"split","at":"4s"}]'`). In Windows PowerShell quotes get lost: all
+  parameters as one JSON object with `--params FILE` (`-` = stdin). The answer is the last line of stdout; progress
   goes to stderr (`2>/dev/null`, Windows `2>NUL`). Exit code 0 ok, 1 error with `{"error":…}`, 2 usage error.
 - `effects` lists effect ids, LUTs, transition types, sounds, music moods, node kinds and blend modes.
 

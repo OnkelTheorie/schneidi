@@ -47,16 +47,6 @@ double db(float v) { return 20 * std::log10(std::max(1e-6f, v)); }
 // End of the window starting at `from`; a rest shorter than half a window joins the last one
 int windowEnd(int from, int w, int end) { return end - (from + w) < w / 2 ? end : from + w; }
 
-// Requested [from, to) clamped to [0, length), matching `beats`/`silence`/`loudness`
-QPair<int, int> overviewRange(const QJsonObject& a, int length, const ProjectFormat& f, const char* what)
-{
-    const int from = a.contains("from") ? parseTime(a["from"], f, "from") : 0;
-    const int to = a.contains("to") ? std::min(length, parseTime(a["to"], f, "to")) : length;
-    if (to <= from)
-        fail("BAD_ARGUMENT", QString("'to' must be after 'from' (and 'from' before the end of the %1)").arg(what));
-    return {from, to};
-}
-
 // Sound of one window: median and loudest per-frame peak, share of silent frames
 struct Sound {
     double medianDb = -120, peakDb = -120;
@@ -122,7 +112,7 @@ QJsonObject overviewFile(const QJsonObject& a, Context& ctx)
     const MediaSource m = openMedia(a);
     const ProjectFormat& f = m.format;
     const int length = m.info.length;
-    const auto [rangeFrom, rangeTo] = overviewRange(a, length, f, "file");
+    const auto [rangeFrom, rangeTo] = analysisRange(a, length, f, "file");
     const int w = windowFrames(a, rangeTo - rangeFrom, f);
     const bool picture = m.info.hasVideo && !m.info.isImage;
     std::vector<float> peaks;
@@ -205,7 +195,7 @@ QJsonObject overviewProject(const QJsonObject& a, Context& ctx)
     const Timeline& tl = s.project.timeline();
     const int length = TimelineOps::endFrame(tl);
     if (length <= 0) s.failEmpty();
-    const auto [rangeFrom, rangeTo] = overviewRange(a, length, f, "timeline");
+    const auto [rangeFrom, rangeTo] = analysisRange(a, length, f, "timeline");
     const int w = windowFrames(a, rangeTo - rangeFrom, f);
     const auto peaks =
         AudioAnalysis::timelineFramePeaks(f, s.project.renderTimeline(), rangeFrom, rangeTo, goOn([&ctx](double p) {

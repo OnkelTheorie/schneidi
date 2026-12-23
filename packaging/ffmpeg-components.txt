@@ -351,6 +351,9 @@ muxer aiff
 muxer flac
 muxer null
 muxer rawvideo
+# raw PCM output (-f s16le / -f f32le)
+muxer pcm_s16le
+muxer pcm_f32le
 
 # ---- Parsers and bit stream filters: all (small; smart render needs h264/hevc_mp4toannexb, muxers insert others) ----
 parser *

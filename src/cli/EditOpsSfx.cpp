@@ -269,8 +269,10 @@ void opSfx(Session& s, const QJsonObject& op)
     {
         const Timeline& tl = s.project.timeline();
         if (op.contains("track")) {
+            // Also by name; 'SFX' (as the help calls it) is the one this op makes when there is none
             TrackKind k = TrackKind::Audio;
-            track = parseTrack(op.value("track"), &k);
+            const bool own = op.value("track").toString().trimmed().compare(kSfxTrackName, Qt::CaseInsensitive) == 0;
+            track = own && sfxTrack(tl) < 0 ? -1 : parseTrackIn(tl, op.value("track"), &k, TrackKind::Audio);
             if (k != TrackKind::Audio || track >= tl.audio.size()) fail("BAD_ARGUMENT", "track must be an audio track (A1 …)");
         } else {
             track = sfxTrack(tl);
@@ -607,7 +609,7 @@ void addSfxOps(QVector<OpDef>& ops)
                  "kind (default by on: cuts whoosh, drops riser, kills and markers hit): built-in (`effects` "
                  "kind:'sfx'), a sound of the effects folder 'Sounds' or a file. The whoosh's peak lands on the "
                  "moment, the riser ends on it, a hit starts on it. Sparing: never two sounds closer than min_gap "
-                 "(1.5 s), at most max_per_min in any minute (mild 3, normal 6), one impact per video; the answer's "
+                 "(1.5 s), at most max_per_min in any minute (mild 3, normal 6; up to 60, 0 = no cap), one impact per video; the answer's "
                  "notes list what the rules left out (skipped, why). level 'mild' (default: as loud as the mix there "
                  "as heard; -10 dB over silence) or 'normal' (3 LU louder; -4 dB); volume_db sets it directly. All but the riser are "
                  "CC0 recordings (computed ones when a length is given); the riser is computed, and so is the whoosh "

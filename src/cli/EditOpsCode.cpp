@@ -300,7 +300,7 @@ void addCodeOps(QVector<OpDef>& ops)
                  "input.words [{text, start, end}] = the speech under the clip, input.beats [{t, strong}] = the music's "
                  "beats, in seconds of t, following the timeline (the note counts them: words, beats); since('word') = "
                  "seconds since it was said, pulse() = 1 on a beat, falling to 0. images: {logo: "
-                 "\"/path/logo.png\"} = picture files for ctx.drawImage(\"logo\", x, y, w, h) (null removes one); no other file and no network "
+                 "\"/path/logo.png\"} = picture files for ctx.drawImage(\"logo\", x, y, w, h), ctx.imageSize(\"logo\") = {width, height} (null removes one); no other file and no network "
                  "is reachable. seed: another row of random()/noise(). The script is tried over the whole clip before "
                  "the edit is done: an error comes back with its line and nothing changes. The answer's note has "
                  "ms_per_frame, params, and still = times in which nothing changes for over a second. Scale, move, "

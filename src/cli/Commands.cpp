@@ -1099,7 +1099,7 @@ const QVector<Command>& commands()
     using T = ParamType;
     static const QVector<Command> list{
         {"help", "The commands in short; with a command: its parameters (JSON).",
-         {{"command", T::String, "only this command, with all its parameters", false, true},
+         {{"command", T::String, "only this command, with all its parameters (several: \"render,frames\")", false, true},
           {"op", T::String, "with command 'edit': the details of these ops, e.g. \"speed_ramp\" or \"title,track\" "
                             "(\"all\" = every op; without: only what each op is for)"},
           {"all", T::Boolean, "every command with all its parameters (long: ~80 KB)"}}, cmdHelp},
@@ -1716,6 +1716,8 @@ const QVector<Command>& commands()
                   "highlights.",
          {{"file", T::Path, "media file", false, true},
           {"files", T::Paths, "several media files (one result each)"},
+          {"from", T::Time, "start of the range (in the file's own time)"},
+          {"to", T::Time, "end of the range"},
           {"threshold_db", T::Number, "sample peak in dBFS that counts (default: 12 dB above the file's median level)"},
           {"min", T::Time, "shortest distance between two peaks (default 0.5s)"},
           {"top", T::Integer, "only the loudest N peaks (in time order)"},
@@ -2262,9 +2264,12 @@ QJsonObject normalize(const Command& cmd, const QJsonObject& given)
     for (auto it = raw.begin(); it != raw.end(); ++it)
         if (!has(it.key())) {
             const QStringList close = ToolText::nearest(it.key(), names, 2);
+            // `extensions` action:'install': the value is the parameter
+            const QString value = it.value().toString();
             fail("BAD_ARGUMENT", QString("unknown parameter '%1' for %2%3 (parameters: %4; details: %5)")
                                      .arg(it.key(), cmd.name,
-                                          close.isEmpty() ? QString() : QString(" - did you mean '%1'?").arg(close.join("' or '")),
+                                          names.contains(value) ? QString(" - '%1' is a parameter itself (CLI: --%1)").arg(value)
+                                          : close.isEmpty() ? QString() : QString(" - did you mean '%1'?").arg(close.join("' or '")),
                                           names.join(", "), helpCall));
         }
     QJsonObject out;
@@ -2523,6 +2528,8 @@ QString soundHint(const QString& word)
     if (w == "music" || w == "song") return "background music: help {command:'edit', op:'music_bed'}";
     if (w == "sound" || w == "effect")
         return "sound effects: help {command:'edit', op:'sfx'}, background music: op 'music_bed'";
+    if (w == "audio")
+        return "the sound of clips: op 'volume', 'fade', 'normalize', 'duck' or 'audio_stream'; sound effects: op 'sfx'; music: op 'music_bed'";
     return {};
 }
 
@@ -2533,6 +2540,39 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
         QJsonObject withEdit = a;
         withEdit["command"] = "edit";
         return cmdHelp(withEdit, ctx);
+    }
+    // Several in one call ("render,frames"; `help render frames`): each one's answer, edit ops among them together
+    static const QRegularExpression separators("[,\\s]+");
+    if (const QStringList words = a["command"].toString().split(separators, Qt::SkipEmptyParts); words.size() > 1) {
+        const auto isCommand = [](const QString& w) {
+            return std::any_of(commands().begin(), commands().end(), [&w](const Command& c) { return c.name == w; });
+        };
+        const auto isOp = [](const QString& w) {
+            return std::any_of(editOps().begin(), editOps().end(), [&w](const OpDef& d) { return d.name == w; });
+        };
+        QStringList names, ops;
+        for (const QString& w : words) {
+            QStringList& to = !isCommand(w) && isOp(w) ? ops : names;
+            if (!to.contains(w)) to << w;
+        }
+        if (a.contains("op")) ops = a["op"].toString().split(',', Qt::SkipEmptyParts) + ops;
+        if (!ops.isEmpty()) {
+            names.removeAll("edit");
+            names << "edit";
+        }
+        QJsonObject out;
+        QJsonArray found;
+        for (const QString& name : std::as_const(names)) {
+            QJsonObject one{{"command", name}};
+            if (name == "edit" && !ops.isEmpty()) one["op"] = ops.join(',');
+            const QJsonObject r = cmdHelp(one, ctx);
+            for (auto it = r.begin(); it != r.end(); ++it) {
+                if (it.key() != "commands") out[it.key()] = it.value();
+                else for (const QJsonValue& v : it.value().toArray()) found << v;
+            }
+        }
+        if (!found.isEmpty()) out["commands"] = found;
+        return out;
     }
     // The servers are not commands of the table: their options
     const QJsonObject servers = Serve::help();
@@ -2592,13 +2632,19 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
                 QStringList names;
                 for (const QJsonValue& v : ops) names << v["op"].toString();
                 QStringList hints;
+                QSet<QString> answered;
                 for (const QJsonValue& v : ops) {
-                    // An op told under another one's usage (disable under "{op:'enable'|'disable', …}") finds it
+                    // An op told under another one's usage (disable under "{op:'enable'|'disable', …}") finds it; a
+                    // value of another key does not ('audio' of add_track's kind), but the mixer's track 'master'
                     const QString usage = v["usage"].toString();
+                    const auto toldIn = [&usage](const QString& w) {
+                        const QRegularExpression opNames("op:(?:'\\w+'\\|)+'" + QRegularExpression::escape(w) + "'");
+                        return usage.contains(opNames) || (w == "master" && usage.contains("|'master'"));
+                    };
                     for (const QString& w : wanted)
-                        if (w.trimmed() == v["op"].toString()
-                            || (!names.contains(w.trimmed()) && usage.contains("|'" + w.trimmed() + "'"))) {
+                        if (w.trimmed() == v["op"].toString() || (!names.contains(w.trimmed()) && toldIn(w.trimmed()))) {
                             only << v;
+                            answered << w.trimmed();
                             // A value asked as an op ('master' of op mixer): say which op it is
                             if (w.trimmed() != v["op"].toString() && usage.contains("track:")
                                 && w.trimmed() == "master")
@@ -2608,8 +2654,16 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
                             break;
                         }
                 }
-                for (const QString& w : wanted)
-                    if (const QString hint = soundHint(w); !hint.isEmpty()) hints << hint;
+                for (const QString& w : wanted) {
+                    const QString hint = soundHint(w);
+                    if (only.isEmpty() || answered.contains(w.trimmed())) {
+                        if (!hint.isEmpty()) hints << hint; // ('effect' is an op, for the picture)
+                    } else { // the others are answered: this one is left out
+                        const QStringList close = ToolText::nearest(w.trimmed(), names);
+                        hints << QString("'%1' is no op").arg(w.trimmed())
+                                     + (!hint.isEmpty() ? " - " + hint : close.isEmpty() ? QString() : " - did you mean " + close.join(", ") + "?");
+                    }
+                }
                 if (only.isEmpty()) {
                     const QStringList close = ToolText::nearest(a["op"].toString().trimmed(), names);
                     fail("NOT_FOUND", "no op " + a["op"].toString()
@@ -2665,9 +2719,10 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
         return {{"program", "schneidi-cli"},
                 {"version", QCoreApplication::applicationVersion()},
                 {"api_version", ApiVersion},
-                {"usage", "schneidi-cli <command> [positional…] [--param value]; output is JSON on stdout, exit code "
+                {"usage", "schneidi-cli <command> [positional…] [--param value] [--params FILE|-]; output is JSON on stdout, exit code "
                           "0 = ok, 1 = error, 2 = usage error"},
-                {"more", QJsonArray{"schneidi-cli help <command>: all parameters of one command",
+                {"more", QJsonArray{"schneidi-cli <command> --params FILE (or - for stdin): pass parameters as a JSON object (same types as MCP; UTF-8 or UTF-16 with BOM)",
+                                    "schneidi-cli help <command>: all parameters of one command",
                                     "schneidi-cli help edit --op <name>: details of edit ops (\"all\" = every op)",
                                     "schneidi-cli help --all: every command with all its parameters",
                                     "schneidi-cli guide: how to edit well with schneidi (workflow, how-tos per task)",
@@ -2675,8 +2730,9 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
                                     "schneidi-cli setup claude: connect Claude Code and Claude Desktop"}},
                 {"commands", brief}};
     }
-    o["usage"] = "schneidi-cli <command> [positional…] [--param value]; output is JSON on stdout, exit code 0 = ok, 1 = "
-                 "error, 2 = usage error. `schneidi-cli mcp` runs an MCP server on stdio, `schneidi-cli serve` one over "
+    o["usage"] = "schneidi-cli <command> [positional…] [--param value] [--params FILE|-]; output is JSON on stdout, exit code 0 = ok, 1 = "
+                 "error, 2 = usage error. --params FILE (or - for stdin) reads parameters from a JSON object (same types as MCP; UTF-8 or UTF-16 with BOM). "
+                 "`schneidi-cli mcp` runs an MCP server on stdio, `schneidi-cli serve` one over "
                  "HTTP (see 'servers'); `schneidi-cli setup claude` connects Claude Code and Claude Desktop to it. "
                  "Long commands (render, transcribe, highlights, short …) write progress lines on stderr: "
                  "{\"progress\":45,\"stage\":\"transcribe\",\"eta_s\":30} (percent, the step running now, "

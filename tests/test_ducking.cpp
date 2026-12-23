@@ -411,11 +411,37 @@ void testGameThreshold()
     CHECK_EQ(Ducking::gameThreshold(std::vector<float>(100, 1.f)), -6.0);            // never above -6
     CHECK_EQ(Ducking::unite({{0, 10}, {50, 60}}, {{12, 20}, {100, 110}}, 5), Ranges({{0, 20}, {50, 60}, {100, 110}}));
     CHECK_EQ(Ducking::unite({}, {{5, 9}}, 5), Ranges({{5, 9}}));
+
+    // Constant-sound detection (pure function, synthetic peaks): speech with pauses, constant sound, silence, empty
+    {
+        double share = -1;
+        CHECK(!Ducking::isConstantSound({}, -35.0, &share));
+        CHECK_EQ(share, 0.0);
+        CHECK(!Ducking::isConstantSound(std::vector<float>(200, 0.f), -35.0, &share)); // digital silence
+        CHECK_EQ(share, 0.0);
+        CHECK(!Ducking::isConstantSound(std::vector<float>(200, 0.001f), -35.0, &share)); // -60 dBFS quiet room
+        CHECK_EQ(share, 0.0);
+
+        // Normal speech with pauses (both with room tone -55 dBFS and with gated silence 0.0): stays voice
+        const float speech = float(std::pow(10.0, -14 / 20.0));
+        const float room = float(std::pow(10.0, -55 / 20.0));
+        CHECK(!Ducking::isConstantSound(peaks(250, {{20, 70}, {110, 170}, {200, 230}}, speech, room), -35.0, &share));
+        CHECK(share > 0.5 && share < 0.65);
+        CHECK(!Ducking::isConstantSound(peaks(250, {{20, 70}, {110, 170}}, speech, 0.f), -35.0, &share));
+
+        // Constant game sound (-24 dBFS ambience everywhere + shots at -6 dBFS, and 90% constant with brief dips)
+        CHECK(Ducking::isConstantSound(v, -35.0, &share));
+        CHECK_EQ(share, 1.0);
+        std::vector<float> mostlyConstant(200, float(std::pow(10.0, -24 / 20.0)));
+        for (int i = 0; i < 20; ++i) mostlyConstant[size_t(i)] = room; // 10% brief quiet intro
+        CHECK(Ducking::isConstantSound(mostlyConstant, -35.0, &share));
+        CHECK(near(share, 0.9, 1e-6));
+    }
 }
 
-// op duck's default threshold 'auto': the same sound - ambience at about -24 dBFS all the time, four shots - is game
-// sound in a game's folder (cs2/…: ducked only under the shots) and talk elsewhere (-35 dBFS: every sound counts, as
-// for speech); a given threshold_db applies as before. (CS2 highlights: -35 counted 43 of 51 s as loud.)
+// op duck's default threshold 'auto': game sound by name (cs2/…) or constant sound on an unnamed track (e.g. Medal's
+// "Track 1/2/3") uses Ducking::gameThreshold; speech with pauses and tracks named as microphone/voice stay at -35 dBFS;
+// the answer states per track what was assumed and why, and how to override it with threshold_db.
 void testDuckGameSound(const QString& dir)
 {
     QDir().mkpath(dir + "/cs2");
@@ -427,19 +453,25 @@ void testDuckGameSound(const QString& dir)
     const QString game = Check::makeMedia(dir + "/cs2/cs2_clip_round.wav", sound);
     const QString talk = Check::makeMedia(dir + "/room.wav", sound);
     if (!CHECK(!game.isEmpty() && !talk.isEmpty())) return;
-    // streams > 0: the file has that many untitled audio streams, the clip plays `stream`
-    const auto covered = [&](const QString& file, const char* ops, int stream = 0, int streams = 0) {
+    // streams > 0: the file has that many audio streams (optionally titled); trackName names A1
+    const auto covered = [&](const QString& file, const char* ops, int stream = 0, const QStringList& streamTitles = {},
+                             const QString& trackName = {}) {
         int id = 0;
         Timeline tl = voiceAndMusic(&id);
         tl.audio[0].clips[0].mediaPath = file;
         tl.audio[0].clips[0].audioStream = stream;
+        tl.audio[0].name = trackName;
         ProjectData d;
         d.timeline = tl;
         d.lastClipId = 2;
         Project q;
         q.load(d);
         MediaInfo media{file, QFileInfo(file).fileName(), 250, false, true, false};
-        media.audioStreams.resize(streams);
+        for (const QString& t : streamTitles) {
+            AudioStreamInfo info;
+            info.title = t;
+            media.audioStreams << info;
+        }
         q.addMedia(media);
         q.addMedia({g_music, "music.wav", 250, false, true, false});
         const QString path = dir + "/game-duck.schneidi";
@@ -461,17 +493,23 @@ void testDuckGameSound(const QString& dir)
         }
     };
     const auto [gameS, gameNote] = covered(game, R"([{"op":"duck","track":"A2","under":"A1"}])");
-    CHECK(gameNote.contains("auto: the loud moments of the game sound A1"));
+    CHECK(gameNote.contains("A1: game sound (by name") && gameNote.contains("threshold_db"));
     CHECK(gameS > 1 && gameS < 3.5); // the four shots (0.4 s each), not the ambience
-    const auto [talkS, talkNote] = covered(talk, R"([{"op":"duck","track":"A2","under":"A1"}])");
-    CHECK(talkNote.contains("threshold_db -35") && !talkNote.contains("auto"));
-    CHECK(talkS > 9);
+    // Unnamed track with constant sound (room.wav): auto detects constant sound -> game threshold
+    const auto [constS, constNote] = covered(talk, R"([{"op":"duck","track":"A2","under":"A1"}])");
+    CHECK(constNote.contains("A1: game sound (constant sound") && constNote.contains("override"));
+    CHECK(constS > 1 && constS < 3.5);
+    // A track named as microphone/voice ALWAYS stays voice (-35 dBFS), even with constant room noise
+    const auto [micNoisyS, micNoisyNote] = covered(talk, R"([{"op":"duck","track":"A2","under":"A1"}])", 0, {}, "Mikrofon");
+    CHECK(micNoisyNote.contains("A1: voice (by name") && micNoisyNote.contains("-35"));
+    CHECK(micNoisyS > 9);
+    // Explicit threshold_db disables auto and applies directly
     const auto [fixedS, fixedNote] = covered(game, R"([{"op":"duck","track":"A2","under":"A1","threshold_db":-35}])");
     CHECK(fixedS > 9);
+    CHECK(fixedNote.contains("threshold_db -35") && !fixedNote.contains("auto:"));
     CHECK(covered(game, R"([{"op":"duck","track":"A2","under":"A1","threshold_db":"auto"}])").first == gameS);
 
-    // A game recording with two untitled streams: the first is the game, the second may be the microphone - its
-    // speech must duck the music at every word (-35 dBFS), not only at loud moments
+    // A game recording with two untitled streams: the first is game by name, the second has speech with pauses -> voice
     const QString two = Check::makeMedia(
         dir + "/cs2/cs2_clip_two.mkv",
         QStringList{"-f", "lavfi", "-i",
@@ -480,19 +518,48 @@ void testDuckGameSound(const QString& dir)
                     "aevalsrc=(between(t\\,2\\,3)+between(t\\,6\\,7))*0.05*sin(2*PI*300*t):s=48000:d=10",
                     "-map", "0:a", "-map", "1:a", "-ac", "2", "-c:a", "pcm_s16le"});
     if (CHECK(!two.isEmpty())) {
-        const auto [micS, micNote] = covered(two, R"([{"op":"duck","track":"A2","under":"A1"}])", 1, 2);
-        CHECK(micNote.contains("threshold_db -35") && !micNote.contains("auto"));
+        const auto [micS, micNote] = covered(two, R"([{"op":"duck","track":"A2","under":"A1"}])", 1, {"", ""});
+        CHECK(micNote.contains("A1: voice") && micNote.contains("-35"));
         CHECK(micS > 1.5 && micS < 4); // the words at 2-3 and 6-7 s (quiet: -26 dBFS), not missed
-        const auto [firstS, firstNote] = covered(two, R"([{"op":"duck","track":"A2","under":"A1"}])", 0, 2);
-        CHECK(firstNote.contains("auto: the loud moments"));
+        const auto [firstS, firstNote] = covered(two, R"([{"op":"duck","track":"A2","under":"A1"}])", 0, {"", ""});
+        CHECK(firstNote.contains("A1: game sound (by name"));
     }
-    // Talk next to the game sound that is above -35 nearly all the time: the hint about a higher threshold_db is
-    // about the talk track alone; the game sound alone never shows it
+
+    // Medal-style recording ("Track 1" = constant game sound, "Track 2" = speech with pauses, "Track 3" = silence)
+    const QString medal = Check::makeMedia(
+        dir + "/medal_clip.mkv",
+        QStringList{"-f", "lavfi", "-i",
+                    "aevalsrc=0.06*(random(0)*2-1)+(between(t\\,1\\,1.4)+between(t\\,3\\,3.4)+between(t\\,5\\,5.4)+"
+                    "between(t\\,7\\,7.4))*0.9*sin(2*PI*150*t):s=48000:d=10",
+                    "-f", "lavfi", "-i",
+                    "aevalsrc=(between(t\\,2\\,3)+between(t\\,6\\,7))*0.05*sin(2*PI*300*t):s=48000:d=10",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=10",
+                    "-map", "0:a", "-map", "1:a", "-map", "2:a", "-ac", "2", "-c:a", "pcm_s16le"});
+    if (CHECK(!medal.isEmpty())) {
+        const QStringList medalTitles{"Track 1", "Track 2", "Track 3"};
+        const auto [t1S, t1Note] = covered(medal, R"([{"op":"duck","track":"A2","under":"A1"}])", 0, medalTitles, "Track 1");
+        CHECK(t1Note.contains("A1: game sound (constant sound") && t1Note.contains("threshold_db"));
+        CHECK(t1S > 1.0 && t1S < 3.5); // only the four shots, not the whole 10 s ambience
+        const auto [t2S, t2Note] = covered(medal, R"([{"op":"duck","track":"A2","under":"A1"}])", 1, medalTitles, "Track 2");
+        CHECK(t2Note.contains("A1: voice") && t2Note.contains("-35"));
+        CHECK(t2S > 1.5 && t2S < 4.0);
+        const auto [t3S, t3Note] = covered(medal, R"([{"op":"duck","track":"A2","under":"A1"}])", 2, medalTitles, "Track 3");
+        CHECK(t3Note.contains("A1: voice") && t3Note.contains("-35"));
+        CHECK_EQ(t3S, 0.0);
+        // Overriding auto on Medal Track 1 with explicit threshold_db -35 ducks the whole ambience
+        const auto [t1FixedS, t1FixedNote] =
+            covered(medal, R"([{"op":"duck","track":"A2","under":"A1","threshold_db":-35}])", 0, medalTitles, "Track 1");
+        CHECK(t1FixedS > 9);
+    }
+
+    // Voice-named talk next to game sound: the hint about a higher threshold_db is about the voice track alone;
+    // the game sound alone never shows it
     CHECK(!gameNote.contains("higher threshold_db"));
-    const auto mixed = [&](const QString& talkFile) {
+    const auto mixed = [&](const QString& talkFile, const QString& talkTrackName) {
         int id = 0;
         Timeline tl = voiceAndMusic(&id);
         tl.audio[0].clips[0].mediaPath = talkFile;
+        tl.audio[0].name = talkTrackName;
         while (tl.audio.size() < 3) tl.audio << Track{};
         Clip g = tl.audio[0].clips[0];
         g.id = 3;
@@ -523,11 +590,12 @@ void testDuckGameSound(const QString& dir)
             return QString();
         }
     };
-    const QString noisyTalk = mixed(talk); // the room's noise above -35 all the time
-    CHECK(noisyTalk.contains("threshold_db -35 for A1") && noisyTalk.contains("for the game sound A3"));
+    const QString noisyTalk = mixed(talk, "Mikrofon"); // voice track with room noise above -35 all the time
+    CHECK(noisyTalk.contains("A1: voice (by name") && noisyTalk.contains("A3: game sound (by name"));
     CHECK(noisyTalk.contains("A1 is above -35 dBFS most of the time"));
-    const QString words = mixed(g_voice); // two words: no hint
-    CHECK(words.contains("for the game sound A3") && !words.contains("higher threshold_db"));
+    const QString words = mixed(g_voice, ""); // two words (voice.wav): no hint
+    CHECK(words.contains("A1: voice (by name") && words.contains("A3: game sound (by name")
+          && !words.contains("higher threshold_db"));
 }
 
 int main(int argc, char** argv)
