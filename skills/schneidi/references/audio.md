@@ -67,5 +67,8 @@ audio clips. Treat them like speech: `clean_voice` on that track (the Mixer's "S
 armed track), `normalize`, `duck` the music under that track.
 
 ## Check
-`loudness` on the rendered file: integrated within ±1 LU of the target, true peak ≤ -1 dBTP. If the music drowns
+The answer of `render` has both, measured on the finished file: `integrated_lufs` within ±1 LU of the target,
+`true_peak_db` ≤ -1 dBTP (`loudness` on the file gives the rest). AAC, MP3 and Opus go over the peaks of the mix, so
+a mix that passed `check` can end above -1: `true_peak_hint` then has the `edit` ops (a lower `limiter_db`) - apply them
+and render again. If the music drowns
 speech, lower it or duck harder (`amount_db` -15 to -20).

@@ -740,6 +740,10 @@ TransitionStyle transitionStyleFromJson(const QJsonObject& o, const ReadPaths& p
 
 // Keyframes: {"zoomX": [[source frame, value], [frame, value, "easeIn"], ...], ...}; interpolation only if not linear.
 // Bezier: [frame, value, "bezier", in dt, in dv, out dt, out dv] (older versions read that as linear)
+// On an accent (Keyframe::accent): then "accent" and its base (left out when unknown), the interpolation always third. Older
+// versions ignore it (and leave it out when saving). A file without it, also one of an older version with accents in
+// it: every keyframe counts as set by hand.
+const QLatin1String kAccentMark("accent");
 const char* const kEaseIds[] = {"linear", "easeIn", "easeOut", "easeInOut", "bezier"}; // Index = KeyEase
 
 QJsonObject keysToJson(const Clip& c)
@@ -750,8 +754,10 @@ QJsonObject keysToJson(const Clip& c)
         QJsonArray list;
         for (const Keyframe& k : *it) {
             QJsonArray e{k.frame, k.value};
-            if (k.ease != KeyEase::Linear) e << kEaseIds[int(k.ease)];
+            if (k.ease != KeyEase::Linear || k.accent) e << kEaseIds[int(k.ease)];
             if (k.ease == KeyEase::Bezier) e << k.inDt << k.inDv << k.outDt << k.outDv;
+            if (k.accent) e << kAccentMark;
+            if (k.accent && k.base) e << *k.base;
             list << e;
         }
         o[Keys::info(it.key()).id] = list;
@@ -778,6 +784,9 @@ void keysFromJson(Clip& c, const QJsonObject& o)
                 k.outDt = std::max(0.0, e.at(5).toDouble());
                 k.outDv = e.at(6).toDouble();
             }
+            const int mark = k.ease == KeyEase::Bezier ? 7 : 3;
+            k.accent = e.at(mark).toString() == kAccentMark;
+            if (k.accent && e.at(mark + 1).isDouble()) k.base = e.at(mark + 1).toDouble();
             track << k;
         }
         std::sort(track.begin(), track.end(), [](const Keyframe& a, const Keyframe& b) { return a.frame < b.frame; });

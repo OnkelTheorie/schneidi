@@ -261,6 +261,7 @@ void scaleTimeline(Timeline& tl, QSize from, QSize to)
                     }
                     for (Keyframe& k : it.value()) {
                         k.value *= f;
+                        if (k.base) *k.base *= f;
                         k.inDv *= f; // Bezier handles
                         k.outDv *= f;
                     }

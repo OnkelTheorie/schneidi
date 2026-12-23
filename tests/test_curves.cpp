@@ -361,18 +361,44 @@ void testUi()
     auto yOf = [&](double v) { return int(std::lround(203 - (v - lo) / (hi - lo) * 91)); };
     auto xOf = [&](double t) { return int(std::lround(kH + t * ppf)); };
 
-    // Point at 80 by 10 frames to the right and 20 px up: one undo step, value rises
+    // Point at 80 by 10 frames to the right and 20 px up: one undo step, value rises. An accent's keyframe that is dragged
+    // is the user's from then on, the others keep their mark
+    project.edit("mark", [](Timeline& tl) {
+        for (Keyframe& key : tl.video[0].clips[0].keys[AnimParam::Opacity]) key.accent = true;
+    });
     const int undo0 = project.undoStack()->count();
     drag(tv, {xOf(80), yOf(80)}, {xOf(80) + int(10 * ppf), yOf(80) - 20});
     KeyTrack k = opacity();
     CHECK_EQ(k.size(), 2);
     CHECK_EQ(k.last().frame, 90);
     CHECK(k.last().value > 95 && k.last().value < 98);
+    CHECK(k.first().accent && !k.last().accent);
     CHECK_EQ(project.undoStack()->count(), undo0 + 1);
     CHECK(sel.keyClip() == 1 && sel.keyParam() == int(AnimParam::Opacity) && sel.keyTimes() == QSet<int>{90});
     project.undoStack()->undo();
     CHECK_EQ(opacity().last().frame, 80);
     CHECK(close(opacity().last().value, 80));
+
+    // Pulled against the end of the range (100 %): nothing changes - no undo step, an accent's mark stays
+    {
+        project.edit("top", [](Timeline& tl) {
+            KeyTrack& t = tl.video[0].clips[0].keys[AnimParam::Opacity];
+            t.last().value = 100;
+            t.last().accent = true;
+        });
+        const KeyTrack top = opacity();
+        const int steps = project.undoStack()->count();
+        const auto at = [&] { // the curve area scales to the values: the point where it is now
+            const double l = 20 - 80 * 0.12, h = 100 + 80 * 0.12;
+            return QPoint(xOf(80), int(std::lround(203 - (100 - l) / (h - l) * 91)));
+        }();
+        drag(tv, at, at - QPoint(0, 15), Qt::ShiftModifier);
+        CHECK(opacity() == top);
+        CHECK_EQ(project.undoStack()->count(), steps);
+        drag(tv, at, at + QPoint(0, 15), Qt::ShiftModifier); // (the same grip downwards does move it)
+        CHECK(opacity().last().value < 95 && !opacity().last().accent);
+        while (project.undoStack()->index() >= steps) project.undoStack()->undo();
+    }
 
     // A drag over many frames (the selected point moves with it, setKeyframes each time): still one undo step
     {
