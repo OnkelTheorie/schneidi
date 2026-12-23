@@ -1277,6 +1277,53 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
             QJsonObject rk = ed(R"([{"op":"clear"},{"op":"keep","media":"/x/a.mp4","ranges":[[50,120]]}])");
             CHECK(notesText(rk).contains("keep") && notesText(rk).contains("70") && notesText(rk).contains("50"));
 
+            const auto v1 = [] { return saved().section("  ", 0, 0); };
+            // The one shortening warning of the answer, "" = none
+            const auto shortened = [](const QJsonObject& o) {
+                QStringList out;
+                for (const QJsonValue& v : o["notes"].toArray())
+                    if (v.toString().contains("shorter than requested")) out << v.toString();
+                return out.join('\n');
+            };
+            // One frame too many is rounding (a length in seconds from a probe): no warning, two frames are told
+            for (const char* op : {R"({"op":"place","media":"/x/a.mp4","at":0,"in":20,"out":101})",
+                                   R"({"op":"append","media":"/x/a.mp4","in":20,"duration":81})",
+                                   R"({"op":"keep","media":"/x/a.mp4","ranges":[[20,101]]})",
+                                   R"({"op":"insert","media":"/x/a.mp4","at":0,"in":20,"out":101})"}) {
+                CHECK_EQ(shortened(ed(QString(R"([{"op":"clear"},%1])").arg(op))), QString());
+                CHECK_EQ(saved().section("  ", 0, 0), QString("V1: a[0-80|20-99]"));
+            }
+            CHECK(shortened(ed(R"([{"op":"clear"},{"op":"place","media":"/x/a.mp4","at":0,"in":20,"out":102}])"))
+                      .contains("asked 82 frames (3.28 s), used 80 frames (3.2 s) (2 frames shorter)"));
+
+            // Source edits past the end: the rest of the file is used, and the note names the op and both lengths
+            const auto text = [](const char* op) {
+                return QString("warning: %1: a.mp4 ends at frame 100 (4 s), shorter than requested out 120 - asked 70 "
+                               "frames (2.8 s), used 50 frames (2 s) (20 frames shorter)").arg(op);
+            };
+            CHECK_EQ(shortened(ed(R"([{"op":"clear"},{"op":"append","media":"/x/a.mp4","in":0,"out":10},
+                                      {"op":"insert","media":"/x/a.mp4","at":5,"in":50,"out":120}])")), text("insert"));
+            CHECK_EQ(v1(), QString("V1: a[0-5|0-4] a[5-55|50-99] a[55-60|5-9]"));
+            CHECK_EQ(shortened(ed(R"([{"op":"clear"},{"op":"append","media":"/x/a.mp4","in":0,"out":30},
+                                      {"op":"append","media":"/x/a.mp4","in":0,"out":10},
+                                      {"op":"ripple_overwrite","media":"/x/a.mp4","at":10,"in":50,"out":120}])")),
+                     text("ripple_overwrite"));
+            CHECK_EQ(v1(), QString("V1: a[0-50|50-99] a[50-60|0-9]"));
+            // replace keeps the length of the clip there, whatever `out` says: nothing was shortened
+            CHECK_EQ(shortened(ed(R"([{"op":"clear"},{"op":"append","media":"/x/a.mp4","in":0,"out":30},
+                                      {"op":"replace","media":"/x/a.mp4","at":0,"in":50,"out":120}])")), QString());
+            CHECK_EQ(v1(), QString("V1: a[0-30|50-79]"));
+            CHECK_EQ(shortened(ed(R"([{"op":"clear"},
+                                      {"op":"fit_to_fill","media":"/x/a.mp4","at":0,"to":25,"in":50,"out":120}])")), text("fit_to_fill"));
+            const QJsonArray filled = run("info", {{"project", g_path}})["timeline"]["tracks"][0]["clips"].toArray();
+            if (CHECK_EQ(filled.size(), 1)) {
+                CHECK_EQ(filled[0].toObject()["end"].toInt(), 25);
+                CHECK_EQ(filled[0].toObject()["speed"].toDouble(), 2.0); // the 50 frames there are, not the 70 asked
+            }
+            CHECK_EQ(errorOf("edit", {{"project", g_path},
+                                      {"ops", R"([{"op":"insert","media":"/x/a.mp4","at":0,"in":100,"out":120}])"}}),
+                     QString("BAD_ARGUMENT"));
+
             // in at/past end -> still BAD_ARGUMENT
             CHECK_EQ(errorOf("edit", {{"project", g_path},
                                       {"ops", R"([{"op":"place","media":"/x/a.mp4","at":0,"in":100,"out":120}])"}}),

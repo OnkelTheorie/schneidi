@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace Cli::detail {
@@ -89,19 +90,25 @@ QString soundText(const Sound& s)
     return t;
 }
 
-// Per frame of a video file: scene score (difference to the frame before, 0..1) and brightness (0..255)
+// Per frame of a video file: scene score (difference to the frame before, 0..1) and brightness (0..255); only the
+// frames [from, to) are read
 struct Picture {
     std::vector<double> score, luma;
 };
-Picture pictureOf(const MediaSource& m, Context& ctx, double progressFrom, double progressTo)
+Picture pictureOf(const MediaSource& m, int from, int to, Context& ctx, double progressFrom, double progressTo)
 {
     Picture out;
     out.score.assign(size_t(m.info.length), 0);
     out.luma.assign(size_t(m.info.length), -1);
     const double fps = m.format.rate.fps();
-    for (const PictureScore& p : pictureScores(m, 160, [&](double p) {
-             if (ctx.progress) ctx.progress(progressFrom + (progressTo - progressFrom) * p);
-         })) {
+    const auto report = [&](double p) {
+        if (ctx.progress) ctx.progress(progressFrom + (progressTo - progressFrom) * p);
+    };
+    // The pictures that round to a frame of the range, one frame more on each side for the rounding; the last frame
+    // takes all pictures after it
+    const double fromS = from > 0 ? (from - 1) / fps : 0;
+    const double toS = to < m.info.length ? (to + 1) / fps : std::numeric_limits<double>::infinity();
+    for (const PictureScore& p : pictureScores(m, 160, report, fromS, toS)) {
         const int frame = std::clamp(int(std::lround(p.seconds * fps)), 0, std::max(0, m.info.length - 1));
         if (frame >= m.info.length) continue;
         out.luma[size_t(frame)] = p.luma;
@@ -132,7 +139,7 @@ QJsonObject overviewFile(const QJsonObject& a, Context& ctx)
             peaks = *p;
         failIfCanceled();
     }
-    const Picture pic = picture ? pictureOf(m, ctx, m.info.hasAudio ? 0.3 : 0, 1) : Picture{};
+    const Picture pic = picture ? pictureOf(m, rangeFrom, rangeTo, ctx, m.info.hasAudio ? 0.3 : 0, 1) : Picture{};
     const int minGap = std::max(1, int(std::lround(0.5 * f.rate.fps())));
 
     QJsonArray windows;

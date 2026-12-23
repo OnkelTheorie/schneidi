@@ -20,6 +20,7 @@ extern "C" {
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 
 namespace Video::Scan {
 
@@ -33,6 +34,11 @@ struct Options {
     double rate = 0;              // samples per second; 0 = every decoded picture
     bool skipNonReference = false; // only with rate: leave pictures no other picture depends on undecoded
     int threads = 0;              // cores to use (0 = Background::threads(all))
+    // Only the pictures/samples in [from, to), seconds from the first picture: seeks there and stops at the end. The
+    // first one still gets its `previous`. from <= 0 = from the start (as is a file that does not tell its length:
+    // read up to there), to = infinity: up to the last picture
+    double from = 0;
+    double to = std::numeric_limits<double>::infinity();
 };
 
 struct Frame {

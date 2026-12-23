@@ -406,15 +406,17 @@ int parseSubtitleTrack(const QJsonValue& v)
 
 void noteShortenedSource(Session& s, const QString& opName, const MediaInfo& m, int in, qint64 requestedOut, int usedOut)
 {
-    if (m.isImage || requestedOut <= usedOut) return;
+    // One frame too many is no mistake: a length in seconds from a probe is rounded
+    if (m.isImage || requestedOut <= qint64(usedOut) + 1) return;
     const qint64 asked = requestedOut - in;
     const int used = usedOut - in;
     const qint64 diff = asked - used;
     const ProjectFormat& f = s.format();
     const double askedS = std::round(double(asked) / f.rate.fps() * 1000) / 1000;
-    s.notes << QString("warning: %1: %2 ends at frame %3 (%4 s), shorter than requested out %5 - asked %6 frames "
-                       "(%7 s), used %8 frames (%9 s) (%10 %11 shorter)")
-                   .arg(opName, QFileInfo(m.path).fileName())
+    // The names go in by themselves: a "%1" in a file name is no place holder
+    s.notes << "warning: " + opName + ": " + QFileInfo(m.path).fileName()
+                   + QString(" ends at frame %1 (%2 s), shorter than requested out %3 - asked %4 frames (%5 s), used %6 "
+                             "frames (%7 s) (%8 frames shorter)")
                    .arg(m.length)
                    .arg(seconds(m.length, f))
                    .arg(requestedOut)
@@ -422,8 +424,7 @@ void noteShortenedSource(Session& s, const QString& opName, const MediaInfo& m, 
                    .arg(askedS)
                    .arg(used)
                    .arg(seconds(used, f))
-                   .arg(diff)
-                   .arg(diff == 1 ? QStringLiteral("frame") : QStringLiteral("frames"));
+                   .arg(diff);
 }
 
 namespace {

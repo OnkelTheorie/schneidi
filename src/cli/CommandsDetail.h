@@ -411,7 +411,8 @@ int timeValue(Session& s, const QJsonValue& v, const QString& what);
 // A length or source time (fade in/out, length, in/out of a file): frames, "2s", a timecode - not a timeline
 // position {clip, …} (timeOf), which resolved to a place on the timeline used as a length
 int spanOf(Session& s, const QJsonObject& op, const char* key, int fallback = -1);
-// Warn in s.notes when a requested source out/duration was clamped to the end of a non-image media file
+// Warn in s.notes when a requested source out/duration was clamped to the end of a non-image media file by more
+// than one frame (a rounded length)
 void noteShortenedSource(Session& s, const QString& opName, const MediaInfo& m, int in, qint64 requestedOut, int usedOut);
 // One range of a `ranges` list: a [from, to] pair, {from, to, ...} (silence, transcribe words, cut_pauses' list) or
 // {start, end}; false for anything else (the caller names the op in its error)

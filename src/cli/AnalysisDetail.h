@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <functional>
+#include <limits>
 #include <vector>
 
 namespace Cli::detail {
@@ -103,8 +104,10 @@ struct PictureScore {
     double score;
     double luma;
 };
-// In time order; throws when the video cannot be read
-std::vector<PictureScore> pictureScores(const MediaSource& m, int width, const std::function<void(double)>& progress);
+// In time order; throws when the video cannot be read. With `from`/`to` (seconds from the first picture) only the
+// pictures in [from, to) are read and returned, with the values they have in the whole file
+std::vector<PictureScore> pictureScores(const MediaSource& m, int width, const std::function<void(double)>& progress,
+                                        double from = 0, double to = std::numeric_limits<double>::infinity());
 
 // Samples of `crop` (fractions of the upright picture) scaled to `size` as packed RGB24, `rate` per second from the
 // first picture (as ffmpeg's fps filter: the last picture at or before each sample). each(sample, pixels) is called
