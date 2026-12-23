@@ -155,14 +155,38 @@ QJsonObject cmdBeats(const QJsonObject& a, Context& ctx)
     out["beat_phase"] = at(r.phase);
     out["beat_period"] = QJsonObject{{"s", round(r.period, 5)}, {"frames", round(r.period * fps, 3)}};
 
-    const int bars = int(r.barEnergyDb.size());
+    const int bars = Beats::bars(r);
     const double firstBar = Beats::beatTime(r, r.downbeat), bar = 4 * r.period;
+    const auto barTime = [&r](int b) { return Beats::beatTime(r, Beats::barBeat(r, b)); };
     QJsonObject down = at(firstBar);
     down["every_s"] = round(bar, 5);
     down["every_frames"] = round(bar * fps, 3);
     down["confidence"] = round(r.downbeatConfidence, 2);
     down["bars"] = bars;
     out["downbeats"] = down;
+
+    // Where the beat jumps or the tempo changes: a grid each (the fields above are the first one's). Readable as `to` of
+    // op align. And stretches in which nothing sits on the beat
+    const auto seconds = [start](double rel) { return round(start + rel, 3); };
+    if (!r.sections.empty()) {
+        QJsonArray sections;
+        for (int i = 0; i < int(r.sections.size()); ++i) {
+            const Beats::Section& s = r.sections[size_t(i)];
+            sections << QJsonObject{{"first", seconds(s.phase)}, {"every", round(s.period, 5)}, {"until", seconds(Beats::sectionEnd(r, i))},
+                                    {"beats", (i + 1 < int(r.sections.size()) ? r.sections[size_t(i) + 1].first : r.beats) - s.first},
+                                    {"bar_one", seconds(Beats::beatTime(r, s.downbeat))}, {"bpm", round(60 / s.period, 2)},
+                                    {"confidence", round(s.confidence, 2)}};
+        }
+        out["sections"] = sections;
+        out["sections_note"] = "the beat jumps or changes its tempo: every section has its own grid (beat k at first + k * every, "
+                               "k = 0 .. beats - 1, until = the next section; seconds). beat_phase, beat_period, downbeats and bpm are the first section's only";
+    }
+    if (!r.noBeat.empty()) {
+        QJsonArray list;
+        for (const Beats::Stretch& s : r.noBeat) list << QJsonObject{{"from_s", seconds(s.from)}, {"to_s", seconds(s.to)}};
+        out["no_beat"] = list;
+        out["no_beat_note"] = "hardly anything sounds on the beat there: the grid is only counted on";
+    }
 
     // Phrases (a part before the first phrase start and a short last one say how many bars they have), the energy
     // per bar as digits with a space before every phrase
@@ -174,14 +198,15 @@ QJsonObject cmdBeats(const QJsonObject& a, Context& ctx)
         const double topB = *std::max_element(r.barBassDb.begin(), r.barBassDb.end());
         const int n = r.phraseBars;
         for (int b = 0; b < bars;) {
-            const int len = std::min(b < r.phraseOffset ? r.phraseOffset : n, bars - b);
-            QJsonObject p = at(firstBar + b * bar);
+            int len = 1; // to the next phrase start
+            while (b + len < bars && !Beats::phraseStart(r, b + len)) ++len;
+            QJsonObject p = at(barTime(b));
             p["bar"] = b + 1;
             p["energy"] = level(meanDb(r.barEnergyDb, b, b + len), topE);
             p["bass"] = level(meanDb(r.barBassDb, b, b + len), topB);
             if (len != n) p["bars"] = len;
             phrases << p;
-            if (b >= r.phraseOffset) phraseStarts << b;
+            if (r.sections.empty() ? b >= r.phraseOffset : b > 0 || r.sections[0].phraseBar == 0) phraseStarts << b;
             if (b > 0) overall += ' ', bassLine += ' ';
             for (int i = b; i < b + len; ++i) {
                 overall += QChar('0' + level(r.barEnergyDb[size_t(i)], topE));
@@ -199,7 +224,7 @@ QJsonObject cmdBeats(const QJsonObject& a, Context& ctx)
                                          "one step = 2 dB; a space before every phrase"}};
 
     // Breaks and drops
-    const auto barOf = [&r](int beat) { return int(std::floor((beat - r.downbeat) / 4.0)) + 1; };
+    const auto barOf = [&r](int beat) { return Beats::barAt(r, beat) + 1; };
     QJsonArray breaks;
     for (const Beats::Break& b : r.breaks) {
         const double t0 = Beats::beatTime(r, b.from), t1 = Beats::beatTime(r, b.to);
@@ -217,7 +242,7 @@ QJsonObject cmdBeats(const QJsonObject& a, Context& ctx)
         const Beats::Drop& d = r.drops[size_t(i)];
         QJsonObject o = at(Beats::beatTime(r, d.beat));
         o["bar"] = barOf(d.beat);
-        o["beat"] = ((d.beat - r.downbeat) % 4 + 4) % 4 + 1;
+        o["beat"] = Beats::beatInBar(r, d.beat) + 1;
         o["score"] = round(d.score / best, 2);
         o["bass_jump_db"] = round(d.bassJumpDb, 1);
         o["energy_jump_db"] = round(d.energyJumpDb, 1);
@@ -229,7 +254,7 @@ QJsonObject cmdBeats(const QJsonObject& a, Context& ctx)
         QJsonArray list;
         for (int k = 0; k < r.beats; ++k) {
             QJsonObject o = at(Beats::beatTime(r, k));
-            if (k % 4 == r.downbeat) o["bar_one"] = true;
+            if (Beats::beatInBar(r, k) == 0) o["bar_one"] = true;
             list << o;
         }
         out["beats"] = list;
@@ -245,7 +270,7 @@ QJsonObject cmdBeats(const QJsonObject& a, Context& ctx)
         QJsonArray ops;
         QVector<int> frames;
         for (int b : starts)
-            if (const int pos = frame(firstBar + b * bar); pos >= from && pos < to && !frames.contains(pos)) {
+            if (const int pos = frame(barTime(b)); pos >= from && pos < to && !frames.contains(pos)) {
                 frames << pos;
                 ops << QJsonObject{{"op", "marker"}, {"at", pos}};
             }

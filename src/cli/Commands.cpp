@@ -1731,7 +1731,8 @@ const QVector<Command>& commands()
          cmdPeaks},
         {"beats", "Tempo and structure of a song in one call, to cut to the music (not to a fixed grid): bpm (70-220 "
                   "by default, half/double tempo resolved by which beats are loud) with a confidence, the beat grid "
-                  "(beat_phase = first beat, beat_period: beat k is at beat_phase + k * beat_period), the bar ones "
+                  "(beat_phase = first beat, beat_period: beat k is at beat_phase + k * beat_period; a song whose beat jumps or "
+                  "changes its tempo has sections, a grid each; no_beat = stretches without one), the bar ones "
                   "(downbeats, 4/4 assumed, with a confidence), phrases of 4 or 8 bars with their energy, the energy "
                   "per bar as two lines of digits (overall and bass), breaks (the bass or the whole sound drops out) "
                   "and drops (the sound coming back after a break, best first). Times in seconds and frames. Put the "

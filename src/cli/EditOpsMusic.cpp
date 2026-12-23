@@ -33,7 +33,7 @@ namespace Cli::detail {
 
 namespace {
 
-constexpr int kCacheVersion = 1; // bump when core/Beats changes its results
+constexpr int kCacheVersion = 2; // bump when core/Beats changes its results
 
 double round3(double v) { return std::round(v * 1000) / 1000; }
 double round4(double v) { return std::round(v * 10000) / 10000; } // song times: 0.1 ms (cuts on the grid)
@@ -49,11 +49,18 @@ QJsonObject beatsJson(const Beats::Result& r)
         breaks << QJsonArray{b.from, b.to, b.bassDb, b.energyDb, b.atStart, b.atEnd};
     for (const Beats::Drop& d : r.drops)
         drops << QJsonArray{d.beat, d.score, d.bassJumpDb, d.energyJumpDb, d.breakS, d.breakIndex};
-    return {{"found", r.found}, {"bpm", r.bpm}, {"confidence", r.confidence}, {"period", r.period},
+    QJsonArray sections, noBeat;
+    for (const Beats::Section& s : r.sections)
+        sections << QJsonArray{s.first, s.phase, s.period, s.confidence, s.downbeat, s.phraseBar};
+    for (const Beats::Stretch& s : r.noBeat) noBeat << QJsonArray{s.from, s.to};
+    QJsonObject o{{"found", r.found}, {"bpm", r.bpm}, {"confidence", r.confidence}, {"period", r.period},
             {"phase", r.phase}, {"beats", r.beats}, {"downbeat", r.downbeat},
             {"downbeat_confidence", r.downbeatConfidence}, {"phrase_bars", r.phraseBars},
             {"phrase_offset", r.phraseOffset}, {"phrase_confidence", r.phraseConfidence}, {"energy", energy},
             {"bass", bass}, {"breaks", breaks}, {"drops", drops}};
+    if (!sections.isEmpty()) o["sections"] = sections;
+    if (!noBeat.isEmpty()) o["no_beat"] = noBeat;
+    return o;
 }
 
 Beats::Result beatsFrom(const QJsonObject& o)
@@ -81,6 +88,18 @@ Beats::Result beatsFrom(const QJsonObject& o)
         const QJsonArray a = v.toArray();
         r.drops.push_back({a[0].toInt(), a[1].toDouble(), a[2].toDouble(), a[3].toDouble(), a[4].toDouble(), a[5].toInt()});
     }
+    for (const QJsonValue& v : o["sections"].toArray()) {
+        const QJsonArray a = v.toArray();
+        const Beats::Section s{a[0].toInt(), a[1].toDouble(), a[2].toDouble(), a[3].toDouble(), a[4].toInt(), a[5].toInt()};
+        const bool after = r.sections.empty() ? s.first == 0 : s.first > r.sections.back().first && s.phase > r.sections.back().phase;
+        if (!after || !(s.period > 0) || s.first >= r.beats) { // no grid this version writes
+            r.sections.clear();
+            break;
+        }
+        r.sections.push_back(s);
+    }
+    if (r.sections.size() == 1) r.sections.clear();
+    for (const QJsonValue& v : o["no_beat"].toArray()) r.noBeat.push_back({v.toArray()[0].toDouble(), v.toArray()[1].toDouble()});
     return r;
 }
 
@@ -141,8 +160,11 @@ void keepBeats(Project& project, bool current)
                 if (c.kind == ClipKind::Media && !c.mediaPath.isEmpty()) files.insert({c.mediaPath, c.audioStream});
     }
     for (const auto& [path, stream] : std::as_const(files))
-        if (const std::optional<Beats::Result> r = cachedSongBeats(path, stream); r && r->found && r->period > 0)
-            project.setBeats(path, MediaBeats{stream, r->period, r->phase, r->beats, r->downbeat});
+        if (const std::optional<Beats::Result> r = cachedSongBeats(path, stream); r && r->found && r->period > 0) {
+            MediaBeats grid{stream, r->period, r->phase, r->beats, r->downbeat};
+            for (const Beats::Section& s : r->sections) grid.sections << BeatSection{s.first, s.period, s.phase, s.downbeat};
+            project.setBeats(path, grid);
+        }
 }
 
 Beats::Result songBeats(const ProjectFormat& f, const MediaInfo& m, int stream, const QJsonObject& given, Context* ctx)
@@ -386,15 +408,12 @@ QVector<double> gridOf(Session& s, const QJsonObject& op, const QString& grid)
         }
         const MediaInfo& m = s.media(c->mediaPath);
         const Beats::Result r = songBeats(f, m, c->audioStream, given);
-        const int bars = int(r.barEnergyDb.size());
+        const int bars = Beats::bars(r);
         for (int k = 0; k <= r.beats; ++k) {
-            const int fromDown = k - r.downbeat;
             if (grid != "beat") {
-                if (fromDown < 0 || fromDown % 4 != 0) continue;
-                const int bar = fromDown / 4;
-                if (grid == "phrase" && !(bar == 0 || (bar >= r.phraseOffset && (bar - r.phraseOffset) % r.phraseBars == 0)))
-                    continue;
-                if (bar > bars) continue;
+                const int bar = Beats::barAt(r, k);
+                if (bar < 0 || bar > bars || Beats::barBeat(r, bar) != k) continue;
+                if (grid == "phrase" && !Beats::phraseStart(r, bar)) continue;
             }
             const double t = c->start + c->subframe / 100.0 + Beats::beatTime(r, k) * fps - c->in;
             if (t >= c->start && t < c->end()) out << t;

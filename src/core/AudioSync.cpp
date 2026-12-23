@@ -10,7 +10,7 @@ namespace AudioSync {
 
 // ---- Envelope ----
 
-Envelope::Envelope(int sampleRate) : m_rate(std::max(1, sampleRate))
+Envelope::Envelope(int sampleRate, bool keepBands) : m_rate(std::max(1, sampleRate)), m_keep(keepBands)
 {
     m_next = (m_rate + kEnvelopeRate - 1) / kEnvelopeRate;
     // Octave-wide bands over the range where game sounds, voices and announcements have their attacks; bands
@@ -63,8 +63,10 @@ void Envelope::finishValue()
         const double v = std::log10(1e-7 + b.energy / m_count);
         if (!m_first) onset += std::max(0.0, v - b.prev);
         b.prev = v;
+        if (m_keep) m_levels.push_back(float(b.energy / m_count));
         b.energy = 0;
     }
+    if (m_keep) m_levels.resize(m_levels.size() + size_t(kBands) - m_bands.size(), 0.f);
     m_out.push_back(float(onset));
     m_first = false;
     m_count = 0;
@@ -74,8 +76,14 @@ std::vector<float> Envelope::take()
 {
     finishValue();
     std::vector<float> out = std::move(m_out);
-    *this = Envelope(m_rate);
+    *this = Envelope(m_rate, m_keep);
     return out;
+}
+
+std::vector<float> Envelope::takeBands()
+{
+    finishValue();
+    return std::move(m_levels);
 }
 
 std::vector<float> envelope(const std::vector<float>& mono, int sampleRate)
