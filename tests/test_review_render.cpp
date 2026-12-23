@@ -106,6 +106,20 @@ int main(int argc, char** argv)
             CHECK_EQ(cuts[0].frame, 125);
             CHECK_EQ(cuts[0].offMs, 200);
         }
+        // Under one frame of the timeline is on the beat (60 fps: 12 ms is not reported, 20 ms is)
+        {
+            Data s;
+            s.format = {640, 360, {60, 1}};
+            s.length = 600;
+            for (int k = 0; k < 13; ++k) {
+                s.beats.push_back(k * 0.6 + (k == 2 ? -0.012 : k == 4 ? -0.020 : 0));
+                s.bar.push_back(char(k % 4 == 0));
+            }
+            s.marks << Mark{MarkKind::Cut, 72, "near", 1} << Mark{MarkKind::Cut, 144, "off", 2};
+            s.sort();
+            const QVector<Offset> c = cutsOffBeat(s);
+            if (CHECK_EQ(c.size(), 1)) CHECK_EQ(c[0].frame, 144);
+        }
         CHECK_EQ(lampHold(25), 3);
         CHECK(lampLit(d, Lamp::Hit, 112) && lampLit(d, Lamp::Hit, 114) && !lampLit(d, Lamp::Hit, 115)
               && !lampLit(d, Lamp::Hit, 111));

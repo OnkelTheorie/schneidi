@@ -444,6 +444,16 @@ int runTests(int argc, char** argv)
     const QJsonObject one = run("help", {{"command", "watch"}});
     CHECK(one["commands"].toArray().size() == 1 && !one.contains("servers") && !one.contains("usage"));
 
+    // The lists the guide names can be asked for alone
+    {
+        const QJsonObject luts = run("effects", {{"kind", "luts"}});
+        CHECK(!luts["luts"].toArray().isEmpty() && !luts.contains("effects"));
+        const QJsonObject tr = run("effects", {{"kind", "transitions"}});
+        CHECK(!tr["transition_types"].toArray().isEmpty() && tr.contains("lumas") && !tr.contains("luts"));
+        const QJsonObject fx = run("effects", {{"kind", "effects"}});
+        CHECK(!fx["effects"].toArray().isEmpty() && !fx.contains("luts"));
+    }
+
     writeProject();
     const QString start = "V1: a[0-100|0-99]  V2:  A1: a[0-100|0-99]  A2:";
     CHECK_EQ(saved(), start);

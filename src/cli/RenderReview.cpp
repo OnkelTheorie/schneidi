@@ -383,7 +383,7 @@ QJsonObject reviewNumbers(const ReviewSheet::Data& d)
                              {"notes", counts[int(MarkKind::Note)]},     {"markers", counts[int(MarkKind::Marker)]},
                              {"sections", int(d.sections.size())},       {"beats", int(d.beats.size())}};
     o["offsets_note"] = "offsets: each hit (hit_s, timeline seconds) next to the nearest beat of the music track "
-                        "(off_ms > 0 = after the beat); cuts_off_beat: cuts more than half a frame from their nearest "
+                        "(off_ms > 0 = after the beat); cuts_off_beat: cuts a frame or more from their nearest "
                         "beat (moving them by off_ms puts them on it)";
     return o;
 }
