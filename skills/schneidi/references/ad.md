@@ -1,12 +1,8 @@
 # Ad, product or marketing clip
 
-Goal: an exact length, one clear message, brand at the end - often in several formats, often fully automatic.
+An exact length, slots from a template, slideshows, several formats, runs nobody watches.
 
-## Structure (15 s as an example; scale it)
-- 0-2 s **hook**: the most striking shot or a short claim.
-- 2-11 s **product/benefit**: 3-5 shots of 1.5-3 s, each with at most one short text (`title`, 2-6 words).
-- 11-15 s **end card**: logo + call to action (name, website, "available now"), 2.5-4 s, music resolves.
-
+## Length
 Plan the segment lengths so they add up exactly (15 s at 25 fps = 375 frames) and check `info` length afterwards.
 Ads run on fixed slots; 15.4 s is wrong.
 
@@ -30,8 +26,8 @@ the same ad for 20 products: one row per product in a CSV, `templates` `fill` wi
   `{"op":"solid","color":"#ffffff","at":"11s","length":"4s","track":"V1"}` (a colour matte over the whole frame).
 - The user's brand kit (`brand`: logo, colors, fonts, intro/outro) when they have one: titles with `color`
   `"brand1"` follow it, `brand` `action` `"logo"` places the logo ([brand.md](brand.md)).
-- Text: `title` with a clear style - big `size`, `bold`, `outline` or `box` for contrast. Check placement with
-  `frames`. A pop-in: `"enter":"pop"` (also `fade`, `slide_up`; `exit` the same at the end; `{type, duration}`),
+- Text: `title` (`size`, `bold`, `outline`, `box`); check placement with `frames`. A pop-in: `"enter":"pop"` (also
+  `fade`, `slide_up`; `exit` the same at the end; `{type, duration}`),
   not size keyframes.
 - A date or caption typed letter by letter (documentary look): `"enter":{"type":"type","duration":"1.5s"}` or
   `"type_speed":14` (characters per second); a blinking cursor comes with it (`"cursor":false` without one), `exit`
@@ -40,7 +36,7 @@ the same ad for 20 products: one row per product in a CSV, `templates` `fill` wi
   `"Director - Anna"` makes two columns, an empty line between blocks), `duration` long enough to read (about 1 s per
   line); `{"type":"roll","hold":true}` stops the last block in the middle. A news ticker along the bottom:
   `"scroll":"crawl"` (with `box` for a band). The title's length sets the speed.
-- Music from the start, cut to the exact end, `fade` out over the last 0.5-1 s; about -14 LUFS ([audio.md](audio.md)).
+- Music to the exact end: `fit_music` or `trim` + `fade`; loudness ([audio.md](audio.md)).
 
 ## Several formats (16:9 and 9:16 …)
 Build one format completely, render and check it. For the next format copy the project file (e.g. `ad-16x9.schneidi`

@@ -1,18 +1,7 @@
 # Story: hook, sections, notes, plan and review
 
-Goal: a video with a shape (a hook that holds, a build, a resolution, a call to action) that you checked yourself
-before anyone else sees it. Everything here is an `edit` op or a `render`/`check` option; nothing runs by itself.
-
-## First the story, then the pictures
-Viewers hear each line once. Before any picture is cut:
-- Each line follows from the one before: "because", "but" or "therefore" fits between them, not just "and then".
-- Every surprise has its reason in the text. Every new figure comes with what it wants.
-- The end answers the question the opening raises.
-
-**Test it**: give only the lines to a reader who knows nothing else (a fresh agent, the user; else read them cold
-yourself). They retell the story in two sentences and answer "why?" for each turn. What the text does not answer needs
-a line or goes out; then test again.
-**The finished cut too**: each shot shows what its line says, and a zoom in shows something that matters there.
+Marking, checking and comparing the shape of a video. Everything here is an `edit` op or a `render`/`check` option;
+nothing runs by itself.
 
 ## From a script to pictures
 When you have a script and clips (not a recorded talking head), use `storyboard` instead of `speak` + `broll`:
@@ -52,7 +41,7 @@ When you have a script and clips (not a recorded talking head), use `storyboard`
   `{"op":"section","kind":"cta","from":"28s","to":"30s"}` (kinds: hook, build, question, turn, resolution, cta,
   free; no overlaps: `{"op":"section","remove":true,"at":"29s"}` first). `info` lists them.
 - `check` reads them: `story_no_hook`, `story_open_question` (a question section the video never answers),
-  `story_resolution_late`, `story_no_cta`, `story_gap`. Fix what it says, or say why it is fine.
+  `story_resolution_late`, `story_no_cta`, `story_gap`. Hints about a common shape, not errors.
 
 ## Hook variants: let the user pick the opening
 `{"op":"hook_variants"}` makes new timelines "Hook A/B/C" next to the edit (the original stays): A = the strongest
@@ -66,7 +55,7 @@ Render each short (`render` with `from`/`to`) or show `frames` sheets, then let 
 which are done in the app.
 
 ## Plan first, look at your own edit
-`plan:true`, the review render (`render` `review`) and how to read them: main guide, "How to work" 3 and 4. `broll` and
+`plan:true`: [suggest.md](suggest.md); the review render (`render` `review`): [check.md](check.md). `broll` and
 `rough_cut` are best as a plan.
 
 ## Building blocks for the shape
@@ -75,5 +64,4 @@ which are done in the app.
 - Music: `fit_music` (song to the length, whole phrases out, the end kept), then `snap_to_beat` (cuts or hits on
   the beat) - see [highlights.md](highlights.md). No song: `music_bed` (mood `lofi`, `hype`, `epic` or `funk`;
   the exact length, its beats known).
-- Sounds: `sfx` (whoosh, riser, hit, impact …; `effects` kind `sfx` lists them) when the user asks, and in an edit a
-  few well placed ones on actions the picture shows (a landing, a hit, a door): mild, never on every cut.
+- Sounds: `sfx` (whoosh, riser, hit, impact …; `effects` kind `sfx` lists them) on cuts, drops or given times.

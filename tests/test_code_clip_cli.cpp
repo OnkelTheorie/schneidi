@@ -404,6 +404,6 @@ int main(int argc, char** argv)
     const QJsonObject help = run("help", {{"command", "edit"}, {"op", "code"}});
     CHECK(QJsonDocument(help).toJson().contains("function draw(ctx, t, w, h, input)"));
     CHECK(Cli::Guide::topics().contains("code"));
-    CHECK(Cli::Guide::text("code").contains("Show the thing the sentence is about"));
+    CHECK(Cli::Guide::text("code").contains("ctx.imageSize(name)"));
     return Check::result();
 }

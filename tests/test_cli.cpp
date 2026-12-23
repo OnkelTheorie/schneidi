@@ -17,6 +17,7 @@
 #include <QLockFile>
 
 #include "check.h"
+#include <QDir>
 
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -155,6 +156,12 @@ int runTests(int argc, char** argv)
         }
         QStringList texts{Cli::detail::editHelp(), Cli::Guide::text()};
         for (const QString& t : Cli::Guide::topics()) texts << Cli::Guide::text(t);
+        // The rule packs (taste, kept out of the guide) write ops too
+        const QDir packs(Check::buildPath("SCHNEIDI_SOURCE_DIR") + "/rulepacks");
+        for (const QString& name : packs.entryList({"*.md"}, QDir::Files)) {
+            QFile f(packs.filePath(name));
+            if (CHECK(f.open(QIODevice::ReadOnly))) texts << QString::fromUtf8(f.readAll()).replace("\r\n", "\n");
+        }
         for (const Cli::detail::OpDef& d : Cli::detail::editOps()) texts << d.usage << d.summary << d.details;
         int checked = 0;
         for (const QString& text : texts)

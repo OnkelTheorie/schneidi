@@ -6,7 +6,8 @@ again, check again.
 Before rendering, **`check` the project**: missing media, gaps without picture (a forgotten frame between two
 clips is black in the video), subtitles too short or too fast to read or past the end, and the sound of the mix
 (no sound, clipping, true peak, loudness off the target, silence at the end). Fix the errors; decide on each
-warning (a fade to black or a pause can be intended). For clipping, true peak and loudness the answer has `fix`:
+warning (a fade to black or a pause can be intended); `info` findings and `hints` are ideas. For clipping, true peak
+and loudness the answer has `fix`:
 ready ops (master limiter, master fader) - pass them to `edit` and `check` again; a true peak above -1 dBTP is not
 "ok for the codec", it clips after encoding. The encoder itself adds some: `render` answers with the finished file's
 `true_peak_db` and, above -1 dBTP, `true_peak_hint` with the ops to apply before rendering again. `target_lufs` for other targets (-23 broadcast, -16 podcast).
@@ -31,15 +32,15 @@ It also finds:
   around it (`probe` `gaps` shows the jumps, `highlights` gives `clean` parts).
 - 9:16 only: `safe_area` / `subtitle_safe_area` = text where TikTok, Reels and Shorts put caption and buttons
   (bottom 20 %), their button column (right) or their top bar - move it; `slow_hook` (info) = the first second
-  hardly moves - start with the strongest moment.
+  hardly moves.
 - `pace_slow`: longer than 3 s (`max_still_s`) without a change - a cut, a zoom/position keyframe or accent, a
-  text, an overlay on V2+. A warning per stretch in 9:16 videos up to 3 min (viewers swipe away), one info
+  text, an overlay on V2+. A warning per stretch in 9:16 videos up to 3 min, one info
   otherwise. `pace` in the answer has the numbers: `changes_per_s`, `longest_s` and where (`at_s`), a `curve` of
   changes per second, and per story section. `suggest` holds ready ops with a `why` each (a mild punch-in per
   still stretch, `text_ops` = the words spoken there as titles instead) - a suggestion, not a fix: apply it with
   `edit` only if it suits the video (a calm interview may want calm), or cut, zoom or add text yourself.
 - Story: `story_hook_late` = the first strong moment (a loud hit, the first word, a text) comes after 2 s (9:16 or
-  `for` a platform) or 5 s - move it to the front or tease it. With story sections on the timeline also
+  `for` a platform) or 5 s. With story sections on the timeline also
   `story_no_hook`, `story_open_question` (a question with no turn or resolution after it), `story_resolution_late`,
   `story_no_cta` and `story_gap` (info). `story` in the answer says what the first strong moment is. No sections yet:
   `{"op":"sections","auto":true}` suggests them from the cuts.

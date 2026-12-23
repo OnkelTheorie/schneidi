@@ -17,7 +17,7 @@
    tools: `denoise` effect (steady hiss/fans only), `mixer` EQ (band 1 high pass ~80 Hz against rumble), `mixer`
    `compressor` for uneven speakers or shouting in games.
 3. **Music under speech**: music on its own track, then `duck` (music = `track`/`clips`, `under` = the voice
-   track) so it dips while someone talks; a music bed sits ~15-20 dB below the voice. Without a music file:
+   track) so it dips while someone talks. Without a music file:
    `{"op":"music_bed","mood":"lofi"}` makes one in the timeline's length, set 7 LU under the
    voice and recorded sound of the other tracks (measured; alone about -16 LUFS; `gain` = your own clip volume) and
    already ducked under them (`duck` false to leave it; game sound ducks it only at its loud moments). Pick the
