@@ -1472,7 +1472,9 @@ void opSourceEdit(Session& s, const QJsonObject& op, Editor::SourceEditMode mode
     const int requestedOut = op.contains("out") ? spanOf(s, op, "out") : m.length;
     const int out = std::min(requestedOut, m.length);
     if (in >= out) fail("BAD_ARGUMENT", "empty source range");
-    noteShortenedSource(s, op.value("op").toString(), m, in, requestedOut, out);
+    // Replace keeps the length of the clip there, `out` shortens nothing
+    if (mode != Editor::SourceEditMode::Replace)
+        noteShortenedSource(s, op.value("op").toString(), m, in, requestedOut, out);
     const int track = parseTrack(op.value("track"));
     const int at = timeOf(s, op, "at");
     const bool fit = mode == Editor::SourceEditMode::FitToFill;
