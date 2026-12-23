@@ -162,6 +162,8 @@ private:
     void buildShapeSection(QVBoxLayout* page,
                            const std::function<void(const Section&, std::function<bool(const TitleStyle&)>)>& showFor);
     // Drawing title (0.22): strokes (count, clear, paint), reveal time, brush of new strokes, tracker
+    // Code clip (0.30): the script as text with its error, the parameters it declares
+    void buildCodeSection(QVBoxLayout* page, const std::function<void(const Section&, std::function<bool(const TitleStyle&)>)>& showFor);
     void buildDrawingSection(QVBoxLayout* page,
                              const std::function<void(const Section&, std::function<bool(const TitleStyle&)>)>& showFor);
     // Row "Folgt Tracker" of a shape or drawing (is: which titles it is for)

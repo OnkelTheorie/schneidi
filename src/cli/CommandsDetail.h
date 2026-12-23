@@ -263,6 +263,10 @@ QJsonObject shapeJson(const TitleStyle& t);
 void applyFollow(Session& s, TitleStyle& t, const QJsonObject& op, const Clip& title, int titleTrack, bool placeAtRef);
 // Drawings (0.22, EditOpsDraw.cpp): op draw; a drawing title as `info` shows it
 void addDrawOps(QVector<OpDef>& ops);
+void addCodeOps(QVector<OpDef>& ops);
+QJsonObject codeJson(const TitleStyle& t);
+// Scripts of the timeline's code clips (nested ones too) that failed while drawing in this run: [{clip, error}]
+QJsonArray codeErrorsJson(const Timeline& tl);
 QJsonObject drawingJson(const TitleStyle& t, const ProjectFormat& f);
 // AI cutout (0.19, EditOpsCutout.cpp): op cutout_node
 void addCutoutOps(QVector<OpDef>& ops);

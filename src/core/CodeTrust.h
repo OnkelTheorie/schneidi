@@ -2,7 +2,7 @@
 #pragma once
 // Trust for custom code (0.19): the filter chains and shaders of the custom effects (engine/picture/CustomEffects.h,
 // clip effects "ffmpeg_filter"/"shader" and the comp node "fx" with e_chain/e_code) render only when the user trusts
-// that code. A project or recipe from someone else (shared online) could otherwise keep the graphics card or the CPU
+// that code; the script of a code clip (0.30, TitleKind::Code) likewise. A project or recipe from someone else (shared online) could otherwise keep the graphics card or the CPU
 // busy; it keeps its code, which is skipped until the user says yes.
 // - Process-wide set of trusted code (the text itself): what the user wrote in this run (edit op, app), what they
 //   confirmed (dialog, inspector, trust_custom_code:true) and the code of files remembered as trusted.
@@ -16,6 +16,7 @@
 #include <QStringList>
 #include <QVector>
 
+struct Clip;
 struct EffectInstance;
 struct ProjectData;
 struct Timeline;
@@ -24,8 +25,8 @@ namespace CodeTrust {
 
 // One piece of custom code in a project
 struct Item {
-    QString effect; // "ffmpeg_filter" or "shader" (a comp fx node: its effect)
-    QString code;   // filter chain or shader code
+    QString effect; // "ffmpeg_filter" or "shader" (a comp fx node: its effect), "code" = the script of a code clip
+    QString code;   // filter chain, shader code or script
     int sequence = 0;
     int clip = 0;
     int node = 0;   // comp node id, 0 = the clip's own effect
@@ -34,6 +35,8 @@ struct Item {
 // Custom code of one effect instance that would run (a custom effect, or the fx nodes of a comp graph running one);
 // none for a switched-off instance
 QVector<Item> itemsOf(const EffectInstance& e);
+// The same for a clip: its effects and, for a code clip, its script
+QVector<Item> itemsOf(const Clip& c);
 // Every piece of custom code of a project (all timelines, compound clips included), each once per place
 QVector<Item> items(const ProjectData& d);
 // The texts alone, sorted and unique

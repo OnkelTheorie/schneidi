@@ -873,6 +873,7 @@ void Inspector::refresh()
     if (t) // the same page edits a shape or a drawing: named after what is selected
         m_tabs->button(kTitlePage)->setText(QString("T\n%1").arg(t->title.isShape()     ? T("Form")
                                                                  : t->title.isDrawing() ? T("Zeichnung")
+                                                                 : t->title.isCode()    ? T("Code")
                                                                                         : T("Titel")));
     m_tabs->button(kEffectsPage)->setText(QString("fx\n%1").arg(fx ? T("Effekte (%1)").arg(fx) : T("Effekte")));
     int page = m_pages->currentIndex();

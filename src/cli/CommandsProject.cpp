@@ -109,7 +109,7 @@ QJsonValue shortParams(const QJsonValue& v, bool params = false)
     }
     if (!v.isObject()) return v;
     QJsonObject o = v.toObject();
-    for (auto it = o.begin(); it != o.end(); ++it) it.value() = shortParams(it.value(), params || it.key() == "params");
+    for (auto it = o.begin(); it != o.end(); ++it) it.value() = shortParams(it.value(), params || it.key() == "params" || it.key() == "code");
     return o;
 }
 
@@ -1583,6 +1583,8 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         }
         o["skipped_effects"] = skipped;
     }
+    // A code clip whose script failed shows a placeholder with the reason in the file
+    if (const QJsonArray errors = codeErrorsJson(tl); !errors.isEmpty()) o["code_errors"] = errors;
     if (!job.settings.audioOnly()) {
         o["width"] = es.size.width();
         o["height"] = es.size.height();

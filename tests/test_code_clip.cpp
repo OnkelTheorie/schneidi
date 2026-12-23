@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Code clips (0.30, engine/picture/CodeScene.h): the Canvas commands at known pixels, the same picture whether sought
+// or played and from several threads, nothing kept between pictures, seeded randomness, the time limit (endless loops,
+// also in try/catch and in a sort), size limits, error lines, untrusted scripts not run (placeholder), project file
+// (format 10 only when used, pictures relative), split clips, undo, and the scenes of guide topic 'code'.
+// Synthetic pictures only. SCHNEIDI_PICTURE_DUMP=<folder>: saves the scenes there to look at.
+#include "render_check.h"
+
+#include "core/CodeClip.h"
+#include "core/CodeTrust.h"
+#include "core/Editor.h"
+#include "core/Project.h"
+#include "core/ProjectFile.h"
+#include "core/ProjectRefs.h"
+#include "core/Selection.h"
+#include "core/TimelineOps.h"
+#include "engine/picture/CodeScene.h"
+
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPainter>
+#include <QRegularExpression>
+#include <QTemporaryDir>
+#include <QUndoStack>
+
+#include <thread>
+
+using namespace Picture;
+
+namespace {
+
+const ProjectFormat kFormat{320, 180, {25, 1}};
+
+CodeStyle style(const QString& source)
+{
+    CodeStyle c;
+    c.source = source;
+    return c;
+}
+// The body of draw()
+QString body(const QString& commands) { return "function draw(ctx, t, w, h, input) {\n" + commands + "\n}"; }
+
+struct Drawn {
+    QImage image;
+    CodeScene::Outcome outcome;
+};
+Drawn drawn(const CodeStyle& c, double t = 0, const CodeScene::Images& images = {}, double scale = 1)
+{
+    Drawn d;
+    d.image = QImage(int(320 * scale), int(180 * scale), QImage::Format_ARGB32_Premultiplied);
+    d.image.fill(Qt::transparent);
+    QPainter p(&d.image);
+    p.scale(scale, scale);
+    d.outcome = CodeScene::draw(p, c, {t, 4, 25, QSizeF(320, 180)}, images);
+    return d;
+}
+
+bool at(const QImage& img, int x, int y, const QColor& c, int tol = 6)
+{
+    const QColor p = img.pixelColor(x, y);
+    const bool ok = std::abs(p.red() - c.red()) <= tol && std::abs(p.green() - c.green()) <= tol
+                    && std::abs(p.blue() - c.blue()) <= tol && std::abs(p.alpha() - c.alpha()) <= tol;
+    if (!ok) std::printf("       pixel %d,%d = %s, expected %s\n", x, y, qPrintable(p.name(QColor::HexArgb)), qPrintable(c.name(QColor::HexArgb)));
+    return ok;
+}
+const QColor kRed(255, 0, 0), kBlue(0, 0, 255), kLime(0, 255, 0), kNone(0, 0, 0, 0);
+
+bool draws(const QString& commands, const std::function<bool(const QImage&)>& test)
+{
+    const Drawn d = drawn(style(body(commands)));
+    if (!d.outcome.ok) std::printf("       %s\n", qPrintable(d.outcome.text()));
+    return d.outcome.ok && test(d.image);
+}
+
+void testCommands()
+{
+    CHECK(draws("ctx.fillStyle='#f00'; ctx.fillRect(10, 10, 50, 50)",
+                [](const QImage& i) { return at(i, 30, 30, kRed) && at(i, 70, 30, kNone); }));
+    // The size drawn does not matter: w and h stay the project's
+    const Drawn half = drawn(style(body("ctx.fillStyle='blue'; ctx.fillRect(w/2, 0, w/2, h)")), 0, {}, 0.5);
+    CHECK(half.outcome.ok && at(half.image, 100, 40, kBlue) && at(half.image, 60, 40, kNone));
+    // CSS puts the opacity last
+    CHECK(draws("ctx.fillStyle='#ff000080'; ctx.fillRect(0, 0, 50, 50)", [](const QImage& i) { return at(i, 20, 20, QColor(255, 0, 0, 128)); }));
+    CHECK(draws("ctx.fillStyle='rgba(0,255,0,0.5)'; ctx.globalAlpha=0.5; ctx.fillRect(0,0,50,50)",
+                [](const QImage& i) { return at(i, 20, 20, QColor(0, 255, 0, 64)); }));
+    CHECK(draws("ctx.fillStyle='hsl(240, 100%, 50%)'; ctx.fillRect(0,0,50,50)", [](const QImage& i) { return at(i, 20, 20, kBlue); }));
+    // Paths: arc, a part of one, rounded rectangle, bezier, holes
+    CHECK(draws("ctx.fillStyle='red'; ctx.beginPath(); ctx.arc(100, 90, 40, 0, Math.PI*2); ctx.fill()",
+                [](const QImage& i) { return at(i, 100, 90, kRed) && at(i, 136, 90, kRed) && at(i, 132, 122, kNone); }));
+    CHECK(draws("ctx.fillStyle='red'; ctx.beginPath(); ctx.moveTo(100,90); ctx.arc(100, 90, 40, 0, Math.PI/2); ctx.fill()", // y down: the lower right
+                [](const QImage& i) { return at(i, 115, 105, kRed) && at(i, 115, 75, kNone) && at(i, 85, 105, kNone); }));
+    CHECK(draws("ctx.fillStyle='red'; ctx.beginPath(); ctx.arc(100, 90, 40, 0, Math.PI/2, true); ctx.lineTo(100,90); ctx.fill()",
+                [](const QImage& i) { return at(i, 85, 75, kRed) && at(i, 115, 105, kNone); }));
+    CHECK(draws("ctx.fillStyle='red'; ctx.beginPath(); ctx.roundRect(20,20,100,60,[30,0,0,0]); ctx.fill()",
+                [](const QImage& i) { return at(i, 23, 23, kNone) && at(i, 118, 21, kRed) && at(i, 118, 78, kRed) && at(i, 21, 78, kRed); }));
+    CHECK(draws("ctx.fillStyle='red'; ctx.beginPath(); ctx.rect(0,0,100,100); ctx.rect(30,30,40,40); ctx.fill('evenodd')",
+                [](const QImage& i) { return at(i, 10, 10, kRed) && at(i, 50, 50, kNone); }));
+    // Transforms and save/restore; a path keeps its place when the transform changes after it
+    CHECK(draws("ctx.fillStyle='red'; ctx.save(); ctx.translate(100,50); ctx.scale(2,2); ctx.fillStyle='blue'; ctx.fillRect(0,0,10,10);"
+                "ctx.restore(); ctx.fillRect(0,0,10,10)",
+                [](const QImage& i) { return at(i, 115, 65, kBlue) && at(i, 125, 65, kNone) && at(i, 5, 5, kRed); }));
+    CHECK(draws("ctx.fillStyle='red'; ctx.save(); ctx.translate(100,50); ctx.beginPath(); ctx.rect(0,0,20,20); ctx.restore(); ctx.fill()",
+                [](const QImage& i) { return at(i, 110, 60, kRed) && at(i, 10, 10, kNone); }));
+    // A transform scaled to nothing draws nothing and does no harm
+    CHECK(draws("ctx.fillStyle='red'; ctx.save(); ctx.scale(0,0); ctx.beginPath(); ctx.rect(0,0,99,99); ctx.fill(); ctx.fillText('x',0,0); ctx.restore();"
+                "ctx.fillRect(0,0,10,10)", [](const QImage& i) { return at(i, 5, 5, kRed) && at(i, 50, 50, kNone); }));
+    // Clip until restore
+    CHECK(draws("ctx.fillStyle='red'; ctx.save(); ctx.beginPath(); ctx.rect(0,0,50,50); ctx.clip(); ctx.fillRect(0,0,100,100); ctx.restore();"
+                "ctx.fillStyle='blue'; ctx.fillRect(100,0,50,50)",
+                [](const QImage& i) { return at(i, 25, 25, kRed) && at(i, 75, 75, kNone) && at(i, 120, 20, kBlue); }));
+    // Gradients
+    CHECK(draws("const g=ctx.createLinearGradient(0,0,320,0); g.addColorStop(0,'#f00'); g.addColorStop(1,'#00f'); ctx.fillStyle=g; ctx.fillRect(0,0,320,180)",
+                [](const QImage& i) { return at(i, 2, 90, kRed) && at(i, 317, 90, kBlue) && at(i, 160, 90, QColor(127, 0, 128)); }));
+    CHECK(draws("const g=ctx.createRadialGradient(160,90,0,160,90,80); g.addColorStop(0,'#f00'); g.addColorStop(1,'#00f'); ctx.fillStyle=g; ctx.fillRect(0,0,320,180)",
+                [](const QImage& i) { return at(i, 160, 90, kRed, 10) && at(i, 10, 90, kBlue); }));
+    // Modes
+    CHECK(draws("ctx.fillStyle='red'; ctx.fillRect(0,0,100,100); ctx.globalCompositeOperation='destination-out'; ctx.fillRect(20,20,20,20)",
+                [](const QImage& i) { return at(i, 30, 30, kNone) && at(i, 60, 60, kRed); }));
+    CHECK(draws("ctx.fillStyle='#f00'; ctx.fillRect(0,0,100,100); ctx.globalCompositeOperation='lighter'; ctx.fillStyle='#0f0'; ctx.fillRect(0,0,50,50)",
+                [](const QImage& i) { return at(i, 30, 30, QColor(255, 255, 0)); }));
+    CHECK(draws("ctx.fillStyle='red'; ctx.fillRect(0,0,100,100); ctx.clearRect(10,10,20,20)", [](const QImage& i) { return at(i, 20, 20, kNone); }));
+    // Lines and dashes
+    CHECK(draws("ctx.strokeStyle='red'; ctx.lineWidth=10; ctx.setLineDash([20,20]); ctx.beginPath(); ctx.moveTo(0,50); ctx.lineTo(200,50); ctx.stroke()",
+                [](const QImage& i) { return at(i, 10, 50, kRed) && at(i, 30, 50, kNone) && at(i, 50, 50, kRed); }));
+    // Text: aligned, measured, the same width however large it is drawn
+    CHECK(draws("ctx.font='800 60px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillStyle='red'; ctx.fillText('HHH', 160, 90);"
+                "const m=ctx.measureText('HHH').width; if (!(m > 80 && m < 200)) throw new Error('width '+m);"
+                "ctx.font='800 6px sans-serif'; const n=ctx.measureText('HHH').width; if (Math.abs(n*10-m) > 0.01) throw new Error('scaled '+n)",
+                [](const QImage& i) {
+                    int left = 320, right = 0, top = 180, bottom = 0;
+                    for (int y = 0; y < 180; ++y)
+                        for (int x = 0; x < 320; ++x)
+                            if (qAlpha(i.pixel(x, y)) > 100) left = std::min(left, x), right = std::max(right, x), top = std::min(top, y), bottom = std::max(bottom, y);
+                    return std::abs((left + right) / 2 - 160) <= 3 && std::abs((top + bottom) / 2 - 90) <= 2 && bottom - top > 30;
+                }));
+    // A glow: the shadow spreads round the shape, in its colour
+    CHECK(draws("ctx.shadowColor='#00f'; ctx.shadowBlur=30; ctx.fillStyle='red'; ctx.fillRect(100,60,60,60)", [](const QImage& i) {
+        const QColor near = i.pixelColor(92, 90), far = i.pixelColor(20, 90);
+        return at(i, 130, 90, kRed) && near.blue() > 200 && near.alpha() > 40 && near.alpha() < 200 && far.alpha() == 0;
+    }));
+    CHECK(draws("ctx.shadowColor='#00f'; ctx.shadowOffsetX=40; ctx.fillStyle='red'; ctx.fillRect(20,20,30,30)",
+                [](const QImage& i) { return at(i, 35, 35, kRed) && at(i, 75, 35, kBlue); }));
+    // Pictures by name, only those given
+    QImage logo(100, 50, QImage::Format_RGB32);
+    logo.fill(QColor(0, 255, 0));
+    const Drawn pic = drawn(style(body("const s=ctx.imageSize('logo'); ctx.drawImage('logo', 10, 10, s.width/2, s.height/2)")), 0, {{"logo", logo}});
+    CHECK(pic.outcome.ok && at(pic.image, 30, 20, kLime) && at(pic.image, 70, 20, kNone));
+    const Drawn missing = drawn(style(body("ctx.drawImage('/etc/hostname', 0, 0)")), 0, {{"logo", logo}});
+    CHECK(!missing.outcome.ok && missing.outcome.error.contains("only: logo") && missing.outcome.line == 2);
+}
+
+// Seeking = playing = several threads; nothing a script leaves behind reaches the next picture
+void testDeterminism()
+{
+    const CodeStyle c = style("let calls = 0; const list = [];\n" + body(
+        "calls++; list.push(calls); if (calls !== 1 || list.length !== 1) throw new Error('state kept: ' + calls);\n"
+        "for (let i = 0; i < 40; i++) { ctx.fillStyle = `hsl(${Math.random()*360}, 80%, 50%)`;\n"
+        "ctx.beginPath(); ctx.arc(random()*w, h/2 + noise(i, t)*60, 4 + 10*random(i), 0, 7); ctx.fill(); }\n"
+        "ctx.fillStyle='#fff'; ctx.font='30px sans-serif'; ctx.fillText(t.toFixed(2), 10, 40);"));
+    std::vector<QImage> played;
+    for (int i = 0; i < 50; ++i) {
+        const Drawn d = drawn(c, i / 25.0);
+        if (!CHECK(d.outcome.ok)) std::printf("       %s\n", qPrintable(d.outcome.text()));
+        played.push_back(d.image);
+    }
+    CHECK(played[3] != played[4]);
+    for (int i : {41, 3, 17, 0, 49, 3}) CHECK(drawn(c, i / 25.0).image == played[size_t(i)]);
+    std::atomic<int> wrong{0};
+    std::vector<std::thread> threads;
+    for (int k = 0; k < 3; ++k)
+        threads.emplace_back([&, k] {
+            for (int i = 0; i < 50; ++i) {
+                const int frame = k == 0 ? i : k == 1 ? 49 - i : (i * 7) % 50;
+                if (drawn(c, frame / 25.0).image != played[size_t(frame)]) ++wrong;
+            }
+        });
+    for (std::thread& t : threads) t.join();
+    CHECK_EQ(wrong.load(), 0);
+    CodeStyle other = c;
+    other.seed = 2;
+    CHECK(drawn(other, 0).image != played[0]);
+    // Ways to keep something for the next picture: closed, or gone in it
+    for (const char* keep : {"Math.kept = 1", "Array.prototype.kept = 1", "kept = 1", "ctx.kept = 1", "random.kept = 1", "ease.out.kept = 1",
+                             "Object.getPrototypeOf([][Symbol.iterator]()).kept = 1", "Function('return this')().kept = 1; if (Function('return this')().kept) throw new Error('kept')"}) {
+        const Drawn d = drawn(style(body(keep)));
+        if (!CHECK(!d.outcome.ok || QByteArray(keep).startsWith("Function"))) std::printf("       %s\n", keep);
+    }
+    CHECK(drawn(style(body("if (ctx.fillStyle !== '#000000' || ctx.objectName) throw new Error('left over'); ctx.fillStyle='red'; ctx.objectName='x'"))).outcome.ok);
+    CHECK(drawn(style(body("if (ctx.fillStyle !== '#000000' || ctx.objectName) throw new Error('left over'); ctx.fillStyle='red'; ctx.objectName='x'"))).outcome.ok);
+    // No clock, no file, no network
+    for (const char* name : {"Date", "XMLHttpRequest", "fetch", "require", "Qt", "setTimeout", "ArrayBuffer", "Promise"})
+        CHECK(drawn(style(body(QString("if (typeof %1 !== 'undefined') throw new Error('there')").arg(name)))).outcome.ok);
+    // The same text on every computer
+    CHECK(drawn(style(body("const s = (1234567.5).toLocaleString(); if (s !== '1,234,567.5') throw new Error(s)"))).outcome.ok);
+    CHECK(drawn(style(body("const a=[1,[2,[3]]].flat(); if (a.length!==3 || a.at(-2)!==2 || 'a-b-c'.replaceAll('-','')!=='abc' || Object.fromEntries([['x',4]]).x!==4) throw new Error('x')"))).outcome.ok);
+}
+
+void testLimits()
+{
+    CodeScene::setTimeLimit(200);
+    for (const char* loop : {"while (true) {}", "for (;;) { try { while (true) {} } catch (e) {} }", "[3,1,2].sort(() => { for (;;) {} })",
+                             "function f() { try { for (;;) {} } finally { f(); } } f()"}) {
+        QElapsedTimer clock;
+        clock.start();
+        const Drawn d = drawn(style(body(loop)));
+        CHECK(!d.outcome.ok && d.outcome.timeout);
+        if (!CHECK(clock.elapsed() < 2000)) std::printf("       %s took %lld ms\n", loop, clock.elapsed());
+    }
+    const Drawn top = drawn(style("while (true) {}\n" + body("")));
+    CHECK(!top.outcome.ok && top.outcome.timeout);
+    CHECK(drawn(style(body("ctx.fillRect(0,0,9,9)"))).outcome.ok); // the thread draws on
+    // paint(): stopped twice, then not run again until retry()
+    const CodeStyle endless = style(body("while (true) {} // endless"));
+    CodeTrust::trust(endless.source);
+    std::vector<uint8_t> px(320 * 180 * 4);
+    const auto paint = [&] {
+        QElapsedTimer clock;
+        clock.start();
+        CodeScene::paint(px.data(), 320, 180, {}, QSize(320, 180), endless, {0, 4, 25, QSizeF(320, 180)}, {});
+        return clock.elapsed();
+    };
+    for (int i = 0; i < CodeScene::kStrikes; ++i) CHECK(paint() >= 190);
+    CHECK(paint() < 150);
+    CHECK(CodeScene::lastError(endless).timeout);
+    CodeScene::retry(endless);
+    CHECK(paint() >= 190);
+    CodeScene::setTimeLimit(2000);
+    // What runs inside the engine cannot be stopped: too large is refused at once
+    for (const char* huge : {"Array(3e8).fill(0)", "'x'.repeat(5e8)", "const a = []; a.length = 4e9; a.join()", "Array.from({length: 3e8})",
+                             "''.padStart(1e9)", "[].constructor(3e8).fill(1)"}) {
+        QElapsedTimer clock;
+        clock.start();
+        const Drawn d = drawn(style(body(huge)));
+        if (!CHECK(!d.outcome.ok && clock.elapsed() < 500)) std::printf("       %s: %s, %lld ms\n", huge, qPrintable(d.outcome.text()), clock.elapsed());
+    }
+    CHECK(!drawn(style(body("function f() { f(); } f()"))).outcome.ok);
+    CHECK(!drawn(style(body("for (;;) ctx.save()"))).outcome.ok);
+}
+
+void testErrors()
+{
+    const auto line = [](const QString& source) {
+        const Drawn d = drawn(style(source));
+        if (d.outcome.ok) std::printf("       no error: %s\n", qPrintable(source.left(80)));
+        else if (d.outcome.line == 0) std::printf("       %s\n", qPrintable(d.outcome.error));
+        return d.outcome.ok ? -1 : d.outcome.line;
+    };
+    CHECK_EQ(line("function draw(ctx) {\n  let a = ;\n}"), 2);
+    CHECK_EQ(line("function draw(ctx) {\n\n  foo.bar();\n}"), 3);
+    CHECK_EQ(line("// one\n// two\nconst x = nope;\nfunction draw() {}"), 3);
+    CHECK_EQ(line("function draw(ctx) {\n  ctx.fillStyle = 'blurple';\n}"), 2);
+    CHECK_EQ(line("function draw(ctx) {\n  ctx.lineWdth = 3;\n}"), 2); // a typo is not swallowed
+    CHECK_EQ(line("function draw(ctx) {\n  ctx.fillRect(1);\n}"), 2);
+    CHECK_EQ(line("function help(ctx) {\n  ctx.nope();\n}\nfunction draw(ctx) {\n  help(ctx);\n}"), 2);
+    CHECK_EQ(line("function draw(ctx) {\n  const a = 1;\n  function f() { return f() + 1; }\n  f();\n}"), 3);
+    CHECK_EQ(line("function draw(ctx) {\n  Array(3e8);\n}"), 2); // raised in a helper: the script's line
+    CHECK(line("function draw(ctx) {\n  throw 'just text';\n}") >= 0);
+    CHECK_EQ(line("function paint(ctx) {}"), 0);
+    CHECK(drawn(style("function paint(ctx) {}")).outcome.error.contains("no function draw"));
+    CHECK(!drawn(style("})(); (function(){")).outcome.ok);
+    // No address of an object in a message (differs from run to run)
+    CHECK(!drawn(style(body("ctx.nope()"))).outcome.error.contains("0x"));
+    // Parameters
+    CodeScene::Outcome o;
+    const QVector<CodeScene::Param> ps =
+        CodeScene::params("const params = {title: 'Hi', n: {type:'number', default: 3, min: 1, max: 5, label: 'Count'}, tint: '#fc0', on: true};\n" + body(""), &o);
+    CHECK(o.ok);
+    if (CHECK_EQ(ps.size(), 4)) {
+        CHECK(ps[0].name == "title" && ps[0].type == "text" && ps[1].type == "number" && ps[1].max == 5 && ps[1].label == "Count"
+              && ps[2].type == "color" && ps[3].type == "bool");
+    }
+    CodeStyle v = style("const params = {n: {type:'number', default: 3, min: 1, max: 5}, tint: '#f00'};\n"
+                        + body("ctx.fillStyle = input.tint; ctx.fillRect(0, 0, input.n * 10, 10)"));
+    CHECK(at(drawn(v).image, 25, 5, kRed) && at(drawn(v).image, 35, 5, kNone));
+    v.values = {{"n", 99}, {"tint", "#0000ff"}};
+    CHECK(at(drawn(v).image, 45, 5, kBlue) && at(drawn(v).image, 55, 5, kNone)); // clamped to max
+    v.values = {{"n", "junk"}, {"tint", "junk"}};
+    CHECK(at(drawn(v).image, 25, 5, kRed));
+    CHECK(!drawn(style("const params = {fps: 3};\n" + body(""))).outcome.ok);
+}
+
+Clip codeClip(int id, const QString& source, int length = 50)
+{
+    Clip c;
+    c.id = id;
+    c.kind = ClipKind::Title;
+    c.title.kind = TitleKind::Code;
+    c.title.text.clear();
+    c.title.code.source = source;
+    c.out = length - 1;
+    return c;
+}
+Timeline timelineOf(QVector<Clip> clips)
+{
+    Timeline tl = emptyTimeline();
+    TimelineOps::ensureTracks(tl, TrackKind::Video, 1);
+    tl.video[0].clips = std::move(clips);
+    return tl;
+}
+
+// In the renderer: a clip like any other; an untrusted or failing one shows a placeholder
+void testRender()
+{
+    const QString source = body("ctx.fillStyle = '#ff0000'; ctx.fillRect(0, 0, w * t / 2, h); if (t > 1.5) nope();");
+    CodeTrust::resetForTests();
+    const Timeline tl = timelineOf({codeClip(1, source)});
+    const QImage held = Check::renderFrame(tl, kFormat, 25);
+    CHECK(!at(held, 40, 90, kRed) && held.pixelColor(40, 40) != QColor(0, 0, 0)); // not run, and visibly so
+    const QVector<SkippedEffect> skipped = skippedEffects(tl);
+    CHECK(skipped.size() == 1 && skipped[0].effect == "code" && skipped[0].reason == "untrusted");
+    Timeline frozen = tl;
+    CHECK(CodeTrust::freeze(frozen));
+    CodeTrust::trust(source);
+    CHECK(!at(Check::renderFrame(frozen, kFormat, 25), 40, 90, kRed));
+    CHECK(skippedEffects(tl).isEmpty());
+    const QImage half = Check::renderFrame(tl, kFormat, 25);
+    CHECK(at(half, 100, 90, kRed) && at(half, 200, 90, QColor(0, 0, 0)));
+    CHECK(at(Check::renderFrame(tl, kFormat, 25, QSize(160, 90)), 50, 45, kRed)); // a smaller preview
+    CHECK(at(Check::renderFrame(tl, kFormat, 25, {}, true), 200, 90, kNone));     // transparent where nothing is drawn
+    // An error later in the clip: the placeholder there, the reason kept
+    const QImage broken = Check::renderFrame(tl, kFormat, 45);
+    CHECK(!at(broken, 100, 90, kRed));
+    const CodeScene::Outcome o = CodeScene::lastError(tl.video[0].clips[0].title.code);
+    CHECK(!o.ok && o.line == 2 && o.error.contains("nope"));
+    // Split: the second part goes on where the first ended
+    Clip a = codeClip(1, source), b = codeClip(2, source);
+    a.out = 9;
+    b.start = b.in = 10;
+    const Timeline split = timelineOf({a, b});
+    CHECK(Check::renderFrame(split, kFormat, 25) == half);
+    // Moved and scaled like a title
+    Clip small = codeClip(1, source);
+    small.transform.zoomX = small.transform.zoomY = 0.5;
+    const QImage zoomed = Check::renderFrame(timelineOf({small}), kFormat, 25);
+    CHECK(at(zoomed, 100, 90, kRed) && at(zoomed, 60, 90, QColor(0, 0, 0)) && at(zoomed, 200, 90, QColor(0, 0, 0)));
+}
+
+void testFile()
+{
+    QTemporaryDir dir;
+    const QString picture = dir.filePath("logo.png"), path = dir.filePath("p.schneidi");
+    QImage logo(8, 8, QImage::Format_RGB32);
+    logo.fill(Qt::green);
+    CHECK(logo.save(picture));
+    ProjectData d;
+    d.format = kFormat;
+    const auto version = [&] { return QJsonDocument::fromJson(ProjectFile::toJson(d, path)).object().value("version").toInt(); };
+    d.timeline = timelineOf({});
+    CHECK_EQ(version(), 4); // projects without one keep opening in older versions
+    Clip c = codeClip(1, "// My scene\nconst params = {n: 1, s: 'a', on: true};\n" + body("ctx.drawImage('logo', 0, 0, n, n)"));
+    c.title.code.values = {{"n", 2.5}, {"s", "ä\"x"}, {"on", false}};
+    c.title.code.images = {{"logo", picture}};
+    c.title.code.seed = 7;
+    CHECK_EQ(c.displayName(), QString("My scene"));
+    d.timeline = timelineOf({c});
+    CHECK_EQ(version(), 10); // an older version would open it as an empty title and lose the script with the next save
+    QString error;
+    CHECK(ProjectFile::save(path, d, &error));
+    ProjectData back;
+    CHECK(ProjectFile::load(path, &back, &error));
+    if (CHECK(!back.timeline.video.isEmpty() && back.timeline.video[0].clips.size() == 1))
+        CHECK(back.timeline.video[0].clips[0].title.code == c.title.code);
+    // The project moved together with its picture
+    QTemporaryDir other;
+    CHECK(QFile::rename(picture, other.filePath("logo.png")) && QFile::rename(path, other.filePath("p.schneidi")));
+    ProjectData moved;
+    CHECK(ProjectFile::load(other.filePath("p.schneidi"), &moved, &error));
+    CHECK_EQ(moved.timeline.video[0].clips[0].title.code.images.value("logo"), other.filePath("logo.png"));
+    // Trust: code of a file from elsewhere is listed, and the record of the file brings it back
+    CodeTrust::resetForTests();
+    CHECK_EQ(CodeTrust::untrusted(back).size(), 1);
+    CodeTrust::trust(c.title.code.source);
+    CHECK(CodeTrust::untrusted(back).isEmpty());
+}
+
+void testEditor()
+{
+    CodeTrust::resetForTests();
+    Project p;
+    p.setFormat(kFormat);
+    Selection sel;
+    Editor ed(&p, &sel);
+    ed.addTitle(0, -1, 0, TitleKind::Code);
+    const Clip* c = nullptr;
+    for (const Track& t : p.timeline().video)
+        for (const Clip& x : t.clips) c = &x;
+    if (!CHECK(c && c->title.isCode() && c->title.code.source == CodeClip::starter())) return;
+    CHECK(!CodeClip::starter().isEmpty() && CodeTrust::isTrusted(CodeClip::starter())); // schneidi's own
+    const int id = c->id;
+    const QString changed = body("ctx.fillRect(0,0,1,1)");
+    ed.modifyClips({id}, "Code", [&](Clip& x) { x.title.code.source = changed; });
+    CHECK_EQ(TimelineOps::findClip(p.timeline(), id)->title.code.source, changed);
+    p.undoStack()->undo();
+    CHECK_EQ(TimelineOps::findClip(p.timeline(), id)->title.code.source, CodeClip::starter());
+    p.undoStack()->undo();
+    CHECK(!TimelineOps::findClip(p.timeline(), id));
+}
+
+// The scenes people start from: they run, something always happens, and they are quick enough
+void testScenes()
+{
+    QFile guide(":/schneidi/references/code.md");
+    QStringList scenes{CodeClip::starter()};
+    const QString path = Check::buildPath("SCHNEIDI_SOURCE_DIR") + "/skills/schneidi/references/code.md";
+    QFile f(path);
+    if (CHECK(f.open(QIODevice::ReadOnly))) {
+        static const QRegularExpression block("```js\n(.*?)\n```", QRegularExpression::DotMatchesEverythingOption);
+        auto it = block.globalMatch(QString::fromUtf8(f.readAll()).replace("\r\n", "\n"));
+        while (it.hasNext()) scenes << it.next().captured(1);
+    }
+    CHECK_EQ(scenes.size(), 3);
+    const QString dump = qEnvironmentVariable("SCHNEIDI_PICTURE_DUMP");
+    for (int i = 0; i < scenes.size(); ++i) {
+        const ProjectFormat vertical{1080, 1920, {30, 1}};
+        const CodeStyle c = style(scenes[i]);
+        const CodeScene::Report r = CodeScene::check(c, vertical, 0, 5, {});
+        if (!CHECK(r.outcome.ok)) std::printf("       scene %d at %.2f s: %s\n", i, r.at, qPrintable(r.outcome.text()));
+        CHECK(!r.empty);
+        for (const auto& [a, b] : r.still)
+            if (!CHECK(a > 3.5)) std::printf("       scene %d still %.2f-%.2f s\n", i, a, b); // only the result is held
+        std::printf("       scene %d: %.1f ms per 1080x1920 picture\n", i, r.msPerFrame);
+        if (dump.isEmpty()) continue;
+        for (int k = 0; k <= 10; ++k) {
+            QImage img(1080, 1920, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::black);
+            QPainter p(&img);
+            CodeScene::draw(p, c, {k * 0.49, 5, 30, QSizeF(1080, 1920)}, {});
+            p.end();
+            img.save(QString("%1/scene%2-%3.png").arg(dump).arg(i).arg(k, 2, 10, QChar('0')));
+        }
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    Check::initEnv();
+    QApplication app(argc, argv);
+    Check::initApp("code-clip");
+    if (!CodeScene::available()) {
+        // Without Qt6Qml: the clip stays and says why, nothing crashes
+        CHECK(!CodeScene::why().isEmpty() && !CodeScene::check(style(body("")), kFormat, 0, 1, {}).outcome.ok);
+        const Timeline tl = timelineOf({codeClip(1, CodeClip::starter())});
+        CHECK(Check::renderFrame(tl, kFormat, 5).pixelColor(40, 40) != QColor(0, 0, 0));
+        CHECK_EQ(skippedEffects(tl).size(), 1);
+        testFile();
+        return Check::fails() ? 1 : Check::kSkip;
+    }
+    testCommands();
+    testDeterminism();
+    testLimits();
+    testErrors();
+    testRender();
+    testFile();
+    testEditor();
+    testScenes();
+    return Check::result();
+}

@@ -32,6 +32,7 @@
 #include "engine/picture/Interpolate.h"
 #include "engine/picture/CompTrack.h"
 #include "engine/picture/ShapePaint.h"
+#include "engine/picture/CodeScene.h"
 #include "engine/picture/DrawPaint.h"
 #include "core/Drawing.h"
 #include "core/Shapes.h"
@@ -1401,6 +1402,10 @@ struct Renderer::Impl {
             drawDrawing(layer, c, t, ctx, shift, bounds, m);
             return;
         }
+        if (st.isCode()) {
+            drawCode(layer, c, t, ctx, shift, bounds, m);
+            return;
+        }
         if (st.scrolls()) { // moves through the picture: no scale or rise of an entry animation (its fade stays)
             drawScroll(layer, c, t, ctx, std::max(1.0, sizeOverride > 0 ? sizeOverride : st.size), shift, bounds);
             return;
@@ -1977,6 +1982,27 @@ struct Renderer::Impl {
     // Drawing title (core/Drawing.h, 0.22): its strokes at clip frame t (title position, tracker, the part drawn so far
     // when it draws itself), the title motion's scale and rise around the whole drawing's middle. Same arguments as
     // drawTitle
+    // A code clip (CodeScene.h): its script draws the whole picture; the clip is a window onto it like a drawing
+    void drawCode(Image& layer, const Clip& c, double t, const Ctx& ctx, QPoint shift, QRect* bounds,
+                  const Generators::TitleMotion& m)
+    {
+        if (bounds) {
+            *bounds = QRect(0, 0, ctx.W, ctx.H);
+            return;
+        }
+        CodeScene::Moment at;
+        const double fps = ctx.fps > 0 ? double(ctx.fps) : 25.0;
+        at.t = (t + c.in) / fps;
+        at.duration = (c.in + c.length()) / fps;
+        at.fps = fps;
+        at.size = QSizeF(ctx.PW, ctx.PH);
+        CodeScene::Images images;
+        for (auto it = c.title.code.images.cbegin(); it != c.title.code.images.cend(); ++it)
+            if (const Source s = source(it.value(), QStringLiteral("title")); s.still) images.insert(it.key(), s.still->image);
+        CodeScene::paint(layer.data(), layer.w, layer.h, shift, QSize(ctx.W, ctx.H), c.title.code, at, images, 1, m.scale,
+                         m.rise * ctx.PH / 10);
+    }
+
     void drawDrawing(Image& layer, const Clip& c, double t, const Ctx& ctx, QPoint shift, QRect* bounds,
                      const Generators::TitleMotion& m)
     {
@@ -4349,6 +4375,11 @@ QVector<SkippedEffect> skippedEffects(const Timeline& tl)
         for (const Track& track : t.video)
             for (const Clip& c : track.clips) {
                 if (!used(track, c, true)) continue;
+                if (c.isTitle() && c.title.isCode()) { // shows a placeholder instead
+                    if (!CodeScene::available()) out << SkippedEffect{c.id, QStringLiteral("code"), true, sequence};
+                    else if (!CodeTrust::isTrusted(c.title.code.source))
+                        out << SkippedEffect{c.id, QStringLiteral("code"), true, sequence, QStringLiteral("untrusted")};
+                }
                 for (const EffectInstance& e : c.effects) {
                     if (!e.enabled) continue;
                     // A compositing graph renders; node kinds of a newer version in it are passed through

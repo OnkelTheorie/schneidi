@@ -922,12 +922,11 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
                         if (!c.enabled) continue;
                         const Clip* shown = top ? top : &c;
                         if (shown->end() <= from || shown->start >= to) continue;
-                        for (const EffectInstance& e : c.effects)
-                            for (CodeTrust::Item it : CodeTrust::itemsOf(e))
-                                if (!CodeTrust::isTrusted(it.code)) {
-                                    it.clip = c.id;
-                                    found << std::pair{it, shown};
-                                }
+                        for (CodeTrust::Item it : CodeTrust::itemsOf(c))
+                            if (!CodeTrust::isTrusted(it.code)) {
+                                it.clip = c.id;
+                                found << std::pair{it, shown};
+                            }
                         if (c.isNested() && !seen.contains(c.sequenceId)) {
                             seen << c.sequenceId;
                             for (const Sequence& q : data.sequences)

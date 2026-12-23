@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/CodeTrust.h"
 
+#include "core/CodeClip.h"
 #include "core/CompGraph.h"
 #include "core/EffectFolders.h"
 #include "core/PathKey.h"
@@ -28,6 +29,7 @@ namespace {
 // The effect ids and keys of engine/picture/CustomEffects.h (core does not include the engine)
 constexpr const char* kFilterId = "ffmpeg_filter";
 constexpr const char* kShaderId = "shader";
+constexpr const char* kCodeId = "code"; // the script of a code clip (TitleKind::Code)
 
 std::shared_mutex& mutex()
 {
@@ -60,7 +62,7 @@ const QString& frozenMarker()
 const QSet<QString>& bundled()
 {
     static const QSet<QString> s = [] {
-        QSet<QString> out;
+        QSet<QString> out{CodeClip::starter()};
         for (const auto& look : EffectFolders::builtinPresets()) {
             QFile f(look.path);
             if (!f.open(QIODevice::ReadOnly)) continue;
@@ -114,6 +116,15 @@ QVector<Item> itemsOf(const EffectInstance& e)
     return out;
 }
 
+QVector<Item> itemsOf(const Clip& c)
+{
+    QVector<Item> out;
+    if (c.isTitle() && c.title.isCode() && !c.title.code.source.trimmed().isEmpty())
+        out << Item{QString::fromLatin1(kCodeId), c.title.code.source};
+    for (const EffectInstance& e : c.effects) out += itemsOf(e);
+    return out;
+}
+
 QVector<Item> items(const ProjectData& d)
 {
     QVector<Item> out;
@@ -122,15 +133,14 @@ QVector<Item> items(const ProjectData& d)
         for (const auto* tracks : {&tl.video, &tl.audio})
             for (const Track& t : *tracks)
                 for (const Clip& c : t.clips)
-                    for (const EffectInstance& e : c.effects)
-                        for (Item it : itemsOf(e)) {
-                            it.sequence = sequence;
-                            it.clip = c.id;
-                            const QString key = QStringLiteral("%1|%2|%3|%4").arg(sequence).arg(c.id).arg(it.node).arg(it.effect);
-                            if (seen.contains(key)) continue;
-                            seen << key;
-                            out << it;
-                        }
+                    for (Item it : itemsOf(c)) {
+                        it.sequence = sequence;
+                        it.clip = c.id;
+                        const QString key = QStringLiteral("%1|%2|%3|%4").arg(sequence).arg(c.id).arg(it.node).arg(it.effect);
+                        if (seen.contains(key)) continue;
+                        seen << key;
+                        out << it;
+                    }
     };
     scan(d.timeline, d.currentSequence);
     for (const Sequence& s : d.sequences)
@@ -187,7 +197,11 @@ bool freezeClips(Timeline& tl)
     bool changed = false;
     for (auto* tracks : {&tl.video, &tl.audio})
         for (Track& t : *tracks)
-            for (Clip& c : t.clips)
+            for (Clip& c : t.clips) {
+                if (c.isTitle() && c.title.isCode() && !isTrusted(c.title.code.source)) {
+                    c.title.code.source = frozenMarker();
+                    changed = true;
+                }
                 for (EffectInstance& e : c.effects)
                     for (const Item& it : itemsOf(e)) {
                         if (isTrusted(it.code)) continue;
@@ -195,6 +209,7 @@ bool freezeClips(Timeline& tl)
                         e.params[it.node ? CompGraph::paramKey(it.node, QLatin1String("e_") + key) : key] = frozenMarker();
                         changed = true;
                     }
+            }
     return changed;
 }
 

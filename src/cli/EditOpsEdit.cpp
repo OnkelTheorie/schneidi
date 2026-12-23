@@ -372,8 +372,8 @@ TitleKind titleKindOf(const QJsonObject& op)
 {
     const QString id = op.value("kind").toString();
     // Shapes and drawings have ops of their own (a title op would leave them empty)
-    if (id == QLatin1String("shape") || id == QLatin1String("drawing"))
-        fail("BAD_ARGUMENT", QString("kind %1 has its own op: %2").arg(id, id == QLatin1String("shape") ? "shape" : "draw"));
+    if (id == QLatin1String("shape") || id == QLatin1String("drawing") || id == QLatin1String("code"))
+        fail("BAD_ARGUMENT", QString("kind %1 has its own op: %2").arg(id, id == QLatin1String("drawing") ? QString("draw") : id));
     for (const auto& k : kTitleKinds)
         if (id == QLatin1String(k.id)) return k.kind;
     fail("BAD_ARGUMENT", "kind must be text, counter or progress (shapes have their own op: shape, drawings op draw)");
@@ -458,6 +458,7 @@ static QString clipWord(const Clip& c)
     if (c.isAdjustment()) return QString("adjustment clip");
     if (c.isTitle() && c.title.isShape()) return QString("shape \"%1\"").arg(c.title.firstLine());
     if (c.isTitle() && c.title.isDrawing()) return QString("drawing (%1 strokes)").arg(c.title.drawing.strokes.size());
+    if (c.isTitle() && c.title.isCode()) return QString("code clip \"%1\"").arg(c.title.firstLine());
     return c.isTitle() ? QString("title \"%1\"").arg(c.title.text) : QString("clip");
 }
 
@@ -474,7 +475,8 @@ void noteOverwritten(Session& s, int titleId, const QHash<int, Clip>& before)
     const QString where = QString("[%1-%2) on %3").arg(title->start).arg(title->end()).arg(trackName(ref));
     const QString placed = title->isAdjustment() ? QString("adjustment clip")
                            : title->isTitle() && title->title.isShape() ? QString("shape")
-                           : title->isTitle() && title->title.isDrawing() ? QString("drawing") : QString("title");
+                           : title->isTitle() && title->title.isDrawing() ? QString("drawing")
+                           : title->isTitle() && title->title.isCode() ? QString("code clip") : QString("title");
     for (int id : ids) {
         if (id == titleId) continue;
         const Clip& old = before[id];

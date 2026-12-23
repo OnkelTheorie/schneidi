@@ -25,6 +25,9 @@ bool usesFile(const Clip& c, const QSet<QString>& files)
 {
     if (c.kind == ClipKind::Media && files.contains(c.mediaPath)) return true;
     if (c.isTitle() && files.contains(c.title.look.texture)) return true;
+    if (c.isTitle())
+        for (const QString& path : c.title.code.images)
+            if (files.contains(path)) return true;
     for (const EffectInstance& e : c.effects)
         if (e.effectId == QLatin1String(Comp::kEffectId))
             for (const QString& p : Comp::mediaPaths(e))
@@ -41,6 +44,12 @@ bool clearFileRefs(Clip& c, const QSet<QString>& files)
         c.title.look.texture.clear();
         changed = true;
     }
+    if (c.isTitle())
+        for (const QString& name : c.title.code.images.keys()) // a code clip: the script says which picture is missing
+            if (files.contains(c.title.code.images.value(name))) {
+                c.title.code.images.remove(name);
+                changed = true;
+            }
     for (EffectInstance& e : c.effects)
         if (e.effectId == QLatin1String(Comp::kEffectId))
             Comp::forEachFile(e, [&](const QString& key, QString&) {

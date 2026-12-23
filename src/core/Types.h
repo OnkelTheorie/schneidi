@@ -126,7 +126,7 @@ inline const MotionEaseInfo& motionEaseInfo(MotionEase e)
 // "0 -> 1000 kills"), a progress bar along an edge of the picture (how much of the video is left, typical for shorts)
 // a shape (0.22: circle, rectangle, arrow, star … with fill, stroke and shadow; core/Shapes.h) or a drawing (0.22:
 // strokes painted in the viewer; core/Drawing.h)
-enum class TitleKind { Text, Counter, Progress, Shape, Drawing };
+enum class TitleKind { Text, Counter, Progress, Shape, Drawing, Code };
 struct TitleKindInfo { TitleKind kind; const char* id; const char* name; };
 inline constexpr TitleKindInfo kTitleKinds[] = {
     {TitleKind::Text, "text", N_("Text")},
@@ -134,6 +134,7 @@ inline constexpr TitleKindInfo kTitleKinds[] = {
     {TitleKind::Progress, "progress", N_("Fortschrittsbalken")},
     {TitleKind::Shape, "shape", N_("Form")},
     {TitleKind::Drawing, "drawing", N_("Zeichnung")},
+    {TitleKind::Code, "code", N_("Code-Clip")},
 };
 // The outline a shape title draws (core/Shapes.h makes the points): ellipse in its box (a circle when square),
 // rectangle with rounded corners, triangle pointing up, arrow pointing right (shaft and head), line (stroked only),
@@ -198,6 +199,16 @@ struct DrawingStyle {
     QVector<DrawStroke> strokes;
     double reveal = 0; // seconds; 0 = all drawn at once
     bool operator==(const DrawingStyle&) const = default;
+};
+
+// A code clip (0.30, TitleKind::Code; engine/picture/CodeScene.h): a small script draws the picture of every moment,
+// `draw(ctx, t, w, h, input)` with Canvas-2D commands. Runs only when trusted (core/CodeTrust.h).
+struct CodeStyle {
+    QString source;                 // JavaScript
+    QMap<QString, QVariant> values; // of the parameters the script declares (missing = its default)
+    QMap<QString, QString> images;  // name in the script (drawImage) -> picture file of the project
+    int seed = 1;                   // of random() and noise()
+    bool operator==(const CodeStyle&) const = default;
 };
 // How a counter writes its number: thousands separator and decimal point. Stored with the title (default: the UI
 // language's way when it is made), so a project renders the same on every machine whatever its language.
@@ -357,12 +368,14 @@ struct TitleStyle {
     bool scrollHold = false;
     ShapeStyle shape; // kind Shape only (0.22); a drawing uses its followClip/followNode
     DrawingStyle drawing; // kind Drawing only (0.22)
+    CodeStyle code;       // kind Code only (0.30)
     bool hasBrandRef() const { return colorRef || outlineRef || boxRef || fontRef; }
 
     bool isCounter() const { return kind == TitleKind::Counter; }
     bool isProgress() const { return kind == TitleKind::Progress; }
     bool isShape() const { return kind == TitleKind::Shape; }
     bool isDrawing() const { return kind == TitleKind::Drawing; }
+    bool isCode() const { return kind == TitleKind::Code; }
     // The text scrolls (a set scroll on a counter, a progress bar, a shape or 3D letters does nothing)
     bool scrolls() const { return scroll != TitleScroll::None && kind == TitleKind::Text && !look.solidOn; }
     bool operator==(const TitleStyle&) const = default;
@@ -380,6 +393,11 @@ struct TitleStyle {
     {
         if (isProgress()) return T("Fortschrittsbalken");
         if (isDrawing()) return T("Zeichnung");
+        if (isCode()) { // named by a comment in the script's first line
+            const QString first = code.source.section('\n', 0, 0).trimmed();
+            const QString name = first.startsWith(QLatin1String("//")) ? first.mid(2).trimmed().left(60) : QString();
+            return name.isEmpty() ? T("Code-Clip") : name;
+        }
         if (isShape())
             for (const auto& k : kShapeKinds)
                 if (k.kind == shape.kind) return T(k.name);

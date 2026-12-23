@@ -61,6 +61,8 @@ public:
     // Counter and progress bar titles (Effects Library, Titles), likewise
     static constexpr const char* CounterItem = "schneidi:title:counter";
     static constexpr const char* ProgressItem = "schneidi:title:progress";
+    // Code clip (0.30, Effects Library, Titles), likewise
+    static constexpr const char* CodeItem = "schneidi:title:code";
     // Rolling credits (0.27, Effects Library, Titles: "Abspann"), likewise
     static constexpr const char* CreditsItem = "schneidi:title:credits";
     // Adjustment clip (Effects Library, Titles: "Einstellungsebene"), likewise: placed like a title, no picture of its own
@@ -77,7 +79,7 @@ public:
     }
     static bool isTitleItem(const QString& item)
     {
-        return item == TitleItem || item == CounterItem || item == ProgressItem || item == CreditsItem
+        return item == TitleItem || item == CounterItem || item == ProgressItem || item == CreditsItem || item == CodeItem
                || item == AdjustmentItem || item == ShapeItem
                || item.startsWith(QString::fromLatin1(ShapeItem) + ':');
     }
