@@ -802,8 +802,8 @@ void AiChat::nextTool()
                 }
                 answer["user_notes"] = prefs;
             }
-            if (!sel.scopeMatched && !sel.availableScopes.isEmpty())
-                answer["preference_scopes"] = AiMemory::scopesLine(sel.availableScopes, scope);
+            if (const QString others = AiMemory::scopesNote(sel, scope); !others.isEmpty())
+                answer["preference_scopes"] = others;
         }
         toolDone(entry, call, QString::fromUtf8(QJsonDocument(answer).toJson(QJsonDocument::Compact)), {}, false);
         return;
