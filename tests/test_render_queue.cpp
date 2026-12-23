@@ -1120,8 +1120,8 @@ int main(int argc, char** argv)
             v2.id = 2;
             v2.linkId = 2;
             v2.mediaPath = clip;
-            v2.start = 60;
-            v2.out = 49; // 60..110 (gap 50..60 at 0:02)
+            v2.start = 65;
+            v2.out = 49; // 65..115 (gap 50..65 at 0:02, longer than a black beat)
             Clip a1;
             a1.id = 3;
             a1.linkId = 1;
@@ -1131,11 +1131,11 @@ int main(int argc, char** argv)
             a2.id = 4;
             a2.linkId = 2;
             a2.mediaPath = quiet;
-            a2.start = 60;
+            a2.start = 65;
             a2.out = 49;
             d.timeline.video[0].clips << v1 << v2;
             d.timeline.audio[0].clips << a1 << a2;
-            d.timeline.subtitles[0].cues << SubtitleCue{10, 90, 140, "Trim"} << SubtitleCue{11, 120, 150, "Drop"};
+            d.timeline.subtitles[0].cues << SubtitleCue{10, 95, 145, "Trim"} << SubtitleCue{11, 125, 155, "Drop"};
             d.lastClipId = 11;
             q.load(d);
             const Timeline before = q.timeline();

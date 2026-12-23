@@ -1096,28 +1096,24 @@ void checkExtension(const QString& out, const QString& formatId)
 
 namespace {
 
-constexpr double kMaxTruePeakDb = -1.0;
-double db1(double v) { return std::round(v * 10) / 10; }
-
-// What to do about a finished file whose true peak `peak` (dBTP) is over the limit: ops for `edit` as they stand.
-// mix = the true peak of the same range before encoding (unset: could not be measured), timeline = the `timeline`
-// argument of the render
-QString truePeakHint(double peak, std::optional<double> mix, const Timeline& tl, const QJsonValue& timeline)
+// What to do about a finished file that is too loud (FinishedSound::tooLoud): ops for `edit` as they stand.
+// timeline = the `timeline` argument of the render
+QString truePeakHint(const FinishedSound& sound, const QJsonValue& timeline)
 {
-    // The ceiling under the limit by what the encoder added to the mix, and a little more (that is not the same every
-    // time). It counts from the mix's real peak: a ceiling above that would change nothing
-    const double before = mix.value_or(tl.masterLimiter ? tl.masterLimiterDb : kMaxTruePeakDb);
-    const double added = std::max(0.0, peak - before);
-    const double ceiling = std::max(-20.0, std::floor((kMaxTruePeakDb - added - 0.3) * 10) / 10);
+    if (!sound.mixMeasured)
+        return QString("the finished file peaks at %1 dBTP, over the -1 dBTP limit%2. The mix could not be measured (missing "
+                       "source files?), so there is no limiter value for it: relink them and render again")
+            .arg(sound.truePeakDb, 0, 'f', 1)
+            .arg(sound.truePeakDb > 0 ? QStringLiteral(" and over full scale (it can distort when played)") : QString());
     QJsonArray ops;
     if (!timeline.isUndefined() && !timeline.isNull()) ops << QJsonObject{{"op", "timeline"}, {"timeline", timeline}};
-    ops << QJsonObject{{"op", "mixer"}, {"track", "master"}, {"limiter", true}, {"limiter_db", ceiling}};
+    ops << QJsonObject{{"op", "mixer"}, {"track", "master"}, {"limiter", true}, {"limiter_db", sound.ceilingDb}};
     return QString("the finished file peaks at %1 dBTP, over the -1 dBTP limit%2%3. Set the master limiter with `edit` "
                    "%4 and render again")
-        .arg(peak, 0, 'f', 1)
-        .arg(peak > 0 ? QStringLiteral(" and over full scale (it can distort when played)") : QString())
-        .arg(mix && added >= 0.1 ? QString(": the mix peaks at %1, the encoder adds %2 dB (AAC, MP3 and Opus do)")
-                                       .arg(before, 0, 'f', 1).arg(added, 0, 'f', 1)
+        .arg(sound.truePeakDb, 0, 'f', 1)
+        .arg(sound.truePeakDb > 0 ? QStringLiteral(" and over full scale (it can distort when played)") : QString())
+        .arg(sound.addedDb() >= 0.1 ? QString(": the mix peaks at %1, the encoder adds %2 dB (AAC, MP3 and Opus do)")
+                                       .arg(sound.mixPeakDb, 0, 'f', 1).arg(sound.addedDb(), 0, 'f', 1)
                                  : QString())
         .arg(QString::fromUtf8(QJsonDocument(ops).toJson(QJsonDocument::Compact)));
 }
@@ -1597,16 +1593,10 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
     if (job.settings.hasAudio()) {
         const std::atomic<bool>* stop = detail::cancelFlag();
         const auto goOn = [stop](double) { return !stop || !stop->load(); };
-        if (const auto sound = AudioAnalysis::fileLoudness(out, 0, goOn)) {
-            o["true_peak_db"] = db1(sound->truePeakDb);
-            o["integrated_lufs"] = db1(sound->integrated);
-            // Judged as shown (0.1 dB), like `check`: "-1.0 is over -1.0" is no finding
-            if (db1(sound->truePeakDb) > kMaxTruePeakDb) {
-                const int channels = ex.audioChannels() == ChannelLayout::valid(s.format().audioChannels) ? 0 : ex.audioChannels();
-                const auto mix = AudioAnalysis::timelineLoudness(s.format(), tl, rangeFrom, rangeTo, goOn, nullptr, channels);
-                o["true_peak_hint"] = truePeakHint(sound->truePeakDb, mix ? std::optional(mix->truePeakDb) : std::nullopt,
-                                                   tl, a["timeline"]);
-            }
+        if (const auto sound = AudioAnalysis::finishedSound(out, s.format(), tl, rangeFrom, rangeTo, ex.audioChannels(), goOn, es.mediaLengths)) {
+            o["true_peak_db"] = FinishedSound::shown(sound->truePeakDb);
+            o["integrated_lufs"] = FinishedSound::shown(sound->integratedLufs);
+            if (sound->tooLoud()) o["true_peak_hint"] = truePeakHint(*sound, a["timeline"]);
         }
     }
     if (job.settings.hasAudio() && !srtOnly && !job.settings.audioFormat.isEmpty()) o["audio_codec"] = job.settings.audioCodec();
