@@ -404,19 +404,43 @@ int parseSubtitleTrack(const QJsonValue& v)
     return n - 1;
 }
 
+void noteShortenedSource(Session& s, const QString& opName, const MediaInfo& m, int in, qint64 requestedOut, int usedOut)
+{
+    if (m.isImage || requestedOut <= usedOut) return;
+    const qint64 asked = requestedOut - in;
+    const int used = usedOut - in;
+    const qint64 diff = asked - used;
+    const ProjectFormat& f = s.format();
+    const double askedS = std::round(double(asked) / f.rate.fps() * 1000) / 1000;
+    s.notes << QString("warning: %1: %2 ends at frame %3 (%4 s), shorter than requested out %5 - asked %6 frames "
+                       "(%7 s), used %8 frames (%9 s) (%10 %11 shorter)")
+                   .arg(opName, QFileInfo(m.path).fileName())
+                   .arg(m.length)
+                   .arg(seconds(m.length, f))
+                   .arg(requestedOut)
+                   .arg(asked)
+                   .arg(askedS)
+                   .arg(used)
+                   .arg(seconds(used, f))
+                   .arg(diff)
+                   .arg(diff == 1 ? QStringLiteral("frame") : QStringLiteral("frames"));
+}
+
 namespace {
 
 // Source range [in, out) of a media file: defaults to the whole file
-void sourceRange(Session& s, const QJsonObject& op, const MediaInfo& m, int* in, int* out)
+void sourceRange(Session& s, const QJsonObject& op, const MediaInfo& m, int* in, int* out, const QString& opName)
 {
     *in = spanOf(s, op, "in", 0);
-    qint64 end = op.contains("out") ? spanOf(s, op, "out") : m.length;
-    if (op.contains("duration")) end = qint64(*in) + spanOf(s, op, "duration");
+    qint64 requestedEnd = op.contains("out") ? spanOf(s, op, "out") : m.length;
+    if (op.contains("duration")) requestedEnd = qint64(*in) + spanOf(s, op, "duration");
+    qint64 end = requestedEnd;
     if (!m.isImage) end = std::min<qint64>(end, m.length); // a still takes any length (its default: the still length)
     if (end > kMaxFrame)
         fail("BAD_ARGUMENT", QString("the source range ends at frame %1, beyond the limit of %2").arg(end).arg(kMaxFrame));
     *out = int(end);
     if (*in >= *out) fail("BAD_ARGUMENT", QString("empty source range %1..%2 (media has %3 frames)").arg(*in).arg(*out).arg(m.length));
+    noteShortenedSource(s, opName, m, *in, requestedEnd, *out);
 }
 
 // The source range [in, out) placed at `at` must fit what a project file keeps: the clip's end on the timeline and its
@@ -662,11 +686,11 @@ void opPlace(Session& s, const QJsonObject& op, bool append)
 {
     const PresetsScope presets(s, op);
     const MediaInfo m = s.media(op.value("media").toString());
+    const QString opName = append ? QStringLiteral("append") : QStringLiteral("place");
     int in = 0, out = 0;
-    sourceRange(s, op, m, &in, &out);
+    sourceRange(s, op, m, &in, &out, opName);
     const int track = op.contains("track") ? parseTrack(op.value("track")) : -1; // -1: may pass a muted template track
-    const int at = closeTinyGap(s, op, append ? timeOf(s, op, "at", endOf(s)) : timeOf(s, op, "at"), track,
-                                append ? "append" : "place");
+    const int at = closeTinyGap(s, op, append ? timeOf(s, op, "at", endOf(s)) : timeOf(s, op, "at"), track, opName);
     const double speed = op.contains("speed") ? numberOf(op, "speed", Retime::kMinSpeed, Retime::kMaxSpeed) : 1.0;
     checkPlacedEnd(at, in, out, speed, m);
     const Placing before(s.project.timeline());
@@ -736,7 +760,7 @@ void opKeep(Session& s, const QJsonObject& op)
                                      .arg(jsonSnippet(r)));
         QJsonObject sub{{"in", rf}, {"out", rt}};
         int in = 0, out = 0;
-        sourceRange(s, sub, m, &in, &out);
+        sourceRange(s, sub, m, &in, &out, QStringLiteral("keep"));
         // speed: of this range, else of the whole op
         const QJsonObject sp = o.contains("speed") ? o : op;
         const double speed = sp.contains("speed") ? numberOf(sp, "speed", Retime::kMinSpeed, Retime::kMaxSpeed) : 1.0;
