@@ -437,9 +437,13 @@ struct TitleStyle {
 // Luma = gradient wipe with grayscale image (bundled or from the effects folder, TransitionStyle::luma)
 // Push = the new shot pushes the old one out in the direction (both move); Whip = a fast push with motion blur along
 // the direction (whip pan)
+// Impact, zoom, spin, glitch = hits for cuts on a beat (isHit): the picture changes exactly on the cut, the old shot is
+// seen before it and the new one after it, so neither needs material beyond the cut. The alignment says how much of
+// the movement lies before and after the cut.
 enum class TransitionType {
     CrossDissolve, DipToColor, WipeRight, WipeLeft, WipeDown, WipeUp, Luma,
-    PushRight, PushLeft, PushDown, PushUp, WhipRight, WhipLeft, WhipDown, WhipUp
+    PushRight, PushLeft, PushDown, PushUp, WhipRight, WhipLeft, WhipDown, WhipUp,
+    Impact, ZoomIn, ZoomOut, SpinRight, SpinLeft, Glitch
 };
 enum class TransitionAlign { Center, Start, End }; // Center on Edit / Start on Edit / End on Edit
 // Audio transition like DaVinci: level curve of both sides (in the middle -3 / -6 / -9 dB per side)
@@ -454,8 +458,8 @@ struct TransitionStyle {
     AudioCurve audio = AudioCurve::Plus3dB; // audio tracks only
     QString luma;                   // gradient wipe: image (file or bundled ":/lumas/<id>")
     bool invert = false;            // gradient wipe: bright areas first
-    MotionEase ease = MotionEase::Linear; // wipe/push/whip: speed over the transition
-    double blur = 50;               // whip: motion blur strength (0..100)
+    MotionEase ease = MotionEase::Linear; // wipe/push/whip/zoom/spin: speed over the transition
+    double blur = 50;               // whip/zoom/spin: motion blur strength (0..100)
 
     bool isWipe() const { return type >= TransitionType::WipeRight && type <= TransitionType::WipeUp; }
     bool isPush() const { return type >= TransitionType::PushRight && type <= TransitionType::PushUp; }
@@ -470,6 +474,18 @@ struct TransitionStyle {
         return -1;
     }
     bool isLuma() const { return type == TransitionType::Luma; }
+    bool isZoom() const { return type == TransitionType::ZoomIn || type == TransitionType::ZoomOut; }
+    bool isSpin() const { return type == TransitionType::SpinRight || type == TransitionType::SpinLeft; }
+    bool isHit() const { return type >= TransitionType::Impact && type <= TransitionType::Glitch; }
+    bool hasEase() const { return isWipe() || isLuma() || isSlide() || isZoom() || isSpin(); }
+    bool hasBlur() const { return isWhip() || isZoom() || isSpin(); }
+    // Picks a type: a fast move (whip, zoom, spin) is eased in and out unless an ease was set
+    void choose(TransitionType t)
+    {
+        const bool changed = t != type;
+        type = t;
+        if (changed && hasBlur() && ease == MotionEase::Linear) ease = MotionEase::InOut;
+    }
     bool operator==(const TransitionStyle&) const = default;
 };
 // Order = display in menus/Inspector; id = key in the project file
@@ -490,6 +506,12 @@ inline constexpr TransitionTypeInfo kTransitionTypes[] = {
     {TransitionType::WhipLeft, "whip_left", N_("Reißschwenk nach links")},
     {TransitionType::WhipDown, "whip_down", N_("Reißschwenk nach unten")},
     {TransitionType::WhipUp, "whip_up", N_("Reißschwenk nach oben")},
+    {TransitionType::Impact, "impact", N_("Negativ-Einschlag")},
+    {TransitionType::ZoomIn, "zoom_in", N_("Zoom hinein")},
+    {TransitionType::ZoomOut, "zoom_out", N_("Zoom heraus")},
+    {TransitionType::SpinRight, "spin_right", N_("Wirbel nach rechts")},
+    {TransitionType::SpinLeft, "spin_left", N_("Wirbel nach links")},
+    {TransitionType::Glitch, "glitch", N_("Glitch")},
 };
 // Audio transition styles (names as in the DaVinci Inspector, English in the German DaVinci too)
 struct AudioCurveInfo { AudioCurve curve; const char* id; const char* name; };

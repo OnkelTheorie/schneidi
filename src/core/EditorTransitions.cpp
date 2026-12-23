@@ -114,7 +114,7 @@ QVector<QPair<int, int>> Editor::addTransitions(int frame, std::optional<Transit
         const Clip* c = TimelineOps::findClip(cur, t.leftId ? t.leftId : t.rightId, &ref);
         if (c && (!onlyKind || ref.kind == *onlyKind)) {
             TransitionStyle s = t.leftId ? c->transOutStyle : c->transInStyle;
-            s.type = style->type;
+            s.choose(style->type);
             s.audio = style->audio;
             setTransitionStyle(t.leftId, t.rightId, s);
         }
@@ -175,7 +175,10 @@ std::optional<Timeline> Editor::withTransitions(int frame, std::optional<Transit
 
     // Start from a copy and bring it to the fitting length
     Timeline tl = cur;
-    const int length = wantedLength > 0 ? wantedLength : EditDefaults::transitionFrames(m_project->fps()); // 1 s or the user's
+    // The wanted length, else 1 s or the user's (hits: their own)
+    const auto lengthOf = [&](TransitionType type) {
+        return wantedLength > 0 ? wantedLength : EditDefaults::transitionFrames(m_project->fps(), type);
+    };
     QSet<int> touched;
     QVector<QPair<int, int>> cuts; // dissolves (clip ending | clip starting at the cut)
     for (const EdgeRef& e : edges) {
@@ -186,27 +189,27 @@ std::optional<Timeline> Editor::withTransitions(int frame, std::optional<Transit
         const int idx = int(c - clips.data());
         touched.insert(c->id);
         // New transitions start as Cross Dissolve (or with the chosen style), existing ones keep their style
-        auto set = [&style, &align](int& len, TransitionStyle& s, int value) {
+        auto set = [&](int& len, TransitionStyle& s) {
             if (len <= 0) s = {};
             if (align) s.align = *align;
             if (style) {
-                s.type = style->type;
+                if (ref.kind == TrackKind::Video || !style->isHit()) s.choose(style->type); // (sound has no hits)
                 s.audio = style->audio;
             }
-            len = value;
+            len = lengthOf(style ? style->type : s.type);
         };
         if (e.atEnd) {
-            set(c->transOut, c->transOutStyle, length);
+            set(c->transOut, c->transOutStyle);
             if (idx + 1 < clips.size() && clips[idx + 1].start == c->end()) {
-                set(clips[idx + 1].transIn, clips[idx + 1].transInStyle, length);
+                set(clips[idx + 1].transIn, clips[idx + 1].transInStyle);
                 c->transOutAlone = clips[idx + 1].transInAlone = false; // wanted at the cut: dissolve
                 touched.insert(clips[idx + 1].id);
                 if (!cuts.contains(qMakePair(c->id, clips[idx + 1].id))) cuts << qMakePair(c->id, clips[idx + 1].id);
             }
         } else {
-            set(c->transIn, c->transInStyle, length);
+            set(c->transIn, c->transInStyle);
             if (idx > 0 && clips[idx - 1].end() == c->start) {
-                set(clips[idx - 1].transOut, clips[idx - 1].transOutStyle, length);
+                set(clips[idx - 1].transOut, clips[idx - 1].transOutStyle);
                 c->transInAlone = clips[idx - 1].transOutAlone = false;
                 touched.insert(clips[idx - 1].id);
                 if (!cuts.contains(qMakePair(clips[idx - 1].id, c->id))) cuts << qMakePair(clips[idx - 1].id, c->id);
@@ -215,12 +218,18 @@ std::optional<Timeline> Editor::withTransitions(int frame, std::optional<Transit
     }
     const Timeline wanted = tl; // before fitting (fitting sets the lengths of cuts without material to 0)
     fitTransitions(tl, touched, sourceLength());
-    for (const auto& [l, r] : cuts) alignToMaterial(tl, wanted, l, r, length, touched, sourceLength());
+    const auto wantedAt = [&](int leftId) {
+        const Clip* c = TimelineOps::findClip(wanted, leftId);
+        return c ? c->transOut : 0;
+    };
+    for (const auto& [l, r] : cuts) alignToMaterial(tl, wanted, l, r, wantedAt(l), touched, sourceLength());
     auto missing = [&] {
         QVector<QPair<int, int>> out;
         for (const auto& [l, r] : cuts) {
             TrackRef ref;
             if (!TimelineOps::findClip(tl, l, &ref)) continue;
+            // A hit is a matter of the picture: a sound cut without material just stays a cut
+            if (style && style->isHit() && ref.kind == TrackKind::Audio) continue;
             const auto spans = TimelineOps::transitions(tl.track(ref), sourceLength());
             if (std::none_of(spans.begin(), spans.end(), [&](const auto& s) { return s.leftId == l && s.rightId == r; }))
                 out << qMakePair(l, r);
@@ -231,7 +240,7 @@ std::optional<Timeline> Editor::withTransitions(int frame, std::optional<Transit
     if (trimClips && !miss.isEmpty()) {
         tl = wanted;
         for (const auto& [l, r] : miss)
-            if (const Clip* c = TimelineOps::findClip(tl, l)) trimForTransition(tl, l, r, c->transOutStyle.align, length);
+            if (const Clip* c = TimelineOps::findClip(tl, l)) trimForTransition(tl, l, r, c->transOutStyle.align, wantedAt(l));
         fitTransitions(tl, touched, sourceLength());
         miss = missing();
     }
@@ -290,7 +299,8 @@ std::optional<Timeline> Editor::withTransitionAt(int leftId, int rightId, const 
     if ((leftId && !l) || (rightId && !r) || (!l && !r)) return std::nullopt;
     if ((l && tl.track(lRef).locked) || (r && tl.track(rRef).locked)) return std::nullopt; // locked track
     if (l && r && (!(lRef == rRef) || l->end() != r->start)) return std::nullopt; // no common cut
-    const int length = EditDefaults::transitionFrames(m_project->fps()); // 1 s by default (or the user's choice)
+    if (style.isHit() && (l ? lRef : rRef).kind == TrackKind::Audio) return std::nullopt; // sound has no hits
+    const int length = EditDefaults::transitionFrames(m_project->fps(), style.type); // 1 s by default (or the user's choice)
     if (l) l->transOut = length, l->transOutStyle = style;
     if (r) r->transIn = length, r->transInStyle = style;
     if (l && r) l->transOutAlone = r->transInAlone = false; // dragged onto the cut: dissolve
@@ -349,18 +359,38 @@ void Editor::removeTransition(int leftId, int rightId)
     });
 }
 
-void Editor::setTransitionStyle(int leftId, int rightId, const TransitionStyle& style, const QString& mergeKey)
+bool Editor::setTransitionStyle(int leftId, int rightId, const TransitionStyle& style, const QString& mergeKey)
 {
     Timeline tl = m_project->timeline();
-    Clip* l = TimelineOps::findClip(tl, leftId);
-    Clip* r = TimelineOps::findClip(tl, rightId);
-    if ((!l && !r) || TimelineOps::isLocked(tl, leftId ? leftId : rightId)) return;
-    if (l) l->transOutStyle = style;
-    if (r) r->transInStyle = style;
+    TrackRef ref;
+    Clip* l = TimelineOps::findClip(tl, leftId, &ref);
+    Clip* r = TimelineOps::findClip(tl, rightId, l ? nullptr : &ref);
+    if ((!l && !r) || TimelineOps::isLocked(tl, leftId ? leftId : rightId)) return false;
+    const TransitionStyle old = l ? l->transOutStyle : r->transInStyle;
+    const bool had = (!l || l->transOut > 0) && (!r || r->transIn > 0);
+    TransitionStyle st = style;
+    if (st.isHit() && ref.kind == TrackKind::Audio) st.type = old.type; // sound has no hits
+    if (l) l->transOutStyle = st;
+    if (r) r->transInStyle = st;
+    // To a hit or away from one: the length made for the new kind (a second of flashes, a dissolve of 4 frames)
+    const int length = EditDefaults::transitionFrames(m_project->fps(), st.type);
+    const bool otherLength = had && st.type != old.type && (st.isHit() || old.isHit());
+    if (otherLength) {
+        if (l) l->transOut = length;
+        if (r) r->transIn = length;
+    }
     // Different alignment needs different handles -> shorten length if necessary
+    const Timeline wanted = tl;
     fitTransitions(tl, {leftId, rightId}, sourceLength());
-    if (sameTransitions(m_project->timeline(), tl)) return;
+    if (otherLength && l && r) alignToMaterial(tl, wanted, leftId, rightId, length, {leftId, rightId}, sourceLength());
+    const Clip* left = TimelineOps::findClip(std::as_const(tl), leftId);
+    if (had && l && r && left && left->transOut <= 0) { // no material for it: the transition stays as it is
+        tell(T("Die Clips haben am Schnitt kein Material übrig für den Übergang."), true);
+        return false;
+    }
+    if (sameTransitions(m_project->timeline(), tl)) return true;
     m_project->edit(T("Übergang ändern"), [&](Timeline& t) { t = tl; }, mergeKey);
+    return true;
 }
 
 void Editor::setTransitionLength(int leftId, int rightId, int length, const QString& mergeKey)

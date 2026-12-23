@@ -189,5 +189,52 @@ int main(int argc, char** argv)
     EditDefaults::setTransitionSeconds(0); // invalid: back to the default
     CHECK_EQ(EditDefaults::transitionSeconds(), EditDefaults::kTransitionSeconds);
     CHECK_EQ(EditDefaults::transitionFrames(p.fps()), full);
+
+    // Hits (impact, zoom, spin, glitch) change the picture on the cut: full length and centred between clips without
+    // any spare material, with their own short default length
+    for (TransitionType t : {TransitionType::Impact, TransitionType::ZoomIn, TransitionType::SpinLeft, TransitionType::Glitch}) {
+        TransitionStyle hit;
+        hit.choose(t);
+        const int own = EditDefaults::transitionFrames(p.fps(), t);
+        CHECK(own >= 4 && own <= p.fps() / 2);
+        setup(p, 900, 0);
+        CHECK(ed.transitionsLackingHandles(100, hit).isEmpty());
+        CHECK(ed.addTransitionAt(1, 2, hit));
+        CHECK_EQ(spanOf(p).length(), own);
+        CHECK_EQ(spanOf(p).start, 100 - own / 2);
+        CHECK(spanOf(p).style == hit);
+        setup(p, 900, 0);
+        CHECK(ed.addTransitions(100, hit).isEmpty());
+        CHECK_EQ(spanOf(p).length(), own);
+        CHECK(spanOf(p).style == hit);
+        // A dissolve instead needs material: it does not fit, the hit stays
+        CHECK(!ed.setTransitionStyle(1, 2, {}));
+        CHECK(spanOf(p).style == hit);
+        CHECK_EQ(spanOf(p).length(), own);
+        // With material the length follows the kind, both ways
+        setup(p, 100, 300);
+        CHECK(ed.addTransitionAt(1, 2, {}));
+        CHECK(ed.setTransitionStyle(1, 2, hit));
+        CHECK_EQ(spanOf(p).length(), own);
+        CHECK(ed.setTransitionStyle(1, 2, {}));
+        CHECK_EQ(spanOf(p).length(), full);
+    }
+    // Sound has no hits: a cut between two audio clips keeps its crossfade and needs its material
+    setup(p, 900, 0);
+    p.edit("audio", [](Timeline& tl) {
+        tl.audio.resize(1);
+        tl.audio[0].kind = TrackKind::Audio;
+        tl.audio[0].clips = tl.video[0].clips;
+        for (Clip& c : tl.audio[0].clips) c.id += 10;
+    });
+    TransitionStyle impact;
+    impact.type = TransitionType::Impact;
+    CHECK(ed.transitionsLackingHandles(100, impact).isEmpty());
+    ed.addTransitions(100, impact);
+    CHECK_EQ(spanOf(p).length(), EditDefaults::transitionFrames(p.fps(), TransitionType::Impact));
+    for (const Clip& c : p.timeline().audio[0].clips) {
+        CHECK_EQ(c.transIn + c.transOut, 0);
+        CHECK(!c.transInStyle.isHit() && !c.transOutStyle.isHit());
+    }
     return Check::result();
 }

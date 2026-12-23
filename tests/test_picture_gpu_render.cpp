@@ -393,6 +393,19 @@ int main(int argc, char** argv)
         Timeline whip = tl;
         transition(whip, TransitionType::WhipRight, [](TransitionStyle& s) { s.ease = MotionEase::InOut; });
         same("whip (CPU layer)", whip, {29}, 1.5, 30);
+        for (TransitionType t : {TransitionType::Impact, TransitionType::ZoomIn, TransitionType::SpinLeft, TransitionType::Glitch}) {
+            Timeline hit = tl;
+            transition(hit, t);
+            same(transitionTypeInfo(t).id, hit, {27, 31}, 1.5, 30);
+            // The preview shows what the export writes
+            Picture::Renderer preview(hit, options(Picture::Mode::Preview, false)), written(hit, options(Picture::Mode::Export, false));
+            for (int f : {28, 30}) {
+                const Picture::Frame a = preview.render(f), b = written.render(f);
+                if (!CHECK(!a.isNull() && !b.isNull())) continue;
+                const Diff d = compare(a.bits(), b.bits(), size_t(a.width()) * a.height() * 4);
+                CHECK(d.mean < 1.5 && d.max <= 12); // (a plain clip: 0.75 and 3)
+            }
+        }
         Timeline fades = oneTrack({media(1, g_a, 0, 30)});
         fades.video[0].clips[0].transIn = 8;
         fades.video[0].clips[0].transInAlone = true;

@@ -164,6 +164,17 @@ int main(int argc, char** argv)
     CHECK_EQ(seq.audio[1].transitions.size(), 1); // fade out
     CHECK_EQ(mediaFiles(seq), (QStringList{kA, kB, kC, kM}));
 
+    // A hit on the cut (no dissolve, may have no material beyond it): written as the plain cut it is
+    {
+        Timeline hits = original;
+        hits.video[0].clips[0].transOutStyle.type = hits.video[0].clips[1].transInStyle.type = TransitionType::Impact;
+        p.setTimeline(hits);
+        const Seq cut = fromTimeline(p);
+        CHECK_EQ(cut.video[0].transitions.size(), 2); // fade in + fade handle of c
+        CHECK(cut.warnings.join("\n").contains(T("Schnitt-Effekte (Einschlag, Zoom, Wirbel, Glitch) als harter Schnitt geschrieben")));
+        p.setTimeline(original);
+    }
+
     // FCP7 XML and OTIO: lossless for what they carry
     for (const Format f : {Format::Fcp7, Format::Otio}) {
         Seq out = seq;

@@ -359,6 +359,32 @@ void testVersion7Tilt(const QString& tmp)
     });
 }
 
+// Hits (impact, zoom, spin, glitch) came with format 10 as well: an older schneidi would show a dissolve that needs
+// material the cut does not have. Written with their id, read back as they were
+void testHitTransitions(const QString& tmp)
+{
+    ProjectData base;
+    QString err;
+    if (!CHECK(ProjectFile::load(kData() + "/v3-0.14dev-pixelate.schneidi", &base, &err))) return;
+    const QString path = tmp + "/hits.schneidi";
+    for (const auto& i : kTransitionTypes) {
+        TransitionStyle st;
+        st.type = i.type;
+        if (!st.isHit()) continue;
+        st.blur = 70;
+        st.align = TransitionAlign::End;
+        ProjectData d = base;
+        Clip& c = d.timeline.video[0].clips[0];
+        c.transOut = 6;
+        c.transOutStyle = st;
+        const QByteArray json = ProjectFile::toJson(d, path);
+        CHECK_EQ(QJsonDocument::fromJson(json).object().value("version").toInt(), 10);
+        ProjectData again;
+        if (!CHECK(ProjectFile::fromJson(json, path, &again, &err))) continue;
+        CHECK(again.timeline.video[0].clips[0].transOutStyle == st);
+    }
+}
+
 // Unknown enum/id values written by a newer release in the same format: load succeeds, clips are kept (not dropped),
 // unknown enums fall back to their defaults, unknown effects stay as read, and save -> load -> save is stable.
 void testUnknownValues(const QString& tmp)
@@ -760,6 +786,7 @@ int main(int argc, char** argv)
     testVersion6Windows(tmp.path());
     testVersion6Features(tmp.path());
     testVersion7Tilt(tmp.path());
+    testHitTransitions(tmp.path());
     testUnknownValues(tmp.path());
     testVersions4To8(tmp.path());
     return Check::result();

@@ -83,7 +83,7 @@ Sequence fromTimeline(const Project& project, int sequenceId)
     if (!s) return out;
     const Timeline& tl = s->timeline;
     out.markers = tl.markers;
-    QStringList skipped, ramps, freezes, effects, transforms, pans, wipes;
+    QStringList skipped, ramps, freezes, effects, transforms, pans, wipes, hits;
     const TimelineOps::SourceLength sourceLength = [&project](const Clip& c) {
         const MediaInfo* m = c.isNested() ? nullptr : project.mediaInfo(c.mediaPath);
         return m && !m->isImage ? c.retimedLength(m->length) : 0;
@@ -139,6 +139,10 @@ Sequence fromTimeline(const Project& project, int sequenceId)
                 const int r = sp.rightId ? indexOf.value(sp.rightId, -2) : -1;
                 if (l == -2 || r == -2) continue; // a clip that was left out
                 Transition tr{l, r, sp.start, sp.end, sp.style.type, sp.style.color};
+                if (sp.style.isHit()) { // no material needed beyond the cut: a dissolve may have none
+                    hits << (l >= 0 ? td.items[l].name : td.items[r].name);
+                    continue;
+                }
                 if (tr.type != TransitionType::CrossDissolve && tr.type != TransitionType::DipToColor) {
                     wipes << (l >= 0 ? td.items[l].name : td.items[r].name);
                     tr.type = TransitionType::CrossDissolve;
@@ -171,6 +175,7 @@ Sequence fromTimeline(const Project& project, int sequenceId)
     warn(transforms, T("Position, Zoom, Drehung und Beschnitt nicht übernommen"));
     warn(pans, T("Panorama nicht übernommen"));
     warn(wipes, T("Wischblenden als Überblendung geschrieben"));
+    warn(hits, T("Schnitt-Effekte (Einschlag, Zoom, Wirbel, Glitch) als harter Schnitt geschrieben"));
     if (!tl.subtitles.isEmpty()) out.warnings << T("Untertitelspuren nicht übernommen (als SRT exportieren)");
     return out;
 }

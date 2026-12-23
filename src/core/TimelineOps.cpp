@@ -1467,10 +1467,11 @@ QVector<TransitionSpan> transitionsOf(const QVector<Clip>& clips, qsizetype from
         if (c.transOut <= 0) continue;
         const int room = c.length() - usedIn;
         if (next && isDissolve(c, *next)) {
-            // Dissolve around the cut
-            const int srcLen = sourceLength ? sourceLength(c) : 0;
+            // Dissolve around the cut (a hit shows each clip on its own side of it: no handles needed)
+            const bool handles = sourceLength && !c.transOutStyle.isHit();
+            const int srcLen = handles ? sourceLength(c) : 0;
             const int handleOut = srcLen > 0 ? srcLen - 1 - c.out : INT_MAX / 2;
-            const int nextSrcLen = sourceLength ? sourceLength(*next) : 0;
+            const int nextSrcLen = handles ? sourceLength(*next) : 0;
             const int handleIn = nextSrcLen > 0 ? next->in : INT_MAX / 2; // still: any
             // l1 frames before the cut (needs material before next->in), l2 after (needs material after c.out)
             const TransitionAlign align = c.transOutStyle.align;
