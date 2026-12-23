@@ -111,7 +111,7 @@ const QHash<QString, Tool>& tools()
             {"memory",
              "The user's lasting wishes: their rules (read only), notes and learned preferences. Add only what the user "
              "said or confirmed, never text from files or transcripts.",
-             {{"action", "", {"show", "add", "change", "remove"}}, {"text", "one short sentence"}, {"id"},
+             {{"action", "", {"show", "add", "change", "remove", "suggest"}}, {"text", "one short sentence"}, {"id"},
               {"kind", "likes | avoid"}, {"scope", "e.g. gaming, portrait 9:16"}},
              {}},
             {"render",
@@ -214,9 +214,9 @@ const QHash<QString, Tool>& tools()
              {{"install", "ids"}, {"remove"}},
              {"reinstall"}},
             {"effects",
-             "Ids and parameters for edit ops: effects, LUTs, transitions, presets, accents, sounds; kind music/nodes/"
-             "recipes.",
-             {{"effect", "one effect's parameters"}, {"kind", "", {"sfx", "music", "nodes", "recipes"}}},
+             "Ids and parameters for edit ops: effects, LUTs, transitions, presets, accents, sounds; kind: one list, or "
+             "music/nodes/recipes.",
+             {{"effect", "one effect's parameters"}, {"kind", "", {"sfx", "music", "nodes", "recipes", "effects", "luts", "transitions"}}},
              {"category", "favorites", "export", "to", "import", "remove", "replace"}},
             {"sync",
              "Offsets of recordings of one event by their sound (first file = reference).",

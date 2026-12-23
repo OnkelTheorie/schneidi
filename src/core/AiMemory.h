@@ -129,11 +129,12 @@ bool applyEdits(std::optional<bool> enabled, const QVector<NoteEdit>& edits,
 qint64 recencyKey(const Note& note);
 
 // What an AI reads of learned preferences (chat, `guide`, `memory`): at most kMaxSelectedPreferences, together at most
-// kMaxPreferenceChars characters (never cut in the middle of one). Specific scope before general, newer (recencyKey,
-// then id) before older. Without `scope` (or when `scope` matches no preference), availableScopes lists existing scopes.
+// kMaxPreferenceChars characters (never cut in the middle of one). Scopes match by words (at least one meaningful word
+// shared); an exact scope before a partial one, both before general, newer (recencyKey, then id) before older.
 struct PreferenceSelection {
     QVector<Note> preferences;
-    QStringList availableScopes;
+    QStringList availableScopes; // all scopes that exist
+    QStringList otherScopes;     // those the wanted scope does not match: their preferences are not handed on
     bool scopeMatched = false;
     bool cut = false;
 };
@@ -141,6 +142,8 @@ QString formatPreference(const Note& note);
 QString scopesLine(const QStringList& scopes, const QString& unmatchedScope = {});
 PreferenceSelection selectPreferences(const Notes& notes, bool adaptOn, const QString& scope = {});
 PreferenceSelection selectPreferences(const QString& scope = {});
+// The line naming the scopes whose preferences were not handed on for `wanted` (empty = none)
+QString scopesNote(const PreferenceSelection& selection, const QString& wanted);
 
 // Rules and notes as a part of an AI's instructions (English frame, the user's words as they are), with how to keep
 // a note and how to learn from criticism. maxChars > 0 (small models): the rules (two thirds when there are

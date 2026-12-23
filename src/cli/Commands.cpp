@@ -1498,8 +1498,8 @@ const QVector<Command>& commands()
            "it; answer 'tiles' with times, clip, optional speech and pixel rect), then rows of up to "
            "20 s with sections, beat grid, cuts, hits, kills, accents, notes and a waveform per audio track. Both "
            "answer with the numbers: offsets [{hit_s, beat_s, off_ms, frame, clip, name}] (each hit next to its "
-           "nearest beat, off_ms > 0 = after it), cuts_off_beat [{at_s, beat_s, off_ms, …}] (cuts more than half a "
-           "frame off their nearest beat), beats {track, bpm, count}, hits_from (per recording: game, hits, kills, "
+           "nearest beat, off_ms > 0 = after it), cuts_off_beat [{at_s, beat_s, off_ms, …}] (cuts a frame or more "
+           "off their nearest beat), beats {track, bpm, count}, hits_from (per recording: game, hits, kills, "
            "cached or why skipped), marks (counts). Hits come from `highlights` (cached per file)"},
           {"review_hits", T::Json, "review: the kill feed to read the hits from: {game:'cs2'} or {region, color, "
                                    "tolerance?} as in `highlights` (default: the game from the folder or file name; a "
@@ -2020,7 +2020,8 @@ const QVector<Command>& commands()
           {"kind", T::String, "'sfx': only the effect sounds; 'music': the moods of the music beds (edit op "
                               "'music_bed'); 'nodes': the node kinds of the compositing graph (edit "
                               "ops 'comp', 'node') with inputs and parameters; 'recipes': ready compositing graphs "
-                              "(edit op comp recipe) with their slots", false, true},
+                              "(edit op comp recipe) with their slots; 'effects', 'luts', 'transitions' (types and "
+                              "luma images): only that list", false, true},
           {"export", T::String, "kind 'recipes': a recipe to write as ZIP (with 'to')"},
           {"to", T::Path, "kind 'recipes': the .zip file export writes"},
           {"import", T::Path, "kind 'recipes': a recipe ZIP to add to the own recipes"},
