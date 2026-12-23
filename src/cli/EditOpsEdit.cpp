@@ -1607,7 +1607,7 @@ void addEditOps(QVector<OpDef>& ops)
                  "invert), push_right/left/down/up (the new shot pushes the old one out in that direction), "
                  "whip_right/left/down/up (a fast push with motion blur, blur 0..100, default 50; eased in_out). "
                  "Hits for cuts on a beat, the picture changes exactly on the cut and they need no spare material: "
-                 "impact (both pictures as a hard negative, then the new one inverted, then normal; default 4 frames), "
+                 "impact (both pictures as a hard black and white negative, then the new one inverted, then normal; default 4 frames), "
                  "zoom_in/zoom_out (rushes towards/away from the viewer through the cut), spin_right/spin_left (turns "
                  "through the cut) - both 1/3 s, blur 0..100, eased in_out -, glitch (torn strips, split colours; 1/4 s). "
                  "ease (wipes, pushes, whips, zooms, spins, luma): linear (default), in, out, in_out. align: center, start, end (relative to the cut). audio_curve: plus3, zero, minus3. "

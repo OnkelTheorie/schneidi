@@ -194,7 +194,9 @@ bool usesVersion10(const Timeline& t)
 {
     for (const Track& track : t.video)
         for (const Clip& c : track.clips)
-            if ((c.isTitle() && c.title.isCode()) || c.transInStyle.isHit() || c.transOutStyle.isHit()) return true;
+            if ((c.isTitle() && c.title.isCode()) || (c.transIn > 0 && c.transInStyle.isHit())
+                || (c.transOut > 0 && c.transOutStyle.isHit()))
+                return true;
     return false;
 }
 

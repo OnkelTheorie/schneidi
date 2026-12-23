@@ -382,6 +382,9 @@ void testHitTransitions(const QString& tmp)
         ProjectData again;
         if (!CHECK(ProjectFile::fromJson(json, path, &again, &err))) continue;
         CHECK(again.timeline.video[0].clips[0].transOutStyle == st);
+        // Only the style of a transition that is gone: nothing of it is written, older versions may read the file
+        d.timeline.video[0].clips[0].transOut = 0;
+        CHECK(QJsonDocument::fromJson(ProjectFile::toJson(d, path)).object().value("version").toInt() < 10);
     }
 }
 

@@ -15,6 +15,9 @@ namespace {
 
 // ---------- impact ----------
 
+// The negatives have no colour: red would flash cyan
+int negativeGrey(const uint8_t* p) { return 255 - ((54 * p[0] + 183 * p[1] + 19 * p[2] + 128) >> 8); }
+
 // Both negatives at once with the contrast pushed, frames taking turns: the brighter one wins (both read as light on
 // dark), or their difference (hard edges where they cross)
 void impactOverlay(uint8_t* out, const uint8_t* a, const uint8_t* b, int w, int h, bool difference)
@@ -27,10 +30,9 @@ void impactOverlay(uint8_t* out, const uint8_t* a, const uint8_t* b, int w, int 
         for (size_t p = size_t(y0) * w * 4; p < size_t(y1) * w * 4; p += 4) {
             const int aa = a[p + 3], ab = b[p + 3];
             const int both = aa * ab, onlyA = aa * (255 - ab), onlyB = ab * (255 - aa), sum = both + onlyA + onlyB;
-            for (int c = 0; c < 3; ++c) {
-                const int na = 255 - a[p + c], nb = 255 - b[p + c];
-                out[p + c] = sum ? uint8_t((hard(na, nb) * both + na * onlyA + nb * onlyB + sum / 2) / sum) : 0;
-            }
+            const int na = negativeGrey(a + p), nb = negativeGrey(b + p);
+            const uint8_t v = sum ? uint8_t((hard(na, nb) * both + na * onlyA + nb * onlyB + sum / 2) / sum) : 0;
+            out[p] = out[p + 1] = out[p + 2] = v;
             out[p + 3] = uint8_t((sum + 127) / 255);
         }
     });
@@ -39,7 +41,7 @@ void impactOverlay(uint8_t* out, const uint8_t* a, const uint8_t* b, int w, int 
 void negative(uint8_t* out, const uint8_t* in, int w, int h)
 {
     for (size_t p = 0, n = size_t(w) * h * 4; p < n; p += 4) {
-        for (int c = 0; c < 3; ++c) out[p + c] = in[p + 3] ? uint8_t(255 - in[p + c]) : 0;
+        out[p] = out[p + 1] = out[p + 2] = in[p + 3] ? uint8_t(negativeGrey(in + p)) : 0;
         out[p + 3] = in[p + 3];
     }
 }

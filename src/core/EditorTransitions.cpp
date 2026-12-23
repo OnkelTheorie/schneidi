@@ -244,6 +244,20 @@ std::optional<Timeline> Editor::withTransitions(int frame, std::optional<Transit
         fitTransitions(tl, touched, sourceLength());
         miss = missing();
     }
+    // No material for the wanted one: a transition that was there stays
+    for (const auto& [l, r] : miss) {
+        const Clip* oldLeft = TimelineOps::findClip(cur, l);
+        const Clip* oldRight = TimelineOps::findClip(cur, r);
+        if (!oldLeft || !oldRight || oldLeft->transOut <= 0 || oldRight->transIn <= 0) continue;
+        Clip* left = TimelineOps::findClip(tl, l);
+        Clip* right = TimelineOps::findClip(tl, r);
+        left->transOut = oldLeft->transOut;
+        left->transOutStyle = oldLeft->transOutStyle;
+        left->transOutAlone = oldLeft->transOutAlone;
+        right->transIn = oldRight->transIn;
+        right->transInStyle = oldRight->transInStyle;
+        right->transInAlone = oldRight->transInAlone;
+    }
     if (lacking) *lacking = miss;
     return tl;
 }
@@ -372,9 +386,12 @@ bool Editor::setTransitionStyle(int leftId, int rightId, const TransitionStyle& 
     if (st.isHit() && ref.kind == TrackKind::Audio) st.type = old.type; // sound has no hits
     if (l) l->transOutStyle = st;
     if (r) r->transInStyle = st;
-    // To a hit or away from one: the length made for the new kind (a second of flashes, a dissolve of 4 frames)
+    // To a hit or away from one: the length made for the new kind (a second of flashes, a dissolve of 4 frames).
+    // Between two hits only the default length changes, one set by hand stays
     const int length = EditDefaults::transitionFrames(m_project->fps(), st.type);
-    const bool otherLength = had && st.type != old.type && (st.isHit() || old.isHit());
+    const bool byHand = st.isHit() && old.isHit()
+                        && (l ? l->transOut : r->transIn) != EditDefaults::transitionFrames(m_project->fps(), old.type);
+    const bool otherLength = had && st.type != old.type && (st.isHit() || old.isHit()) && !byHand;
     if (otherLength) {
         if (l) l->transOut = length;
         if (r) r->transIn = length;

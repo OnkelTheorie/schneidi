@@ -284,10 +284,12 @@ void testHits()
         CHECK(render(lone, 0) != render(lone, 12));
         CHECK(render(lone, 10) == render(lone, 12));
     }
-    // Impact: both pictures at once before the cut, then the new one as a negative, then as it is
+    // Impact: both pictures at once before the cut, then the new one as a negative without colour, then as it is
     const Timeline impact = cut(TransitionType::Impact);
     const QImage neg = render(impact, 25);
-    CHECK(all(neg, QRect(20, 20, 280, 140), QColor(255 - 30, 255 - 60, 255 - 220)));
+    CHECK(all(neg, QRect(20, 20, 280, 140), QColor(189, 189, 189)));
+    const QColor both = render(impact, 24).pixelColor(160, 90);
+    CHECK(both.red() == both.green() && both.green() == both.blue());
     CHECK(render(impact, 29) == render(impact, 30));
     // Zoom and spin: without blur the picture is sharp; the blur setting smears it
     for (TransitionType t : {TransitionType::ZoomOut, TransitionType::SpinLeft}) {
@@ -316,6 +318,9 @@ void testHitInspector()
     d.timeline = cut(TransitionType::ZoomIn);
     for (Clip& c : d.timeline.video[0].clips) c.mediaPath = "/x/a.mp4";
     d.timeline.video[0].clips[0].transOutStyle.ease = d.timeline.video[0].clips[1].transInStyle.ease = MotionEase::InOut;
+    // The default length, not one set by hand (that one would stay from hit to hit)
+    d.timeline.video[0].clips[0].transOut = d.timeline.video[0].clips[1].transIn =
+        EditDefaults::transitionFrames(p.fps(), TransitionType::ZoomIn);
     MediaInfo m;
     m.path = "/x/a.mp4";
     m.length = 35; // no material after the first clip ...

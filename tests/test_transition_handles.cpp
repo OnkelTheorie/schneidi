@@ -236,5 +236,27 @@ int main(int argc, char** argv)
         CHECK_EQ(c.transIn + c.transOut, 0);
         CHECK(!c.transInStyle.isHit() && !c.transOutStyle.isHit());
     }
+    // A dissolve over picture and sound where only the sound has the material: the hit on the picture stays
+    p.edit("audio material", [](Timeline& tl) {
+        for (Clip& c : tl.audio[0].clips) c.in = 300, c.out = 300 + 99;
+    });
+    const auto before = spanOf(p);
+    CHECK(!ed.addTransitions(100, TransitionStyle{}).isEmpty());
+    CHECK(spanOf(p).style == impact);
+    CHECK_EQ(spanOf(p).length(), before.length());
+    CHECK(p.timeline().audio[0].clips[0].transOut > 0);
+    // From one hit to another a length set by hand stays, the default follows the kind
+    setup(p, 900, 0);
+    TransitionStyle zoom;
+    zoom.choose(TransitionType::ZoomIn);
+    CHECK(ed.addTransitionAt(1, 2, zoom));
+    ed.setTransitionLength(1, 2, 14);
+    zoom.type = TransitionType::ZoomOut;
+    CHECK(ed.setTransitionStyle(1, 2, zoom));
+    CHECK_EQ(spanOf(p).length(), 14);
+    setup(p, 900, 0);
+    CHECK(ed.addTransitionAt(1, 2, zoom));
+    CHECK(ed.setTransitionStyle(1, 2, impact));
+    CHECK_EQ(spanOf(p).length(), EditDefaults::transitionFrames(p.fps(), TransitionType::Impact));
     return Check::result();
 }
