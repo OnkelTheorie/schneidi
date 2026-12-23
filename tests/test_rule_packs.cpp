@@ -4,15 +4,21 @@
 // hand on, nothing in a work folder.
 #include "check.h"
 
+#include "app/RulePacksDialog.h"
+#include "app/Theme.h"
 #include "cli/Commands.h"
 #include "cli/Sandbox.h"
 #include "core/AiMemory.h"
 #include "core/RulePacks.h"
 
-#include <QCoreApplication>
+#include <QApplication>
 #include <QDir>
 #include <QFile>
 #include <QJsonObject>
+#include <QLabel>
+#include <QListWidget>
+#include <QPlainTextEdit>
+#include <QPushButton>
 #include <QTemporaryDir>
 
 #include <algorithm>
@@ -129,13 +135,68 @@ void packs()
     CHECK(RulePacks::setOn(own[0].id, true) && RulePacks::prompt().contains("## " + own[0].name));
 }
 
+// The window: a file is shown first (hidden characters too) and only then taken over, off; the tick switches at once;
+// what does not fit is refused with a message and the tick goes back. RULE_PACKS_SHOT=<folder> saves pictures
+void dialog()
+{
+    for (const RulePacks::Pack& p : RulePacks::all()) p.builtin ? RulePacks::setOn(p.id, false) : RulePacks::remove(p.id);
+    QTemporaryDir dir;
+    const auto file = [&dir](const QString& name, const QByteArray& data) {
+        QFile f(dir.filePath(name));
+        if (CHECK(f.open(QIODevice::WriteOnly))) f.write(data);
+        return f.fileName();
+    };
+    const QString shots = qEnvironmentVariable("RULE_PACKS_SHOT");
+    RulePacksDialog d;
+    d.show();
+    const auto shoot = [&](const char* name) {
+        QCoreApplication::processEvents();
+        if (!shots.isEmpty()) CHECK(d.grab().save(QDir(shots).filePath(name)));
+    };
+    auto* list = d.findChild<QListWidget*>("packs_list");
+    auto* text = d.findChild<QPlainTextEdit*>("packs_text");
+    auto* take = d.findChild<QPushButton*>("packs_take");
+    auto* removeButton = d.findChild<QPushButton*>("packs_remove");
+    auto* message = d.findChild<QLabel*>("packs_message");
+    auto* hiddenNote = d.findChild<QLabel*>("packs_hidden");
+    if (!CHECK(list && text && take && removeButton && message && hiddenNote)) return;
+    const int own = list->count();
+    CHECK(own >= 5 && !text->toPlainText().isEmpty() && take->isHidden() && removeButton->isHidden());
+    shoot("packs.png");
+
+    CHECK(!d.preview(file("bild.md", QByteArray("\x89PNG\0\0", 6))) && !message->isHidden());
+    CHECK(d.preview(file("fremd.md", "---\nname: Fremdes\nauthor: jemand\n---\n- schnell \xe2\x80\x8bschneiden")));
+    CHECK(message->isHidden() && !take->isHidden() && !hiddenNote->isHidden());
+    CHECK(text->toPlainText().contains(QString::fromUtf8("‹U+200B›")));
+    CHECK_EQ(list->count(), own); // only looked at so far
+    shoot("packs-new.png");
+    take->click();
+    CHECK_EQ(list->count(), own + 1);
+    CHECK(list->currentItem()->text().startsWith("Fremdes") && list->currentItem()->checkState() == Qt::Unchecked);
+    CHECK(take->isHidden() && !removeButton->isHidden() && RulePacks::prompt().isEmpty());
+    list->currentItem()->setCheckState(Qt::Checked);
+    CHECK(RulePacks::prompt().contains("schneiden"));
+
+    // Two long ones do not fit beside it
+    for (const char c : {'a', 'b'}) {
+        CHECK(d.preview(file("lang.md", QByteArray("---\nname: Lang ") + c + "\n---\n" + QByteArray(RulePacks::kMaxText - 10, c))));
+        take->click();
+        list->currentItem()->setCheckState(Qt::Checked);
+        CHECK_EQ(int(list->currentItem()->checkState()), int(c == 'a' ? Qt::Checked : Qt::Unchecked));
+        CHECK_EQ(message->isHidden(), c == 'a');
+    }
+    shoot("packs-full.png");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
-    QCoreApplication app(argc, argv);
+    QApplication app(argc, argv);
+    Theme::apply(app);
     format();
     hidden();
     packs();
+    dialog();
     return Check::result();
 }
