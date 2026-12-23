@@ -125,6 +125,7 @@ The short version, one line per item. **Every detail is in [FEATURES.md](FEATURE
 - Multicam with up to 16 angles at once, synced by sound
 - Text-based editing: delete words in the transcript to cut them
 - Speed ramps and smooth slow motion with own optical flow
+- Adjustment clips: one grade, blur or zoom over every track below; transitions that hit on the cut (impact, zoom, spin, glitch)
 - A two-up/four-up trim view while dragging an edit; the timeline never zooms or scrolls unless you do it
 - Video stabilization; the preview on a second monitor
 - An overview strip of the whole timeline above the detail view (optional)
@@ -143,7 +144,9 @@ The short version, one line per item. **Every detail is in [FEATURES.md](FEATURE
 **Compositing and titles**
 - Node graph or layer stack on any clip: masks, chroma/luma keyer, recipes in one click
 - Point, planar (four-corner) and face tracking; text behind an object; shapes and drawing on the video
-- Titles with looks and real 3D text; word-by-word captions; your own FFmpeg filter or GLSL shader as an effect
+- Code clips: a small script draws the picture (charts, cards, animated graphics) and stays editable; scripts from others run only after you allow them
+- Glow, sparkles and echoes around a cut-out person
+- Titles with looks, a typewriter and real 3D text; word-by-word captions; your own FFmpeg filter or GLSL shader as an effect
 - Speech recognition on your computer with an accurate, a fast and an optional very fast model, a word list for names and slang; shorter subtitles for vertical videos
 
 **Color**
@@ -176,6 +179,8 @@ The short version, one line per item. **Every detail is in [FEATURES.md](FEATURE
 - AI chat in the app (Claude, OpenAI-compatible, Ollama), automatic or review mode
 - `schneidi-cli` and an MCP server – locally, live in the open app, or over HTTP on a server
 - A searchable index of your footage, highlights, beats, sync by sound, a finished short in one call
+- Your own rules and notes for every AI; rule packs with editing preferences to switch on, import and pass on
+- A voiced picture story from a script, the pictures timed to the words
 - A compact MCP tool list (about 3,500 tokens), details on demand
 
 ## How mature is it?
@@ -218,6 +223,8 @@ edges; never a default.
 | Voice input in the AI chat, subtitle copy/paste and style per cue, automation Latch | 0.28 | young | Voice input tested with recordings, not yet with many microphones |
 | Input and export color spaces, photo color profiles, color matrix, curve keyframes, scope window | 0.29 | young | Everything is still worked on in 8-bit Rec.709 (no wide-gamut working space yet); the log curves are checked against the makers' formulas, less against real footage; the color matrix runs on the processor; HLG/PQ export carries the SDR picture, it adds no HDR highlights |
 | Camera raw photos (DNG) | 0.29 | young | Photos only, no CinemaDNG video; no raw controls (exposure, white balance) yet; lens corrections and color profiles inside the file are not used, so some phones look a little paler or darker at the corners than their own JPEG |
+| Code clips, adjustment clips, hit transitions, aura/sparkle/echo nodes | 0.30 | young | Code clips are drawn on the processor; tried with our own scripts and those of a few AIs |
+| Rules, notes and rule packs for AIs, picture story from a script | 0.30 | young | An AI usually keeps to rules, there is no guarantee; the voices of the offline text to speech sound plain |
 | Windows build | 0.5 | young | No download yet, build it yourself; tested less than Linux and not in CI |
 | Translations | 0.6 – 0.21 | young | Most languages beyond English and German are translated by AI |
 
@@ -378,15 +385,15 @@ claude mcp add --transport http schneidi http://127.0.0.1:8642/mcp
 What comes next. Plans can still change, and there are no dates. What earlier versions brought is in the
 [release notes](https://github.com/OnkelTheorie/schneidi/releases).
 
-### Next: 0.30 – AI
-An AI can write an effect as code and place it as a clip that stays editable on the timeline. Measured before and after, on
-the same tasks, against an AI without an editor.
+### Next: 0.31 – Edit together
+Several people in one project at the same time, without a cloud: one schneidi is the host.
 
 ### After that
-- **0.31 – Speed:** shorts, the start of an export and the analyses faster
-- **0.32 – Picture quality:** video noise reduction, several corrections in a row on the Color page, adjustment clips
-- **0.33 – Studio 2:** VST3 and LV2 audio plugins, automation curves edited in the Edit timeline
-- **0.34 – Plugins:** OpenFX effects and own extensions
+- **0.32 – Speed:** shorts, the start of an export and the analyses faster
+- **0.33 – Picture quality:** video noise reduction, several corrections in a row on the Color page
+- **0.34 – Studio 2:** audio plugins (VST3, LV2), automation curves edited in the Edit timeline
+- **0.35 – Plugins:** OpenFX effects and own extensions
+- **0.36 – Exchange:** AAF and FCPXML for sound studios and colorists
 - **1.0 beta**, then **1.0:** only fixes from the beta on; the project format stays compatible from there
 
 ### Ideas for later (no order, not promised)

@@ -1878,9 +1878,15 @@ void testMemory()
             panel->sendText("Mit Paket");
             CHECK(waitFor([&] { return !chat->busy(); }));
             const QString last = lastUserText(fake.requests.last().body);
-            CHECK_EQ(last.contains("the user changed their rule packs") && last.contains("## Talking head"), told);
+            CHECK_EQ(last.contains("the user changed their rule packs") && last.contains("| name: Talking head"), told);
         }
+        // Off again, and the instructions are rebuilt before the next request: the history still says it is on
         CHECK(RulePacks::setOn("builtin/talking-head", false));
+        chat->refreshSystemPrompt();
+        fake.script = {anthropicText("Ok.")};
+        panel->sendText("Ohne Paket");
+        CHECK(waitFor([&] { return !chat->busy(); }));
+        CHECK(lastUserText(fake.requests.last().body).contains("(none is on)"));
 
         // The project's own rules: foreign ones are only announced (once), accepted ones told once and again when changed
         Project* project = w.liveProject();

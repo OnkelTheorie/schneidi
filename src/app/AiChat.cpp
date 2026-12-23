@@ -445,8 +445,10 @@ QString AiChat::systemPrompt(bool adaptOn, bool offered) const
     // The user's rules and notes (core/AiMemory.h), built from the exact adapt/offered values the caller cached
     if (const QString memory = AiMemory::prompt(m_compact ? kCompactMemory : 0, {}, adaptOn, offered); !memory.isEmpty())
         parts << memory;
-    m_toldPacks = RulePacks::prompt(m_compact ? kCompactPacks : 0);
-    if (!m_toldPacks.isEmpty()) parts << m_toldPacks;
+    const QString packs = RulePacks::prompt(m_compact ? kCompactPacks : 0);
+    // Rebuilt in a running chat: a note in the history may still say something else, send() compares with that
+    if (m_system.isEmpty()) m_toldPacks = packs;
+    if (!packs.isEmpty()) parts << packs;
     return parts.join("\n\n");
 }
 

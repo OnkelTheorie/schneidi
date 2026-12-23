@@ -1627,7 +1627,7 @@ void addAudioOps(QVector<OpDef>& ops)
         << OpDef{"mixer", "{op:'mixer', track:'A1'|'master', volume_db?|target_lufs?, pan?, depth?, center?, lfe_db?, "
                           "mute?, solo?, limiter?, limiter_db?, compressor?, eq?}",
                  "track faders like the Mixer; the master has volume_db, limiter (on/off) and limiter_db (ceiling, "
-                 "default -1). target_lufs measures the mix (master) or the track alone and sets the fader so it "
+                 "-1.2 in a new project). target_lufs measures the mix (master) or the track alone and sets the fader so it "
                  "reaches that loudness (e.g. -14 for streaming; turn the limiter on first). Tracks also have a "
                  "compressor and an EQ (before the fader)",
                  "compressor:{on?, threshold_db? (-60..0, default -20), ratio? (1..100, default 4), attack_ms? "
