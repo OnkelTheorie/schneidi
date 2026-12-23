@@ -8,6 +8,7 @@
 #include "cli/Commands.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
+#include "core/SfxSynth.h"
 #include "core/ReviewSheet.h"
 
 #include "render_check.h"
@@ -236,6 +237,38 @@ int main(int argc, char** argv)
         const auto sheet = run("render", {{"project", beds}, {"out", dir.filePath("beds.png")}, {"review", "sheet"},
                                           {"beats_track", "A2"}, {"review_hits", false}});
         CHECK(std::abs(sheet["beats"]["bpm"].toDouble() - 100) < 1);
+    }
+
+    {
+        std::printf("review takes the music, not the speaker, for the beat grid\n");
+        const QString talk = dir.filePath("talk.schneidi");
+        const QString voice = dir.filePath("voice.wav"), hit = SfxSynth::cachedFile(SfxSynth::Kind::Hit, 1, 0);
+        CHECK(QFile::copy(song, voice));
+        CHECK(!run("new", {{"project", talk}, {"width", 640}, {"height", 360}, {"fps", 25},
+                           {"media", QJsonArray{voice, song, hit}}}).contains("error"));
+        CHECK(!run("edit", {{"project", talk},
+                            {"ops", QJsonArray{QJsonObject{{"op", "place"}, {"media", voice}, {"at", 0}, {"track", "A1"}},
+                                               QJsonObject{{"op", "place"}, {"media", hit}, {"at", 0}, {"track", "A2"}},
+                                               QJsonObject{{"op", "place"}, {"media", song}, {"at", 0}, {"track", "A3"}}}}})
+                   .contains("error"));
+        ProjectData d;
+        CHECK(ProjectFile::load(talk, &d, nullptr));
+        MediaTranscript tr{0, "en", {}};
+        for (int i = 0; i < 16; ++i) tr.words << TranscriptWord{i * 500, i * 500 + 400, "word"};
+        for (MediaInfo& m : d.media)
+            if (m.path.endsWith("voice.wav")) m.transcripts = {tr};
+        CHECK(ProjectFile::save(d, talk, nullptr));
+        const auto sheet = [&] {
+            return run("render", {{"project", talk}, {"out", dir.filePath("talk.png")}, {"review", "sheet"},
+                                  {"review_hits", false}, {"overwrite", true}});
+        };
+        CHECK_EQ(sheet().value("beats").toObject().value("track").toString(), QString("A3"));
+        // Without music there is no grid
+        d.timeline.audio[2].clips.clear();
+        CHECK(ProjectFile::save(d, talk, nullptr));
+        const QJsonObject none = sheet();
+        CHECK(!none.contains("beats"));
+        CHECK(QJsonDocument(none).toJson().contains("no music track"));
     }
 
     const QByteArray before = fileHash(project);
