@@ -1019,7 +1019,7 @@ void test(const QString& dir)
         const qint64 compactChars = sys.size() + QJsonDocument(o1.body["tools"].toArray()).toJson(QJsonDocument::Compact).size();
         std::printf("       request: full %lld, short %lld characters\n", (long long)fullChars, (long long)compactChars);
         // The short request saves mainly the guide now (the tool list itself is short since cli/ToolText.h)
-        CHECK(compactChars * 3 < fullChars * 2);
+        CHECK(compactChars + 5000 < fullChars); // the main guide is short itself since 0.30: a third less is not possible any more
         if (const QString d = qEnvironmentVariable("AI_CHAT_DUMP"); !d.isEmpty()) {
             QFile f(d + "/request-compact.json");
             if (f.open(QIODevice::WriteOnly)) f.write(QJsonDocument(o1.body).toJson());

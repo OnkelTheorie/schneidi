@@ -74,6 +74,11 @@ void hidden()
 
 void packs()
 {
+    // The settings folder of a test stays between runs: start without what the last one left (only ever in that folder)
+    const QString home = QDir(qEnvironmentVariable("SCHNEIDI_TEST_SETTINGS")).absolutePath();
+    if (!CHECK(!qEnvironmentVariableIsEmpty("SCHNEIDI_TEST_SETTINGS") && QDir(RulePacks::folder()).absolutePath().startsWith(home + '/'))) return;
+    for (const RulePacks::Pack& p : RulePacks::all())
+        CHECK(p.builtin ? RulePacks::setOn(p.id, false) : RulePacks::remove(p.id));
     const QVector<RulePacks::Pack> own = RulePacks::all();
     CHECK(own.size() >= 5);
     CHECK(std::all_of(own.begin(), own.end(), [](const RulePacks::Pack& p) {
@@ -109,7 +114,7 @@ void packs()
     // All that are on stay under one limit; a refused one changes nothing
     QStringList ids;
     for (const char c : {'a', 'b'})
-        ids << RulePacks::install({{}, QString("Lang %1").arg(c), {}, {}, QString(RulePacks::kMaxText - 20, c)});
+        ids << RulePacks::install({{}, QString("Lang %1").arg(c), {}, {}, QString(RulePacks::kMaxText, c)});
     CHECK(RulePacks::setOn(ids[0], true));
     CHECK(!RulePacks::setOn(ids[1], true, &err) && !err.isEmpty());
     CHECK(!pack(ids[1])->on && pack(ids[0])->on);
