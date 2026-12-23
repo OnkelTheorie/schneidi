@@ -399,6 +399,38 @@ void checkReferences(const QString& refDir, const QString& dir)
 
 } // namespace
 
+// AAC: FFmpeg's encoder put clicks into loud, sudden sounds (its TNS and PNS tools; a shout over game sound came out with
+// jumps of half of full scale). Sudden noise over a hum: the file stays close to the mix. Error with the tools about
+// 0.016, without 0.005
+void checkAacClicks(const QString& dir)
+{
+    const QString source = Check::makeMedia(dir + "/burst.wav", {"-f", "lavfi", "-i",
+                                            "aevalsrc=0.7*(random(0)*2-1)*exp(-60*mod(t\\,0.23))+0.2*sin(2*PI*180*t):s=48000:d=8",
+                                            "-c:a", "pcm_s24le"});
+    if (!CHECK(!source.isEmpty())) return;
+    Timeline tl;
+    tl.video.resize(1);
+    tl.audio.resize(1);
+    Clip c = clip(1, 0, 0, kFrames - 1, 0);
+    c.mediaPath = source;
+    tl.audio[0].clips << c;
+    ExportSettings s;
+    s.path = dir + "/burst.m4a";
+    s.format = kFmt;
+    s.audioCodec = "aac";
+    s.audioBitrateK = 320;
+    if (!CHECK(run(tl, s))) return;
+    const std::vector<float> got = decode(s.path), want = mix(tl, kFmt.rate, kRate, 0, int64_t(kFrames) * kRate / 25);
+    const size_t n = std::min(got.size(), want.size());
+    if (!CHECK(n > size_t(kRate) * 8)) return;
+    double sum = 0;
+    size_t count = 0;
+    for (size_t i = 8000; i + 8000 < n; ++i, ++count) sum += std::pow(double(got[i]) - double(want[i]), 2);
+    const double rms = std::sqrt(sum / double(count));
+    std::printf("  AAC 320 kbit/s: Fehler %.4f\n", rms);
+    CHECK(rms < 0.010);
+}
+
 int main(int argc, char** argv)
 {
     Check::initEnv();
@@ -421,6 +453,7 @@ int main(int argc, char** argv)
     if (!CHECK(!g_src.isEmpty())) return Check::result();
     std::printf("Erzeugte Quelle:\n");
     checkGenerated(tmp.path());
+    checkAacClicks(tmp.path());
     std::printf("Tonspuren getrennt:\n");
     checkSeparate(tmp.path());
 

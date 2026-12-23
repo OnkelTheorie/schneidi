@@ -1679,9 +1679,11 @@ const QVector<Command>& commands()
                      "still, 10-30 = a fast game or handheld), how many cuts and how bright (media file), or which "
                      "clips play there (project). Cheap: read it first, then pick the detailed analysis (`silence`, "
                      "`scenes`, `peaks`, `transcribe`, `frames`) for the parts that matter.",
-         {{"file", T::Path, "media file or project (.schneidi)", false, true},
+         {{"file", T::Path, "media file or project (.schneidi or \"@app\")", false, true},
           {"files", T::Paths, "several media files (one overview each)"},
-          {"window", T::Time, "length of a stretch (default: about 1/20 of the whole, on whole seconds)"},
+          {"from", T::Time, "start of the range (a media file: in its own time)"},
+          {"to", T::Time, "end of the range"},
+          {"window", T::Time, "length of a stretch (default: about 1/20 of the range, on whole seconds)"},
           {"timeline", T::String, "for a project: which timeline (default: the open one)"},
           {"audio_stream", T::Integer, "for a media file: which audio stream, 0 = first"},
           {"project", T::Path, "count frames in this project's frame rate"},
@@ -2625,6 +2627,10 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
                 }
                 ops = only;
                 o.remove("params");
+                o.remove("summary");
+                o.remove("positional");
+                o["general"] = "general edit parameters, rules and answer format: help {command:'edit'} "
+                               "(CLI: schneidi-cli help edit)";
                 if (!hints.isEmpty()) o["hint"] = hints.join("; ");
             }
             o["ops"] = ops;

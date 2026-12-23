@@ -164,9 +164,10 @@ void MainWindow::updateTitle()
     if (m_titleLabel) m_titleLabel->setFullText(shown);
 }
 
-void MainWindow::setProjectPath(const QString& path)
+void MainWindow::setProjectPath(const QString& path, bool another)
 {
     m_projectPath = path;
+    if (m_deliver) m_deliver->setProjectFile(path, another);
     m_saveSuggestion.clear();
     if (!path.isEmpty() && !m_autosaveDisabled) addRecent(path); // test run: do not touch the user's list
     updateTitle();
@@ -533,7 +534,7 @@ bool MainWindow::applyLoaded(ProjectData data, const QString& path, bool ask)
     OpenTrace::mark("engine showTimeline");
     m_timeline->view()->setPlayhead(data.playhead);
     restoreViews(data);
-    setProjectPath(path);
+    setProjectPath(path, !m_reloadingSame);
     OpenTrace::mark("views restored, path set");
     // Missing media ("Media Offline"): looked for near their old places in the background, the project is usable
     // meanwhile; only what is not found clearly is asked about (MainWindowRelink.cpp)
@@ -630,6 +631,10 @@ bool MainWindow::saveAs()
     QString suggestion = !m_projectPath.isEmpty()     ? m_projectPath
                          : !m_saveSuggestion.isEmpty() ? m_saveSuggestion
                                                        : QDir::home().filePath(T("Unbenannt.%1").arg(ProjectFile::Extension));
+    // Exported before it was ever saved: the name that export got
+    if (m_projectPath.isEmpty() && m_deliver)
+        if (const QString name = m_deliver->chosenName(); !name.isEmpty())
+            suggestion = QFileInfo(suggestion).dir().filePath(name + "." + ProjectFile::Extension);
     // A new project and the user chose a folder of their own for projects (Settings): its name there
     if (m_projectPath.isEmpty() && SettingsDialog::storedOwnFolder()) {
         const QString folder = SettingsDialog::storedFolder();
@@ -666,7 +671,7 @@ bool MainWindow::saveTo(const QString& path)
         return false;
     }
     m_project->markSaved();
-    setProjectPath(path);
+    setProjectPath(path, false);
     removeAutosave();
     return true;
 }

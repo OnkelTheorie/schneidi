@@ -528,13 +528,91 @@ QString aspectText(double r)
     return QString("%1:1").arg(num(r, 2));
 }
 
+constexpr double kBarTolerance = 0.02;
+
+QRectF clipRectAt(const Clip& c, double aspect, QSizeF frame, int ct)
+{
+    if (frame.isEmpty()) return {};
+    if (c.isTitle()) {
+        const double W = frame.width(), H = frame.height();
+        const auto p = Shapes::placeAt(c, ct, W, H);
+        QRectF r(p.center.x() - p.w / 2.0, p.center.y() - p.h / 2.0, p.w, p.h);
+        if (Keys::hasTransform(c)) {
+            const double zx = Keys::valueAt(c, AnimParam::ZoomX, ct), zy = Keys::valueAt(c, AnimParam::ZoomY, ct);
+            const double x = Keys::valueAt(c, AnimParam::PosX, ct), y = Keys::valueAt(c, AnimParam::PosY, ct);
+            const auto map = [&](QPointF pt) {
+                return QPointF((W - W * zx) / 2 + x + pt.x() * zx, (H - H * zy) / 2 - y + pt.y() * zy);
+            };
+            r = QRectF(map(r.topLeft()), map(r.bottomRight())).normalized();
+        }
+        return r;
+    }
+    if (c.transform.hasBlurFill()) return QRectF(0, 0, frame.width(), frame.height());
+    if (aspect <= 0) return {};
+    const QSizeF fitted = MediaAspect::fit(aspect, frame);
+    const double zx = c.transform.transformOn ? std::abs(Keys::valueAt(c, AnimParam::ZoomX, ct)) : 1.0;
+    const double zy = c.transform.transformOn ? std::abs(Keys::valueAt(c, AnimParam::ZoomY, ct)) : 1.0;
+    const double px = c.transform.transformOn ? Keys::valueAt(c, AnimParam::PosX, ct) : 0.0;
+    const double py = c.transform.transformOn ? Keys::valueAt(c, AnimParam::PosY, ct) : 0.0;
+    const double cl = c.transform.cropOn ? std::max(0.0, Keys::valueAt(c, AnimParam::CropLeft, ct)) : 0.0;
+    const double cr = c.transform.cropOn ? std::max(0.0, Keys::valueAt(c, AnimParam::CropRight, ct)) : 0.0;
+    const double ctCrop = c.transform.cropOn ? std::max(0.0, Keys::valueAt(c, AnimParam::CropTop, ct)) : 0.0;
+    const double cb = c.transform.cropOn ? std::max(0.0, Keys::valueAt(c, AnimParam::CropBottom, ct)) : 0.0;
+    const double left = frame.width() / 2.0 + px + (-fitted.width() / 2.0 + cl) * zx;
+    const double right = frame.width() / 2.0 + px + (fitted.width() / 2.0 - cr) * zx;
+    const double top = frame.height() / 2.0 - py + (-fitted.height() / 2.0 + ctCrop) * zy;
+    const double bottom = frame.height() / 2.0 - py + (fitted.height() / 2.0 - cb) * zy;
+    return right > left && bottom > top ? QRectF(left, top, right - left, bottom - top) : QRectF();
+}
+
+// Area of the union of axis-aligned rectangles clipped to `bounds`
+double unionArea(const QVector<QRectF>& rects, const QRectF& bounds)
+{
+    QVector<QRectF> clipped;
+    clipped.reserve(rects.size());
+    QVector<double> xs;
+    xs.reserve(rects.size() * 2);
+    for (const QRectF& r : rects) {
+        const QRectF c = r.intersected(bounds);
+        if (c.isEmpty()) continue;
+        clipped << c;
+        xs << c.left() << c.right();
+    }
+    if (clipped.isEmpty()) return 0.0;
+    std::sort(xs.begin(), xs.end());
+    double total = 0.0;
+    QVector<QPair<double, double>> ys;
+    ys.reserve(clipped.size());
+    for (int i = 0; i + 1 < xs.size(); ++i) {
+        const double x0 = xs[i], x1 = xs[i + 1];
+        if (x1 - x0 <= 1e-9) continue;
+        const double xm = 0.5 * (x0 + x1);
+        ys.clear();
+        for (const QRectF& c : clipped)
+            if (c.left() < xm && c.right() > xm) ys.append({c.top(), c.bottom()});
+        if (ys.isEmpty()) continue;
+        std::sort(ys.begin(), ys.end());
+        double dy = 0.0, curA = ys[0].first, curB = ys[0].second;
+        for (int j = 1; j < ys.size(); ++j) {
+            if (ys[j].first <= curB) curB = std::max(curB, ys[j].second);
+            else {
+                dy += curB - curA;
+                curA = ys[j].first;
+                curB = ys[j].second;
+            }
+        }
+        dy += curB - curA;
+        total += (x1 - x0) * dy;
+    }
+    return total;
+}
+
 bool clipFillsFrame(const Clip& c, double aspect, QSizeF frame, int tFrom, int tTo)
 {
     if (frame.isEmpty()) return false;
     if (c.transform.hasBlurFill()) return true;
     if (aspect <= 0) return false;
     const double frameArea = frame.width() * frame.height();
-    const QSizeF fitted = MediaAspect::fit(aspect, frame);
 
     QVector<int> times{tFrom, tTo, tFrom + (tTo - tFrom) / 2};
     static const QVector<AnimParam> kParams{AnimParam::ZoomX,    AnimParam::ZoomY,    AnimParam::PosX,
@@ -547,20 +625,8 @@ bool clipFillsFrame(const Clip& c, double aspect, QSizeF frame, int tFrom, int t
 
     const QRectF frameRect(0, 0, frame.width(), frame.height());
     for (int t : times) {
-        const double zx = c.transform.transformOn ? std::abs(Keys::valueAt(c, AnimParam::ZoomX, t)) : 1.0;
-        const double zy = c.transform.transformOn ? std::abs(Keys::valueAt(c, AnimParam::ZoomY, t)) : 1.0;
-        const double px = c.transform.transformOn ? Keys::valueAt(c, AnimParam::PosX, t) : 0.0;
-        const double py = c.transform.transformOn ? Keys::valueAt(c, AnimParam::PosY, t) : 0.0;
-        const double cl = c.transform.cropOn ? std::max(0.0, Keys::valueAt(c, AnimParam::CropLeft, t)) : 0.0;
-        const double cr = c.transform.cropOn ? std::max(0.0, Keys::valueAt(c, AnimParam::CropRight, t)) : 0.0;
-        const double ct = c.transform.cropOn ? std::max(0.0, Keys::valueAt(c, AnimParam::CropTop, t)) : 0.0;
-        const double cb = c.transform.cropOn ? std::max(0.0, Keys::valueAt(c, AnimParam::CropBottom, t)) : 0.0;
-        const double left = frame.width() / 2.0 + px + (-fitted.width() / 2.0 + cl) * zx;
-        const double right = frame.width() / 2.0 + px + (fitted.width() / 2.0 - cr) * zx;
-        const double top = frame.height() / 2.0 - py + (-fitted.height() / 2.0 + ct) * zy;
-        const double bottom = frame.height() / 2.0 - py + (fitted.height() / 2.0 - cb) * zy;
-        const QRectF pic = right > left && bottom > top ? QRectF(left, top, right - left, bottom - top) : QRectF();
-        if (1.0 - area(pic.intersected(frameRect)) / frameArea >= 0.02) return false;
+        const QRectF pic = clipRectAt(c, aspect, frame, t);
+        if (1.0 - area(pic.intersected(frameRect)) / frameArea >= kBarTolerance) return false;
     }
     return true;
 }
@@ -571,7 +637,7 @@ bool clipLeavesBars(const Clip& c, double aspect, QSizeF frame, int tFrom, int t
     const double frameArea = frame.width() * frame.height();
     const QSizeF fitted = MediaAspect::fit(aspect, frame);
     // Ignore shape differences under 2 % of the frame
-    if (1.0 - (fitted.width() * fitted.height()) / frameArea < 0.02) return false;
+    if (1.0 - (fitted.width() * fitted.height()) / frameArea < kBarTolerance) return false;
     return !clipFillsFrame(c, aspect, frame, tFrom, tTo);
 }
 
@@ -606,20 +672,9 @@ bool fileMayBeSeeThrough(const QString& path)
     return seeThrough;
 }
 
-bool clipIsOpaque(const Clip& b, int tFrom, int tTo)
+bool clipEffectsOpaque(const Clip& b)
 {
-    if (!b.isTitle() && fileMayBeSeeThrough(b.mediaPath)) return false;
-    if (b.transform.compositeOn) {
-        if (Keys::animated(b, AnimParam::Opacity)) {
-            QVector<int> times{tFrom, tTo, tFrom + (tTo - tFrom) / 2};
-            for (int t : Keys::keyTimes(b, {AnimParam::Opacity}))
-                if (t >= tFrom && t <= tTo) times << t;
-            for (int t : times)
-                if (Keys::valueAt(b, AnimParam::Opacity, t) < 99.5) return false;
-        } else if (b.transform.opacity < 99.5) {
-            return false;
-        }
-    }
+    if (b.isTitle() ? Keys::hasCrop(b) : fileMayBeSeeThrough(b.mediaPath)) return false; // a cropped title: cut away
     for (const EffectInstance& e : b.effects) {
         if (!e.enabled) continue;
         if (e.effectId == Comp::kEffectId || e.effectId == Shapes::kClipShapeEffect
@@ -632,8 +687,24 @@ bool clipIsOpaque(const Clip& b, int tFrom, int tTo)
     return true;
 }
 
-std::optional<QPair<int, int>> opaqueFullFrameSpan(const Clip& b, const Track& track, int lo, int hi, QSizeF frame,
-                                                   const std::function<double(const Clip&)>& aspectOf)
+bool clipIsOpaque(const Clip& b, int tFrom, int tTo)
+{
+    if (!clipEffectsOpaque(b)) return false;
+    if (b.transform.compositeOn) {
+        if (Keys::animated(b, AnimParam::Opacity)) {
+            QVector<int> times{tFrom, tTo, tFrom + (tTo - tFrom) / 2};
+            for (int t : Keys::keyTimes(b, {AnimParam::Opacity}))
+                if (t >= tFrom && t <= tTo) times << t;
+            for (int t : times)
+                if (Keys::valueAt(b, AnimParam::Opacity, t) < 99.5) return false;
+        } else if (b.transform.opacity < 99.5) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<QPair<int, int>> clipOpaqueTimeSpan(const Clip& b, const Track& track, int lo, int hi, double fps)
 {
     if (!b.enabled || b.isAdjustment() || b.isNested() || b.end() <= lo || b.start >= hi) return std::nullopt;
     int opA = b.start + std::max(0, b.fadeIn);
@@ -650,9 +721,23 @@ std::optional<QPair<int, int>> opaqueFullFrameSpan(const Clip& b, const Track& t
                                              [&](const Clip& o) { return o.enabled && o.id != b.id && o.start == b.end(); });
         if (!hasRight) opB = std::min(opB, b.end() - b.transOut);
     }
+    // The entry/exit animation of a title (fade, pop, slide): not in its place or see-through meanwhile
+    // (Generators::titleMotion's frames)
+    const auto animated = [&](double seconds) { return int(std::max(1.0, std::round(seconds * (fps > 0 ? fps : 25)))); };
+    if (b.isTitle() && b.title.enter != TitleAnim::None) opA = std::max(opA, b.start + animated(b.title.enterLen));
+    if (b.isTitle() && b.title.exit != TitleAnim::None) opB = std::min(opB, b.end() - animated(b.title.exitLen));
     opA = std::max(lo, opA);
     opB = std::min(hi, opB);
     if (opB <= opA) return std::nullopt;
+    return qMakePair(opA, opB);
+}
+
+std::optional<QPair<int, int>> opaqueFullFrameSpan(const Clip& b, const Track& track, int lo, int hi, QSizeF frame,
+                                                   double fps, const std::function<double(const Clip&)>& aspectOf)
+{
+    const auto span = clipOpaqueTimeSpan(b, track, lo, hi, fps);
+    if (!span) return std::nullopt;
+    const auto [opA, opB] = *span;
 
     const int tFrom = std::max(0, opA - b.start);
     const int tTo = std::max(tFrom, opB - 1 - b.start);
@@ -699,6 +784,128 @@ QVector<QPair<int, int>> joined(QVector<QPair<int, int>> spans)
     return out;
 }
 
+bool clipStaticCoverCandidate(const Clip& b)
+{
+    if (!clipEffectsOpaque(b)) return false;
+    if (b.transform.compositeOn && !Keys::animated(b, AnimParam::Opacity) && b.transform.opacity < 99.5) return false;
+    if (b.transform.transformOn) {
+        if (!Keys::animated(b, AnimParam::Rotation) && std::abs(Keys::staticValue(b, AnimParam::Rotation)) > 0.01)
+            return false;
+        if (!Keys::animated(b, AnimParam::TiltX) && std::abs(Keys::staticValue(b, AnimParam::TiltX)) > 0.01)
+            return false;
+        if (!Keys::animated(b, AnimParam::TiltY) && std::abs(Keys::staticValue(b, AnimParam::TiltY)) > 0.01)
+            return false;
+    }
+    if (b.isTitle()) {
+        if (!b.title.isShape() || b.title.shape.kind != ShapeKind::Rect || b.title.shape.corner > 0.0
+            || b.title.shape.feather > 0.0 || b.title.shape.fill != ShapeFill::Color || b.title.color.alpha() < 255
+            || b.title.shape.readsBelow() || b.title.shape.followClip != 0)
+            return false;
+        if (!Keys::animated(b, AnimParam::ShapeRotation)
+            && std::abs(Keys::staticValue(b, AnimParam::ShapeRotation)) > 0.01)
+            return false;
+    }
+    return true;
+}
+
+bool clipOpaqueAt(const Clip& b, int ct)
+{
+    if (b.transform.compositeOn && Keys::animated(b, AnimParam::Opacity)
+        && Keys::valueAt(b, AnimParam::Opacity, ct) < 99.5)
+        return false;
+    if (b.transform.transformOn) {
+        if (Keys::animated(b, AnimParam::Rotation) && std::abs(Keys::valueAt(b, AnimParam::Rotation, ct)) > 0.01)
+            return false;
+        if (Keys::animated(b, AnimParam::TiltX) && std::abs(Keys::valueAt(b, AnimParam::TiltX, ct)) > 0.01)
+            return false;
+        if (Keys::animated(b, AnimParam::TiltY) && std::abs(Keys::valueAt(b, AnimParam::TiltY, ct)) > 0.01)
+            return false;
+    }
+    if (b.isTitle() && Keys::animated(b, AnimParam::ShapeRotation)
+        && std::abs(Keys::valueAt(b, AnimParam::ShapeRotation, ct)) > 0.01)
+        return false;
+    return true;
+}
+
+// Sub-intervals of [lo, hi) where the union of opaque, unrotated, unmasked pictures across all visible tracks does
+// not cover the frame (split screen on V1..Vn covering the frame leaves none; a real gap or faded/rotated tile stays)
+QVector<QPair<int, int>> frameUncoveredSpans(const Timeline& tl, int lo, int hi, QSizeF frame, double fps,
+                                             const std::function<double(const Clip&)>& aspectOf)
+{
+    if (hi <= lo || frame.isEmpty()) return {};
+    struct CoverClip {
+        const Clip* clip = nullptr;
+        int opA = 0, opB = 0;
+        double aspect = 0;
+    };
+    QVector<CoverClip> candidates;
+    for (int tk = 0; tk < tl.video.size(); ++tk) {
+        if (tl.video[tk].hidden) continue;
+        for (const Clip& b : tl.video[tk].clips) {
+            const auto span = clipOpaqueTimeSpan(b, tl.video[tk], lo, hi, fps);
+            if (!span || !clipStaticCoverCandidate(b)) continue;
+            const double aspect = b.isTitle() ? 0.0 : (aspectOf ? aspectOf(b) : MediaAspect::ofClip(b));
+            if (!b.isTitle() && !b.transform.hasBlurFill() && aspect <= 0) continue;
+            candidates.append({&b, span->first, span->second, aspect});
+        }
+    }
+    if (candidates.isEmpty()) return {{lo, hi}};
+
+    static const QVector<AnimParam> kMediaParams{AnimParam::ZoomX,      AnimParam::ZoomY,     AnimParam::PosX,
+                                                 AnimParam::PosY,       AnimParam::CropLeft,  AnimParam::CropRight,
+                                                 AnimParam::CropTop,    AnimParam::CropBottom, AnimParam::Opacity,
+                                                 AnimParam::Rotation,   AnimParam::TiltX,     AnimParam::TiltY};
+    static const QVector<AnimParam> kShapeParams{AnimParam::ZoomX,      AnimParam::ZoomY,     AnimParam::PosX,
+                                                 AnimParam::PosY,       AnimParam::ShapeWidth, AnimParam::ShapeHeight,
+                                                 AnimParam::ShapeRotation, AnimParam::TitlePosX, AnimParam::TitlePosY,
+                                                 AnimParam::Opacity,    AnimParam::Rotation,  AnimParam::TiltX,
+                                                 AnimParam::TiltY};
+    QVector<int> cuts{lo, hi};
+    for (const CoverClip& cc : candidates) {
+        cuts << cc.opA << cc.opB;
+        const auto& params = cc.clip->isTitle() ? kShapeParams : kMediaParams;
+        for (int kt : Keys::keyTimes(*cc.clip, params)) {
+            const int t = cc.clip->start + kt;
+            if (t > cc.opA && t < cc.opB) cuts << t;
+        }
+    }
+    std::sort(cuts.begin(), cuts.end());
+    cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+
+    const QRectF frameRect(0, 0, frame.width(), frame.height());
+    const double frameArea = frame.width() * frame.height();
+    QVector<QPair<int, int>> uncovered;
+    QVector<QRectF> rects;
+    rects.reserve(candidates.size());
+    for (int i = 0; i + 1 < cuts.size(); ++i) {
+        const int sA = cuts[i], sB = cuts[i + 1];
+        if (sB <= sA) continue;
+        int samples[3] = {sA, sA + (sB - 1 - sA) / 2, sB - 1};
+        int nSamples = 1;
+        if (samples[1] != samples[0]) samples[nSamples++] = samples[1];
+        if (samples[2] != samples[nSamples - 1]) samples[nSamples++] = samples[2];
+
+        bool covered = true;
+        for (int si = 0; si < nSamples; ++si) {
+            const int t = samples[si];
+            rects.clear();
+            for (const CoverClip& cc : candidates) {
+                if (t < cc.opA || t >= cc.opB) continue;
+                const int ct = t - cc.clip->start;
+                if (!clipOpaqueAt(*cc.clip, ct)) continue;
+                const QRectF r = clipRectAt(*cc.clip, cc.aspect, frame, ct);
+                if (!r.isEmpty()) rects << r;
+            }
+            if (1.0 - unionArea(rects, frameRect) / frameArea >= kBarTolerance) {
+                covered = false;
+                break;
+            }
+        }
+        if (!covered) uncovered.append({sA, sB});
+    }
+    return joined(uncovered);
+}
+
 } // namespace
 
 QVector<QPair<int, int>> hiddenAbove(const Timeline& tl, int track, int lo, int hi, const ProjectFormat& f,
@@ -708,7 +915,7 @@ QVector<QPair<int, int>> hiddenAbove(const Timeline& tl, int track, int lo, int 
     for (int t = track + 1; t < tl.video.size(); ++t) {
         if (tl.video[t].hidden) continue;
         for (const Clip& c : tl.video[t].clips)
-            if (const auto span = opaqueFullFrameSpan(c, tl.video[t], lo, hi, QSizeF(f.width, f.height), aspectOf))
+            if (const auto span = opaqueFullFrameSpan(c, tl.video[t], lo, hi, QSizeF(f.width, f.height), f.rate.fps(), aspectOf))
                 out.append(*span);
     }
     return joined(out);
@@ -770,7 +977,9 @@ QVector<Issue> bars(const Timeline& tl, int from, int to, const ProjectFormat& f
             for (const auto& [ua, ub] : uncovered(ti, a, b)) {
                 const int tFrom = std::max(0, ua - c.start);
                 const int tTo = std::max(tFrom, ub - 1 - c.start);
-                if (clipLeavesBars(c, aspect, frame, tFrom, tTo)) segs.append({ua, ub, c.id, c.mediaPath, aspect});
+                if (!clipLeavesBars(c, aspect, frame, tFrom, tTo)) continue;
+                for (const auto& [ba, bb] : frameUncoveredSpans(tl, ua, ub, frame, fps, aspectOf))
+                    segs.append({ba, bb, c.id, c.mediaPath, aspect});
             }
         }
     }

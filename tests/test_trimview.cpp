@@ -322,6 +322,51 @@ void testWidget()
     }
     CHECK(w.smallRects().isEmpty());
 
+    // Nothing on one side (end of the last clip, start of the first): no empty black pane, the other picture gets the
+    // whole width
+    for (const bool last : {true, false}) {
+        const TrimFrames::View v = last ? m.view(TrimKind::Ripple, 3, Edge::End, -5) : m.view(TrimKind::Ripple, 1, Edge::Start, 3);
+        w.setView(v);
+        const int shown = last ? 0 : 1;
+        const QVector<QRect> one = w.mainRects();
+        if (!CHECK_EQ(one.size(), 2)) continue;
+        CHECK(one[1 - shown].isEmpty());
+        CHECK(one[shown].width() > r.value(0).width() * 3 / 2);
+        CHECK(std::abs(one[shown].center().x() - w.width() / 2) <= 1);
+        CHECK(w.rect().contains(one[shown]));
+        CHECK(w.setImage("/x/a.mp4", v.main[shown].fileFrame, solid(Qt::red)));
+        const QImage single = w.grab().toImage();
+        CHECK_EQ(QColor(single.pixel(w.width() / 2, one[shown].center().y())), QColor(Qt::red));
+        if (const QString dump = qEnvironmentVariable("TRIMVIEW_DUMP"); !dump.isEmpty())
+            single.save(QDir(dump).filePath(last ? "one-out.png" : "one-in.png"));
+    }
+    // Slide of the last clip: one large neighbour, the clip's own In/Out above it, all inside
+    w.setView(m.view(TrimKind::Slide, 3, Edge::End, 0));
+    {
+        const QVector<QRect> big = w.mainRects(), small = w.smallRects();
+        if (CHECK_EQ(big.size(), 2) && CHECK_EQ(small.size(), 2)) {
+            CHECK(big[1].isEmpty() && !big[0].isEmpty());
+            CHECK(small[0].right() < small[1].left() && small[1].bottom() < big[0].top());
+            CHECK(w.rect().contains(big[0].united(small[0]).united(small[1])));
+        }
+        if (const QString dump = qEnvironmentVariable("TRIMVIEW_DUMP"); !dump.isEmpty())
+            w.grab().save(QDir(dump).filePath("slide-last.png"));
+    }
+    // Slide of a clip with nothing beside it: its own two pictures only, inside, no empty row below
+    {
+        Model alone;
+        Timeline tl = alone.project.timeline();
+        tl.video[0].clips = {clip(1, "/x/a.mp4", 50, 10, 100)};
+        w.setView(TrimFrames::compute(tl, TimelineOps::TrimEdit{TrimKind::Slide, {1}, {}, Edge::End}, 0, {}));
+        const QVector<QRect> big = w.mainRects(), small = w.smallRects();
+        if (!w.view().isNull() && CHECK_EQ(big.size(), 2) && CHECK_EQ(small.size(), 2)) {
+            CHECK(big[0].isEmpty() && big[1].isEmpty());
+            CHECK(w.rect().contains(small[0].united(small[1])) && small[0].width() > w.width() / 3);
+        }
+    }
+    w.setView(m.view(TrimKind::Roll, 1, Edge::End, 5));
+    CHECK(w.setImage("/x/a.mp4", 114, solid(Qt::red)));
+
     // Next delta: same clips -> old images stay as stand-ins (not exact) until the new frames arrive
     w.setView(m.view(TrimKind::Roll, 1, Edge::End, 6));
     CHECK(!w.isExact(false, 0));

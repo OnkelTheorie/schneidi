@@ -873,8 +873,9 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
                                threads, from, length, frames, rate, convertRate, smart, audioChannels, copy = m_copy] {
         Graph& g = *graph;
         {
-            if (smart)
-                if (const int cs = SmartRender::colorspace(copy, s.videoCodec, out.size(), cancel.get()); cs > 0)
+            if (smart) g.copy = SmartRender::withinCap(copy, s.maxBitrateK, cancel.get());
+            if (!g.copy.isEmpty())
+                if (const int cs = SmartRender::colorspace(g.copy, s.videoCodec, out.size(), cancel.get()); cs > 0)
                     g.colorspace = cs;
             if (*cancel) return;
             if (!s.videoCodec.isEmpty()) {
@@ -918,6 +919,7 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
         m_mixer = std::move(graph->mixer);
         m_colorspace = (m_hdrTransfer || m_outputColor != OutputColorSpace::Auto) ? 2020 : graph->colorspace; // (BT.2020 primaries + matrix)
         m_length = graph->length;
+        m_copy = std::move(graph->copy);
         QString error;
         if (!launch(&error)) {
             fail(error);

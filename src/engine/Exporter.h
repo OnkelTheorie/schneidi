@@ -290,6 +290,7 @@ private:
         std::shared_ptr<Picture::Renderer> renderer;
         std::shared_ptr<Audio::Mixer> mixer;
         int colorspace = 709;
+        QVector<SmartRender::Span> copy; // of m_copy what is worth a look (SmartRender::withinCap)
         int length = 0;
         QString error;
     };

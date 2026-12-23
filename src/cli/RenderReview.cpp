@@ -12,6 +12,7 @@
 #include "core/Retime.h"
 #include "core/ReviewSheet.h"
 #include "core/SfxSynth.h"
+#include "core/StreamPresets.h"
 #include "core/TimelineOps.h"
 #include "core/TimelineStory.h"
 #include "core/Transcript.h"
@@ -101,6 +102,28 @@ bool isSfxTrack(const Track& t)
     return std::all_of(t.clips.begin(), t.clips.end(), [](const Clip& c) {
         return SfxSynth::parseCachedFile(c.mediaPath) || SfxSynth::recordedOfFile(c.mediaPath);
     });
+}
+
+// Whether the project/timeline is known to hold game footage (known game filename, kill feed copy, multi-stream game
+// audio or game-named audio track)
+bool isGameFootage(const Project& p, const Timeline& tl, const QStringList& files)
+{
+    for (const QString& file : files) {
+        if (GameHud::guess(file)) return true;
+        if (const MediaInfo* m = p.mediaInfo(file); m && m->audioStreamCount() >= 2) {
+            QStringList titles;
+            for (int k = 0; k < m->audioStreamCount(); ++k) titles << m->audioStreamName(k);
+            if (!StreamPresets::gameStreams(titles).isEmpty()) return true;
+        }
+    }
+    for (const Track& t : tl.video)
+        for (const Clip& c : t.clips)
+            if (c.keepRegion == QLatin1String("killfeed")) return true;
+    static const QRegularExpression gameTrack("\\b(game|gameplay|spiel|spielton|jeu|juego|gra)\\b",
+                                              QRegularExpression::CaseInsensitiveOption);
+    for (const Track& t : tl.audio)
+        if (gameTrack.match(t.name).hasMatch()) return true;
+    return false;
 }
 
 // The music track: given ("A2", "off"), else the first audio track with sound whose clips are all free (not linked to
@@ -274,6 +297,7 @@ std::shared_ptr<const ReviewSheet::Data> reviewData(const Project& p, const Proj
                          || (hitsArg.isBool() && !hitsArg.toBool());
     if (!hitsOff && !hitsArg.isUndefined() && !hitsArg.isNull() && !hitsArg.isObject() && !hitsArg.isBool())
         fail("BAD_ARGUMENT", "review_hits: false or {game} / {region, color, tolerance?} (the kill feed to read)");
+    const bool hitsAsked = !hitsOff && ((hitsArg.isBool() && hitsArg.toBool()) || hitsArg.isObject());
     QJsonArray hitFiles;
     if (!hitsOff) {
         QStringList files;
@@ -285,6 +309,7 @@ std::shared_ptr<const ReviewSheet::Data> reviewData(const Project& p, const Proj
                     if (const MediaInfo* m = p.mediaInfo(c.mediaPath); m && m->hasVideo && !m->isImage)
                         files << c.mediaPath;
         }
+        QStringList noKillFeed;
         for (const QString& file : files) {
             if (canceled()) fail("CANCELED", "canceled");
             QJsonObject args{{"file", file}};
@@ -292,8 +317,7 @@ std::shared_ptr<const ReviewSheet::Data> reviewData(const Project& p, const Proj
                 if (hitsArg.toObject().contains(k)) args[k] = hitsArg.toObject()[k];
             QJsonObject fileInfo{{"file", file}};
             if (!args.contains("game") && !args.contains("color") && !GameHud::guess(file)) {
-                fileInfo["skipped"] = "no kill feed known for this file: review_hits {game} or {region, color}";
-                hitFiles << fileInfo;
+                noKillFeed << QFileInfo(file).fileName();
                 continue;
             }
             QJsonObject r;
@@ -328,6 +352,16 @@ std::shared_ptr<const ReviewSheet::Data> reviewData(const Project& p, const Proj
             fileInfo["hits"] = hits;
             fileInfo["kills"] = kills;
             hitFiles << fileInfo;
+        }
+        if (!noKillFeed.isEmpty() && (hitsAsked || isGameFootage(p, tl, files))) {
+            QString shown = noKillFeed.mid(0, 4).join(", ");
+            if (noKillFeed.size() > 4) shown += QStringLiteral(", …");
+            notes << (noKillFeed.size() == 1
+                          ? QString("no kill feed known for %1: pass review_hits {game} or {region, color}")
+                                .arg(noKillFeed.first())
+                          : QString("no kill feed known for %1 files (%2): pass review_hits {game} or {region, color}")
+                                .arg(noKillFeed.size())
+                                .arg(shown));
         }
     }
     if (info && !hitFiles.isEmpty()) (*info)["hits_from"] = hitFiles;

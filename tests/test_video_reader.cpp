@@ -40,6 +40,7 @@ extern "C" {
 #include <chrono>
 #include <cstring>
 #include <future>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -807,6 +808,41 @@ int main(int argc, char** argv)
                       QString("%1x%2 %3").arg(scanW.load()).arg(scanH.load()).arg(scanned.error));
         const ClipFormat cf = detectClipFormat(odd);
         CHECK(cf.ok && cf.width == 640 && cf.height == 360);
+    }
+    // A scan of a part decodes only that part (and from the key frame before it), with the pictures and samples the
+    // whole scan has there; the first one gets its `previous`
+    if (const QString film = Check::makeMedia(file("scan-part.mp4"),
+                                              {"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25", "-t", "40", "-c:v",
+                                               "libx264", "-g", "50", "-bf", "3", "-pix_fmt", "yuv420p"});
+        CHECK(!film.isEmpty())) {
+        for (const double rate : {0.0, 10.0}) {
+            Video::Scan::Options so;
+            so.width = 64;
+            so.threads = 4;
+            so.rate = rate;
+            std::mutex lock;
+            const auto scan = [&](std::map<double, QByteArray>& out, bool& previous) {
+                return Video::Scan::run(film, so, [&](const Video::Scan::Frame& f, const Video::Scan::Frame* before) {
+                    QByteArray luma;
+                    for (int y = 0; y < f.height; ++y)
+                        luma.append(reinterpret_cast<const char*>(f.data[0]) + y * f.linesize[0], f.width);
+                    std::lock_guard g(lock);
+                    out[f.seconds] = luma;
+                    if (!before && f.seconds > 0) previous = false;
+                });
+            };
+            std::map<double, QByteArray> whole, part, want;
+            bool previous = true;
+            CHECK(scan(whole, previous).ok);
+            so.from = 20;
+            so.to = 22;
+            const auto r = scan(part, previous);
+            for (const auto& [t, luma] : whole)
+                if (t >= 20 && t < 22) want[t] = luma;
+            Check::report(r.ok && previous && part == want && part.size() == (rate > 0 ? 20 : 50) && r.decoded <= 160,
+                          "scan of a part", __FILE__, __LINE__,
+                          QString("rate %1: %2 pictures, %3 decoded").arg(rate).arg(part.size()).arg(r.decoded));
+        }
     }
     // MPEG-2 program stream: its last picture has no timestamp; the scan gave it the time AV_NOPTS_VALUE - first (a
     // signed overflow) instead of one after the picture before

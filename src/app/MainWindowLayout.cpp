@@ -182,6 +182,7 @@ void MainWindow::buildLayout()
     m_editMain->addWidget(m_timeline);
     StartupTrace::mark("ctor TimelinePanel");
     m_deliver = new DeliverPanel(m_project, m_deliverPage, std::exchange(m_keptQueue, nullptr)); // (rebuildUi: the old one)
+    m_deliver->setProjectFile(m_projectPath, false);
     StartupTrace::mark("ctor DeliverPanel");
     m_mixer->setEditor(m_editor);
     m_transcript = new TranscriptPanel(m_project, m_editor, m_editTop);

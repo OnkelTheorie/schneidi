@@ -12,7 +12,8 @@
 // Trim view in the viewer like DaVinci Resolve: while an edit is dragged the viewer shows the frames on both
 // sides of it instead of the playhead frame. Two-up for ripple/roll/edge trims (left Out, right In),
 // four-up for slip/slide (two large panes below, two small ones above, see TrimFrames). Each pane has an
-// In/Out badge, the clip name and its source timecode; the trim amount is shown below.
+// In/Out badge, the clip name and its source timecode; the trim amount is shown below. A side without a clip (end of
+// the last clip) has no pane: the other picture takes the room.
 class TrimView : public QWidget {
     Q_OBJECT
 public:
@@ -34,7 +35,8 @@ public:
     // Pane shows the frame it asks for (not a stale one / black)
     bool isExact(bool small, int index) const;
 
-    // Pane rectangles for the current size (images only, without labels); index = TrimFrames::View order
+    // Pane rectangles for the current size (images only, without labels); index = TrimFrames::View order;
+    // a side without a clip: empty rectangle
     QVector<QRect> mainRects() const;
     QVector<QRect> smallRects() const;
 

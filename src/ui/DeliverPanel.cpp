@@ -95,6 +95,17 @@ bool sameOutput(const RenderSettings& a, const RenderSettings& b, QSize timeline
            && (a.separateAudio && a.canSeparateAudio()) == (b.separateAudio && b.canSeparateAudio());
 }
 
+// s264 in place of H.264 in the built-in presets, for who wants to try it on every export (hidden setting
+// render/preferS264, off: s264 is experimental)
+RenderSettings wanted(const RenderPreset& preset)
+{
+    RenderSettings s = preset.settings;
+    if (preset.builtin && s.format == QLatin1String("h264") && QSettings().value("render/preferS264", false).toBool()
+        && HardwareEncoders::formatAvailable("s264"))
+        s.format = QStringLiteral("s264");
+    return s;
+}
+
 QString smartTip()
 {
     return T("Smart Render: Wo ein Clip ohne Effekt, Übergang oder Titel läuft und die Datei schon passt "
@@ -192,7 +203,7 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
 
     m_name = new QLineEdit;
     m_name->setObjectName("renderName");
-    m_name->setToolTip(T("Name der Datei. Leer oder unverändert: der Name der geöffneten Timeline"));
+    m_name->setToolTip(T("Name der Datei. Leer oder unverändert: der Name des Projekts (nie gespeichert: der Timeline)"));
 #ifdef Q_OS_ANDROID
     // A folder remembered by an older build (the system's folder picker: a content:// address no export can write to,
     // or a typed path): not used any more, forgotten (the place is fixed now, exportCollection)
@@ -413,7 +424,7 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     m_emptyStartNote->hide();
     connect(project, &Project::timelineChanged, this, &DeliverPanel::updateRange);
     updateRange();
-    // File name = the opened timeline's name (another timeline opened or renamed: follows, unless typed over)
+    // File name = the project's or the opened timeline's name (another timeline opened or renamed: follows, unless typed over)
     connect(project, &Project::currentSequenceChanged, this, &DeliverPanel::updateName);
     connect(project, &Project::sequencesChanged, this, &DeliverPanel::updateName);
     updateName();
@@ -680,7 +691,7 @@ void DeliverPanel::applyPreset(int comboIndex)
     const QVariant v = m_preset->itemData(comboIndex);
     if (!v.isValid()) return; // "Eigene Einstellungen": change nothing
     // Chapters are about the timeline, not the format: a preset keeps the user's choice
-    RenderSettings settings = m_presets.value(v.toInt()).settings;
+    RenderSettings settings = wanted(m_presets.value(v.toInt()));
     settings.chapters = m_chaptersWanted;
     settings.chaptersFile = m_chaptersFile->isChecked();
     settings.keepEmptyStart = !m_skipStart->isChecked(); // (the same: about the timeline)
@@ -756,10 +767,10 @@ void DeliverPanel::syncPresetToSettings()
     const QSize tl = m_project->timelineFormat().size();
     // Current preset still matches -> stays; otherwise the first matching one, otherwise "Eigene Einstellungen"
     const int cur_idx = currentPreset();
-    if (cur_idx >= 0 && cur_idx < m_presets.size() && sameOutput(m_presets[cur_idx].settings, cur, tl)) return;
+    if (cur_idx >= 0 && cur_idx < m_presets.size() && sameOutput(wanted(m_presets[cur_idx]), cur, tl)) return;
     for (int i = 0; i < m_preset->count(); ++i) {
         const QVariant v = m_preset->itemData(i);
-        if (v.isValid() && sameOutput(m_presets[v.toInt()].settings, cur, tl)) {
+        if (v.isValid() && sameOutput(wanted(m_presets[v.toInt()]), cur, tl)) {
             m_preset->setCurrentIndex(i);
             return;
         }
@@ -1045,9 +1056,48 @@ void DeliverPanel::updateEncoders()
                                             "Klappt einer nicht, rechnet der Prozessor."));
 }
 
+QString DeliverPanel::suggestedName() const
+{
+    const QString timeline = m_project->sequenceName(m_project->currentSequence());
+    if (m_projectName.isEmpty()) return renderFileBaseName(timeline);
+    // Several timelines: each its own file
+    return renderFileBaseName(m_project->sequences().size() > 1 ? m_projectName + " - " + timeline : m_projectName);
+}
+
+void DeliverPanel::setProjectFile(const QString& path, bool another)
+{
+    m_projectName = path.isEmpty() ? QString() : QFileInfo(path).completeBaseName();
+    if (another) m_name->clear();
+    updateName();
+}
+
+QString DeliverPanel::typedName() const
+{
+    QString name = m_name->text().trimmed();
+    for (const RenderFormatInfo& f : renderFormats())
+        if (name.endsWith(QString(".") + f.extension, Qt::CaseInsensitive)) {
+            name.chop(int(qstrlen(f.extension)) + 1);
+            break;
+        }
+    return name;
+}
+
+QString DeliverPanel::chosenName() const
+{
+    const QString typed = typedName();
+    if (!typed.isEmpty() && typed != m_autoName) return renderFileBaseName(typed);
+    const QVector<RenderJob> jobs = m_project->renderQueue();
+    for (auto it = jobs.crbegin(); it != jobs.crend(); ++it) {
+        if (it->review) continue;
+        const QString name = QFileInfo(it->path).completeBaseName();
+        if (name != m_autoName && name != renderFileBaseName(m_project->sequenceName(it->sequence))) return name;
+    }
+    return {};
+}
+
 void DeliverPanel::updateName()
 {
-    const QString name = renderFileBaseName(m_project->sequenceName(m_project->currentSequence()));
+    const QString name = suggestedName();
     const QString typed = m_name->text().trimmed();
     if (typed.isEmpty() || typed == m_autoName) m_name->setText(name);
     m_autoName = name;
@@ -1225,16 +1275,10 @@ RenderJob DeliverPanel::makeJob() const
     RenderJob job;
     job.settings = settings();
     const RenderFormatInfo& f = renderFormat(job.settings.format);
-    QString name = m_name->text().trimmed();
+    QString name = typedName();
     const QString ext = QString(".") + f.extension;
-    // Replace a different extension (e.g. .mp4 after switching to WAV)
-    for (const RenderFormatInfo& other : renderFormats())
-        if (name.endsWith(QString(".") + other.extension, Qt::CaseInsensitive)) {
-            name.chop(int(qstrlen(other.extension)) + 1);
-            break;
-        }
-    // Empty: the timeline's name. Typed names too: no characters a file system refuses (Windows: : ? * …)
-    name = renderFileBaseName(name.isEmpty() ? m_project->sequenceName(m_project->currentSequence()) : name);
+    // Empty: the suggested name. Typed names too: no characters a file system refuses (Windows: : ? * …)
+    name = name.isEmpty() ? suggestedName() : renderFileBaseName(name);
     job.review = m_review->isChecked() && m_review->isEnabled();
     if (job.review) name = renderFileBaseName(name + " - " + T("Prüf-Render")); // never over the real export
 #ifdef Q_OS_ANDROID

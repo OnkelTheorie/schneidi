@@ -40,6 +40,12 @@ public:
     // The time format changed (Settings › Timeline): the range's tip and the queue's job cards anew (the check list
     // takes it with its next run)
     void refreshTimes();
+    // The project's file ("" = never saved): exports are named after it. another = a different project (opened, new),
+    // not the same one saved: a name typed for the one before goes
+    void setProjectFile(const QString& path, bool another);
+    // The name the user gave an export (typed, else the last job's), "" = none, only suggested ones: what a project never
+    // saved could be called
+    QString chosenName() const;
     // Where exports go at first: the folder the user chose last (Browse or typed; setting render/folder), else the
     // videos folder (Android: the shared Movies folder)
     static QString defaultFolder();
@@ -98,7 +104,9 @@ private:
     void applyPreset(int comboIndex);
     void updateEncoders(); // encoder choices for the format (hardware ones once the graphics card probe is done)
     void updateRange();
-    void updateName();   // file name = the opened timeline's name, as long as the user has not typed another one
+    QString typedName() const;     // what stands in the name field, without a format's extension (.mp4 before switching to WAV)
+    QString suggestedName() const; // project's name (with several timelines: and the timeline's); never saved: the timeline's
+    void updateName();   // file name = suggestedName(), as long as the user has not typed another one
     void updateFormat(); // resolutions matching the project settings
     void updateRateLabel(); // timeline entry of the frame rate, with the preset's cap
     void updateControls(); // fields depending on the format (audio only, quality)
@@ -125,6 +133,7 @@ private:
     QComboBox* m_preset;
     QToolButton* m_presetMenu;
     QLineEdit* m_name;
+    QString m_projectName; // the project file's name, "" = never saved
     QString m_autoName; // what updateName() put into m_name last (still that = not typed over)
     QLineEdit* m_folder;
     QComboBox* m_format;

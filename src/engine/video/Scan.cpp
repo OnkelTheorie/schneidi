@@ -186,7 +186,7 @@ struct Plan {
 
 struct Range {
     double from = 0, to = 0;       // seconds from the first picture; to = infinity for the last
-    bool first = false;
+    bool first = false;            // starts at the first picture: no seek
 };
 
 struct Shared {
@@ -232,14 +232,21 @@ public:
         double warm = 1.0;
         for (int attempt = 0;; ++attempt) {
             if (!m_range.first) {
-                const double at = std::max(0.0, m_range.from - warm);
+                // Last try from the start: a range behind the last picture (the sound goes on) finds none in some files
+                const double at = attempt < 5 ? std::max(0.0, m_range.from - warm) : 0.0;
                 m_in.seek(m_plan.firstPts + int64_t(std::floor(at / av_q2d(m_plan.timeBase))));
                 if (!m_in.next()) {
+                    if (at > 0) {
+                        warm *= 4;
+                        continue;
+                    }
                     m_shared.fail("could not read the video");
                     return;
                 }
                 const double t = secondsOf(m_in.frame);
-                if (t > m_range.from - need && at > 0 && attempt < 4) {
+                // (every picture: one exactly at the start still lacks the picture before it)
+                const bool late = need > 0 ? t > m_range.from - need : t >= m_range.from;
+                if (late && at > 0 && attempt < 4) {
                     warm *= 4;
                     continue;
                 }
@@ -360,7 +367,7 @@ private:
                 return;
             }
             const Frame f = frameOf(bufs[cur], -1, t);
-            if (t >= m_range.from || m_range.first) m_each(f, havePrevious ? &previous : nullptr);
+            if (t >= m_range.from || (m_range.first && m_plan.opt.from <= 0)) m_each(f, havePrevious ? &previous : nullptr);
             previous = f;
             havePrevious = true;
             cur ^= 1;
@@ -371,7 +378,7 @@ private:
     void samples()
     {
         const double rate = m_plan.opt.rate;
-        const int64_t first = m_range.first ? 0 : int64_t(std::ceil(m_range.from * rate - 1e-9));
+        const int64_t first = m_range.first && m_plan.opt.from <= 0 ? 0 : int64_t(std::ceil(m_range.from * rate - 1e-9));
         const int64_t end = std::isinf(m_range.to) ? std::numeric_limits<int64_t>::max()
                                                    : int64_t(std::ceil(m_range.to * rate - 1e-9));
         int64_t next = std::max<int64_t>(0, first - 1); // the sample before the range: `previous` of its first
@@ -490,20 +497,27 @@ Result run(const QString& path, const Options& options, const Each& each, const 
     plan.scaledW = plan.quarters % 2 ? plan.outH : plan.outW;
     plan.scaledH = plan.quarters % 2 ? plan.outW : plan.outH;
 
-    // Time ranges: one per core, each at least kMinRange long
+    // Time ranges of what is asked for: one per core, each at least kMinRange long
     const AVFormatContext* fmt = probe.fmt;
     const double firstSec = double(plan.firstPts) * av_q2d(plan.timeBase);
     const double startSec = fmt->start_time != AV_NOPTS_VALUE ? double(fmt->start_time) / AV_TIME_BASE : 0.0;
     const double length = fmt->duration > 0 ? double(fmt->duration) / AV_TIME_BASE - (firstSec - startSec) : 0.0;
     const int cores = options.threads > 0 ? options.threads : Background::threads(QThread::idealThreadCount());
-    const int ranges = std::clamp(int(length / kMinRange), 1, std::max(1, cores));
+    const double begin = std::max(0.0, options.from);
+    const bool toEnd = std::isinf(options.to);
+    const double span = std::max(0.0, (toEnd ? length : std::min(length, options.to)) - begin);
+    if (!toEnd && options.to <= begin) {
+        result.ok = true; // nothing asked for
+        return result;
+    }
+    const int ranges = std::clamp(int(span / kMinRange), 1, std::max(1, cores));
     plan.decoderThreads = std::max(1, cores / ranges);
     std::vector<Range> list;
     for (int i = 0; i < ranges; ++i) {
         Range r;
-        r.first = i == 0;
-        r.from = length * i / ranges;
-        r.to = i + 1 == ranges ? std::numeric_limits<double>::infinity() : length * (i + 1) / ranges;
+        r.first = i == 0 && (begin <= 0 || length <= 0);
+        r.from = begin + span * i / ranges;
+        r.to = i + 1 == ranges ? options.to : begin + span * (i + 1) / ranges;
         list.push_back(r);
     }
     result.ranges = ranges;

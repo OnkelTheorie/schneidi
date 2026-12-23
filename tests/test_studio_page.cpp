@@ -2293,10 +2293,13 @@ void testUiFindings(Engine& engine, const QString& voiceFile)
             ProjectData d = p->data();
             d.timeline.audio[0].clips[0].out = 39;
             QString err;
+            auto* exportName = w.findChild<QLineEdit*>("renderName");
+            if (CHECK(exportName)) exportName->setText("teaser");
             QTest::qWait(1100); // another modification time than the file had
             CHECK(ProjectFile::save(d, file, &err));
             CHECK(waitFor([&] { return p->timeline().audio[0].clips[0].out == 39; }, 6000));
             settle(5);
+            if (exportName) CHECK_EQ(exportName->text(), QString("teaser")); // the same project: a typed export name stays
             CHECK_EQ(tracks->view().pxPerFrame, user.pxPerFrame);
             CHECK_EQ(tracks->view().leftFrame, user.leftFrame);
             CHECK(!tracks->fitPending());

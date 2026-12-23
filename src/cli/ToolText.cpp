@@ -160,7 +160,7 @@ const QHash<QString, Tool>& tools()
              "Cheap first look at a file or project: per stretch loudness, silence, motion, cuts (or clips). Read it "
              "first.",
              {{"file"}, {"files"}},
-             {"window", "timeline", "audio_stream", "project", "numbers"}},
+             {"from", "to", "window", "timeline", "audio_stream", "project", "numbers"}},
             {"scenes",
              "Scene changes of a video in source frames. region + color: events in one part of the picture (kill feed, "
              "HUD).",
