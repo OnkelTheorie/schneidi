@@ -110,10 +110,13 @@ bool negativeOf(const QImage& a, const QImage& b)
 {
     if (a.isNull() || b.isNull() || a.size() != b.size()) return false;
     int strong = 0;
+    // Inside testsrc2's six bars: the middle of the picture is the edge between two, whose blend differs between the
+    // card's and the CPU's way of drawing (failed now and then)
     for (int y = 1; y < 8; ++y)
-        for (int x = 1; x < 8; ++x) {
-            const QColor p = a.pixelColor(a.width() * x / 8, a.height() * y / 8);
-            const QColor q = b.pixelColor(b.width() * x / 8, b.height() * y / 8);
+        for (int x = 0; x < 6; ++x) {
+            const QPoint at(a.width() * (2 * x + 1) / 12, a.height() * y / 8);
+            const QColor p = a.pixelColor(at);
+            const QColor q = b.pixelColor(at);
             if (std::abs(p.red() - 128) < 60 && std::abs(p.green() - 128) < 60 && std::abs(p.blue() - 128) < 60) continue;
             ++strong;
             if (std::abs(255 - p.red() - q.red()) > 40 || std::abs(255 - p.green() - q.green()) > 40
