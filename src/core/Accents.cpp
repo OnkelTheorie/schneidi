@@ -96,7 +96,8 @@ ShakePoint shakeAt(const QVector<ShakePoint>& pts, double x)
 }
 
 // Keyframes of p at `times` (clip frames, inside the clip): value(base value there, t); keyframes the clip had inside a
-// hit move with it. New keyframes in `landing` get Ease In (the slow end of a punch/flash).
+// hit move with it. New keyframes in `landing` get Ease In (the slow end of a punch/flash). All of them carry the
+// mark of origin and the value without accents (Keyframe::accent, base).
 void write(Clip& c, const Clip& before, AnimParam p, QVector<int> times, const QVector<Hit>& hits,
            const std::function<double(double, int)>& value, const QSet<int>& landing)
 {
@@ -113,6 +114,11 @@ void write(Clip& c, const Clip& before, AnimParam p, QVector<int> times, const Q
         const bool existed = Keys::keyAt(before, p, t);
         Keys::setKey(c, p, t, v);
         if (!existed && landing.contains(t)) Keys::setEase(c, {t}, KeyEase::EaseIn, {p});
+        for (Keyframe& k : c.keys[p])
+            if (k.frame == c.in + t) {
+                k.accent = true;
+                k.base = Keys::baseValue(before, p, t);
+            }
     }
 }
 

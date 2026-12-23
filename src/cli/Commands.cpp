@@ -1384,7 +1384,9 @@ const QVector<Command>& commands()
          cmdMemory},
         {"render", "Render the project timeline to a video, animated GIF, image sequence or audio file. Effects "
                    "this version does not have are left out and listed in the answer's skipped_effects (clip, "
-                   "effect, kind; reason \"untrusted\" = custom code not confirmed).",
+                   "effect, kind; reason \"untrusted\" = custom code not confirmed). With sound the answer has "
+                   "true_peak_db (dBTP) and integrated_lufs measured on the finished file: AAC/MP3/Opus go over the "
+                   "peaks `check` finds in the mix; above -1 dBTP true_peak_hint has the `edit` ops that solve it.",
          {{"project", T::Path, "project file", true, true},
           {"trust_custom_code", T::Boolean, "run custom code (filters, shaders) from someone else's project; only when "
                                             "the user said so, else it is skipped (@app: use edit)"},

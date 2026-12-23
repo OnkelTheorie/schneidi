@@ -82,20 +82,17 @@ void clampToRange(AnimParam p, double* v)
 void setBase(Clip& c, AnimParam p, double v)
 {
     const bool animated = Keys::animated(c, p);
-    double old = animated ? Keys::valueAt(c, p, 0) : 0;
-    // An accent on the first frame peaks there: its base is the value it lands on again (an Ease In keyframe with
-    // the value without keyframes, Accents::apply), not the peak
-    if (animated) {
-        const double rest = Keys::staticValue(c, p);
-        for (const Keyframe& k : std::as_const(c.keys[p]))
-            if (k.ease == KeyEase::EaseIn && std::abs(k.value - rest) < 1e-6) old = rest;
-    }
+    // An accent on the first frame peaks there: its base is the value it lands on again, not the peak
+    const double old = animated ? Keys::baseValue(c, p).value_or(Keys::valueAt(c, p, 0)) : 0;
     Keys::setStaticValue(c, p, v); // also with keyframes: the value without them, what `info` shows as transform
     if (!animated) return;
     const bool scale = (p == AnimParam::ZoomX || p == AnimParam::ZoomY) && std::abs(old) > 1e-9;
     for (Keyframe& k : c.keys[p]) {
-        k.value = scale ? k.value * v / old : k.value + v - old;
-        clampToRange(p, &k.value);
+        for (double* x : {&k.value, k.base ? &*k.base : nullptr}) {
+            if (!x) continue;
+            *x = scale ? *x * v / old : *x + v - old;
+            clampToRange(p, x);
+        }
     }
 }
 
@@ -757,6 +754,17 @@ void opTransform(Session& s, const QJsonObject& op)
         fail("BAD_ARGUMENT", "nothing to set (zoom, x, y, rotation, tilt_x, tilt_y, fov, crop_*, opacity, fit, fit_blur, fit_dim, *_on or reset)");
     const bool hasAt = op.contains("at");
     const int at = hasAt ? timeOf(s, op, "at") : 0;
+    // The first frame in the middle of an accent on top of an animation: what the clip rests on there is not certain, and
+    // a guess would scale the whole curve wrongly
+    if (!hasAt && !reset)
+        for (int id : ids)
+            for (const auto& [p, v] : values)
+                if (const Clip* c = TimelineOps::findClip(s.project.timeline(), id); !Keys::baseValue(*c, p))
+                    fail("BAD_ARGUMENT", QString("clip %1 starts in the middle of an accent on an animated %2, so without "
+                                                 "`at` it is not certain what the new value refers to: pass `at` (a "
+                                                 "keyframe there), set the keyframes with op 'keyframe', or clear them "
+                                                 "(op 'keyframe' clear:true) and redo the accent")
+                                             .arg(id).arg(QString::fromLatin1(Keys::info(p).id)));
     s.editor.modifyClips(ids, "Transform", [&](Clip& c) {
         if (reset) {
             for (const auto& [name, p] : fields) Keys::clear(c, p);
@@ -1481,7 +1489,9 @@ void addLookOps(QVector<OpDef>& ops)
                  "take it. reset:true sets all back first. "
                  "Values that have keyframes: with `at` a keyframe there; without `at` the whole curve follows (zoom "
                  "scaled, the others shifted by the difference at the clip start), so accents keep their shape around "
-                 "a new zoom or place. transform_on/crop_on/opacity_on:false switch that "
+                 "a new zoom or place: the first frame gets the value, with an `accent` on it the value the accent "
+                 "rests on (only while its keyframes are as the accent wrote them; "
+                 "accents from projects of versions before 0.30 count as set by hand). transform_on/crop_on/opacity_on:false switch that "
                  "Inspector section off (its values and keyframes stay but do not apply, e.g. to compare), true on "
                  "again; `info` shows them when off.",
                  opTransform, kClipKeys}

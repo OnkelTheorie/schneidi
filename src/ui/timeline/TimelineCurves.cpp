@@ -467,7 +467,9 @@ void TimelineView::curveMove(const QPoint& pos, Qt::KeyboardModifiers mods)
         for (Keyframe key : m_curveOrig) {
             if (times.contains(key.frame - c->in)) {
                 key.frame += delta;
-                key.value = clampValue(param, key.value + dv);
+                const double value = clampValue(param, key.value + dv);
+                if (delta != 0 || value != key.value) key.setByHand(); // (pulled against the range's end: no change)
+                key.value = value;
                 moved << key;
             } else {
                 kept << key;

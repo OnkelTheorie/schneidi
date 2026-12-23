@@ -8,7 +8,8 @@ clips is black in the video), subtitles too short or too fast to read or past th
 (no sound, clipping, true peak, loudness off the target, silence at the end). Fix the errors; decide on each
 warning (a fade to black or a pause can be intended). For clipping, true peak and loudness the answer has `fix`:
 ready ops (master limiter, master fader) - pass them to `edit` and `check` again; a true peak above -1 dBTP is not
-"ok for the codec", it clips after encoding. `target_lufs` for other targets (-23 broadcast, -16 podcast).
+"ok for the codec", it clips after encoding. The encoder itself adds some: `render` answers with the finished file's
+`true_peak_db` and, above -1 dBTP, `true_peak_hint` with the ops to apply before rendering again. `target_lufs` for other targets (-23 broadcast, -16 podcast).
 It also finds:
 - `mix_silent`: every sound clip lies on a muted track (or outside a solo) or is disabled - the message names
   the tracks and the op to unmute them.

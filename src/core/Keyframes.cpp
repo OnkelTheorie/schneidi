@@ -431,6 +431,7 @@ double valueAt(const Clip& c, AnimParam p, double t)
     if (bIt != k.cend()) {
         const Keyframe& a = *(bIt - 1);
         const Keyframe& b = *bIt;
+        if (s == b.frame) return b.value; // exactly (a + (b - a) misses it by a rounding error)
         const double u = (s - a.frame) / double(b.frame - a.frame);
         const bool color = info(p).color;
         if (bezierSegment(a, b) && !color) return bezierValue(a, b, s - a.frame);
@@ -442,6 +443,27 @@ double valueAt(const Clip& c, AnimParam p, double t)
         return mix(a.value, b.value, shape(plain(a), plain(b), u), color);
     }
     return k.last().value;
+}
+
+std::optional<double> baseValue(const Clip& c, AnimParam p, int t)
+{
+    const auto it = c.keys.constFind(p);
+    if (it == c.keys.cend() || it->isEmpty()) return staticValue(c, p);
+    const KeyTrack& k = *it;
+    const auto base = [](const Keyframe& x) { return x.accent ? x.base : std::optional(x.value); };
+    const int s = c.in + t;
+    int i = 0; // the keyframe in force at t: the last one up to it, else the first one
+    while (i + 1 < k.size() && k[i + 1].frame <= s) ++i;
+    if (k[i].frame >= s || i + 1 == k.size()) return base(k[i]);
+    // Between two: off the accents the curve itself, inside one the value both rest on. On top of an animation the
+    // value in the middle of an accent cannot be told from the keyframes
+    const Keyframe &a = k[i], &b = k[i + 1];
+    if (!a.accent && !b.accent) return valueAt(c, p, t);
+    const std::optional<double> x = base(a), y = base(b);
+    const auto same = [](double u, double v) { return std::abs(u - v) < 1e-9; };
+    if (!x || !y) return std::nullopt;
+    if (same(a.value, *x) && same(b.value, *y)) return valueAt(c, p, t);
+    return same(*x, *y) ? x : std::nullopt;
 }
 
 const Keyframe* keyAt(const Clip& c, AnimParam p, int t)
@@ -474,6 +496,7 @@ void setKey(Clip& c, AnimParam p, int t, double v)
     KeyTrack& k = c.keys[p];
     for (Keyframe& x : k)
         if (x.frame == c.in + t) {
+            if (x.value != v) x.setByHand();
             x.value = v;
             return;
         }
@@ -619,6 +642,7 @@ void setEase(Clip& c, const QVector<int>& times, KeyEase ease, const QVector<Ani
         for (int i = 0; i < k.size(); ++i)
             if (times.contains(k[i].frame - c.in)) {
                 if (ease == KeyEase::Bezier && k[i].ease != KeyEase::Bezier) fresh << i;
+                if (k[i].ease != ease) k[i].setByHand();
                 k[i].ease = ease;
             }
         for (int i : fresh) autoHandles(k, i);
@@ -635,6 +659,7 @@ void autoHandles(KeyTrack& k, int i)
 {
     if (i < 0 || i >= k.size()) return;
     Keyframe& key = k[i];
+    key.setByHand();
     const Keyframe* prev = i > 0 ? &k[i - 1] : nullptr;
     const Keyframe* next = i + 1 < k.size() ? &k[i + 1] : nullptr;
     // Slope like Catmull-Rom; flat at peaks/valleys and at the ends (no overshoot)
@@ -670,6 +695,7 @@ void setHandle(KeyTrack& k, int i, bool out, double dt, double dv, bool broken)
 {
     if (i < 0 || i >= k.size()) return;
     Keyframe& key = k[i];
+    key.setByHand();
     if (key.ease != KeyEase::Bezier) { // take over the previous shape of both sides as handles
         derivedHandle(k, i, false, &key.inDt, &key.inDv);
         derivedHandle(k, i, true, &key.outDt, &key.outDv);
@@ -720,6 +746,7 @@ void move(Clip& c, const QVector<int>& times, int delta, const QVector<AnimParam
             if (times.contains(k.frame - c.in)) {
                 Keyframe m = k;
                 m.frame += delta;
+                m.setByHand();
                 moved << m;
             } else {
                 kept << k;
@@ -762,6 +789,7 @@ void convert(Clip& c, AnimParam p, const std::function<double(double)>& f, doubl
     if (it == c.keys.end()) return;
     for (Keyframe& k : *it) {
         k.value = f(k.value);
+        if (k.base) k.base = f(*k.base);
         k.inDv *= slope;
         k.outDv *= slope;
     }

@@ -135,7 +135,10 @@ void shiftKeys(Clip& c, int delta)
 void scaleKeys(Clip& c, AnimParam p, double f)
 {
     if (!c.keys.contains(p)) return;
-    for (Keyframe& k : c.keys[p]) k.value *= f;
+    for (Keyframe& k : c.keys[p]) {
+        k.value *= f;
+        if (k.base) *k.base *= f;
+    }
 }
 
 // Everything after `oldEnd` on all unlocked tracks moves by delta (< 0: [oldEnd + delta, oldEnd) is taken out; a clip

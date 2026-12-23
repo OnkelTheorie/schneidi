@@ -38,6 +38,10 @@ struct Loudness {
 std::optional<Loudness> clipLoudness(const ProjectFormat& format, const Clip& clip,
                                      const std::function<bool(double)>& progress = {});
 
+// Loudness and true peak of a media file's audio stream as it is, over all its channels: the check of a finished
+// render (a lossy encoder goes over the peaks of the mix it was given). nullopt = no such stream, unreadable or canceled.
+std::optional<Loudness> fileLoudness(const QString& path, int stream = 0, const std::function<bool(double)>& progress = {});
+
 // "Normalize audio levels": the level of every clip in `ids` (sample peak dBFS, or with loudness the integrated
 // LUFS), without its volume; with loudness also the true peaks and the loudness of all clips together (the reference
 // for "relative"). Clips without sound are missing. nullopt = canceled (progress over all clips returned false).
