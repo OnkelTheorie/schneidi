@@ -179,7 +179,7 @@ void dialog()
 
     // Two long ones do not fit beside it
     for (const char c : {'a', 'b'}) {
-        CHECK(d.preview(file("lang.md", QByteArray("---\nname: Lang ") + c + "\n---\n" + QByteArray(RulePacks::kMaxText - 10, c))));
+        CHECK(d.preview(file("lang.md", QByteArray("---\nname: Lang ") + c + "\n---\n" + QByteArray(RulePacks::kMaxText, c))));
         take->click();
         list->currentItem()->setCheckState(Qt::Checked);
         CHECK_EQ(int(list->currentItem()->checkState()), int(c == 'a' ? Qt::Checked : Qt::Unchecked));

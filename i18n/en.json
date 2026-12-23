@@ -4527,7 +4527,7 @@
  "An: %1 von %2 Zeichen": "On: %1 of %2 characters",
  "Neu: %1": "New: %1",
  "Von: %1": "By: %1",
- "Achtung: %1 unsichtbare Zeichen. Sie stehen unten als ‹U+…›.": "Careful: %1 invisible characters. They are shown below as ‹U+…›.",
+ "Achtung, unsichtbare Zeichen: %1. Sie stehen unten als ‹U+…›.": "Careful, invisible characters: %1. They are shown below as ‹U+…›.",
  "Die Datei hat sich geändert. Schau sie dir noch einmal an.": "The file has changed. Have another look at it.",
  "Das passt nicht mehr dazu: Zusammen gehen höchstens %1 Zeichen. Schalte zuerst ein anderes Paket aus.": "No room for this one: at most %1 characters together. Switch another pack off first.",
  "Das Paket ist zu lang: höchstens %1 Zeichen.": "The pack is too long: at most %1 characters.",

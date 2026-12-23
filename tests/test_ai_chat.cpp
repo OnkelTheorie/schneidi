@@ -41,6 +41,7 @@
 #include "cli/Live.h"
 #include "app/AiMemoryDialog.h"
 #include "core/AiMemory.h"
+#include "core/RulePacks.h"
 #include "core/AppPaths.h"
 #include "core/I18n.h"
 #include "core/Project.h"
@@ -1868,6 +1869,21 @@ void testMemory()
         });
         emit panel->memoryRequested();
         CHECK(lastOf(chat, AiChat::Entry::Kind::Change)->state == AiChat::Entry::State::Stopped);
+
+        // Rule packs switch at once, also when the window around them is cancelled: the running chat hears it, once
+        QTimer::singleShot(0, &w, [&w] {
+            CHECK(RulePacks::setOn("builtin/talking-head", true));
+            if (auto* dlg = w.findChild<AiMemoryDialog*>(); CHECK(dlg)) dlg->reject();
+        });
+        emit panel->memoryRequested();
+        for (const bool told : {true, false}) {
+            fake.script = {anthropicText("Ok.")};
+            panel->sendText("Mit Paket");
+            CHECK(waitFor([&] { return !chat->busy(); }));
+            const QString last = lastUserText(fake.requests.last().body);
+            CHECK_EQ(last.contains("the user changed their rule packs") && last.contains("## Talking head"), told);
+        }
+        CHECK(RulePacks::setOn("builtin/talking-head", false));
 
         // The project's own rules: foreign ones are only announced (once), accepted ones told once and again when changed
         Project* project = w.liveProject();

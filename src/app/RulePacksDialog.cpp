@@ -39,6 +39,11 @@ RulePacksDialog::RulePacksDialog(QWidget* parent) : QDialog(parent)
     m_list->setObjectName("packs_list");
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_list->setMinimumSize(180, 120);
+    // The theme's boxes are near black on the list's ground and its selected row keeps the dark text of a filled one
+    m_list->setStyleSheet(QString("QListWidget::item:selected { color: %1; }"
+                                  "QListWidget::indicator { width: 12px; height: 12px; border: 1px solid %2; border-radius: 2px; }"
+                                  "QListWidget::indicator:checked { background: %3; border-color: %3; }")
+                              .arg(Theme::text.name(), Theme::textDim.name(), Theme::primary.name()));
     layout->addWidget(m_list, 2);
     m_used = label("packs_used");
     m_used->setStyleSheet(QString("color: %1").arg(Theme::textDim.name()));
@@ -146,7 +151,7 @@ void RulePacksDialog::showCurrent()
     m_about->setText(about.join('\n'));
     m_about->setVisible(!about.isEmpty());
     const int hidden = p ? RulePacks::hiddenCharacters(p->name + p->description + p->author + p->text) : 0;
-    m_hidden->setText(T("Achtung: %1 unsichtbare Zeichen. Sie stehen unten als ‹U+…›.").arg(hidden));
+    m_hidden->setText(T("Achtung, unsichtbare Zeichen: %1. Sie stehen unten als ‹U+…›.").arg(hidden));
     m_hidden->setVisible(hidden > 0);
     m_text->setPlainText(p ? RulePacks::shown(p->text) : QString());
     m_take->setVisible(m_new.has_value());
