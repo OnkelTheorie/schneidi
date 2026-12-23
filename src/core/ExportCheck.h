@@ -299,8 +299,8 @@ QVector<int> loudMoments(const std::vector<float>& framePeaks, int offset, doubl
 // The first frame >= from where a text starts (title clip on a visible track, subtitle of an enabled track), -1 = none
 int firstText(const Timeline& tl, int from, int to);
 // The strong moments of [from, to), sorted: the loud hits of framePeaks (from frame `from`; null = sound not
-// measured), the first spoken word (words = timeline frames), the first text. by = what the earliest one is: "loud",
-// "word", "text" (empty = none)
+// measured), accents (quick zoom/exposure jumps), built-in sounds, the first spoken word (words = timeline frames), the
+// first text. by = what the earliest one is: "loud", "accent", "sfx", "word", "text" (empty = none)
 QVector<int> strongMoments(const Timeline& tl, int from, int to, const ProjectFormat& f,
                            const std::vector<float>* framePeaks, const QVector<int>& words, QString* by = nullptr);
 // Story checks of [from, to). strong = strong moments (strongMoments; text starts are added from the timeline

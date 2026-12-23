@@ -6,6 +6,7 @@
 #include "core/I18n.h"
 #include "core/JumpCut.h"
 #include "core/Keyframes.h"
+#include "core/SfxSynth.h"
 #include "core/TimelineOps.h"
 
 #include <QRegularExpression>
@@ -279,6 +280,54 @@ int firstText(const Timeline& tl, int from, int to)
     return first;
 }
 
+namespace {
+
+// Accents (op 'accent', or keyframes like it): zoom or exposure jumping up within 0.2 s to a peak. A slow push-in is none.
+QVector<int> accentMoments(const Timeline& tl, double fps)
+{
+    QVector<int> out;
+    for (const Track& t : tl.video) {
+        if (t.hidden) continue;
+        for (const Clip& c : t.clips) {
+            if (!c.enabled) continue;
+            for (AnimParam param : {AnimParam::ZoomX, AnimParam::GradeExposure}) {
+                const KeyTrack keys = c.keys.value(param);
+                for (int i = 1; i < keys.size(); ++i) {
+                    const double rise = keys[i].value - keys[i - 1].value;
+                    const double least = param == AnimParam::ZoomX ? 0.02 * std::abs(keys[i - 1].value) : 0.1;
+                    if (rise < least || keys[i].frame - keys[i - 1].frame > 0.2 * fps) continue;
+                    if (i + 1 < keys.size() && keys[i + 1].value > keys[i].value) continue;
+                    const int at = c.start + keys[i].frame - c.in;
+                    if (at >= c.start && at < c.end()) out << at;
+                }
+            }
+        }
+    }
+    return out;
+}
+
+// Where the built-in sounds on heard tracks land (a hit's start, a riser's end)
+QVector<int> soundMoments(const Timeline& tl, double fps)
+{
+    QVector<int> out;
+    const bool anySolo = std::any_of(tl.audio.begin(), tl.audio.end(), [](const Track& t) { return t.solo; });
+    for (const Track& t : tl.audio) {
+        if (t.muted || (anySolo && !t.solo)) continue;
+        for (const Clip& c : t.clips) {
+            if (!c.enabled) continue;
+            double anchor = 0;
+            if (const auto n = SfxSynth::parseCachedFile(c.mediaPath)) anchor = SfxSynth::anchorOf(n->kind, n->seed, n->asked);
+            else if (const auto r = SfxSynth::recordedOfFile(c.mediaPath)) anchor = r->anchor;
+            else continue;
+            const int at = c.start - c.in + int(std::lround(anchor * fps));
+            if (at >= c.start && at <= c.end()) out << at;
+        }
+    }
+    return out;
+}
+
+} // namespace
+
 QVector<int> strongMoments(const Timeline& tl, int from, int to, const ProjectFormat& f,
                            const std::vector<float>* framePeaks, const QVector<int>& words, QString* by)
 {
@@ -286,6 +335,10 @@ QVector<int> strongMoments(const Timeline& tl, int from, int to, const ProjectFo
     if (framePeaks)
         for (int x : loudMoments(*framePeaks, from, f.rate.fps()))
             if (x < to) all << qMakePair(x, QString("loud"));
+    for (int x : accentMoments(tl, f.rate.fps()))
+        if (x >= from && x < to) all << qMakePair(x, QString("accent"));
+    for (int x : soundMoments(tl, f.rate.fps()))
+        if (x >= from && x < to) all << qMakePair(x, QString("sfx"));
     int word = -1;
     for (int w : words)
         if (w >= from && w < to && (word < 0 || w < word)) word = w;
