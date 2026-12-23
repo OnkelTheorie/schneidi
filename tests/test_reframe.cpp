@@ -577,6 +577,26 @@ void testCli(const QString& dir, const QString& jumping)
         CHECK(!v.keys.contains(AnimParam::PosX));
         CHECK(v.transform.zoomX > 3.1);
     }
+    {
+        // The whole picture moves (a camera drive): no subject to be found. The answer names the clips left centred,
+        // so that the caller looks at them; a clip with a clear subject is not named
+        const QString pan = Check::makeMedia(dir + "/pan.mp4",
+                                             {"-f", "lavfi", "-i", "testsrc2=s=960x180:r=25:d=4", "-vf",
+                                              "crop=320:180:'mod(t*300,640)':0", "-c:v", "libx264", "-preset", "ultrafast",
+                                              "-pix_fmt", "yuv420p"});
+        CHECK(!pan.isEmpty());
+        const auto notes = [&](const QString& media) {
+            const QString p = dir + "/unsure-" + QFileInfo(media).baseName() + ".schneidi";
+            run("new", {{"project", p}, {"width", 1080}, {"height", 1920}, {"fps", 25}, {"media", QJsonArray{media}}});
+            const QJsonObject r = run("edit", {{"project", p},
+                                               {"ops", QString(R"([{"op":"append","media":"%1"},{"op":"reframe"}])").arg(media)}});
+            QString all;
+            for (const QJsonValue& n : r["notes"].toArray()) all += n.toString() + '\n';
+            return all;
+        };
+        CHECK(notes(pan).contains("no subject found in clips 1"));
+        CHECK(!notes(jumping).contains("no subject found"));
+    }
     CHECK_EQ(errorOf(R"([{"op":"reframe","mode":"wild"}])"), QString("BAD_ARGUMENT"));
     CHECK_EQ(errorOf(R"([{"op":"reframe","smoothness":3}])"), QString("BAD_ARGUMENT"));
     CHECK_EQ(errorOf(R"([{"op":"new_timeline","aspect":"9:16","reframe":"auto"}])"), QString("BAD_ARGUMENT"));

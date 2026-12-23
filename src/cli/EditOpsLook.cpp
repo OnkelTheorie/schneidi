@@ -1246,11 +1246,19 @@ void reframeClips(Session& s, const QVector<int>& ids, const QJsonObject& op)
     QHash<QString, QRectF> contents;
     if (mode == Reframe::Mode::Auto) {
         QStringList errors;
+        QVector<int> unsure;
         paths = ReframeAnalysis::paths(clips, f, smoothness, [&s](const QString& path) {
             const MediaInfo* m = s.project.mediaInfo(path);
             return m ? m->length : 0;
-        }, &errors, nullptr, nullptr, bars ? &contents : nullptr, keepChoice(op).game);
+        }, &errors, nullptr, nullptr, bars ? &contents : nullptr, keepChoice(op).game, &unsure);
         for (const QString& e : errors) s.notes << "not measured, stays centered: " + e;
+        if (!unsure.isEmpty()) {
+            QStringList ids;
+            for (int id : unsure) ids << QString::number(id);
+            s.notes << QString("no subject found in clips %1 (e.g. the camera moves): left centred, it may be cut off - "
+                               "look with `frames`, move with op transform x")
+                           .arg(ids.join(", "));
+        }
     } else if (bars) {
         contents = barContents(clips);
     }

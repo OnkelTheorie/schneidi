@@ -494,7 +494,8 @@ QVector<Reframe::Target> targets(const Clip& c, FrameRate rate, int fileLength, 
 QHash<int, QVector<Reframe::Key>> paths(const QVector<Clip>& clips, const ProjectFormat& format, double smoothness,
                                         const std::function<int(const QString&)>& lengthOf, QStringList* errors,
                                         const std::atomic<bool>* cancel, std::atomic<int>* progress,
-                                        QHash<QString, QRectF>* contents, const QString& game)
+                                        QHash<QString, QRectF>* contents, const QString& game,
+                                        QVector<int>* unsure)
 {
     QHash<int, QVector<Reframe::Key>> out;
     // Progress: every clip counts by its length
@@ -539,7 +540,12 @@ QHash<int, QVector<Reframe::Key>> paths(const QVector<Clip>& clips, const Projec
         const Reframe::Fill f = Reframe::fill(MediaAspect::ofClip(c), QSizeF(format.size()), n->content);
         pp.windowW = f.windowW;
         pp.windowH = f.windowH;
-        out.insert(c.id, Reframe::path(targets(c, format.rate, length, *samples), pp));
+        const QVector<Reframe::Target> found = targets(c, format.rate, length, *samples);
+        // Nothing sure enough to move the window anywhere (weights under 0.1 lose against the pull to the middle)
+        if (unsure && (f.windowW < 0.999 || f.windowH < 0.999)
+            && std::all_of(found.begin(), found.end(), [](const Reframe::Target& t) { return t.weight < 0.1; }))
+            unsure->append(c.id);
+        out.insert(c.id, Reframe::path(found, pp));
     }
     if (progress) *progress = 1000;
     return out;
