@@ -55,7 +55,7 @@ bool isConstantSound(const std::vector<float>& peaks, double thresholdDb, double
         if (v >= limit) ++above;
     const double share = double(above) / double(peaks.size());
     if (aboveShare) *aboveShare = share;
-    return share >= 0.85;
+    return share >= 0.97;
 }
 
 Ranges unite(const Ranges& a, const Ranges& b, int bridge)

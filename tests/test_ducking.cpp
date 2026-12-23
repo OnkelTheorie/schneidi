@@ -429,13 +429,19 @@ void testGameThreshold()
         CHECK(share > 0.5 && share < 0.65);
         CHECK(!Ducking::isConstantSound(peaks(250, {{20, 70}, {110, 170}}, speech, 0.f), -35.0, &share));
 
-        // Constant game sound (-24 dBFS ambience everywhere + shots at -6 dBFS, and 90% constant with brief dips)
+        // Constant game sound (-24 dBFS ambience everywhere + shots at -6 dBFS, and 98% constant with a brief dip)
         CHECK(Ducking::isConstantSound(v, -35.0, &share));
         CHECK_EQ(share, 1.0);
         std::vector<float> mostlyConstant(200, float(std::pow(10.0, -24 / 20.0)));
-        for (int i = 0; i < 20; ++i) mostlyConstant[size_t(i)] = room; // 10% brief quiet intro
+        for (int i = 0; i < 4; ++i) mostlyConstant[size_t(i)] = room; // 2% brief quiet intro
         CHECK(Ducking::isConstantSound(mostlyConstant, -35.0, &share));
-        CHECK(near(share, 0.9, 1e-6));
+        CHECK(near(share, 0.98, 1e-6));
+
+        // Speech whose pauses were cut out: 82 to 95 % of the frames are loud (measured on 28 recordings), still a voice
+        std::vector<float> denseSpeech(200, speech);
+        for (int i = 0; i < 200; i += 20) denseSpeech[size_t(i)] = room;
+        CHECK(!Ducking::isConstantSound(denseSpeech, -35.0, &share));
+        CHECK(near(share, 0.95, 1e-6));
     }
 }
 
