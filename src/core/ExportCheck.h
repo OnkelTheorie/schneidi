@@ -34,7 +34,7 @@ struct Issue {
                      // "slow_hook", "stutter", "missing_effect", "encoder_quality", "black_bars", "bars", "too_long",
                      // "pace_slow", "story_no_hook", "story_hook_late", "story_resolution_late",
                      // "story_open_question", "story_no_cta", "story_gap", "retention_drop", "comp_unused_input",
-                     // "comp_output_mask", "comp_slow", "key_edges", "custom_effect_skipped", "custom_code_untrusted",
+                     // "comp_output_mask", "comp_slow", "key_edges", "custom_effect_skipped", "custom_code_untrusted", "code_error",
                      // "tracker_lost", "tracker_ended", "shape_follow_missing", "mix_silent" (CLI), "loudness_range",
                      // "audio_hole", "chapters_youtube"
     QString message; // for people, in the UI language

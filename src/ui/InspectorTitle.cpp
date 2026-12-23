@@ -6,6 +6,7 @@
 
 #include "app/Theme.h"
 #include "core/BrandKit.h"
+#include "core/CodeTrust.h"
 #include "core/CompGraph.h"
 #include "core/CompTrack.h"
 #include "core/EffectFolders.h"
@@ -20,6 +21,7 @@
 #include "core/Subtitles.h"
 #include "core/Timecode.h"
 #include "core/TimelineOps.h"
+#include "engine/picture/CodeScene.h"
 #include "ui/DrawOverlay.h"
 #include "ui/ScrubField.h"
 
@@ -27,6 +29,10 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QColorDialog>
+#include <QDoubleSpinBox>
+#include <QFontDatabase>
+#include <QShortcut>
+#include <QTextBlock>
 #include <QDir>
 #include <QFontMetricsF>
 #include <QComboBox>
@@ -115,6 +121,7 @@ void Inspector::buildTitlePage(QVBoxLayout* page)
     // A shape's and a drawing's own section first (with their colour and position): they have no text section
     buildShapeSection(page, showFor);
     buildDrawingSection(page, showFor);
+    buildCodeSection(page, showFor);
 
     // ---- Text (like DaVinci "Text": text field, font, size, color, style, alignment, position) ----
     Section txt = addSection(page, V, T("Text"), [](Clip& c) {
@@ -357,10 +364,10 @@ void Inspector::buildTitlePage(QVBoxLayout* page)
             for (QWidget* w : textOnly) w->setVisible(!c->title.isProgress());
     };
     // A shape and a drawing have no letters: no text section (their colour and position are in "Form"/"Zeichnung")
-    showFor(txt, [](const TitleStyle& t) { return !t.isShape() && !t.isDrawing(); });
+    showFor(txt, [](const TitleStyle& t) { return !t.isShape() && !t.isDrawing() && !t.isCode(); });
     m_refreshers << [box, current] { // the box section does nothing for a shape
         if (const Clip* c = current()) {
-            const bool on = !c->title.isShape() && !c->title.isDrawing();
+            const bool on = !c->title.isShape() && !c->title.isDrawing() && !c->title.isCode();
             box.header->setVisible(on);
             if (!on) box.body->setVisible(false);
             else if (box.toggle) box.body->setVisible(box.toggle->isChecked());
@@ -485,7 +492,7 @@ void Inspector::buildLookSections(QVBoxLayout* page)
         }
         picture->setCurrentIndex(std::max(0, picture->findData(l.texture)));
     };
-    shown.append({fill, [](const TitleStyle& t) { return !t.isProgress() && !t.isShape() && !t.isDrawing(); }});
+    shown.append({fill, [](const TitleStyle& t) { return !t.isProgress() && !t.isShape() && !t.isDrawing() && !t.isCode(); }});
 
     // ---- Edge: 2.5D extrusion ----
     const Flag edgeOn = [](Clip& c) -> bool& { return c.title.look.edgeOn; };
@@ -519,7 +526,7 @@ void Inspector::buildLookSections(QVBoxLayout* page)
             light->setChecked(c->title.look.edgeLight);
         }
     };
-    shown.append({edge, [](const TitleStyle& t) { return !t.isProgress() && !t.isShape() && !t.isDrawing(); }});
+    shown.append({edge, [](const TitleStyle& t) { return !t.isProgress() && !t.isShape() && !t.isDrawing() && !t.isCode(); }});
 
     // ---- Shadow ----
     const Flag shadowOn = [](Clip& c) -> bool& { return c.title.look.shadowOn; };
@@ -546,7 +553,7 @@ void Inspector::buildLookSections(QVBoxLayout* page)
            "titleShadowOpacity", T("Schatten"), shadowSwitch);
     addColor(shadow, T("Farbe"), T("Schattenfarbe"), [](Clip& c) -> QColor& { return c.title.look.shadowColor; },
              false, shadowSwitch);
-    shown.append({shadow, [](const TitleStyle& t) { return !t.isProgress() && !t.isDrawing(); }});
+    shown.append({shadow, [](const TitleStyle& t) { return !t.isProgress() && !t.isDrawing() && !t.isCode(); }});
 
     // ---- Glow ----
     const Flag glowOn = [](Clip& c) -> bool& { return c.title.look.glowOn; };
@@ -566,7 +573,7 @@ void Inspector::buildLookSections(QVBoxLayout* page)
            "titleGlowStrength", T("Glühen"), glowSwitch);
     addColor(glow, T("Farbe"), T("Glühfarbe"), [](Clip& c) -> QColor& { return c.title.look.glowColor; }, false,
              glowSwitch);
-    shown.append({glow, [](const TitleStyle& t) { return !t.isProgress() && !t.isShape() && !t.isDrawing(); }});
+    shown.append({glow, [](const TitleStyle& t) { return !t.isProgress() && !t.isShape() && !t.isDrawing() && !t.isCode(); }});
 
     // ---- 3D: real 3D letters (engine/text3d; the values of op title text3d) ----
     const Flag solidOn = [](Clip& c) -> bool& { return c.title.look.solidOn; };
@@ -609,7 +616,7 @@ void Inspector::buildLookSections(QVBoxLayout* page)
              solidSwitch);
     solidSlider("titleSolidShine", T("Glanz"), 0, 1, d3.solidShine, 0.01, 2, &TitleLook::solidShine);
     solidSlider("titleSolidMetal", T("Metall"), 0, 1, d3.solidMetal, 0.01, 2, &TitleLook::solidMetal);
-    shown.append({solid, [](const TitleStyle& t) { return !t.isProgress() && !t.isShape() && !t.isDrawing(); }});
+    shown.append({solid, [](const TitleStyle& t) { return !t.isProgress() && !t.isShape() && !t.isDrawing() && !t.isCode(); }});
 
     // ---- Animation: how the title comes in and goes out (seconds at its start / end) ----
     Section anim = addSection(page, V, T("Animation"), [](Clip& c) {
@@ -884,7 +891,7 @@ void Inspector::buildGeneratorSections(QVBoxLayout* page, const Section& outline
         }
     };
     showFor(bar, [](const TitleStyle& t) { return t.isProgress(); });
-    showFor(outline, [](const TitleStyle& t) { return !t.isProgress() && !t.isDrawing(); });
+    showFor(outline, [](const TitleStyle& t) { return !t.isProgress() && !t.isDrawing() && !t.isCode(); });
 }
 
 void Inspector::addColor(Section& s, const QString& label, const QString& text,
@@ -1175,6 +1182,204 @@ void Inspector::addFollowRow(Section& sec, const std::function<bool(const TitleS
                                                         QPoint(s.followClip, s.followNode));
         follow->setCurrentIndex(std::max(0, follow->findData(QPoint(s.followClip, s.followNode))));
     };
+}
+
+// Code clip (0.30, TitleKind::Code): the script is edited as a draft and tried when it is applied - one that fails stays
+// a draft with its error and line, the clip keeps showing the last good one. Below it a field per parameter it declares
+void Inspector::buildCodeSection(QVBoxLayout* page,
+                                 const std::function<void(const Section&, std::function<bool(const TitleStyle&)>)>& showFor)
+{
+    using namespace Picture;
+    const TrackKind V = TrackKind::Video;
+    auto current = [this]() -> const Clip* {
+        const Clip* c = primary(TrackKind::Video, true);
+        return c && c->title.isCode() ? c : nullptr;
+    };
+    Section sec = addSection(page, V, T("Code"), [](Clip& c) { c.title.code.values.clear(); }, {}, true); // the script stays
+
+    // The parameters, built for the script shown
+    auto* fields = new QWidget;
+    fields->setObjectName("codeParams");
+    auto* form = new QGridLayout(fields);
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setColumnStretch(1, 1);
+    sec.grid->addWidget(fields, sec.rows++, 0, 1, 4);
+
+    auto* edit = new TitleTextEdit;
+    edit->setObjectName("codeText");
+    edit->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    edit->setLineWrapMode(QPlainTextEdit::NoWrap);
+    edit->setTabStopDistance(2 * QFontMetricsF(edit->font()).horizontalAdvance(' '));
+    edit->setMinimumHeight(220);
+    sec.grid->addWidget(edit, sec.rows++, 0, 1, 4);
+    auto* error = new QLabel;
+    error->setObjectName("codeError");
+    error->setWordWrap(true);
+    error->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    error->setStyleSheet(QString("color: %1;").arg(Theme::warning.name()));
+    sec.grid->addWidget(error, sec.rows++, 0, 1, 4);
+    auto* take = new QPushButton(T("Übernehmen"));
+    take->setObjectName("codeApply");
+    take->setToolTip(T("Probiert den Code aus und zeigt ihn im Clip (Strg+Eingabe)"));
+    take->setFocusPolicy(Qt::NoFocus);
+    auto* allow = new QPushButton(T("Code erlauben"));
+    allow->setObjectName("codeAllow");
+    allow->setToolTip(T("Dieser Code stammt nicht von dir und läuft noch nicht. Nur erlauben, wenn du der Quelle vertraust."));
+    allow->setFocusPolicy(Qt::NoFocus);
+    auto* line = new QHBoxLayout;
+    line->setContentsMargins(0, 0, 0, 0);
+    line->addWidget(take);
+    line->addWidget(allow);
+    line->addStretch(1);
+    sec.grid->addLayout(line, sec.rows++, 0, 1, 4);
+
+    struct Shown {
+        int clip = 0;
+        QString source;        // the clip's script the field was filled from
+        QString built;         // the script the parameter fields belong to
+        QString failed;        // the draft whose error is shown
+        QVector<std::function<void(const CodeStyle&)>> sync;
+    };
+    auto shown = std::make_shared<Shown>();
+    const auto errorText = [](const CodeScene::Outcome& o) {
+        return o.line > 0 ? T("Zeile %1: %2").arg(o.line).arg(o.error) : o.error;
+    };
+    const auto applyDraft = [this, V, edit, error, shown, current, errorText] {
+        const Clip* c = current();
+        if (!c || !CodeTrust::isScriptTrusted(c->title.code.source)) return; // someone else's: only "Code erlauben" (Ctrl+Return too)
+        CodeStyle code = c->title.code;
+        code.source = edit->toPlainText();
+        if (CodeScene::available()) {
+            const ProjectFormat f = m_editor->project()->timelineFormat();
+            const double fps = f.rate.fps();
+            const CodeScene::Report r = CodeScene::check(code, f, c->in / fps, c->length() / fps, CodeScene::readImages(code, false));
+            if (!r.outcome.ok) {
+                shown->failed = code.source;
+                error->setText(errorText(r.outcome));
+                error->show();
+                if (r.outcome.line > 0) { // the cursor goes there
+                    QTextCursor at(edit->document()->findBlockByNumber(r.outcome.line - 1));
+                    edit->setTextCursor(at);
+                }
+                return;
+            }
+        }
+        shown->failed.clear();
+        CodeScene::retry(c->id);
+        CodeTrust::trustScript(code.source); // written or confirmed here by the user
+        const QString source = code.source;
+        if (source == c->title.code.source) emit m_editor->project()->timelineChanged(); // allowed now, or run again
+        else apply(V, {}, T("Code ändern"), [source](Clip& x) { if (x.title.isCode()) x.title.code.source = source; }, true);
+        refresh();
+    };
+    connect(take, &QPushButton::clicked, this, applyDraft);
+    auto* keys = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return), edit);
+    keys->setContext(Qt::WidgetShortcut);
+    connect(keys, &QShortcut::activated, this, applyDraft);
+    connect(allow, &QPushButton::clicked, this, [this, current] {
+        if (const Clip* c = current()) CodeTrust::trustScript(c->title.code.source);
+        emit m_editor->project()->timelineChanged(); // draw the picture again, now with the script
+        refresh();
+    });
+
+    const auto build = [this, V, fields, form, shown](const CodeStyle& code) {
+        while (QLayoutItem* item = form->takeAt(0)) {
+            if (item->widget()) item->widget()->deleteLater();
+            delete item;
+        }
+        shown->sync.clear();
+        const QVector<CodeScene::Param> params =
+            CodeTrust::isScriptTrusted(code.source) && CodeScene::available() ? CodeScene::params(code.source) : QVector<CodeScene::Param>();
+        int row = 0;
+        for (const CodeScene::Param& p : params) {
+            const QString name = p.name;
+            const auto set = [this, V, name](const QVariant& v, bool drag = false) {
+                apply(V, drag ? "code:" + name : QString(), T("Code-Wert"), [name, v](Clip& x) {
+                    if (x.title.isCode()) x.title.code.values[name] = v;
+                }, true);
+            };
+            QWidget* field = nullptr;
+            if (p.type == QLatin1String("number")) {
+                auto* w = new QDoubleSpinBox;
+                w->setDecimals(2);
+                w->setRange(p.max > p.min ? p.min : -1e6, p.max > p.min ? p.max : 1e6);
+                w->setKeyboardTracking(false);
+                connect(w, &QDoubleSpinBox::valueChanged, this, [set](double v) { set(v, true); });
+                shown->sync << [w, p](const CodeStyle& c) {
+                    const QSignalBlocker b(w);
+                    if (!w->hasFocus()) w->setValue(c.values.value(p.name, p.value).toDouble());
+                };
+                field = w;
+            } else if (p.type == QLatin1String("bool")) {
+                auto* w = new QCheckBox;
+                connect(w, &QCheckBox::clicked, this, [set](bool on) { set(on); });
+                shown->sync << [w, p](const CodeStyle& c) { w->setChecked(c.values.value(p.name, p.value).toBool()); };
+                field = w;
+            } else if (p.type == QLatin1String("color")) {
+                auto* w = new QToolButton;
+                w->setFixedSize(46, 18);
+                connect(w, &QToolButton::clicked, this, [this, w, set] {
+                    const QColor c = QColorDialog::getColor(w->property("color").value<QColor>(), this, T("%1 wählen").arg(T("Farbe")),
+                                                            QColorDialog::ShowAlphaChannel);
+                    if (!c.isValid()) return;
+                    const QString alpha = c.alpha() < 255 ? QStringLiteral("%1").arg(c.alpha(), 2, 16, QLatin1Char('0')) : QString();
+                    set(c.name() + alpha); // CSS has the opacity last, Qt first
+                });
+                shown->sync << [w, p](const CodeStyle& c) {
+                    QColor color;
+                    CodeScene::parseColor(c.values.value(p.name, p.value).toString(), &color); // as the script's ctx reads it
+                    w->setProperty("color", color);
+                    const QString css = QString("QToolButton { background: %1; border: 1px solid %2; border-radius: 2px; }")
+                                            .arg(color.name(QColor::HexArgb), Theme::border.name());
+                    if (w->styleSheet() != css) w->setStyleSheet(css);
+                };
+                field = w;
+            } else {
+                auto* w = new QLineEdit;
+                connect(w, &QLineEdit::textEdited, this, [set](const QString& t) { set(t, true); });
+                shown->sync << [w, p](const CodeStyle& c) {
+                    const QString text = c.values.value(p.name, p.value).toString();
+                    if (w->text() != text) w->setText(text);
+                };
+                field = w;
+            }
+            field->setObjectName("codeParam_" + name);
+            if (p.type != QLatin1String("number") && p.type != QLatin1String("text")) field->setFocusPolicy(Qt::NoFocus);
+            form->addWidget(rowLabel(p.label.isEmpty() ? name : p.label), row, 0);
+            form->addWidget(field, row++, 1);
+        }
+        fields->setVisible(!params.isEmpty());
+    };
+
+    m_refreshers << [current, shown, edit, error, take, allow, build, errorText] {
+        const Clip* c = current();
+        if (!c) return;
+        const CodeStyle& code = c->title.code;
+        const bool trusted = CodeTrust::isScriptTrusted(code.source);
+        // Another clip, or its script changed elsewhere (undo, an AI): the draft goes
+        if (shown->clip != c->id || shown->source != code.source) {
+            shown->clip = c->id;
+            shown->source = code.source;
+            shown->failed.clear();
+            if (edit->toPlainText() != code.source) edit->setPlainText(code.source);
+        }
+        const QString key = (trusted ? "t" : "u") + code.source;
+        if (shown->built != key) {
+            shown->built = key;
+            build(code);
+        }
+        for (const auto& s : shown->sync) s(code);
+        allow->setVisible(!trusted);
+        take->setVisible(trusted);
+        if (!shown->failed.isEmpty()) return; // the draft's error stays while it is worked on
+        const CodeScene::Outcome o = CodeScene::lastError(c->id, code);
+        const QString text = !CodeScene::available() ? CodeScene::why()
+                             : !trusted ? T("Dieser Code stammt nicht von dir und läuft noch nicht. Nur erlauben, wenn du der Quelle vertraust.")
+                             : o.ok ? QString() : errorText(o);
+        if (error->text() != text) error->setText(text);
+        error->setVisible(!text.isEmpty());
+    };
+    showFor(sec, [](const TitleStyle& t) { return t.isCode(); });
 }
 
 // Drawing title (0.22, TitleKind::Drawing): how many strokes and clearing them, painting in the viewer, the time the

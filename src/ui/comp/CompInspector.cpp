@@ -289,7 +289,9 @@ void CompInspector::rebuild(const Clip& c, const QStringList& keys)
         connect(allow, &QPushButton::clicked, this, [this, node] {
             const Clip* cl = clip();
             if (!cl) return;
-            CodeTrust::trust(CompUi::untrustedCode(*cl, node));
+            QString language;
+            const QString code = CompUi::untrustedCode(*cl, node, &language);
+            CodeTrust::trust(language, code);
             emit m_editor->project()->timelineChanged(); // draw the picture (and this page) again, now with the code
         });
         m_grid->addWidget(skipped, row++, 0, 1, 3);
@@ -496,7 +498,7 @@ void CompInspector::rebuild(const Clip& c, const QStringList& keys)
                 error->setText(why);
                 error->setVisible(!why.isEmpty());
                 if (!why.isEmpty()) return;
-                CodeTrust::trust(text); // typed here by the user: their own code runs (core/CodeTrust.h)
+                CodeTrust::trust(QLatin1String(key == QLatin1String("e_chain") ? Picture::Custom::kFilterId : Picture::Custom::kShaderId), text); // typed here by the user: their own code runs (core/CodeTrust.h)
                 set(key, text, false);
             });
             m_grid->addWidget(edit, row, 1, 1, 2);

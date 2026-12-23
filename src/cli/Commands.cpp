@@ -321,7 +321,7 @@ Session::Opened openSession(const QString& file, Session::Access access)
         // The custom code the app trusts (or the file's record) renders here too (core/CodeTrust.h)
         const QStringList codes = CodeTrust::codes(d);
         for (const QString& code : codes)
-            if (trustedCode.contains(CodeTrust::hashOf({code}))) CodeTrust::trust(code);
+            if (trustedCode.contains(CodeTrust::hashOf({code}))) CodeTrust::trust(QStringList{code});
         CodeTrust::admit(o.path, codes);
         o.own = std::make_unique<Project>();
         o.own->load(d);
@@ -658,6 +658,9 @@ QJsonObject clipJson(const Project& p, const Clip& c, TrackRef ref)
     } else if (c.isTitle() && c.title.isDrawing()) {
         o["kind"] = "drawing"; // op 'draw' takes these fields
         o["drawing"] = drawingJson(c.title, p.timelineFormat());
+    } else if (c.isTitle() && c.title.isCode()) {
+        o["kind"] = "code"; // op 'code' takes these fields
+        o["code"] = codeJson(c.title);
     } else if (c.isTitle()) {
         o["kind"] = "title";
         o["text"] = c.title.text;
@@ -796,7 +799,7 @@ QJsonObject clipJson(const Project& p, const Clip& c, TrackRef ref)
             // Custom code the user did not confirm (core/CodeTrust.h): kept, skipped until trusted
             if (e.effectId != QLatin1String(::Comp::kEffectId))
                 for (const CodeTrust::Item& it : CodeTrust::itemsOf(e))
-                    if (!CodeTrust::isTrusted(it.code)) eo["untrusted"] = true;
+                    if (!CodeTrust::isTrusted(it)) eo["untrusted"] = true;
             fx << eo;
         }
         o["effects"] = fx;
@@ -1897,7 +1900,7 @@ const QVector<Command>& commands()
                   "(before rendering): missing media files, effects this version does not have (missing_effect: kept "
                   "in the project, skipped when rendering - e.g. frei0r plugins of old projects; remove or replace "
                   "them; custom_effect_skipped: a shader or filter chain this machine cannot draw - no graphics card, "
-                  "no qsb, no libavfilter; custom_code_untrusted: custom code of a project or recipe from someone else, not run "
+                  "no qsb, no libavfilter; code_error: the script of a code clip fails, with its line; custom_code_untrusted: custom code of a project or recipe from someone else, not run "
                   "until the user trusts it), frames without any picture (a gap = black; 'clip' = a disabled video clip there), subtitles too "
                   "short/too fast to read or past the end, recordings with stutter in the range a clip uses "
                   "(stutter: jumps in the time stamps, see `probe` gaps), black_bars (black bars baked into a "

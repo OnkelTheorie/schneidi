@@ -252,6 +252,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/ScrollTitle.h        src/core/ScrollTitle.cpp
     src/core/Shapes.h             src/core/Shapes.cpp
     src/core/Drawing.h            src/core/Drawing.cpp
+    src/core/CodeClip.h
     src/core/Fft.h                src/core/Fft.cpp
     src/core/AudioSync.h          src/core/AudioSync.cpp
     src/core/Beats.h              src/core/Beats.cpp
@@ -368,6 +369,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/engine/picture/TitleLook.h src/engine/picture/TitleLook.cpp
     src/engine/picture/ShapePaint.h src/engine/picture/ShapePaint.cpp
     src/engine/picture/DrawPaint.h src/engine/picture/DrawPaint.cpp
+    src/engine/picture/CodeScene.h src/engine/picture/CodeScene.cpp
     src/engine/picture/CustomEffects.h src/engine/picture/FilterEffect.cpp src/engine/picture/ShaderEffect.cpp
     src/engine/picture/CustomEffectsClip.cpp
     src/core/Masks.h              src/core/Masks.cpp
@@ -634,6 +636,8 @@ qt_add_resources(schneidi_lib "comp" PREFIX "/" BASE assets FILES ${SCHNEIDI_COM
 # In-app tours (core/Tours.h): one JSON per tour
 file(GLOB SCHNEIDI_TOURS RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/assets/tours/*.json)
 qt_add_resources(schneidi_lib "tours" PREFIX "/" BASE assets FILES ${SCHNEIDI_TOURS})
+# Code clips (engine/picture/CodeScene.h): the helpers of the scripts and the scene a new clip starts with
+qt_add_resources(schneidi_lib "codeclip" PREFIX "/" BASE assets FILES assets/codeclip/prelude.js assets/codeclip/starter.js)
 target_include_directories(schneidi_lib PUBLIC src)
 # SYSTEM: no warnings from the (possibly bundled) third-party header
 target_include_directories(schneidi_lib SYSTEM PRIVATE ${MINIAUDIO_INCLUDE_DIR})
@@ -666,6 +670,20 @@ if(SCHNEIDI_AVFILTER)
         message(STATUS "FFmpeg filter effect: libavfilter ${SCHNEIDI_AVFILTER_LIBRARY}")
     else()
         message(STATUS "FFmpeg filter effect: not available (no libavfilter; Debian: libavfilter-dev)")
+    endif()
+endif()
+# Code clips (0.30, engine/picture/CodeScene.cpp): Qt's JavaScript engine is optional (Debian: qt6-declarative-dev).
+# Without it a code clip stays in the project, shows a placeholder and op 'code' says why.
+option(SCHNEIDI_CODE_CLIPS "Code clips: pictures drawn by a script (needs Qt6Qml)" ON)
+if(SCHNEIDI_CODE_CLIPS)
+    find_package(Qt6 QUIET COMPONENTS Qml)
+    if(TARGET Qt6::Qml)
+        target_sources(schneidi_lib PRIVATE src/engine/picture/CodeCanvas.cpp src/engine/picture/CodeCanvas.h)
+        target_link_libraries(schneidi_lib PRIVATE Qt6::Qml)
+        target_compile_definitions(schneidi_lib PRIVATE SCHNEIDI_HAVE_QML)
+        message(STATUS "Code clips: Qt6Qml ${Qt6Qml_VERSION}")
+    else()
+        message(STATUS "Code clips: not available (no Qt6Qml; Debian: qt6-declarative-dev)")
     endif()
 endif()
 if(TARGET Qt6::DBus)
@@ -780,7 +798,7 @@ add_library(schneidi_cli_lib ${SCHNEIDI_LIB_TYPE}
     src/cli/EditOps.cpp src/cli/EditOpsTimelines.cpp src/cli/EditOpsLook.cpp
     src/cli/EditOpsAudio.cpp src/cli/EditOpsEdit.cpp src/cli/EditOpsSlideshow.cpp src/cli/EditOpsMulticam.cpp
     src/cli/EditOpsStory.cpp src/cli/EditOpsMusic.cpp src/cli/EditOpsSfx.cpp src/cli/EditOpsTalk.cpp
-    src/cli/EditOpsTemplate.cpp src/cli/EditOpsComp.cpp src/cli/EditOpsShape.cpp src/cli/EditOpsDraw.cpp
+    src/cli/EditOpsTemplate.cpp src/cli/EditOpsComp.cpp src/cli/EditOpsShape.cpp src/cli/EditOpsDraw.cpp src/cli/EditOpsCode.cpp
     src/cli/EditOpsCutout.cpp src/cli/EditOpsPauses.cpp src/cli/EditOpsStoryboard.cpp
     src/cli/AnalysisDetail.h src/cli/Analysis.cpp src/cli/AnalysisAudio.cpp src/cli/AnalysisVideo.cpp src/cli/AnalysisPicture.cpp
     src/cli/AnalysisKillFeed.cpp

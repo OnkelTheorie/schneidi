@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/Editor.h"
+#include "core/CodeClip.h"
 #include "core/ScrollTitle.h"
 
 #include "core/Automation.h"
@@ -291,6 +292,9 @@ void Editor::addTitle(int frame, int track, int length, TitleKind kind, const st
         // Strokes only (painted in the viewer or given to op 'draw'); no text (an older version reads it as an empty
         // text title: it draws nothing)
         c.title.text.clear();
+    } else if (kind == TitleKind::Code) {
+        c.title.text.clear();
+        c.title.code.source = CodeClip::starter();
     } else if (kind == TitleKind::Progress) {
         // Along the whole timeline unless placed with a length; top edge: the apps cover the bottom of a vertical video
         c.title.text.clear();
@@ -310,7 +314,7 @@ void Editor::addTitle(int frame, int track, int length, TitleKind kind, const st
         }
     }
     if (setup) setup(c);
-    placeGenerated(c, frame, track, length, kind == TitleKind::Drawing ? T("Zeichnen") : T("Titel einfügen"));
+    placeGenerated(c, frame, track, length, kind == TitleKind::Drawing ? T("Zeichnen") : kind == TitleKind::Code ? T("Code-Clip einfügen") : T("Titel einfügen"));
 }
 
 void Editor::addAdjustment(int frame, int track, int length)

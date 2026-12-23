@@ -38,6 +38,7 @@ struct FrameSet {
     QVector<QImage> images;
     QStringList labels;
     QJsonArray frames;
+    QJsonArray codeErrors; // code clips in these pictures whose script failed (codeErrorsJson)
 };
 
 FrameSet framesOf(const QString& src, const QJsonObject& a, Context& ctx, int maxEdge, const QString& labelPrefix)
@@ -155,7 +156,9 @@ FrameSet framesOf(const QString& src, const QJsonObject& a, Context& ctx, int ma
     const int decodeEdge = crop ? std::min({fullEdge, 8192, int(std::ceil(double(maxEdge) * fullEdge / regionEdge))})
                                 : maxEdge;
 
-    const auto snap = session ? Snapshot::Source::timeline(f, clipOnly ? *clipOnly : session->project.renderTimeline())
+    const Timeline shown = !session ? Timeline() : clipOnly ? *clipOnly : session->project.renderTimeline();
+    forgetCodeErrors(shown);
+    const auto snap = session ? Snapshot::Source::timeline(f, shown)
                               : Snapshot::Source::media(f, media.info.path);
     FrameSet out;
     out.source = absolute(src);
@@ -177,6 +180,7 @@ FrameSet framesOf(const QString& src, const QJsonObject& a, Context& ctx, int ma
         out.frames << QJsonObject{{"frame", fr}, {"tc", tc(fr, f)}, {"s", seconds(fr, f)}};
         if (ctx.progress) ctx.progress(double(i + 1) / at.size());
     }
+    out.codeErrors = codeErrorsJson(shown);
     return out;
 }
 
@@ -633,11 +637,14 @@ QJsonObject cmdFrames(const QJsonObject& a, Context& ctx)
         labels += set.labels;
         if (images.size() > (asSheet ? 100 : 200))
             fail("BAD_ARGUMENT", QString("too many frames in total (max %1)").arg(asSheet ? 100 : 200));
-        perSource << QJsonObject{{"n", si + 1}, {"source", set.source}, {"frames", set.frames}};
+        QJsonObject answer{{"n", si + 1}, {"source", set.source}, {"frames", set.frames}};
+        if (!set.codeErrors.isEmpty()) answer["code_errors"] = set.codeErrors;
+        perSource << answer;
     }
     QJsonObject result;
     if (sources.size() == 1) result = {{"source", perSource[0].toObject()["source"]}, {"frames", perSource[0].toObject()["frames"]}};
     else result = {{"sources", perSource}};
+    if (sources.size() == 1 && perSource[0].toObject().contains("code_errors")) result["code_errors"] = perSource[0].toObject()["code_errors"];
     if (asSheet) {
         const QImage s = ContactSheet::compose(images, labels, a["columns"].toInt());
         result["sheet_size"] = QJsonArray{s.width(), s.height()};

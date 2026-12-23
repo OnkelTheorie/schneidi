@@ -146,7 +146,7 @@ int main(int argc, char** argv)
         // Sending the same code back (copied from info) does not make it the caller's own
         edit({QJsonObject{{"op", "effect"}, {"clips", QJsonArray{clip}}, {"effect", "ffmpeg_filter"},
                           {"params", QJsonObject{{"chain", "negate"}}}}});
-        CHECK(!CodeTrust::isTrusted("negate"));
+        CHECK(!CodeTrust::isTrusted("ffmpeg_filter", "negate"));
         newRun();
         CHECK(plain(middle()));
     }
@@ -224,7 +224,7 @@ int main(int argc, char** argv)
             }
             const QJsonObject resend{{"nodes", clean}, {"links", graph["links"]}, {"out", graph["out"]}};
             edit({QJsonObject{{"op", "comp"}, {"clips", QJsonArray{clip}}, {"graph", resend}}});
-            CHECK(!CodeTrust::isTrusted("negate,vflip"));
+            CHECK(!CodeTrust::isTrusted("ffmpeg_filter", "negate,vflip"));
             CHECK(checkIds().contains("custom_code_untrusted"));
             newRun();
             CHECK(plain(middle()));
@@ -241,11 +241,11 @@ int main(int argc, char** argv)
             }
             edit({QJsonObject{{"op", "comp"}, {"clips", QJsonArray{clip}},
                               {"graph", QJsonObject{{"nodes", changed}, {"links", graph["links"]}, {"out", graph["out"]}}}}});
-            CHECK(CodeTrust::isTrusted("negate,vflip,hflip"));
+            CHECK(CodeTrust::isTrusted("ffmpeg_filter", "negate,vflip,hflip"));
             CHECK(negated(middle()));
             // The foreign code sent back once the project lost it: still not the caller's own (seen in this run)
             edit({QJsonObject{{"op", "comp"}, {"clips", QJsonArray{clip}}, {"graph", resend}}});
-            CHECK(!CodeTrust::isTrusted("negate,vflip"));
+            CHECK(!CodeTrust::isTrusted("ffmpeg_filter", "negate,vflip"));
             CHECK(plain(middle()));
         }
         // The user confirms it
@@ -274,16 +274,16 @@ int main(int argc, char** argv)
         Timeline frozen = tl;
         CHECK(CodeTrust::freeze(frozen));
         const quint64 epoch = CodeTrust::epoch();
-        CodeTrust::trust("negate,boxblur=2");
+        CodeTrust::trust("ffmpeg_filter", "negate,boxblur=2");
         CHECK(CodeTrust::epoch() > epoch);
         CHECK(RenderCache::key(coded, f) != untrustedKey);
         CHECK_EQ(RenderCache::key(plainClip, f), plainKey);
         // The frozen copy still has it untrusted; the marker itself can never be trusted
         const QVector<CodeTrust::Item> left = CodeTrust::itemsOf(frozen.video[0].clips[0].effects[0]);
         if (CHECK_EQ(left.size(), 1)) {
-            CHECK(!CodeTrust::isTrusted(left[0].code));
-            CodeTrust::trust(left[0].code);
-            CHECK(!CodeTrust::isTrusted(left[0].code));
+            CHECK(!CodeTrust::isTrusted(left[0].effect, left[0].code));
+            CodeTrust::trust(left[0].effect, left[0].code);
+            CHECK(!CodeTrust::isTrusted(left[0].effect, left[0].code));
         }
         Timeline again = tl;
         CHECK(!CodeTrust::freeze(again)); // all trusted now: nothing to freeze
@@ -333,7 +333,7 @@ int main(int argc, char** argv)
         const QString hash = CodeTrust::hashOf(CodeTrust::codes(now));
         CHECK_EQ(QSettings().value("trust/" + QString::fromLatin1(QCryptographicHash::hash(
                                                     PathKey::of(g_project).toUtf8(), QCryptographicHash::Sha1).toHex())).toString(),
-                 hash);
+                 "2:" + hash);
         QFile f(g_project);
         CHECK(f.open(QIODevice::ReadOnly));
         CHECK(!f.readAll().contains(hash.toLatin1()));

@@ -880,6 +880,7 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
             if (!s.videoCodec.isEmpty()) {
                 Picture::Options po;
                 po.format = out;
+                po.timelineSize = s.format.size();
                 po.mode = Picture::Mode::Export;
                 po.rangeStart = from;
                 po.rangeEnd = from + length - 1;

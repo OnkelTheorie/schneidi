@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/CodeTrust.h"
 
+#include "core/CodeClip.h"
 #include "core/CompGraph.h"
 #include "core/EffectFolders.h"
 #include "core/PathKey.h"
@@ -28,6 +29,7 @@ namespace {
 // The effect ids and keys of engine/picture/CustomEffects.h (core does not include the engine)
 constexpr const char* kFilterId = "ffmpeg_filter";
 constexpr const char* kShaderId = "shader";
+constexpr const char* kCodeId = "code"; // the script of a code clip (TitleKind::Code)
 
 std::shared_mutex& mutex()
 {
@@ -55,17 +57,27 @@ const QString& frozenMarker()
     return m;
 }
 
+// The text of an identity (identityOf: \x01 + language + \x01 + text; no language has a \x01 in it)
+QString textOf(const QString& id)
+{
+    const qsizetype end = id.startsWith(QLatin1Char('\x01')) ? id.indexOf(QLatin1Char('\x01'), 1) : -1;
+    return end < 0 ? QString() : id.mid(end + 1);
+}
+QString scriptIdentity(const QString& source) { return identityOf(QString::fromLatin1(kCodeId), source); }
+
+bool identityTrusted(const QString& id);
+
 // The code of the bundled looks (assets/presets, built into the program): schneidi's own, trusted in every file. Read
 // without Presets::load, which asks admit()
 const QSet<QString>& bundled()
 {
     static const QSet<QString> s = [] {
-        QSet<QString> out;
+        QSet<QString> out{scriptIdentity(CodeClip::starter())};
         for (const auto& look : EffectFolders::builtinPresets()) {
             QFile f(look.path);
             if (!f.open(QIODevice::ReadOnly)) continue;
             for (const EffectInstance& e : Presets::map(Presets::parse(f.readAll(), look.path, {})).effects)
-                for (const Item& it : itemsOf(e)) out << it.code;
+                for (const Item& it : itemsOf(e)) out << identityOf(it);
         }
         return out;
     }();
@@ -114,6 +126,15 @@ QVector<Item> itemsOf(const EffectInstance& e)
     return out;
 }
 
+QVector<Item> itemsOf(const Clip& c)
+{
+    QVector<Item> out;
+    if (c.isTitle() && c.title.isCode() && !c.title.code.source.trimmed().isEmpty())
+        out << Item{QString::fromLatin1(kCodeId), c.title.code.source};
+    for (const EffectInstance& e : c.effects) out += itemsOf(e);
+    return out;
+}
+
 QVector<Item> items(const ProjectData& d)
 {
     QVector<Item> out;
@@ -122,15 +143,14 @@ QVector<Item> items(const ProjectData& d)
         for (const auto* tracks : {&tl.video, &tl.audio})
             for (const Track& t : *tracks)
                 for (const Clip& c : t.clips)
-                    for (const EffectInstance& e : c.effects)
-                        for (Item it : itemsOf(e)) {
-                            it.sequence = sequence;
-                            it.clip = c.id;
-                            const QString key = QStringLiteral("%1|%2|%3|%4").arg(sequence).arg(c.id).arg(it.node).arg(it.effect);
-                            if (seen.contains(key)) continue;
-                            seen << key;
-                            out << it;
-                        }
+                    for (Item it : itemsOf(c)) {
+                        it.sequence = sequence;
+                        it.clip = c.id;
+                        const QString key = QStringLiteral("%1|%2|%3|%4").arg(sequence).arg(c.id).arg(it.node).arg(it.effect);
+                        if (seen.contains(key)) continue;
+                        seen << key;
+                        out << it;
+                    }
     };
     scan(d.timeline, d.currentSequence);
     for (const Sequence& s : d.sequences)
@@ -141,7 +161,7 @@ QVector<Item> items(const ProjectData& d)
 QStringList codes(const QVector<Item>& items)
 {
     QStringList out;
-    for (const Item& it : items) out << it.code;
+    for (const Item& it : items) out << identityOf(it);
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
@@ -149,29 +169,33 @@ QStringList codes(const QVector<Item>& items)
 
 QStringList codes(const ProjectData& d) { return codes(items(d)); }
 
-bool isTrusted(const QString& code)
-{
-    if (code.trimmed().isEmpty()) return true;
-    if (code == frozenMarker()) return false;
-    if (bundled().contains(code)) return true;
-    std::shared_lock lock(mutex());
-    return trusted().contains(code);
-}
+QString identityOf(const QString& effect, const QString& code) { return QLatin1Char('\x01') + effect + QLatin1Char('\x01') + code; }
+QString identityOf(const Item& it) { return identityOf(it.effect, it.code); }
 
-void trust(const QString& code)
+namespace {
+bool identityTrusted(const QString& id)
 {
-    if (code.trimmed().isEmpty() || code == frozenMarker()) return;
-    std::unique_lock lock(mutex());
-    if (!trusted().contains(code)) ++g_epoch;
-    trusted().insert(code);
-    foreign().remove(code);
+    const QString text = textOf(id);
+    if (text == frozenMarker()) return false;
+    if (text.trimmed().isEmpty()) return id.isEmpty() || id.count(QLatin1Char('\x01')) >= 2; // no code; else no identity
+    if (bundled().contains(id)) return true;
+    std::shared_lock lock(mutex());
+    return trusted().contains(id);
 }
+} // namespace
+
+bool isTrusted(const Item& it) { return identityTrusted(identityOf(it)); }
+bool isTrusted(const QString& effect, const QString& code) { return identityTrusted(identityOf(effect, code)); }
+bool isScriptTrusted(const QString& source) { return identityTrusted(scriptIdentity(source)); }
+
+void trust(const QString& effect, const QString& code) { trust(QStringList{identityOf(effect, code)}); }
+void trustScript(const QString& source) { trust(QStringList{scriptIdentity(source)}); }
 
 void trust(const QStringList& codes)
 {
     std::unique_lock lock(mutex());
     for (const QString& c : codes)
-        if (!c.trimmed().isEmpty() && c != frozenMarker()) {
+        if (const QString text = textOf(c); !text.trimmed().isEmpty() && text != frozenMarker()) {
             if (!trusted().contains(c)) ++g_epoch;
             trusted().insert(c);
             foreign().remove(c);
@@ -187,14 +211,19 @@ bool freezeClips(Timeline& tl)
     bool changed = false;
     for (auto* tracks : {&tl.video, &tl.audio})
         for (Track& t : *tracks)
-            for (Clip& c : t.clips)
+            for (Clip& c : t.clips) {
+                if (c.isTitle() && c.title.isCode() && !isScriptTrusted(c.title.code.source)) {
+                    c.title.code.source = frozenMarker();
+                    changed = true;
+                }
                 for (EffectInstance& e : c.effects)
                     for (const Item& it : itemsOf(e)) {
-                        if (isTrusted(it.code)) continue;
+                        if (isTrusted(it)) continue;
                         const QString key = it.effect == QLatin1String(kShaderId) ? QStringLiteral("code") : QStringLiteral("chain");
                         e.params[it.node ? CompGraph::paramKey(it.node, QLatin1String("e_") + key) : key] = frozenMarker();
                         changed = true;
                     }
+            }
     return changed;
 }
 
@@ -215,27 +244,30 @@ bool freeze(Timeline& tl)
 
 bool allTrusted(const QStringList& codes)
 {
-    return std::all_of(codes.cbegin(), codes.cend(), [](const QString& c) { return isTrusted(c); });
+    return std::all_of(codes.cbegin(), codes.cend(), [](const QString& c) { return identityTrusted(c); });
 }
 
-bool trustWritten(const QString& code, const ProjectData& before)
+namespace {
+bool identityWritten(const QString& id, const ProjectData& before)
 {
-    if (isTrusted(code)) return true;
+    if (identityTrusted(id)) return true;
     {
         std::shared_lock lock(mutex());
-        if (foreign().contains(code)) return false;
+        if (foreign().contains(id)) return false;
     }
-    for (const Item& it : items(before))
-        if (it.code == code) return false; // someone else's code sent back unchanged
-    trust(code);
+    if (codes(before).contains(id)) return false; // someone else's code sent back unchanged
+    trust(QStringList{id});
     return true;
 }
+} // namespace
+bool trustWritten(const QString& effect, const QString& code, const ProjectData& before) { return identityWritten(identityOf(effect, code), before); }
+bool trustWrittenScript(const QString& source, const ProjectData& before) { return identityWritten(scriptIdentity(source), before); }
 
 QVector<Item> untrusted(const ProjectData& d)
 {
     QVector<Item> out;
     for (const Item& it : items(d))
-        if (!isTrusted(it.code)) out << it;
+        if (!isTrusted(it)) out << it;
     return out;
 }
 
@@ -252,10 +284,27 @@ QString hashOf(const QStringList& codes)
     return QString::fromLatin1(h.result().toHex());
 }
 
+namespace {
+const QString kRecordVersion = QStringLiteral("2:");
+// Is it what a version before 0.30 wrote for these codes: the bare texts of effects (a project's each once)? It knew no
+// scripts: with one, no match
+bool oldRecordOf(const QString& record, const QStringList& codes)
+{
+    QStringList texts;
+    for (const QString& c : codes) {
+        if (c.startsWith(scriptIdentity({}))) return false;
+        texts << textOf(c);
+    }
+    if (record == hashOf(texts)) return true;
+    return texts.removeDuplicates() > 0 && record == hashOf(texts);
+}
+} // namespace
+
 bool remembered(const QString& path, const QStringList& codes)
 {
     if (path.isEmpty() || codes.isEmpty()) return false;
-    return QSettings().value(settingsKey(path)).toString() == hashOf(codes);
+    const QString record = QSettings().value(settingsKey(path)).toString();
+    return record.startsWith(kRecordVersion) ? record == kRecordVersion + hashOf(codes) : !record.isEmpty() && oldRecordOf(record, codes);
 }
 
 namespace {
@@ -269,7 +318,7 @@ void remember(const QString& path, const QStringList& codes)
 {
     if (path.isEmpty() || codes.isEmpty() || g_sessionOnly) return;
     QSettings s;
-    s.setValue(settingsKey(path), hashOf(codes));
+    s.setValue(settingsKey(path), QString(kRecordVersion + hashOf(codes)));
     s.setValue(fileKey(path), QFileInfo(path).absoluteFilePath());
 }
 
@@ -311,7 +360,7 @@ bool admit(const QString& path, const QStringList& codes)
     std::unique_lock lock(mutex());
     bool all = true;
     for (const QString& c : codes)
-        if (!c.trimmed().isEmpty() && !own.contains(c) && !trusted().contains(c)) {
+        if (!textOf(c).trimmed().isEmpty() && !own.contains(c) && !trusted().contains(c)) {
             foreign().insert(c);
             all = false;
         }

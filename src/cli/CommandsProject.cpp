@@ -109,7 +109,7 @@ QJsonValue shortParams(const QJsonValue& v, bool params = false)
     }
     if (!v.isObject()) return v;
     QJsonObject o = v.toObject();
-    for (auto it = o.begin(); it != o.end(); ++it) it.value() = shortParams(it.value(), params || it.key() == "params");
+    for (auto it = o.begin(); it != o.end(); ++it) it.value() = shortParams(it.value(), params || it.key() == "params" || it.key() == "code");
     return o;
 }
 
@@ -1351,6 +1351,7 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
     }
     job.size = job.settings.outputSize(s.project.timelineFormat().size());
     Timeline tl = s.project.renderTimeline();
+    forgetCodeErrors(tl);
     // Tracks left out of this render only (a voice-over, a music bed): the project keeps its mixer
     for (const QJsonValue& v : a["mute_tracks"].toArray()) {
         TrackKind k = TrackKind::Video;
@@ -1620,6 +1621,8 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         }
         o["skipped_effects"] = skipped;
     }
+    // A code clip whose script failed shows a placeholder with the reason in the file
+    if (const QJsonArray errors = codeErrorsJson(tl); !errors.isEmpty()) o["code_errors"] = errors;
     if (!job.settings.audioOnly()) {
         o["width"] = es.size.width();
         o["height"] = es.size.height();

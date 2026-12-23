@@ -365,14 +365,14 @@ void Inspector::addEffectSection(QVBoxLayout* page, const EffectDescriptor& d)
             return EffectRegistry::value(c, id, id == QLatin1String("shader") ? QStringLiteral("code") : QStringLiteral("chain")).toString();
         };
         connect(allow, &QPushButton::clicked, this, [this, allow, id, kind, codeOf] {
-            if (const Clip* c = primary(kind, false, id)) CodeTrust::trust(codeOf(*c));
+            if (const Clip* c = primary(kind, false, id)) CodeTrust::trust(id, codeOf(*c));
             allow->hide();
             emit m_editor->project()->timelineChanged(); // draw the picture again, now with the effect
         });
         s.grid->addWidget(allow, s.rows++, 0, 1, 3);
         m_refreshers << [this, allow, id, kind, codeOf] {
             const Clip* c = primary(kind, false, id);
-            allow->setVisible(c && !CodeTrust::isTrusted(codeOf(*c)));
+            allow->setVisible(c && !CodeTrust::isTrusted(id, codeOf(*c)));
         };
     }
     for (const EffectParam& p : d.params) {

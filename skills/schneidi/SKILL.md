@@ -244,6 +244,7 @@ Read the guide that fits the task (several if it combines them):
 | Subtitles and captions | [references/subtitles.md](references/subtitles.md) |
 | Color: correct, match shots, LUTs | [references/color.md](references/color.md) |
 | Compositing: recipes (green screen, text behind, blur a face, picture in picture, glitch title, sticker), keying, masks, tracking (point, two points, face), AI cutout without a screen, 3D text, own filter chains and shaders, node graphs on a clip | [references/compositing.md](references/compositing.md) |
+| A picture no footage shows, drawn by a script (op `code`): animated diagram, process, comparison, timeline; with design rules and two example scenes | [references/code.md](references/code.md) |
 | Sound: loudness, music under speech, noise, EQ | [references/audio.md](references/audio.md) |
 | Several cameras or recordings of the same event | [references/sync-multicam.md](references/sync-multicam.md) |
 | Formats, presets, hardware encoding, exchange with other editors, a project with its media for another computer | [references/export.md](references/export.md) |

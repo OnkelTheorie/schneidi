@@ -449,7 +449,7 @@ void applyCustomFx(NodeCtx& ctx, const QString& id, const EffectDescriptor& d, B
     const double seconds = ctx.fps > 0 ? ctx.t / ctx.fps : 0.0;
     const bool filter = id == QLatin1String(Custom::kFilterId);
     const QString code = ctx.text(filter ? QStringLiteral("e_chain") : QStringLiteral("e_code"));
-    if (!CodeTrust::isTrusted(code)) return; // not confirmed by the user (core/CodeTrust.h): the picture passes
+    if (!CodeTrust::isTrusted(id, code)) return; // not confirmed by the user (core/CodeTrust.h): the picture passes
     if (filter) {
         // At project pixels (ctx.scale: project -> output pixels), as on a clip (Custom::applyFilter)
         const double k = ctx.scale > 0 ? ctx.scale : 1.0;

@@ -72,6 +72,8 @@ QRectF titleBlock(const Clip& c, double t, double W, double H)
     QRectF r;
     if (s.isProgress()) { // the whole bar (it fills up to there)
         r = Generators::progressTrack(s, W, H);
+    } else if (s.isCode()) { // where its script draws is not known here: the whole picture
+        r = QRectF(0, 0, W, H);
     } else if (s.isDrawing()) { // the strokes with their width, where they were drawn (a tracker left out)
         r = Drawing::bounds(Drawing::place(c, t, W, H));
     } else if (s.isShape()) { // the outline with stroke and shadow, where it was placed (a tracker left out)
@@ -1200,6 +1202,7 @@ QVector<Issue> layout(const Timeline& tl, int from, int to, const ProjectFormat&
             if (c.title.kind == TitleKind::Text && c.title.text.trimmed().isEmpty()) continue;
             if (c.title.scrolls()) continue; // credits and crawls pass through every zone on purpose
             if (c.title.isDrawing() && c.title.drawing.strokes.isEmpty()) continue;
+            if (c.title.isCode()) continue; // draws anywhere, usually with a background of its own
             // A shape that shows nothing of its own (blur, pixelate or no fill, no stroke) covers nothing to read
             if (c.title.isShape() && c.title.shape.kind != ShapeKind::Line && c.title.shape.fill != ShapeFill::Color
                 && !c.title.outlineOn)

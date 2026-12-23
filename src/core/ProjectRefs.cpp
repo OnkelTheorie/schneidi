@@ -51,7 +51,10 @@ void forEach(ProjectData& d, const std::function<void(QString& path, Kind kind)>
             for (Track& t : tl.tracks(k))
                 for (Clip& c : t.clips) {
                     if (c.kind == ClipKind::Media) file(c.mediaPath, Kind::ClipMedia);
-                    if (c.isTitle()) file(c.title.look.texture, Kind::TitleTexture);
+                    if (c.isTitle()) {
+                        file(c.title.look.texture, Kind::TitleTexture);
+                        for (QString& path : c.title.code.images) file(path, Kind::TitleTexture);
+                    }
                     file(c.transInStyle.luma, Kind::TransitionWipe);
                     file(c.transOutStyle.luma, Kind::TransitionWipe);
                     effects(c);

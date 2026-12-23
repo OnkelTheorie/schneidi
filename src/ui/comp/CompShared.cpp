@@ -135,7 +135,7 @@ QString nodeSummary(const Clip& c, const CompNode& n)
     return {};
 }
 
-QString untrustedCode(const Clip& c, int node)
+QString untrustedCode(const Clip& c, int node, QString* language)
 {
     CompGraph g;
     const CompNode* n = graphOf(c, &g) ? g.node(node) : nullptr;
@@ -148,7 +148,8 @@ QString untrustedCode(const Clip& c, int node)
                                                                                : QString();
     if (key.isEmpty()) return {};
     const QString code = v.value(key).toString();
-    return CodeTrust::isTrusted(code) ? QString() : code;
+    if (language) *language = effect;
+    return CodeTrust::isTrusted(effect, code) ? QString() : code;
 }
 
 QString trackerWarning(const Clip& c, int node, double fps)
@@ -247,7 +248,7 @@ void askTrust(QWidget* parent, Editor* editor, const QVector<int>& ids, const Co
         const EffectInstance* e = c ? EffectRegistry::instance(*c, Comp::kEffectId) : nullptr;
         if (!e) continue;
         for (CodeTrust::Item it : CodeTrust::itemsOf(*e))
-            if (!CodeTrust::isTrusted(it.code)) {
+            if (!CodeTrust::isTrusted(it)) {
                 it.clip = id;
                 untrusted << it;
             }

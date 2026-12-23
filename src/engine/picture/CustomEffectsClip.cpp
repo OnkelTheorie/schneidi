@@ -37,7 +37,7 @@ bool applyToClip(const Clip& c, const EffectInstance& inst, double t, double fps
     bool ok = false;
     // Code the user did not write or confirm (a project or recipe from someone else) stays in the project, unrun
     const QString code = inst.params.value(QLatin1String(inst.effectId == QLatin1String(kFilterId) ? kChainKey : kCodeKey)).toString();
-    if (!CodeTrust::isTrusted(code)) {
+    if (!CodeTrust::isTrusted(inst.effectId, code)) {
         warnOnce(inst.effectId, QStringLiteral("untrusted custom code (trust it in the app or with trust_custom_code)"));
         return false;
     }

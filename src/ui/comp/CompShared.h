@@ -49,8 +49,8 @@ QString portHelp(const QString& input);
 QString nodeSummary(const Clip& c, const CompNode& n);
 
 // The custom code (filter chain, shader) of fx node `node` that is not trusted yet (core/CodeTrust.h) and so skipped
-// when rendering; empty = none, or trusted
-QString untrustedCode(const Clip& c, int node);
+// when rendering; empty = none, or trusted. language = the effect it is written for
+QString untrustedCode(const Clip& c, int node, QString* language = nullptr);
 
 // Tracker node `node` of clip c lost its point (gaps its followers do not bridge, core/CompTrack.h): where, for the
 // node's warning badge and the Inspector ("Punkt verloren: 00:12–00:14 · ab 00:20 nicht wiedergefunden"); empty = no

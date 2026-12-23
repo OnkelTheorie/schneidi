@@ -666,7 +666,7 @@ void Server::handle(QLocalSocket* s, const QJsonObject& msg)
         // The custom code the user trusts here (core/CodeTrust.h; sha1 each): the client's renders draw it too
         QJsonArray trusted;
         for (const QString& code : CodeTrust::codes(data))
-            if (CodeTrust::isTrusted(code)) trusted << CodeTrust::hashOf({code});
+            if (CodeTrust::allTrusted({code})) trusted << CodeTrust::hashOf({code});
         return reply({{"ok", true},
                       {"project", path},
                       {"data", QString::fromUtf8(ProjectFile::toJson(data, path))},

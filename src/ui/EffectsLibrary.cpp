@@ -89,6 +89,7 @@ QString collapseKey(const QTreeWidgetItem* it)
 constexpr const char* kTitleData = "title";
 constexpr const char* kCounterData = "title:counter";
 constexpr const char* kProgressData = "title:progress";
+constexpr const char* kCodeData = "title:code"; // a code clip (TitleKind::Code)
 constexpr const char* kCreditsData = "title:credits"; // a rolling credits title (core/ScrollTitle.h)
 constexpr const char* kAdjustmentData = "title:adjustment"; // an adjustment clip (ClipKind::Adjustment)
 constexpr const char* kShapePrefix = "shape:"; // List entry of a shape kind: "shape:<kind id>"
@@ -195,6 +196,7 @@ protected:
         if (d == kTitleData) data->setData(MediaPool::MimeType, QByteArray(MediaPool::TitleItem)); // like "Text" in the pool
         else if (d == kCounterData) data->setData(MediaPool::MimeType, QByteArray(MediaPool::CounterItem));
         else if (d == kProgressData) data->setData(MediaPool::MimeType, QByteArray(MediaPool::ProgressItem));
+        else if (d == kCodeData) data->setData(MediaPool::MimeType, QByteArray(MediaPool::CodeItem));
         else if (d == kCreditsData) data->setData(MediaPool::MimeType, QByteArray(MediaPool::CreditsItem));
         else if (d == kAdjustmentData) data->setData(MediaPool::MimeType, QByteArray(MediaPool::AdjustmentItem));
         else if (d.startsWith(kShapePrefix))
@@ -354,11 +356,11 @@ QPixmap titleIcon(TitleKind kind = TitleKind::Text)
         p.drawRoundedRect(QRectF(bar.x(), bar.y(), bar.width() * 0.6, bar.height()), 2.5, 2.5);
     } else {
         QFont f = p.font();
-        f.setPixelSize(kind == TitleKind::Counter ? 13 : 17);
+        f.setPixelSize(kind == TitleKind::Counter ? 13 : kind == TitleKind::Code ? 15 : 17);
         f.setBold(true);
         p.setFont(f);
         p.setPen(kGlyph);
-        p.drawText(pm.rect(), Qt::AlignCenter, kind == TitleKind::Counter ? "123" : "T");
+        p.drawText(pm.rect(), Qt::AlignCenter, kind == TitleKind::Counter ? "123" : kind == TitleKind::Code ? "{ }" : "T");
     }
     frameTile(p, pm);
     return pm;
@@ -966,9 +968,10 @@ void EffectsLibrary::applyEntry(const QString& d)
         emit adjustmentRequested();
         return;
     }
-    if (d == kTitleData || d == kCounterData || d == kProgressData) {
+    if (d == kTitleData || d == kCounterData || d == kProgressData || d == kCodeData) {
         emit titleRequested(int(d == kCounterData    ? TitleKind::Counter
                                 : d == kProgressData ? TitleKind::Progress
+                                : d == kCodeData     ? TitleKind::Code
                                                      : TitleKind::Text));
         return;
     }
@@ -1291,6 +1294,10 @@ void EffectsLibrary::rebuild()
                                       T("Rolltitel: Namen laufen von unten durchs Bild nach oben (Rolle und Name in "
                                         "zwei Spalten); Text, Tempo und Laufschrift im Inspector › Animation"),
                                       true, {"credits", "Rolltitel", "roll", "Laufschrift", "crawl", "scroll", "Nachspann"}},
+                                Entry{T("Code-Clip"), kCodeData, cachedIcon("title:code", [] { return titleIcon(TitleKind::Code); }),
+                                      T("Bild, das ein kleines Programm zeichnet (JavaScript): animierte Diagramme, "
+                                        "Vergleiche, Abläufe; Code und Werte im Inspektor"),
+                                      true, {"code", "script", "javascript", "canvas", "animation", "Diagramm"}},
                                 Entry{T("Einstellungsebene"), kAdjustmentData, cachedIcon("title:adjustment", [] { return adjustmentIcon(); }),
                                       T("Clip ohne eigenes Bild: seine Effekte, Farbe, Zoom und Deckkraft wirken auf alle "
                                         "Videospuren darunter (ein Look für den ganzen Schnitt, ein Blitz oder Zoom auf "

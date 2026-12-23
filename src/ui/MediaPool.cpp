@@ -1916,6 +1916,7 @@ void MediaPool::removeSelected()
                             if (c.kind == ClipKind::Media && paths.contains(c.mediaPath)) used.insert(c.mediaPath);
                             QStringList refs;
                             if (c.isTitle() && !c.title.look.texture.isEmpty()) refs << c.title.look.texture;
+                            if (c.isTitle()) refs += c.title.code.images.values();
                             for (const EffectInstance& e : c.effects)
                                 if (e.effectId == QLatin1String(Comp::kEffectId)) refs += Comp::mediaPaths(e);
                             for (const QString& r : refs)

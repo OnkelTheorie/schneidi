@@ -184,7 +184,17 @@ TrackDynamics dynamicsFromJson(const QJsonObject& o)
 //     silently show and export the static (or untouched) curve instead of the animation. Per-clip input color space
 //     (clip "inputColorSpace"): older versions would ignore it and render log or wide-gamut footage wrongly. Written only
 //     when a clip or still has curve keyframes, or a clip uses a space other than Auto / Unchanged (writtenVersion).
-constexpr int kFormatVersion = 9;
+// 10: code clips (title "kind":"code", 0.30). Older versions would read one as an empty text title: it draws nothing, and
+//     the next save there drops the script. Written only when a timeline has one (writtenVersion).
+constexpr int kFormatVersion = 10;
+
+bool usesVersion10(const Timeline& t)
+{
+    for (const Track& track : t.video)
+        for (const Clip& c : track.clips)
+            if (c.isTitle() && c.title.isCode()) return true;
+    return false;
+}
 
 bool usesVersion9(const Timeline& t)
 {
@@ -259,6 +269,9 @@ bool usesVersion6(const Timeline& t)
 // The version a file is written with: the newest one only when it uses what needs it
 int writtenVersion(const ProjectData& d)
 {
+    if (usesVersion10(d.timeline)
+        || std::any_of(d.sequences.begin(), d.sequences.end(), [](const Sequence& s) { return usesVersion10(s.timeline); }))
+        return 10;
     if (usesVersion9(d.timeline)
         || std::any_of(d.sequences.begin(), d.sequences.end(), [](const Sequence& s) { return usesVersion9(s.timeline); })
         || std::any_of(d.stills.begin(), d.stills.end(), [](const GradeStill& s) { return GradeCurves::anyAnimated(s.grade); }))
@@ -292,6 +305,7 @@ const std::array<Migration, kFormatVersion - 1> kMigrations = {
     [](QJsonObject&) {}, // 6 -> 7: nothing to convert (tilt in depth is new)
     [](QJsonObject&) {}, // 7 -> 8: nothing to convert (a stereo mix and clips with all channels are the defaults)
     [](QJsonObject&) {}, // 8 -> 9: nothing to convert (no "curveKeys" = static curves, no "inputColorSpace" = Auto)
+    [](QJsonObject&) {}, // 9 -> 10: nothing to convert (code clips are new)
 };
 
 // Format 4: pixelate windows have a finer scale (GradeWindows::pixelBlock: amount 100 = 1/50 of the picture height,
@@ -469,6 +483,14 @@ void generatorToJson(QJsonObject& o, const TitleStyle& t)
             dj["followNode"] = t.shape.followNode;
         }
         o["drawing"] = dj;
+    } else if (t.isCode()) {
+        QJsonObject co{{"source", t.code.source}};
+        if (t.code.seed != d.code.seed) co["seed"] = t.code.seed;
+        if (!t.code.values.isEmpty()) co["values"] = QJsonObject::fromVariantMap(t.code.values);
+        QJsonObject images; // clipToJson adds the paths relative to the project
+        for (auto it = t.code.images.cbegin(); it != t.code.images.cend(); ++it) images[it.key()] = QJsonObject{{"path", it.value()}};
+        if (!images.isEmpty()) co["images"] = images;
+        o["code"] = co;
     } else {
         o["span"] = t.span == ProgressSpan::Clip ? "clip" : "timeline";
         o["barTop"] = t.barTop;
@@ -583,6 +605,15 @@ TitleStyle titleFromJson(const QJsonObject& o)
         t.shape.followClip = std::max(0, dj.value("followClip").toInt());
         t.shape.followNode = std::max(0, dj.value("followNode").toInt());
     }
+    if (const QJsonObject co = o.value("code").toObject(); t.isCode() && !co.isEmpty()) {
+        t.code.source = co.value("source").toString();
+        t.code.seed = co.value("seed").toInt(t.code.seed);
+        const QJsonObject values = co.value("values").toObject();
+        for (auto it = values.begin(); it != values.end(); ++it) // numbers, texts and switches only
+            if (it.value().isDouble() || it.value().isString() || it.value().isBool()) t.code.values[it.key()] = it.value().toVariant();
+        const QJsonObject images = co.value("images").toObject();
+        for (auto it = images.begin(); it != images.end(); ++it) t.code.images[it.key()] = it.value().toObject().value("path").toString();
+    }
     t.colorRef = std::clamp(o.value("colorRef").toInt(), 0, BrandKit::kMaxColors);
     t.outlineRef = std::clamp(o.value("outlineRef").toInt(), 0, BrandKit::kMaxColors);
     t.boxRef = std::clamp(o.value("boxRef").toInt(), 0, BrandKit::kMaxColors);
@@ -683,16 +714,23 @@ struct ReadPaths {
     }
 };
 
+void resolvePicture(QString& path, const QString& rel, const ReadPaths& paths)
+{
+    if (path.isEmpty()) return;
+    path = paths.file(path, rel);
+    if (QFileInfo::exists(path)) return;
+    const QString candidate = rel.isEmpty() ? QString() : QDir::cleanPath(paths.dir.absoluteFilePath(rel));
+    if (!candidate.isEmpty() && QFileInfo::exists(candidate)) path = candidate;
+    else stillMissing(path, candidate);
+}
+
+// The picture files of a title: its texture and what a code clip draws
 void resolveTexture(TitleStyle& style, const QJsonObject& json, const ReadPaths& paths)
 {
-    QString& tex = style.look.texture;
-    if (tex.isEmpty()) return;
-    const QString rel = json.value("texture").toObject().value("rel").toString();
-    tex = paths.file(tex, rel);
-    if (QFileInfo::exists(tex)) return;
-    const QString candidate = rel.isEmpty() ? QString() : QDir::cleanPath(paths.dir.absoluteFilePath(rel));
-    if (!candidate.isEmpty() && QFileInfo::exists(candidate)) tex = candidate;
-    else stillMissing(tex, candidate);
+    resolvePicture(style.look.texture, json.value("texture").toObject().value("rel").toString(), paths);
+    const QJsonObject images = json.value("code").toObject().value("images").toObject();
+    for (auto it = style.code.images.begin(); it != style.code.images.end(); ++it)
+        resolvePicture(it.value(), images.value(it.key()).toObject().value("rel").toString(), paths);
 }
 
 TransitionStyle transitionStyleFromJson(const QJsonObject& o, const ReadPaths& paths)
@@ -986,6 +1024,13 @@ QJsonObject clipToJson(const Clip& c, int mediaIndex, const QDir& projectDir)
             QJsonObject tex = title.value("texture").toObject();
             tex["rel"] = relativePath(projectDir, c.title.look.texture);
             title["texture"] = tex;
+        }
+        if (!c.title.code.images.isEmpty() && c.title.isCode()) {
+            QJsonObject code = title.value("code").toObject(), images = code.value("images").toObject();
+            for (auto it = c.title.code.images.cbegin(); it != c.title.code.images.cend(); ++it)
+                images[it.key()] = QJsonObject{{"path", it.value()}, {"rel", relativePath(projectDir, it.value())}};
+            code["images"] = images;
+            title["code"] = code;
         }
         o["title"] = title;
     }

@@ -45,7 +45,8 @@ const Clip* ShapeOverlay::clip() const
     if (m_timelineShown && !m_timelineShown()) return nullptr; // a source clip in the viewer: not the timeline's shape
     const Clip* c = TimelineOps::findClip(m_editor->project()->timeline(), *m_selection->ids().begin());
     if (!c || !c->isTitle()) return nullptr;
-    const bool text = m_textTitles && !c->title.isShape() && !c->title.isProgress() && !c->title.isDrawing();
+    const bool text = m_textTitles && !c->title.isShape() && !c->title.isProgress() && !c->title.isDrawing()
+                      && !c->title.isCode();
     if (!text && (!c->title.isShape() || c->title.shape.followClip > 0)) return nullptr;
     const int f = m_playhead ? m_playhead() : c->start;
     return f >= c->start && f < c->end() ? c : nullptr;

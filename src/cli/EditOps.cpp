@@ -486,7 +486,7 @@ QVariant effectValue(const EffectDescriptor& d, const QString& key, const QJsonV
         else if (d.id == QLatin1String(Picture::Custom::kShaderId)) why = Picture::Custom::checkShader(text);
         if (!why.isEmpty()) fail("BAD_ARGUMENT", QString("%1.%2: %3").arg(d.id, key, why));
         // The caller's own code (core/CodeTrust.h); the project's untrusted code sent back stays untrusted
-        if (Picture::Custom::isCustom(d.id)) CodeTrust::trustWritten(text, project.data());
+        if (Picture::Custom::isCustom(d.id)) CodeTrust::trustWritten(d.id, text, project.data());
         return text;
     }
     }
@@ -1637,6 +1637,7 @@ QVector<OpDef> makeOps()
     addCutoutOps(ops);
     addShapeOps(ops);
     addDrawOps(ops);
+    addCodeOps(ops);
     addTemplateOps(ops);
     addPauseOps(ops);
     addMusicBedOps(ops);
@@ -1837,8 +1838,8 @@ void applyOp(Session& s, const QJsonObject& given)
             s.why << w;
         }
     }
-    // The file under the name other commands give it ("file", "path"; no op has such a key): taken as 'media'
-    if (!op.contains("media"))
+    // The file under the name other commands give it ("file", "path"; only op code has its own 'file'): taken as 'media'
+    if (!op.contains("media") && name != QLatin1String("code"))
         for (const char* alias : {"file", "path"})
             if (op.value(alias).isString()) {
                 op["media"] = op.value(alias);

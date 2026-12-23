@@ -7,6 +7,7 @@
 #include "core/BrandKit.h"
 #include "core/ChannelLayout.h"
 #include "core/CodeTrust.h"
+#include "engine/picture/CodeScene.h"
 #include "core/CompGraph.h"
 #include "core/EffectRegistry.h"
 #include "core/ExportCheck.h"
@@ -908,6 +909,18 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
                                                  std::max(from, c.start), std::min(to, c.end()), c.id};
                 }
             }
+        // Code clips whose script fails somewhere in the clip (trusted ones; edit refuses such a script, but values,
+        // pictures or the format may have changed since)
+        for (const Track& t : tl.video)
+            for (const Clip& c : t.clips) {
+                if (t.hidden || !c.enabled || c.end() <= from || c.start >= to || !c.isTitle() || !c.title.isCode()) continue;
+                if (!Picture::CodeScene::available() || !CodeTrust::isScriptTrusted(c.title.code.source)) continue;
+                const QString error = codeClipError(c, f);
+                if (error.isEmpty()) continue;
+                issues << ExportCheck::Issue{ExportCheck::Severity::Error, "code_error",
+                                             T("Code-Clip „%1“ zeigt statt seines Bildes einen Hinweis: %2").arg(c.displayName(), error),
+                                             std::max(from, c.start), std::min(to, c.end()), c.id};
+            }
         // Custom code the user did not confirm (a project or recipe from someone else, core/CodeTrust.h): kept but not
         // run until trusted (render/edit/open with trust_custom_code:true, or "Ausführen" in the app). Only what the render uses: enabled clips on shown tracks of the open timeline and the sequences its
         // compound/multicam clips show (not hidden tracks or sequences nothing uses)
@@ -922,12 +935,11 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
                         if (!c.enabled) continue;
                         const Clip* shown = top ? top : &c;
                         if (shown->end() <= from || shown->start >= to) continue;
-                        for (const EffectInstance& e : c.effects)
-                            for (CodeTrust::Item it : CodeTrust::itemsOf(e))
-                                if (!CodeTrust::isTrusted(it.code)) {
-                                    it.clip = c.id;
-                                    found << std::pair{it, shown};
-                                }
+                        for (CodeTrust::Item it : CodeTrust::itemsOf(c))
+                            if (!CodeTrust::isTrusted(it)) {
+                                it.clip = c.id;
+                                found << std::pair{it, shown};
+                            }
                         if (c.isNested() && !seen.contains(c.sequenceId)) {
                             seen << c.sequenceId;
                             for (const Sequence& q : data.sequences)

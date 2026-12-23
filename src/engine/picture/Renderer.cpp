@@ -32,6 +32,7 @@
 #include "engine/picture/Interpolate.h"
 #include "engine/picture/CompTrack.h"
 #include "engine/picture/ShapePaint.h"
+#include "engine/picture/CodeScene.h"
 #include "engine/picture/DrawPaint.h"
 #include "core/Drawing.h"
 #include "core/Shapes.h"
@@ -525,6 +526,7 @@ struct Renderer::Impl {
         std::shared_ptr<const Timeline> root;
         int W = 0, H = 0;   // output
         double PW = 0, PH = 0; // project
+        QSize unscaled;        // the same of a nested sequence before the timeline was scaled for an export; empty = as `options` say
         double fps = 25;
         bool preview = false;
         bool bypassGrade = false;
@@ -1401,6 +1403,10 @@ struct Renderer::Impl {
             drawDrawing(layer, c, t, ctx, shift, bounds, m);
             return;
         }
+        if (st.isCode()) {
+            drawCode(layer, c, t, ctx, shift, bounds, m);
+            return;
+        }
         if (st.scrolls()) { // moves through the picture: no scale or rise of an entry animation (its fade stays)
             drawScroll(layer, c, t, ctx, std::max(1.0, sizeOverride > 0 ? sizeOverride : st.size), shift, bounds);
             return;
@@ -1977,6 +1983,36 @@ struct Renderer::Impl {
     // Drawing title (core/Drawing.h, 0.22): its strokes at clip frame t (title position, tracker, the part drawn so far
     // when it draws itself), the title motion's scale and rise around the whole drawing's middle. Same arguments as
     // drawTitle
+    // A code clip (CodeScene.h): its script draws the whole picture; the clip is a window onto it like a drawing
+    void drawCode(Image& layer, const Clip& c, double t, const Ctx& ctx, QPoint shift, QRect* bounds,
+                  const Generators::TitleMotion& m)
+    {
+        if (bounds) {
+            *bounds = QRect(0, 0, ctx.W, ctx.H);
+            return;
+        }
+        CodeScene::Moment at;
+        const double fps = ctx.fps > 0 ? double(ctx.fps) : 25.0;
+        at.t = (t + c.in) / fps;
+        at.duration = (c.in + c.length()) / fps;
+        at.fps = fps;
+        at.clip = c.id;
+        at.size = QSizeF(ctx.PW, ctx.PH);
+        // An export in another size scaled the timeline (positions, title sizes): the script keeps the project's
+        // pixels, in another frame shape as many as its short side has (like scaleTimeline sizes titles)
+        if (const QSize was = options.timelineSize; !was.isEmpty() && was != options.format.size()) {
+            const QSize now = options.format.size();
+            const double x = double(was.width()) / now.width(), y = double(was.height()) / now.height();
+            if (std::abs(x / y - 1) < 0.01) at.size = ctx.unscaled.isEmpty() ? QSizeF(std::round(ctx.PW * x), std::round(ctx.PH * y)) : QSizeF(ctx.unscaled);
+            else at.size *= double(std::min(was.width(), was.height())) / std::min(now.width(), now.height());
+        }
+        CodeScene::Images images;
+        for (auto it = c.title.code.images.cbegin(); it != c.title.code.images.cend(); ++it)
+            if (const Source s = source(it.value(), QStringLiteral("title")); s.still) images.insert(it.key(), s.still->image);
+        CodeScene::paint(layer.data(), layer.w, layer.h, shift, QSize(ctx.W, ctx.H), c.title.code, at, images, 1, m.scale,
+                         m.rise * at.size.height() / 10);
+    }
+
     void drawDrawing(Image& layer, const Clip& c, double t, const Ctx& ctx, QPoint shift, QRect* bounds,
                      const Generators::TitleMotion& m)
     {
@@ -2287,6 +2323,7 @@ struct Renderer::Impl {
                 sub.end = TimelineOps::endFrame(*inner);
                 sub.PW = own.width();
                 sub.PH = own.height();
+                sub.unscaled = it->unscaledSize;
                 sub.W = std::max(1, int(std::lround(fit.width() * sx)));
                 sub.H = std::max(1, int(std::lround(fit.height() * sy)));
                 src = Image(sub.W, sub.H);
@@ -4349,13 +4386,18 @@ QVector<SkippedEffect> skippedEffects(const Timeline& tl)
         for (const Track& track : t.video)
             for (const Clip& c : track.clips) {
                 if (!used(track, c, true)) continue;
+                if (c.isTitle() && c.title.isCode()) { // shows a placeholder instead
+                    if (!CodeScene::available()) out << SkippedEffect{c.id, QStringLiteral("code"), true, sequence};
+                    else if (!CodeTrust::isScriptTrusted(c.title.code.source))
+                        out << SkippedEffect{c.id, QStringLiteral("code"), true, sequence, QStringLiteral("untrusted")};
+                }
                 for (const EffectInstance& e : c.effects) {
                     if (!e.enabled) continue;
                     // A compositing graph renders; node kinds of a newer version in it are passed through
                     // Custom code the user did not confirm (core/CodeTrust.h) stays unrun
                     const auto untrusted = [&](const EffectInstance& inst) {
                         for (const CodeTrust::Item& it : CodeTrust::itemsOf(inst))
-                            if (!CodeTrust::isTrusted(it.code))
+                            if (!CodeTrust::isTrusted(it))
                                 out << SkippedEffect{c.id, it.node ? QStringLiteral("comp:") + it.effect : it.effect,
                                                      true, sequence, QStringLiteral("untrusted")};
                     };

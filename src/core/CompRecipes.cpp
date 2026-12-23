@@ -352,8 +352,9 @@ QStringList customCode(const CompRecipe& r)
 {
     QStringList out;
     for (auto n = r.values.cbegin(); n != r.values.cend(); ++n)
-        for (const char* key : {"e_chain", "e_code"})
-            if (const QString code = n.value().value(QLatin1String(key)).toString(); !code.trimmed().isEmpty()) out << code;
+        for (const auto& [key, effect] : {std::pair{"e_chain", "ffmpeg_filter"}, std::pair{"e_code", "shader"}})
+            if (const QString code = n.value().value(QLatin1String(key)).toString(); !code.trimmed().isEmpty())
+                out << CodeTrust::identityOf(QString::fromLatin1(effect), code);
     return out;
 }
 
