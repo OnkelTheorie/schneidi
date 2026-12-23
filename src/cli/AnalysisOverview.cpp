@@ -44,7 +44,17 @@ QString minutes(double s)
 double db(float v) { return 20 * std::log10(std::max(1e-6f, v)); }
 
 // End of the window starting at `from`; a rest shorter than half a window joins the last one
-int windowEnd(int from, int w, int length) { return length - (from + w) < w / 2 ? length : from + w; }
+int windowEnd(int from, int w, int end) { return end - (from + w) < w / 2 ? end : from + w; }
+
+// Requested [from, to) clamped to [0, length), matching `beats`/`silence`/`loudness`
+QPair<int, int> overviewRange(const QJsonObject& a, int length, const ProjectFormat& f, const char* what)
+{
+    const int from = a.contains("from") ? parseTime(a["from"], f, "from") : 0;
+    const int to = a.contains("to") ? std::min(length, parseTime(a["to"], f, "to")) : length;
+    if (to <= from)
+        fail("BAD_ARGUMENT", QString("'to' must be after 'from' (and 'from' before the end of the %1)").arg(what));
+    return {from, to};
+}
 
 // Sound of one window: median and loudest per-frame peak, share of silent frames
 struct Sound {
@@ -105,13 +115,15 @@ QJsonObject overviewFile(const QJsonObject& a, Context& ctx)
     const MediaSource m = openMedia(a);
     const ProjectFormat& f = m.format;
     const int length = m.info.length;
-    const int w = windowFrames(a, length, f);
+    const auto [rangeFrom, rangeTo] = overviewRange(a, length, f, "file");
+    const int w = windowFrames(a, rangeTo - rangeFrom, f);
     const bool picture = m.info.hasVideo && !m.info.isImage;
     std::vector<float> peaks;
     if (m.info.hasAudio) {
         Clip c;
         c.mediaPath = m.info.path;
-        c.out = length - 1;
+        c.in = rangeFrom;
+        c.out = rangeTo - 1;
         c.audioStream = audioStreamArg(m.info, a);
         const double end = picture ? 0.3 : 1;
         if (const auto p = AudioAnalysis::clipFramePeaks(f, c, goOn([&ctx, end](double p) {
@@ -125,13 +137,13 @@ QJsonObject overviewFile(const QJsonObject& a, Context& ctx)
 
     QJsonArray windows;
     QStringList lines;
-    int lastCut = -minGap;
-    for (int from = 0, to = 0; from < length; from = to) {
-        to = windowEnd(from, w, length);
+    int lastCut = rangeFrom - minGap;
+    for (int from = rangeFrom, to = rangeFrom; from < rangeTo; from = to) {
+        to = windowEnd(from, w, rangeTo);
         QJsonObject o = range(from, to, f);
         QStringList text{QString("%1-%2").arg(minutes(from / f.rate.fps()), minutes(to / f.rate.fps()))};
         if (m.info.hasAudio) {
-            const Sound s = soundOf(peaks, from, to);
+            const Sound s = soundOf(peaks, from - rangeFrom, to - rangeFrom);
             o["sound_db"] = s.medianDb;
             o["peak_db"] = s.peakDb;
             o["silent_percent"] = s.silentPercent;
@@ -172,6 +184,7 @@ QJsonObject overviewFile(const QJsonObject& a, Context& ctx)
     // The text says it all for reading; the same as numbers only when asked (it doubled the answer)
     QJsonObject out{{"file", m.info.path}, {"seconds", seconds(length, f)}, {"window_s", seconds(w, f)},
                     {"text", lines.join('\n')}};
+    if (a.contains("from") || a.contains("to")) out["range"] = range(rangeFrom, rangeTo, f);
     if (a["numbers"].toBool()) out["windows"] = windows;
     return out;
 }
@@ -185,15 +198,17 @@ QJsonObject overviewProject(const QJsonObject& a, Context& ctx)
     const Timeline& tl = s.project.timeline();
     const int length = TimelineOps::endFrame(tl);
     if (length <= 0) s.failEmpty();
-    const int w = windowFrames(a, length, f);
-    const auto peaks = AudioAnalysis::timelineFramePeaks(f, s.project.renderTimeline(), 0, length, goOn([&ctx](double p) {
-        if (ctx.progress) ctx.progress(p);
-    }));
+    const auto [rangeFrom, rangeTo] = overviewRange(a, length, f, "timeline");
+    const int w = windowFrames(a, rangeTo - rangeFrom, f);
+    const auto peaks =
+        AudioAnalysis::timelineFramePeaks(f, s.project.renderTimeline(), rangeFrom, rangeTo, goOn([&ctx](double p) {
+            if (ctx.progress) ctx.progress(p);
+        }));
     failIfCanceled();
     QJsonArray windows;
     QStringList lines;
-    for (int from = 0, to = 0; from < length; from = to) {
-        to = windowEnd(from, w, length);
+    for (int from = rangeFrom, to = rangeFrom; from < rangeTo; from = to) {
+        to = windowEnd(from, w, rangeTo);
         QJsonObject o = range(from, to, f);
         QStringList text{QString("%1-%2").arg(minutes(from / f.rate.fps()), minutes(to / f.rate.fps()))};
         // What is seen: clips of the visible video tracks there, top track first (titles by their text)
@@ -211,7 +226,7 @@ QJsonObject overviewProject(const QJsonObject& a, Context& ctx)
         o["clips"] = clips;
         text << (seen.isEmpty() ? QString("no picture") : seen.join(", "));
         if (peaks) {
-            const Sound snd = soundOf(*peaks, from, to);
+            const Sound snd = soundOf(*peaks, from - rangeFrom, to - rangeFrom);
             o["sound_db"] = snd.medianDb;
             o["peak_db"] = snd.peakDb;
             o["silent_percent"] = snd.silentPercent;
@@ -222,6 +237,7 @@ QJsonObject overviewProject(const QJsonObject& a, Context& ctx)
     }
     QJsonObject out{{"project", s.path.isEmpty() ? absolute(src) : s.path}, {"seconds", seconds(length, f)},
                     {"window_s", seconds(w, f)}, {"text", lines.join('\n')}};
+    if (a.contains("from") || a.contains("to")) out["range"] = range(rangeFrom, rangeTo, f);
     if (a["numbers"].toBool()) out["windows"] = windows;
     return out;
 }

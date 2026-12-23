@@ -426,6 +426,14 @@ int main(int argc, char* argv[])
         fake.path = own;
     }
     CHECK_EQ(code(cli({"info", "@app"})), QString("ok"));
+    // `overview` with --from and --to on the live @app project
+    {
+        const QJsonObject ov = cli({"overview", "@app", "--from", "1s", "--to", "3s", "--window", "1s", "--numbers"});
+        CHECK_EQ(code(ov), QString("ok"));
+        CHECK_EQ(ov.value("range")["from"].toInt(), 25);
+        CHECK_EQ(ov.value("range")["to"].toInt(), 75);
+        CHECK_EQ(ov.value("windows").toArray().size(), 2);
+    }
 
     // `short` into the app's project: the cut and the 9:16 timeline are made there (the cut is opened to rework it,
     // the short not), the video is rendered from the app's (unsaved) state, the file is not touched

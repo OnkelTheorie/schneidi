@@ -3,11 +3,13 @@
 // silent share, motion, cuts and brightness of a file (a cut from a moving test picture to black silence), the
 // clips and sound of a project, several files.
 #include "cli/Commands.h"
+#include "cli/Mcp.h"
 
 #include "check.h"
 
 #include <QGuiApplication>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QTemporaryDir>
 
 int main(int argc, char** argv)
@@ -84,5 +86,88 @@ int main(int argc, char** argv)
     r = run("overview", {{"files", QJsonArray{media, media}}, {"window", "4s"}});
     CHECK_EQ(r["files"].toArray().size(), 2);
     CHECK_EQ(run("overview", {{"file", project}, {"window", 0}})["failed"].toString(), QString("BAD_ARGUMENT"));
+
+    // Time range (from / to) on a media file: seconds, MM:SS, timecode, frames, open-ended, clamped past end
+    {
+        r = run("overview", {{"file", media}, {"from", "2s"}, {"to", "6s"}, {"window", "2s"}, {"numbers", true}});
+        CHECK(!r.contains("failed"));
+        CHECK_EQ(r.value("range")["from"].toInt(), 50);
+        CHECK_EQ(r.value("range")["to"].toInt(), 150);
+        w = r["windows"].toArray();
+        if (CHECK_EQ(w.size(), 2)) {
+            CHECK_EQ(std::as_const(w)[0]["from"].toInt(), 50);
+            CHECK_EQ(std::as_const(w)[0]["to"].toInt(), 100);
+            CHECK(std::as_const(w)[0]["motion"].toInt() > 0);
+            CHECK(std::as_const(w)[0]["silent_percent"].toInt() < 5);
+            CHECK_EQ(std::as_const(w)[1]["from"].toInt(), 100);
+            CHECK_EQ(std::as_const(w)[1]["to"].toInt(), 150);
+            CHECK_EQ(std::as_const(w)[1]["cuts"].toInt(), 1);
+            CHECK_EQ(std::as_const(w)[1]["silent_percent"].toInt(), 100);
+        }
+        const QStringList rlines = r["text"].toString().split('\n');
+        if (CHECK_EQ(rlines.size(), 2)) {
+            CHECK(rlines[0].startsWith("0:02-0:04  "));
+            CHECK(rlines[1].startsWith("0:04-0:06  "));
+        }
+
+        // MM:SS and open-ended `from` only -> covers [4s, 8s), all silent & black
+        r = run("overview", {{"file", media}, {"from", "0:04"}, {"numbers", true}});
+        CHECK_EQ(r.value("range")["from"].toInt(), 100);
+        CHECK_EQ(r.value("range")["to"].toInt(), 200);
+        if (CHECK_EQ(r["windows"].toArray().size(), 4))
+            CHECK_EQ(r["windows"].toArray()[0].toObject()["silent_percent"].toInt(), 100);
+
+        // Timecode and open-ended `to` only -> covers [0, 4s), all loud & moving
+        r = run("overview", {{"file", media}, {"to", "00:00:04:00"}, {"numbers", true}});
+        CHECK_EQ(r.value("range")["from"].toInt(), 0);
+        CHECK_EQ(r.value("range")["to"].toInt(), 100);
+        if (CHECK_EQ(r["windows"].toArray().size(), 4))
+            CHECK(r["windows"].toArray()[0].toObject()["silent_percent"].toInt() < 5);
+
+        // Frames and `to` past end -> clamped to file length
+        r = run("overview", {{"file", media}, {"from", 150}, {"to", 999}, {"window", "2s"}, {"numbers", true}});
+        CHECK_EQ(r.value("range")["from"].toInt(), 150);
+        CHECK_EQ(r.value("range")["to"].toInt(), 200);
+        CHECK_EQ(r["windows"].toArray().size(), 1);
+
+        // Invalid range -> BAD_ARGUMENT
+        CHECK_EQ(run("overview", {{"file", media}, {"from", "5s"}, {"to", "3s"}})["failed"].toString(),
+                 QString("BAD_ARGUMENT"));
+        CHECK_EQ(run("overview", {{"file", media}, {"from", "10s"}})["failed"].toString(), QString("BAD_ARGUMENT"));
+    }
+
+    // Time range on a project
+    {
+        r = run("overview", {{"file", project}, {"from", "4s"}, {"to", "8s"}, {"window", "2s"}, {"numbers", true}});
+        CHECK(!r.contains("failed"));
+        CHECK_EQ(r.value("range")["from"].toInt(), 100);
+        CHECK_EQ(r.value("range")["to"].toInt(), 200);
+        w = r["windows"].toArray();
+        if (CHECK_EQ(w.size(), 2)) {
+            CHECK_EQ(std::as_const(w)[0]["from"].toInt(), 100);
+            CHECK_EQ(std::as_const(w)[0]["silent_percent"].toInt(), 100);
+            CHECK_EQ(std::as_const(w)[1]["to"].toInt(), 200);
+        }
+        CHECK_EQ(run("overview", {{"file", project}, {"from", "6s"}, {"to", "4s"}})["failed"].toString(),
+                 QString("BAD_ARGUMENT"));
+    }
+
+    // Help text documents `from` and `to`, and MCP callTool accepts them
+    {
+        const QJsonObject h = run("help", {{"command", "overview"}});
+        const QJsonObject props = h["commands"].toArray()[0].toObject()["params"].toObject()["properties"].toObject();
+        CHECK(props.contains("from"));
+        CHECK(props.contains("to"));
+
+        const QJsonObject mcpReply = Cli::Mcp::callTool(
+            {{"name", "overview"},
+             {"arguments", QJsonObject{{"file", media}, {"from", "2s"}, {"to", "6s"}, {"window", "2s"}, {"numbers", true}}}},
+            {}, {});
+        CHECK(!mcpReply["isError"].toBool());
+        const QJsonObject mcpBody =
+            QJsonDocument::fromJson(mcpReply["content"].toArray()[0].toObject()["text"].toString().toUtf8()).object();
+        CHECK_EQ(mcpBody.value("range")["from"].toInt(), 50);
+        CHECK_EQ(mcpBody.value("range")["to"].toInt(), 150);
+    }
     return Check::result();
 }
