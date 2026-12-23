@@ -1154,6 +1154,16 @@ int main(int argc, char** argv)
                 back.audio[0].clips[1].in = 20;
                 back.audio[0].clips[1].out = 139;
                 CHECK(hasWarning(ExportCheck::audioHoles(back, pPad, 0, f)));
+                Timeline split = take; // nothing cut out: the recording itself drops out there
+                split.audio[0].clips[1].in = split.audio[0].clips[0].out + 1;
+                split.audio[0].clips[1].out = split.audio[0].clips[1].in + 119;
+                CHECK(hasWarning(ExportCheck::audioHoles(split, pPad, 0, f)));
+                Timeline slip = take; // a slip on another track at the same place
+                Track room;
+                room.kind = TrackKind::Audio;
+                room.clips << clip(30, 0, 96, "/x/room1.wav") << clip(31, 104, 116, "/x/room2.wav");
+                slip.audio << room;
+                CHECK(hasWarning(ExportCheck::audioHoles(slip, pPad, 0, f)));
                 std::vector<float> pLong = pPad;
                 for (int i = 90; i < 110; ++i) pLong[size_t(i)] = 0;
                 CHECK(hasWarning(ExportCheck::audioHoles(take, pLong, 0, f)));

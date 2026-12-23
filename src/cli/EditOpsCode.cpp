@@ -287,7 +287,7 @@ void addCodeOps(QVector<OpDef>& ops)
                  "{op:'code', code?|file?, clip?, at?|from?, duration?|until?, track?, values?, images?, seed?}",
                  "new clip whose picture a script draws (JavaScript, Canvas-2D commands: animated diagrams, cards, "
                  "counters, timelines, icons; 5s on a free track above) or with clip: change one. Read guide topic "
-                 "'code' first: commands, helpers, design rules, two example scenes",
+                 "'code' first: commands, helpers, two example scenes",
                  "code: the script as text (or file: a .js file) with function draw(ctx, t, w, h, input). It draws the "
                  "picture of the moment t (seconds since the clip's start) into w x h pixels of the timeline format; "
                  "every picture starts empty (transparent) and must depend on t alone: nothing is kept between "

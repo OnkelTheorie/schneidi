@@ -1321,16 +1321,22 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
         bool cutPause = !gap && b - a <= int(std::lround(kCutPauseMaxS * fps));
         if (cutPause) {
             cutPause = false;
+            int cut = -1; // the one place where clips meet there: another edge near it is a slip on another track
             for (const Track& t : tl.audio) {
-                if (!heard(t)) continue;
+                if (!heard(t) || isSfxTrack(t)) continue;
                 for (const Clip& l : t.clips)
                     for (const Clip& c : t.clips)
-                        cutPause = cutPause
-                                   || (l.enabled && c.enabled && l.kind == ClipKind::Media && c.kind == ClipKind::Media
-                                       && l.end() == c.start && c.start >= a && c.start <= b && c.in > l.out
-                                       && l.speed == c.speed && !l.reverse && !c.reverse
-                                       && l.audioStream == c.audioStream && PathKey::same(l.mediaPath, c.mediaPath));
+                        if (l.enabled && c.enabled && l.kind == ClipKind::Media && c.kind == ClipKind::Media
+                            && l.end() == c.start && c.start >= a && c.start <= b && c.in > l.out + 1
+                            && l.speed == c.speed && !l.reverse && !c.reverse && l.audioStream == c.audioStream
+                            && PathKey::same(l.mediaPath, c.mediaPath))
+                            cut = c.start;
             }
+            cutPause = cut >= 0;
+            const auto elsewhere = [&](int edge) { return edge >= a - 1 && edge <= b + 1 && edge != cut; };
+            for (const Track& t : tl.audio)
+                for (const Clip& c : t.clips)
+                    if (heard(t) && !isSfxTrack(t) && c.enabled && (elsewhere(c.start) || elsewhere(c.end()))) cutPause = false;
         }
         if (cutPause) continue;
         const QVector<QPair<int, int>> pic = pictureCoverage(tl, a, b);

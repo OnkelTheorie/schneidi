@@ -1239,9 +1239,7 @@ void addStoryboardOps(QVector<OpDef>& ops)
         "sfx?:[{sound, on?, at?, db?}], stress?:[words]}], music?:[{from_line, to_line?, mood|media, db?, seed?}], "
         "audio?, max_gap?, voice?, speed?, pause?, at?, captions?, max_words?, tail?, track?, voice_track?}",
         "script to gapless picture story: voices or recordings, timed shots with action-on-word, sfx, music, captions",
-        "Test the text before the pictures: each line follows from the one before (because / but / therefore), every "
-        "surprise has its reason, every new figure what it wants, the end answers the opening; a reader who knows only "
-        "the lines retells them and answers 'why?' for each turn (guide story). Piper is a stand-in: a good voice is a "
+        "Piper is a stand-in: a good voice is a "
         "recording in lines[].audio. "
         "Each entry in lines is one spoken sentence or beat in order (text spoken via Piper, cached per line like "
         "'speak', or lines[].audio = path to a finished recording of this line instead of Piper, or op-level audio = "
