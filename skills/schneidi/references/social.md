@@ -165,6 +165,10 @@ template - `templates` `fill` with the clips and the hook text ([templates.md](t
   - **Pushes and whip pans** between shots instead of dissolves: `transition` with `type` `push_left`/`push_up` …
     (the new shot pushes the old one out) or `whip_left` … (a fast push with motion blur; `blur` 0-100), 0.2-0.4 s
     on the beat. `ease` (`in_out` is the default for whips) shapes the speed; wipes (`wipe_*`, `softness`) work too.
+  - **Hits on the cut** for fast edits: `transition` with `type` `impact` (both shots as a hard negative, then the new
+    one inverted; 4 frames), `zoom_in`/`zoom_out`, `spin_left`/`spin_right` (motion blur `blur` 0-100) or `glitch`.
+    The picture changes exactly on the cut, so put the cut on the beat; they need no spare material and are short by
+    default (leave `length` out). One kind as the edit's signature, `impact` only for the drop or the hardest beats.
 
 ## Render
 `render` with `preset` `"shorts"`, `"reels"` or `"tiktok"` (YouTube Shorts, Instagram Reels, TikTok: 1080x1920
