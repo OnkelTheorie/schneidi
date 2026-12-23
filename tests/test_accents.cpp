@@ -243,15 +243,15 @@ void testMark()
     Accents::apply(c, {0}, punch, kFps, kFrame); // peak on 0, landing on 6
     CHECK_EQ(c.keys[Z].size(), 2);
     CHECK_EQ(marks(c, Z), 2);
-    CHECK(near(Keys::valueAt(c, Z, 0), 1.15) && near(Keys::baseValue(c, Z), 1));
+    CHECK(near(Keys::valueAt(c, Z, 0), 1.15) && near(Keys::baseValue(c, Z).value_or(-99), 1));
     // Trimmed or split inside the fade: still the value it lands on
     Clip cut = c;
     cut.in += 3;
-    CHECK(Keys::valueAt(cut, Z, 0) > 1.001 && near(Keys::baseValue(cut, Z), 1));
+    CHECK(Keys::valueAt(cut, Z, 0) > 1.001 && near(Keys::baseValue(cut, Z).value_or(-99), 1));
     // A second accent on top keeps the marks
     Accents::apply(c, {3}, punch, kFps, kFrame);
     CHECK_EQ(marks(c, Z), int(c.keys[Z].size()));
-    CHECK(near(Keys::baseValue(c, Z), 1));
+    CHECK(near(Keys::baseValue(c, Z).value_or(-99), 1));
 
     // By hand: the value, the ease or the time changed (the same value again is no change)
     const auto one = [&] {
@@ -264,7 +264,7 @@ void testMark()
     CHECK_EQ(marks(h, Z), 2);
     Keys::setKey(h, Z, 0, 1.5);
     CHECK_EQ(marks(h, Z), 1);
-    CHECK(near(Keys::baseValue(h, Z), 1.5)); // the first frame is the user's now
+    CHECK(near(Keys::baseValue(h, Z).value_or(-99), 1.5)); // the first frame is the user's now
     h = one();
     Keys::setEase(h, {6}, KeyEase::Linear, {Z});
     CHECK_EQ(marks(h, Z), 1);
@@ -277,18 +277,38 @@ void testMark()
     h = one();
     Keys::setKey(h, Z, 50, 2); // the user's keyframe far behind the hit does not change what the hit rests on
     CHECK_EQ(marks(h, Z), 2);
-    CHECK(near(Keys::baseValue(h, Z), 1));
+    CHECK(near(Keys::baseValue(h, Z).value_or(-99), 1));
 
     // On the user's own curve: those keyframes stay the user's, also when a hit raises one
     Clip own = clip();
     Keys::setKey(own, Z, 0, 2);
     Keys::setKey(own, Z, 30, 1);
     Keys::setEase(own, {30}, KeyEase::EaseIn, {Z});
-    CHECK(near(Keys::baseValue(own, Z), 2)); // rests on the static value 1 later, but starts at 2
+    CHECK(near(Keys::baseValue(own, Z).value_or(-99), 2)); // rests on the static value 1 later, but starts at 2
     Accents::apply(own, {30, 60}, punch, kFps, kFrame);
-    CHECK(!Keys::keyAt(own, Z, 0)->accent && !Keys::keyAt(own, Z, 30)->accent);
-    CHECK(Keys::keyAt(own, Z, 60)->accent);
-    CHECK(near(Keys::baseValue(own, Z), 2));
+    CHECK(!Keys::keyAt(own, Z, 0)->accent); // no hit on it
+    const Keyframe *raised = Keys::keyAt(own, Z, 30), *peak = Keys::keyAt(own, Z, 60);
+    if (CHECK(raised && peak)) {
+        CHECK(raised->accent && near(raised->value, 1.15) && raised->base == 1.0); // the user's, with the hit on top
+        CHECK(peak->accent && near(peak->value, 1.15) && peak->base == 1.0);
+    }
+    CHECK(near(Keys::baseValue(own, Z).value_or(-99), 2));
+    // Cut in the middle of a hit on a moving zoom: not certain, no guess - also for an accent on top of that
+    Clip moving = clip();
+    Keys::setKey(moving, Z, 0, 1);
+    Keys::setKey(moving, Z, 90, 2);
+    Accents::apply(moving, {30}, punch, kFps, kFrame);
+    CHECK(near(Keys::baseValue(moving, Z, 30).value_or(-99), 1 + 30 / 90.0));
+    CHECK(near(Keys::baseValue(moving, Z, 50).value_or(-99), Keys::valueAt(moving, Z, 50)));
+    CHECK(!Keys::baseValue(moving, Z, 33));
+    Accents::apply(moving, {33}, punch, kFps, kFrame);
+    CHECK(Keys::keyAt(moving, Z, 33)->accent && !Keys::keyAt(moving, Z, 33)->base);
+    // A new pixel size of the timeline takes the base along (Keys::convert, ProjectFormat)
+    Clip px = clip();
+    px.transform.posX = 100;
+    Accents::apply(px, {5}, Accents::find("shake")->amounts, kFps, kFrame);
+    Keys::convert(px, AnimParam::PosX, [](double v) { return v * 2; }, 2);
+    CHECK(near(Keys::baseValue(px, AnimParam::PosX, 6).value_or(-99), 200));
 
     // A clip cut in the middle of a shake (no Ease In at all) and a hit whose landing the clip's end cuts off
     Clip s = clip();
@@ -296,10 +316,10 @@ void testMark()
     Accents::apply(s, {0}, Accents::find("shake")->amounts, kFps, kFrame);
     s.in += 2;
     CHECK(!near(Keys::valueAt(s, AnimParam::PosX, 0), 100, 1));
-    CHECK(near(Keys::baseValue(s, AnimParam::PosX), 100));
+    CHECK(near(Keys::baseValue(s, AnimParam::PosX).value_or(-99), 100));
     Clip shortOne = clip(4);
     Accents::apply(shortOne, {0}, punch, kFps, kFrame);
-    CHECK(near(Keys::baseValue(shortOne, Z), 1));
+    CHECK(near(Keys::baseValue(shortOne, Z).value_or(-99), 1));
 }
 
 // The mark goes through the project file, split, speed change and undo; in the file older versions read the same curve
@@ -335,24 +355,43 @@ void testMarkKept(const QString& dir)
     ProjectData back;
     CHECK(ProjectFile::load(path, &back, &error));
     CHECK(back.timeline.video[0].clips[0].keys == first().keys);
-    // As text: [frame, value, ease, "accent"] - the ease stays third, where every version looks for it, also when linear
+    // As text: [frame, value, ease, "accent", base] - the ease stays third, where every version looks for it, also when linear
     QFile f(path);
     CHECK(f.open(QIODevice::ReadOnly));
     const QByteArray text = f.readAll().simplified().replace(" ", "");
-    CHECK(text.contains("\"easeIn\",\"accent\"]") && text.contains("\"linear\",\"accent\"]"));
+    CHECK(text.contains("\"easeIn\",\"accent\",1]") && text.contains("\"linear\",\"accent\",1]"));
     f.close();
 
+    // Speed: every keyframe at its new place with its mark; undo gives back exactly the track from before
+    const KeyTrack before = first().keys[Z];
     Editor::Retime twice;
     twice.speed = 2;
     ed.setClipSpeed({id}, twice, true);
-    CHECK(marks(first(), Z) >= 4 && marks(first(), Z) == int(first().keys[Z].size()));
+    const KeyTrack fast = first().keys[Z];
+    if (CHECK_EQ(fast.size(), before.size()))
+        for (int i = 0; i < fast.size(); ++i) {
+            Keyframe want = before[i];
+            want.frame = fast[i].frame;
+            CHECK(std::abs(fast[i].frame - before[i].frame / 2.0) <= 1); // (neighbours on one frame move apart by one)
+            CHECK(fast[i] == want && fast[i].accent);
+        }
+    CHECK(fast.last().frame < before.last().frame);
     p.undoStack()->undo();
-    CHECK_EQ(marks(first(), Z), zoomMarks);
+    CHECK(first().keys[Z] == before);
+    // Copy and paste
+    sel.set({id});
+    ed.copySelection();
+    ed.paste(200);
+    const Clip* pasted = nullptr;
+    for (const Clip& c : p.timeline().video[0].clips)
+        if (c.id != id) pasted = &c;
+    if (CHECK(pasted)) CHECK(pasted->keys == first().keys);
+    p.undoStack()->undo();
     ed.bladeAt(id, 2);
     if (CHECK_EQ(p.timeline().video[0].clips.size(), 2)) {
         const Clip& right = p.timeline().video[0].clips[1];
         CHECK_EQ(marks(right, Z), zoomMarks);
-        CHECK(near(Keys::baseValue(right, Z), 1));
+        CHECK(near(Keys::baseValue(right, Z).value_or(-99), 1));
     }
 }
 
@@ -377,6 +416,41 @@ void testOwnEaseIn(int id)
         {"op":"transform","clips":[%1],"zoom":2.4}])");
     CHECK(near(zoomAt(0), 2.4, 1e-4));
     CHECK(near(zoomAt(1), 2.0, 1e-4));
+
+    // An accent on top of the user's own animation (outside review of the mark, 1): it rests on 2, not on the static 1.
+    // The first keyframe of the user's is at 30, so the clip shows 2 up to there
+    ops("[" + clear + R"(,{"op":"keyframe","clips":[%1],"param":"zoom","at":30,"value":2},
+        {"op":"accent","at":0,"clips":[%1],"preset":"punch"},{"op":"transform","clips":[%1],"zoom":3}])");
+    CHECK(near(zoomAt(0), 3.45, 1e-4));
+    CHECK(near(zoomAt(1), 3.0, 1e-4));
+    CHECK(near(zoomAt(2), 3.0, 1e-4));
+    // The same with the user's keyframe deleted again: the accent still rests on 2
+    ops("[" + clear + R"(,{"op":"keyframe","clips":[%1],"param":"zoom","at":30,"value":2},
+        {"op":"accent","at":0,"clips":[%1],"preset":"punch"},
+        {"op":"keyframe","clips":[%1],"param":"zoom","at":30,"remove":true},{"op":"transform","clips":[%1],"zoom":3}])");
+    CHECK(near(zoomAt(0), 3.45, 1e-4));
+    CHECK(near(zoomAt(1), 3.0, 1e-4));
+    // The user's keyframe raised by the accent itself
+    ops("[" + clear + R"(,{"op":"keyframe","clips":[%1],"param":"zoom","keys":[{"at":0,"value":2},{"at":30,"value":1}]},
+        {"op":"accent","at":0,"clips":[%1],"preset":"punch"},{"op":"transform","clips":[%1],"zoom":4}])");
+    CHECK(near(zoomAt(0), 4.6, 1e-4));
+    // The clip starts in the middle of an accent on a moving zoom: refused with what to do, nothing changed
+    const int end = firstClip()["end"].toInt();
+    ops("[" + clear + R"(,{"op":"keyframe","clips":[%1],"param":"zoom","keys":[{"at":0,"value":1},{"at":90,"value":2}]},
+        {"op":"accent","at":30,"clips":[%1],"preset":"punch"},{"op":"split","clip":%1,"at":33}])");
+    {
+        const QJsonObject i = run("info", {{"project", g_path}});
+        const QJsonArray clips = i["timeline"]["tracks"][0]["clips"].toArray();
+        const int right = clips.at(1).toObject()["id"].toInt();
+        CHECK_EQ(errorOf(QString(R"([{"op":"transform","clips":[%1],"zoom":3}])").arg(right)), QString("BAD_ARGUMENT"));
+        ops(QString(R"([{"op":"delete","clips":[%1]},{"op":"trim","clip":%2,"edge":"end","to":100}])").arg(right).arg(id));
+        CHECK_EQ(firstClip()["end"].toInt(), end);
+    }
+    // Setting the ease a landing has already changes nothing, so the mark stays (2: 1.2 came back as 1.2000000000000002)
+    ops("[" + clear + R"(,{"op":"transform","clips":[%1],"zoom":1.2},{"op":"accent","at":[0,40],"clips":[%1],"preset":"punch","punch":2},
+        {"op":"keyframe","clips":[%1],"param":"zoom","at":6,"ease":"ease_in"},{"op":"transform","clips":[%1],"zoom":2.4}])");
+    CHECK(near(zoomAt(0), 7.2, 1e-4));
+    CHECK(near(zoomAt(1), 2.4, 1e-4));
     ops("[" + clear + "]");
 }
 

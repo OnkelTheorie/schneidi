@@ -23,6 +23,7 @@
 #include <cmath>
 #include <atomic>
 #include <memory>
+#include <optional>
 
 enum class TrackKind { Video, Audio };
 // Which parts of a file a placement takes (Editor::addMediaAt, placeSourceRange): both, the picture or the sound only
@@ -519,8 +520,12 @@ struct Keyframe {
     // Shortened to the neighboring section when computing (slope stays), see core/Keyframes.cpp.
     double inDt = 0, inDv = 0, outDt = 0, outDv = 0;
     // Written by an accent (core/Accents) and not changed by hand since: Keys::setKey, setEase, move and the curve editor
-    // clear it, everything that carries the keyframe along (copy, split, trim, speed) keeps it. For Keys::baseValue.
+    // clear it, everything that carries the keyframe along (copy, split, trim, speed) keeps it. Also on the user's own
+    // keyframe under a hit, whose value the accent raised. base = the value without the accent (converted along with
+    // `value`); unset = not known. For Keys::baseValue.
     bool accent = false;
+    std::optional<double> base;
+    void setByHand() { accent = false; base.reset(); }
     bool operator==(const Keyframe&) const = default;
 };
 using KeyTrack = QVector<Keyframe>; // sorted by frame, each frame at most once

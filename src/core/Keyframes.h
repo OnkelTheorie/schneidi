@@ -10,6 +10,7 @@
 #include <QColor>
 
 #include <functional>
+#include <optional>
 
 namespace Keys {
 
@@ -51,10 +52,10 @@ double easeWeight(KeyEase a, KeyEase b, double u);
 
 // Value at clip frame t (also fractions)
 double valueAt(const Clip& c, AnimParam p, double t);
-// The value the clip has at its first frame without an accent there (Keyframe::accent): on a hit that peaks or fades on
-// the first frame the value it lands on again, otherwise simply valueAt(c, p, 0). Only marked keyframes count: an Ease In
-// set by hand is part of the user's curve.
-double baseValue(const Clip& c, AnimParam p);
+// The value at clip frame t without the accents (Keyframe::accent): on a hit what it rests on, elsewhere valueAt. Only
+// marked keyframes count: an Ease In set by hand is part of the user's curve. nullopt = not certain: t between two
+// keyframes of an accent that lies on top of an animation.
+std::optional<double> baseValue(const Clip& c, AnimParam p, int t = 0);
 // Keyframe exactly at clip frame t (nullptr = none)
 const Keyframe* keyAt(const Clip& c, AnimParam p, int t);
 
