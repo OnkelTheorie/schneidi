@@ -485,6 +485,8 @@ void testOp(const QString& dir)
     if (!CHECK(std::abs(n["placed"][0]["at_s"].toDouble() - 3.5) < 0.05)) // the earlier one (on a frame)
         std::printf("       %s\n", QJsonDocument(n).toJson(QJsonDocument::Compact).constData());
     CHECK(n["skipped"].toArray().size() == 1 && n["skipped"][0]["why"].toString() == "impact_once");
+    // ... and says what to do instead
+    CHECK(n["skipped"][0]["fix"].toString().contains("kind 'hit'"));
     CHECK(std::abs(n["volume_db"].toDouble() - -3) < 1e-6);
     // The answer names the clip's own volume (the level plus the sound's evening-out), the one the timeline shows
     {
@@ -502,6 +504,7 @@ void testOp(const QString& dir)
     if (!CHECK_EQ(sfxNote(r)["placed"].toArray().size(), 0))
         std::printf("       %s\n", QJsonDocument(r).toJson(QJsonDocument::Compact).constData());
     CHECK(sfxNote(r)["skipped"].toArray().size() == 1 && sfxNote(r)["skipped"][0]["why"].toString() == "impact_once");
+    CHECK(sfxNote(r)["note"].toString().contains("kind 'hit'"));
     // A mild whoosh now: three whooshes in this minute already; a click has its own budget
     r = edit(project, {QJsonObject{{"op", "sfx"}, {"at", "8s"}, {"kind", "whoosh"}}});
     CHECK(sfxNote(r)["skipped"].toArray().size() == 1 && sfxNote(r)["skipped"][0]["why"].toString() == "per_minute");
