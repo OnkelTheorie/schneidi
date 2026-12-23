@@ -24,9 +24,9 @@ struct Grid {
 
     explicit Grid(const Beats::Result& res, double len) : r(res), songLength(len)
     {
-        bars = int(r.barEnergyDb.size());
+        bars = Beats::bars(r);
         bar = 4 * r.period;
-        for (int b = 0; b <= bars; ++b) start.push_back(Beats::beatTime(r, r.downbeat + 4 * b));
+        for (int b = 0; b <= bars; ++b) start.push_back(Beats::beatTime(r, Beats::barBeat(r, b)));
         lead = std::max(0.0, start.empty() ? 0.0 : start[0]);
         lastPhrase = 0;
         for (int b = 0; b < bars; ++b)
@@ -34,7 +34,7 @@ struct Grid {
     }
     bool phrase(int b) const
     {
-        return b == 0 || (b >= r.phraseOffset && (b - r.phraseOffset) % std::max(1, r.phraseBars) == 0);
+        return Beats::phraseStart(r, b);
     }
     double energy(int b) const { return r.barEnergyDb[size_t(std::clamp(b, 0, bars - 1))]; }
     double bass(int b) const { return r.barBassDb[size_t(std::clamp(b, 0, bars - 1))]; }
@@ -193,7 +193,9 @@ Plan plan(const Beats::Result& r, double songLength, const Options& o)
                             const double rest = g.start[size_t(a1)] + g.start[size_t(a2)] - g.start[size_t(b1)] + E - T;
                             // The start of the last part that leaves the least to take off the song's start, and
                             // one bar earlier (a later bar one to start from)
-                            int b2 = int(std::floor((rest + kEps - g.start[0]) / g.bar));
+                            int b2 = r.sections.empty()
+                                         ? int(std::floor((rest + kEps - g.start[0]) / g.bar))
+                                         : int(std::upper_bound(g.start.begin(), g.start.end(), rest + kEps) - g.start.begin()) - 1;
                             for (int k = 0; k < 2; ++k, --b2)
                                 if (b2 > a2 && b2 < g.bars) consider({{a1, a2}, {b1, b2}, rest - g.start[size_t(b2)]});
                         }

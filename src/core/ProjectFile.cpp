@@ -1286,8 +1286,15 @@ QByteArray toJson(const ProjectData& data, const QString& projectPath)
         }
         if (!m.beats.isEmpty()) { // optional (0.30): an older version ignores it
             QJsonArray list;
-            for (const MediaBeats& b : m.beats)
-                list << QJsonObject{{"stream", b.audioStream}, {"period", b.period}, {"phase", b.phase}, {"count", b.count}, {"downbeat", b.downbeat}};
+            for (const MediaBeats& b : m.beats) {
+                QJsonObject grid{{"stream", b.audioStream}, {"period", b.period}, {"phase", b.phase}, {"count", b.count}, {"downbeat", b.downbeat}};
+                if (!b.sections.isEmpty()) { // compact as [first beat, period, phase, downbeat]
+                    QJsonArray sections;
+                    for (const BeatSection& s : b.sections) sections << QJsonArray{s.first, s.period, s.phase, s.downbeat};
+                    grid["sections"] = sections;
+                }
+                list << grid;
+            }
             o["beats"] = list;
         }
         media << o;
@@ -1635,9 +1642,20 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
         }
         for (const QJsonValue& v : o.value("beats").toArray()) {
             const QJsonObject bo = v.toObject();
-            const MediaBeats b{std::max(0, bo.value("stream").toInt()), bo.value("period").toDouble(), bo.value("phase").toDouble(),
+            MediaBeats b{std::max(0, bo.value("stream").toInt()), bo.value("period").toDouble(), bo.value("phase").toDouble(),
                                bo.value("count").toInt(), (bo.value("downbeat").toInt() % 4 + 4) % 4};
-            if (b.period >= 0.05 && b.period <= 10 && std::abs(b.phase) < 1e6 && b.count > 0 && b.count <= 1000000 && !m.beatsOf(b.audioStream))
+            const auto sane = [](double period, double phase) { return period >= 0.05 && period <= 10 && std::abs(phase) < 1e6; };
+            for (const QJsonValue& sv : bo.value("sections").toArray()) { // rising, from beat 0 on; else the first grid alone
+                const QJsonArray a = sv.toArray();
+                const BeatSection s{a.at(0).toInt(-1), a.at(1).toDouble(), a.at(2).toDouble(), std::max(0, a.at(3).toInt())};
+                const bool next = b.sections.isEmpty() ? s.first == 0 : s.first > b.sections.last().first && s.phase > b.sections.last().phase;
+                if (!next || !sane(s.period, s.phase) || s.first >= b.count || b.sections.size() >= 10000) {
+                    b.sections.clear();
+                    break;
+                }
+                b.sections << s;
+            }
+            if (sane(b.period, b.phase) && b.count > 0 && b.count <= 1000000 && !m.beatsOf(b.audioStream))
                 m.beats << b;
         }
         allMedia << m;

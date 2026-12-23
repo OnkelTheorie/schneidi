@@ -102,12 +102,13 @@ A fixed shape the user wants every time (title, five clips with the Edit look, s
   `project`); once the song is on the timeline, run `beats` on the project with `tracks` = the music track: then
   every time is a timeline frame, no offset to add. Beat k is at `beat_phase` +
   k * `beat_period`, bar ones every `downbeats.every_s`; `phrases` are the sections (4 or 8 bars) with their
-  energy, `drops` the big moments (best first). Put the best moment on the top drop, change scenes on bar ones or
+  energy, `drops` the big moments (best first). Many songs jump by half a beat or change their tempo: then the
+  answer has `sections`, each with its own grid (`first`, `every`, `until`); `beat_phase` is only the first one's. Put the best moment on the top drop, change scenes on bar ones or
   phrase starts, let the end land on a phrase end. `apply` `"markers"` marks the phrase starts on the timeline.
 - Kills on the beat: cut the clips on beats first, then one `align` puts each clip's kill on its nearest beat (or
   bar one) by slipping the content - the cuts stay put: `{"op":"align","events":[{"media":"/path/clip.mkv",
   "source":"7.67s"}, …],"to":{"first":<beat_phase.s>,"every":<beat_period.s>},"accent":"hit"}` with the `hit_s` of
-  `highlights` and `beats` run on the project (bar ones: `downbeats.s` / `downbeats.every_s`). Its notes say where
+  `highlights` and `beats` run on the project (bar ones: `downbeats.s` / `downbeats.every_s`; with `sections`: `"to":<sections>`, the list as it is). Its notes say where
   a clip ran out of material. Check it with `render` `review:"sheet"` (or `"video"`): its `offsets` give each hit's
   distance to the nearest beat in ms. Slow motion right in the cut: `speed` on `place`/`keep` (`{"from":…,"to":…,
   "speed":0.5}` as a range).

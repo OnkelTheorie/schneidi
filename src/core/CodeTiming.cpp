@@ -133,22 +133,30 @@ private:
             const MediaBeats* grid = m == media.end() ? nullptr : m->beatsOf(c.audioStream);
             if (!grid || !(grid->period > 0)) continue;
             out.spans << qMakePair(c.start, c.end());
-            const int bar = (grid->downbeat % 4 + 4) % 4;
             // As TranscriptCut::timelineWords places words: the nearest frame, the speed followed
             std::optional<RetimeMap> map;
             if (c.isRetimed()) map.emplace(c, 0);
             const auto source = [&](int frame) { return (map ? map->sourceAt(frame) : double(frame)) / m_fps; };
-            int next = 0; // the ranges are sorted: no beat twice
-            for (const auto& [from, to] : m_ranges) {
-                const int a = std::max(c.in, from - c.start + c.in), b = std::min(c.out, to - 1 - c.start + c.in); // material frames
-                if (a > b) continue;
-                const double first = std::floor((source(a) - grid->phase) / grid->period) - 1;
-                for (int k = std::max(next, int(std::clamp<double>(first, 0, grid->count))); k < grid->count; ++k) {
-                    const double s = (grid->phase + k * grid->period) * m_fps;
-                    const double frame = std::floor((map ? map->materialAt(s) : s) + 0.5);
-                    if (frame > b) break;
-                    next = k + 1;
-                    if (frame >= a) out.hits << Hit{c.start + int(frame) - c.in, (k - bar) % 4 == 0};
+            // One grid, or that of each section of a song whose beat jumps
+            QVector<BeatSection> parts = grid->sections;
+            if (parts.isEmpty()) parts << BeatSection{0, grid->period, grid->phase, grid->downbeat};
+            for (int p = 0; p < parts.size(); ++p) {
+                const BeatSection& part = parts[p];
+                if (!(part.period > 0)) continue;
+                const int last = p + 1 < parts.size() ? std::min(parts[p + 1].first, grid->count) : grid->count;
+                const int bar = (part.downbeat % 4 + 4) % 4;
+                int next = part.first; // the ranges are sorted: no beat twice
+                for (const auto& [from, to] : m_ranges) {
+                    const int a = std::max(c.in, from - c.start + c.in), b = std::min(c.out, to - 1 - c.start + c.in); // material frames
+                    if (a > b) continue;
+                    const double first = part.first + std::floor((source(a) - part.phase) / part.period) - 1;
+                    for (int k = std::max(next, int(std::clamp<double>(first, 0, grid->count))); k < last; ++k) {
+                        const double s = (part.phase + double(k - part.first) * part.period) * m_fps;
+                        const double frame = std::floor((map ? map->materialAt(s) : s) + 0.5);
+                        if (frame > b) break;
+                        next = k + 1;
+                        if (frame >= a) out.hits << Hit{c.start + int(frame) - c.in, (k - bar) % 4 == 0};
+                    }
                 }
             }
         }

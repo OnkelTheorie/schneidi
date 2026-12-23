@@ -311,7 +311,12 @@ std::shared_ptr<const ReviewSheet::Data> reviewData(const Project& p, const Proj
                 d->bpm = r.bpm;
                 for (int k = 0; k < r.beats; ++k) {
                     d->beats.push_back(Beats::beatTime(r, k));
-                    d->bar.push_back(char(((k - r.downbeat) % 4 + 4) % 4 == 0));
+                    d->bar.push_back(char(Beats::beatInBar(r, k) == 0));
+                }
+                if (!r.sections.empty()) {
+                    QStringList at;
+                    for (size_t i = 1; i < r.sections.size() && i <= 6; ++i) at << QString::number(r.sections[i].phase, 'f', 2) + " s";
+                    notes << QString("the music's beat jumps or changes its tempo at %1%2: the beats follow it").arg(at.join(", "), r.sections.size() > 7 ? " …" : "");
                 }
                 if (info)
                     (*info)["beats"] = QJsonObject{{"track", d->beatTrack}, {"bpm", std::round(r.bpm * 100) / 100},

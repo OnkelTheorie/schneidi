@@ -15,14 +15,17 @@
 namespace AudioSync {
 
 constexpr int kEnvelopeRate = 200; // envelope values per second (5 ms each)
+constexpr int kBands = 5;          // octave-wide bands around 150, 400, 1000, 2500 and 6000 Hz
 
 // Onset envelope of a mono signal, fed in blocks of any size (the result does not depend on the block size)
 class Envelope {
 public:
-    explicit Envelope(int sampleRate);
+    explicit Envelope(int sampleRate, bool keepBands = false);
     void add(const float* mono, int samples);
     // The envelope so far (a started last value included); starts over afterwards
     std::vector<float> take();
+    // With keepBands, before take(): the mean square of each band per value, kBands after each other (0 = no such band)
+    std::vector<float> takeBands();
 
 private:
     void finishValue();
@@ -38,7 +41,8 @@ private:
     long long m_value = 0;
     std::vector<Band> m_bands;
     int m_count = 0;
-    bool m_first = true;
+    bool m_first = true, m_keep = false;
+    std::vector<float> m_levels;
     std::vector<float> m_out;
 };
 std::vector<float> envelope(const std::vector<float>& mono, int sampleRate);

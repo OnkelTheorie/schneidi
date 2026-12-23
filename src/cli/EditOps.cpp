@@ -693,6 +693,7 @@ const QStringList& deleteRangeAnswerKeys()
     return keys;
 }
 const QStringList kAlignGridKeys{"first", "every"};
+const QStringList kAlignGridsKeys{"first", "every", "until", "bar_one", "bpm", "confidence"}; // a list of them: `beats` sections
 const QStringList kReadableKeys{"lines", "line_chars", "cps", "min", "pause"};
 const QStringList kSubWordKeys{"from", "to", "text"};
 const QStringList kSubCueKeys{"from", "to", "text", "words"};
@@ -765,10 +766,31 @@ void opAlign(Session& s, const QJsonObject& op)
     // or its downbeats for bar ones)
     const QJsonValue to = op.value("to");
     QVector<int> list;
-    double first = 0, every = 0;
+    double first = 0, every = 0, grids = 0; // grids: the shortest step of a list of grids
     if (to.isArray()) {
         const QJsonArray arr = to.toArray();
-        for (int i = 0; i < arr.size(); ++i) list << timeValue(s, arr[i], QString("to[%1]").arg(i));
+        for (int i = 0; i < arr.size(); ++i) {
+            const QJsonObject g = arr[i].toObject();
+            if (!g.contains("first")) {
+                list << timeValue(s, arr[i], QString("to[%1]").arg(i));
+                continue;
+            }
+            // A grid with an end, as the sections of `beats` are: its beats as times
+            const QString what = QString("to[%1]").arg(i);
+            checkObjectKeys(g, kAlignGridsKeys, what);
+            const double fps = f.rate.fps();
+            const auto secs = [&](const char* key) {
+                const QJsonValue v = g.value(key);
+                return v.isDouble() ? v.toDouble() : parseTime(v, f, what + "." + key) / fps;
+            };
+            if (!g.contains("every") || !g.contains("until"))
+                fail("BAD_ARGUMENT", what + ": a grid in a list needs {first:<s>, every:<s>, until:<s>}, as the sections of `beats` are");
+            const double from = secs("first") * fps, step = secs("every") * fps, until = secs("until") * fps;
+            if (!(step >= 1) || !(from >= 0) || !(until > from) || until > double(kMaxFrame) || (until - from) / step > 100000)
+                fail("BAD_ARGUMENT", what + ": first before until, every at least one frame");
+            for (int k = 0; from + k * step < until - 0.5; ++k) list << int(std::lround(from + k * step));
+            grids = grids > 0 ? std::min(grids, step) : step;
+        }
         std::sort(list.begin(), list.end());
         if (list.isEmpty()) fail("BAD_ARGUMENT", "'to' is an empty list");
     } else if (to.isObject()) {
@@ -803,6 +825,7 @@ void opAlign(Session& s, const QJsonObject& op)
     };
     const int maxShift = op.contains("max_shift") ? timeOf(s, op, "max_shift")
                          : every > 0           ? int(std::ceil(every / 2))
+                         : grids > 0           ? int(std::ceil(grids / 2))
                                                : int(std::lround(f.rate.fps()));
 
     // The clip that shows each event: the one named, the clip of that file playing it, else the top video clip there
@@ -1445,17 +1468,18 @@ QVector<OpDef> makeOps()
          opKeep,
          {"range", "from", "to"}, // one range written another way (small models)
          {{"ranges[]", kKeepRangeKeys}}},
-        {"align", "{op:'align', events:[times], to:[times]|{first, every}, max_shift?, accent?, strength?}",
+        {"align", "{op:'align', events:[times], to:[times]|{first, every}|sections of `beats`, max_shift?, accent?, strength?}",
          "put events (kills) on the beat: each clip's content slips until its event lies on the nearest target",
          "events = the moments, best the hit_s of `highlights` as {media:'/path/clip.mkv', source:'7.67s'} (or "
          "{clip, source}, or timeline times: the top video clip there). to = target times, or a grid {first, every} in "
          "seconds: run `beats` on the project (tracks: the music track) and pass beat_phase.s / beat_period.s for "
-         "beats, downbeats.s / downbeats.every_s for bar ones. The cuts stay where they are, only which part of the "
+         "beats, downbeats.s / downbeats.every_s for bar ones; where its answer has sections (the song's beat jumps), pass "
+         "that list as `to` as it is. The cuts stay where they are, only which part of the "
          "file plays moves (with the linked sound); one event per clip (the first, a second kill there moves along). "
          "max_shift (default half a beat of the grid, 1 s for a list): farther targets leave the event alone. Not "
          "enough material at the clip's edge: it slips as far as it can (the answer's notes say so). accent: a preset "
          "('hit', 'drop', …; true = hit) puts accents on the events where they ended up, strength scales them",
-         opAlign, {}, {{"events[]", kTimeRefKeys}, {"to", kAlignGridKeys}}},
+         opAlign, {}, {{"events[]", kTimeRefKeys}, {"to", kAlignGridKeys}, {"to[]", kTimeRefKeys + kAlignGridsKeys}}},
         {"split", "{op:'split', at, clip?, group?}",
          "cut all clips under `at` (or one clip with its linked partners; group:true: its group's clips under `at` "
          "too)",

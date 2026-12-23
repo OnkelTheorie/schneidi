@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <optional>
+#include <tuple>
 #include <utility>
 
 namespace Beats {
@@ -175,6 +177,46 @@ double finePeriod(const std::vector<Hit>& hits, double p, double duration)
     return out;
 }
 
+// Phase of the beats of period p: the peak of both folds together (an off-beat with a sharp attack does not win over a
+// louder beat); with `near` >= 0 the peak within a tenth of a beat of that phase
+double phaseOf(const std::vector<Hit>& hits, const std::vector<Hit>& loud, double p, double near = -1)
+{
+    std::vector<double> h = fold(hits, p, 0.001, 0.006);
+    const std::vector<double> hl = fold(loud, p, 0.001, 0.006);
+    const double mh = peakOf(h), ml = peakOf(hl);
+    for (size_t j = 0; j < h.size() && j < hl.size(); ++j) h[j] = h[j] / mh + (ml > 0 ? hl[j] / ml : 0);
+    int top = int(std::max_element(h.begin(), h.end()) - h.begin());
+    if (near >= 0) {
+        const int n = int(h.size()), at = int(near / p * n), reach = n / 10;
+        top = (at % n + n) % n;
+        for (int d = -reach; d <= reach; ++d)
+            if (const int j = ((at + d) % n + n) % n; h[size_t(j)] > h[size_t(top)]) top = j;
+    }
+    const double pos = refine(h, top, true);
+    return std::fmod((pos + 0.5) * p / double(h.size()) + p, p);
+}
+
+// 0..1: how much of the onsets sit on one grid of period p
+double sharpness(const std::vector<Hit>& hits, double p)
+{
+    const std::vector<double> c = fold(hits, p, 0.0025, 0.008);
+    const double peak = peakOf(c), mean = std::accumulate(c.begin(), c.end(), 0.0) / double(c.size());
+    return peak + mean > 0 ? std::clamp((peak - mean) / (peak + mean), 0.0, 1.0) : 0.0;
+}
+
+// Octaves of a period: twice as fast when every second beat of it is about as loud as the others (Tekk: a kick on
+// every beat), half as fast when those are much quieter (an off-beat bass or hi-hat, however sharp its attack)
+double octave(const std::vector<Hit>& loud, double p, const Options& o)
+{
+    bool faster = false;
+    while (60.0 / (p / 2) <= o.maxBpm * 1.001 && halfRatio(loud, p) >= 0.5) {
+        p /= 2;
+        faster = true;
+    }
+    if (!faster && 60.0 / (2 * p) >= o.minBpm * 0.999 && halfRatio(loud, 2 * p) < 0.3) p *= 2;
+    return p;
+}
+
 // Changes of the sound between the `w` units before u and the `w` units from u on, summed over the features (a
 // pattern that repeats every w units does not count), only where they peak
 std::vector<double> novelty(const std::vector<const std::vector<double>*>& features, int w)
@@ -224,6 +266,519 @@ std::pair<int, double> bestResidue(const std::vector<double>& s)
     return {best, s[size_t(best)] > 0 ? std::clamp(1 - second / s[size_t(best)], 0.0, 1.0) : 0.0};
 }
 
+// ---- Sections: where the beat jumps or changes its tempo ----
+
+// Beats at `at` + m * period
+struct Line {
+    double period = 0, at = 0;
+    double next(double t) const { return at + std::ceil((t - at) / period - 1e-9) * period; } // the first one from t on
+    double off(double t) const { return t - at - std::round((t - at) / period) * period; }     // from the nearest one
+};
+// A line and the seconds [from, to) it holds
+struct Span {
+    double from = 0, to = 0;
+    Line line;
+};
+
+constexpr double kJump = 26;    // what a jump costs the path, in beat strengths (a clear beat brings 4 to 8, a missing one -2)
+constexpr double kStep = 1.5;   // a tempo step of kTempoStep
+constexpr double kTempoStep = 0.0025;
+constexpr int kTempoSteps = 14; // each way: 3.5 %
+constexpr double kStraight = 0.03; // seconds a line may miss the beats it holds
+constexpr int kLeastBeats = 12; // of a section
+constexpr double kClear = 2;    // mean strength of the beats of a section at least (beats: 2.5 to 8, random attacks: below 1.7)
+
+// How strong a beat at each value would be: attacks of any loudness and rises of the level, each against its mean over
+// the seconds around, above what is expected of any place (0)
+std::vector<float> strength(const std::vector<double>& x, const std::vector<double>& rise)
+{
+    const int n = int(x.size()), h = 4 * kRate;
+    std::vector<float> out(size_t(n), 0.f);
+    for (const std::vector<double>* v : {&x, &rise}) {
+        std::vector<double> prefix(size_t(n) + 1, 0.0);
+        for (int i = 0; i < n; ++i) prefix[size_t(i) + 1] = prefix[size_t(i)] + (*v)[size_t(i)];
+        const double floor = 0.15 * prefix.back() / n + 1e-15;
+        for (int i = 0; i < n; ++i) {
+            const int a = std::max(0, i - h), b = std::min(n, i + h + 1);
+            double s = 0;
+            for (int d = -2; d <= 2; ++d)
+                if (i + d >= 0 && i + d < n) s += (*v)[size_t(i + d)] * (3 - std::abs(d));
+            s /= 9 * std::max(floor, (prefix[size_t(b)] - prefix[size_t(a)]) / (b - a));
+            out[size_t(i)] += float(std::min(s, 5.0) - 1);
+        }
+    }
+    return out;
+}
+
+float strengthAt(const std::vector<float>& y, double t)
+{
+    const int i = int(t * kRate);
+    return i >= 0 && i < int(y.size()) ? y[size_t(i)] : -2.f;
+}
+
+// The path of the beat through the song: per piece of time `cell` one of many lines (a phase of 5 ms steps at a tempo
+// near one of `periods`), the strengths of its beats summed. A step to the next tempo keeps the beat where it is; a
+// jump goes to any line. Returned: runs without a jump, as the times of their beats
+std::vector<std::vector<double>> follow(const std::vector<float>& y, const std::vector<double>& periods, double cell)
+{
+    struct Tempo {
+        double period;
+        int first, count, down, up; // states; tempos next to it (-1 = none)
+    };
+    std::vector<Tempo> tempos;
+    std::vector<int> tempoOf;
+    for (double p : periods) {
+        for (int j = -kTempoSteps; j <= kTempoSteps; ++j) {
+            const double q = p * (1 + j * kTempoStep);
+            const int count = std::max(1, int(std::lround(q * kRate))), me = int(tempos.size());
+            tempos.push_back({q, int(tempoOf.size()), count, j > -kTempoSteps ? me - 1 : -1, j < kTempoSteps ? me + 1 : -1});
+            tempoOf.insert(tempoOf.end(), size_t(count), me);
+        }
+    }
+    const int states = int(tempoOf.size()), cells = int(double(y.size()) / kRate / cell);
+    const auto line = [&](int s) {
+        const Tempo& t = tempos[size_t(tempoOf[size_t(s)])];
+        return Line{t.period, (s - t.first + kValueTime) / kRate};
+    };
+    // The state of tempo t whose beat lies at `beat`
+    const auto stateAt = [&](const Tempo& t, double beat) {
+        const double in = beat - std::floor(beat / t.period) * t.period;
+        return t.first + std::min(t.count - 1, int(in * kRate));
+    };
+    std::vector<float> now(size_t(states), 0.f), before;
+    std::vector<unsigned char> came(size_t(states) * size_t(cells), 0); // 0 = same line, 1/2 = slower/faster one, 3 = jump
+    std::vector<int> bestAt(size_t(cells), 0);
+    for (int c = 0; c < cells; ++c) {
+        before = now;
+        const int best = int(std::max_element(before.begin(), before.end()) - before.begin());
+        bestAt[size_t(c)] = best;
+        const float jump = before[size_t(best)] - float(kJump);
+        const double t0 = c * cell, t1 = t0 + cell;
+        for (const Tempo& t : tempos) {
+            const float weight = float(t.period / cell);
+            const double base = std::floor(t0 / t.period) * t.period;
+            const Tempo *down = t.down >= 0 ? &tempos[size_t(t.down)] : nullptr, *up = t.up >= 0 ? &tempos[size_t(t.up)] : nullptr;
+            int d = 0, u = 0; // states next to this one: one 5 ms step on with every phase
+            bool passed = true;
+            for (int i = 0; i < t.count; ++i) {
+                const int s = t.first + i;
+                double beat = base + (i + kValueTime) / kRate;
+                const bool early = beat < t0;
+                if (early) beat += t.period;
+                if (i == 0 || early != passed) {
+                    if (down) d = stateAt(*down, beat);
+                    if (up) u = stateAt(*up, beat);
+                } else {
+                    if (down && ++d == down->first + down->count) d = down->first;
+                    if (up && ++u == up->first + up->count) u = up->first;
+                }
+                passed = early;
+                float v = before[size_t(s)];
+                unsigned char how = 0;
+                if (c > 0) {
+                    if (down && before[size_t(d)] - float(kStep) > v) v = before[size_t(d)] - float(kStep), how = 1;
+                    if (up && before[size_t(u)] - float(kStep) > v) v = before[size_t(u)] - float(kStep), how = 2;
+                    if (jump > v) v = jump, how = 3;
+                }
+                for (double b = beat; b < t1; b += t.period) v += strengthAt(y, b) * weight;
+                now[size_t(s)] = v;
+                came[size_t(c) * size_t(states) + size_t(s)] = how;
+            }
+        }
+    }
+    // Back from the best end
+    std::vector<std::vector<double>> runs;
+    if (cells == 0) return runs;
+    int s = int(std::max_element(now.begin(), now.end()) - now.begin());
+    std::vector<double> times;
+    for (int c = cells - 1; c >= 0; --c) {
+        const Line l = line(s);
+        const double t0 = c * cell, beat = l.next(t0);
+        std::vector<double> in;
+        for (double b = beat; b < t0 + cell; b += l.period) in.push_back(b);
+        for (auto it = in.rbegin(); it != in.rend(); ++it)
+            if (times.empty() || times.back() - *it > 0.5 * l.period) times.push_back(*it); // (a beat on the edge of two cells)
+        const int how = came[size_t(c) * size_t(states) + size_t(s)];
+        const Tempo& t = tempos[size_t(tempoOf[size_t(s)])];
+        if (how == 3 || c == 0) {
+            std::reverse(times.begin(), times.end());
+            runs.push_back(std::move(times));
+            times.clear();
+            s = bestAt[size_t(c)];
+        } else if (how > 0) {
+            s = stateAt(tempos[size_t(how == 1 ? t.down : t.up)], beat);
+        }
+    }
+    std::reverse(runs.begin(), runs.end());
+    return runs;
+}
+
+// Straight lines through the beats of a run, each as long as it holds them within `tolerance`
+void straighten(const std::vector<double>& run, double period, std::vector<Span>& out)
+{
+    // Beats numbered (a gap at the edge of two cells counts as the beats it is long)
+    std::vector<double> at, no;
+    double k = 0;
+    for (double t : run) {
+        if (!at.empty()) k += std::max(1.0, std::round((t - at.back()) / period));
+        at.push_back(t);
+        no.push_back(k);
+    }
+    const int n = int(at.size());
+    const auto fit = [&](int a, int b, Line* l) { // least squares over [a, b): the worst beat
+        double mk = 0, mt = 0, skt = 0, skk = 0;
+        for (int i = a; i < b; ++i) mk += no[size_t(i)], mt += at[size_t(i)];
+        mk /= b - a, mt /= b - a;
+        for (int i = a; i < b; ++i) {
+            skt += (no[size_t(i)] - mk) * (at[size_t(i)] - mt);
+            skk += (no[size_t(i)] - mk) * (no[size_t(i)] - mk);
+        }
+        const double q = skk > 0 ? skt / skk : period;
+        *l = {q, mt - mk * q};
+        double worst = 0;
+        for (int i = a; i < b; ++i) worst = std::max(worst, std::abs(at[size_t(i)] - (l->at + no[size_t(i)] * q)));
+        return worst;
+    };
+    for (int a = 0; a < n;) {
+        // The longest piece from a on: doubling steps, then halving ones
+        Line l{period, at[size_t(a)]}, tried;
+        int good = std::min(n, a + kLeastBeats), step = kLeastBeats;
+        fit(a, good, &l);
+        while (step > 0 && good < n) {
+            const int to = std::min(n, good + step);
+            if (fit(a, to, &tried) <= kStraight * 0.7) good = to, l = tried, step *= 2;
+            else if (step /= 2; step > 0 && step < 4) break;
+        }
+        if (n - good < kLeastBeats && good < n) { // a short rest: with this piece, or half and half
+            if (fit(a, n, &tried) <= kStraight) good = n, l = tried;
+            else if (n - a >= 2 * kLeastBeats) good = a + (n - a) / 2, fit(a, good, &l);
+            else good = n, l = tried;
+        }
+        out.push_back({at[size_t(a)], good < n ? at[size_t(good)] : at[size_t(n) - 1] + period, l});
+        a = good;
+    }
+}
+
+// Attacks per frequency band on the phases of a line's beats, for comparing two stretches
+constexpr int kProfileBands = AudioSync::kBands + 1, kPhases = 24;
+using Profile = std::vector<double>; // kProfileBands * kPhases
+
+struct Bands {
+    std::vector<float> rise[kProfileBands]; // rises of the amplitude
+    explicit Bands(const Values& v, int n)
+    {
+        for (int b = 0; b < kProfileBands; ++b) {
+            std::vector<float>& out = rise[b];
+            out.assign(size_t(n), 0.f);
+            const auto level = [&](int i) {
+                return std::sqrt(b == 0 ? v.bass[size_t(i)] : v.bands[size_t(i) * AudioSync::kBands + size_t(b) - 1]);
+            };
+            float a = 0, c = 0, d = 0;
+            for (int i = 0; i < n; ++i) {
+                const float now = level(i);
+                if (i >= 3) out[size_t(i)] = std::max(0.f, now - (a + c + d) / 3);
+                a = c, c = d, d = now;
+            }
+        }
+    }
+    Profile profile(const Line& l, double from, double to) const
+    {
+        Profile p(size_t(kProfileBands * kPhases), 0.0);
+        const int a = std::max(0, int(from * kRate)), e = std::min(int(rise[0].size()), int(to * kRate));
+        for (int b = 0; b < kProfileBands; ++b) {
+            double* h = &p[size_t(b * kPhases)];
+            for (int i = a; i < e; ++i) {
+                const double ph = (valueTime(i) - l.at) / l.period;
+                h[std::min(kPhases - 1, int((ph - std::floor(ph)) * kPhases))] += rise[b][size_t(i)];
+            }
+            // Per beat, above the usual of the band there
+            const double base = median(std::vector<double>(h, h + kPhases)), beats = std::max(1.0, (to - from) / l.period);
+            for (int i = 0; i < kPhases; ++i) h[i] = std::max(0.0, h[i] - 1.3 * base) / beats;
+        }
+        return p;
+    }
+};
+
+// Did the sound move with the beat? `a` and `b`: the profiles before and after, each on its own line; `shift`: phases
+// the new line lies after the old one. Per band: how much of its attacks after the jump lie where the old line had none,
+// less how much of them the new line has none for (1 = all of it, 0 = both know them: hi-hats on the eighths). Attacks
+// that only stop say nothing. The sum of the bands, or 0 where too few moved or only the bass did (one may set in on
+// the off-beat while the kick is out)
+double moved(const Profile& a, const Profile& b, int shift, const double song[kProfileBands])
+{
+    int yes = 0, no = 0;
+    double sum = 0, above = 0;
+    for (int f = 0; f < kProfileBands; ++f) {
+        const double *x = &a[size_t(f * kPhases)], *y = &b[size_t(f * kPhases)];
+        const double sx = std::accumulate(x, x + kPhases, 0.0), sy = std::accumulate(y, y + kPhases, 0.0);
+        if (sy < 0.15 * song[f] || sx < 0.15 * song[f]) continue; // the band hardly plays on one side
+        const double gain = sy > sx ? sx / sy : 1;
+        const auto unknown = [&](int by) {
+            double u = 0;
+            for (int i = 0; i < kPhases; ++i) {
+                const int at = ((i + by) % kPhases + kPhases) % kPhases;
+                double known = 0;
+                for (int d = -1; d <= 1; ++d) known = std::max(known, x[(at + d + kPhases) % kPhases]);
+                u += std::max(0.0, y[i] * gain - known);
+            }
+            return u / (sy * gain);
+        };
+        const double gained = unknown(shift) - unknown(0);
+        sum += gained;
+        if (f >= 2) above = std::max(above, gained);
+        if (gained > 0.25) ++yes;
+        if (gained < -0.25) ++no;
+    }
+    return yes >= 2 && above >= 0.12 && yes >= 3 * no ? std::max(0.0, sum) : 0;
+}
+
+// The song's stretches with a grid each, in time order; one (or none) = the grid `base` holds the song
+std::vector<Span> findSpans(const Values& v, const std::vector<double>& x, const std::vector<Hit>& hits, const std::vector<Hit>& loud,
+                            const std::vector<float>& y, const Line& base, const Options& o)
+{
+    const int n = int(x.size());
+    const double duration = double(n) / kRate;
+    const auto sumOn = [&](const Line& l, double from, double to) {
+        double s = 0;
+        for (double t = l.next(from); t < to; t += l.period) s += strengthAt(y, t);
+        return s;
+    };
+    const auto meanOn = [&](const Line& l, double from, double to) { return sumOn(l, from, to) / std::max(1.0, (to - from) / l.period); };
+    const auto part = [](const std::vector<Hit>& all, double from, double to) {
+        const auto before = [](const Hit& h, double t) { return h.t < t; };
+        return std::vector<Hit>(std::lower_bound(all.begin(), all.end(), from, before), std::lower_bound(all.begin(), all.end(), to, before));
+    };
+
+    // The tempo of a stretch: 0 = none that is clear, or one of `known`
+    const auto tempoOf = [&](double from, double to, const std::vector<double>& known, double clear) {
+        const std::vector<double> cut(x.begin() + int(from * kRate), x.begin() + std::min(n, int(to * kRate)));
+        const std::vector<Hit> h = part(hits, from, to), l = part(loud, from, to);
+        if (h.size() < 8 || l.size() < 8) return 0.0;
+        const int lag = std::min(int(cut.size()) - 1, std::max(int(std::ceil(4 * 60.0 * kRate / o.minBpm)) + 4, 4 * kRate));
+        double q = octave(l, finePeriod(h, coarsePeriod(autocorrelation(cut, lag), o), to - from), o);
+        double strong = meanOn({q, phaseOf(h, l, q)}, from, to);
+        for (const double k : {0.5, 2.0}) { // the octave next to the song's tempo, where it holds the beats too
+            if (60 / (q * k) < o.minBpm * 0.999 || 60 / (q * k) > o.maxBpm * 1.001) continue;
+            if (std::abs(std::log(q * k / base.period)) >= std::abs(std::log(q / base.period))) continue;
+            if (const double other = meanOn({q * k, phaseOf(h, l, q * k)}, from, to); other > 0.85 * strong) {
+                q *= k, strong = other;
+                break;
+            }
+        }
+        for (double p : known)
+            for (double k : {1.0, 2.0, 0.5, 1.5, 2.0 / 3})
+                if (std::abs(q / (p * k) - 1) < kTempoSteps * kTempoStep) return 0.0;
+        return strong >= clear ? q : 0.0;
+    };
+
+    // The path; stretches it finds no beat in may have a tempo of their own (another song): looked for there, then again
+    std::vector<double> periods{base.period};
+    std::vector<Span> spans;
+    for (int round = 0; round < 4; ++round) {
+        const std::vector<std::vector<double>> runs = follow(y, periods, base.period);
+        spans.clear();
+        for (const std::vector<double>& run : runs) {
+            if (run.empty()) continue;
+            const double step = run.size() > 1 ? median([&] {
+                std::vector<double> d;
+                for (size_t i = 1; i < run.size(); ++i) d.push_back(run[i] - run[i - 1]);
+                return d;
+            }()) : base.period;
+            straighten(run, step, spans);
+        }
+        // Weak: windows of 8 s whose beats are far below the song's usual
+        std::vector<double> window;
+        const double w = 8, hop = 2;
+        for (double t = 0; t + w <= duration; t += hop) {
+            double sum = 0, count = 0;
+            for (const Span& s : spans) {
+                const double a = std::max(t, s.from), b = std::min(t + w, s.to);
+                if (b > a) sum += sumOn(s.line, a, b), count += (b - a) / s.line.period;
+            }
+            window.push_back(count > 0 ? sum / count : 0);
+        }
+        const double limit = std::max(1.0, 0.4 * percentile(window, 0.8));
+        double from = -1, to = -1, most = 0, mostTo = 0;
+        for (size_t i = 0; i <= window.size(); ++i) {
+            if (i < window.size() && window[i] < limit) {
+                if (from < 0) from = double(i) * hop;
+                to = double(i) * hop + w;
+            } else if (from >= 0) {
+                if (to - from > mostTo - most) most = from, mostTo = to;
+                from = -1;
+            }
+        }
+        if (mostTo - most < w || round == 3) break;
+        // Its tempo, or that of its first or second half (it may reach into the next song)
+        const double end = std::min(mostTo, most + 40), half = (most + end) / 2;
+        double found = 0;
+        for (const auto& [a, b] : {std::pair{most, end}, std::pair{most, half}, std::pair{half, end}}) {
+            if (b - a >= 0.75 * w) found = tempoOf(a, b, periods, 1.5 * limit);
+            if (found > 0) break;
+        }
+        if (found <= 0) break;
+        periods.push_back(found);
+    }
+    if (spans.empty()) return spans;
+
+    // Each line pinned down on the attacks it holds; the song's own period where it does as well
+    const auto pin = [&](Span& s) {
+        const std::vector<Hit> h = part(hits, s.from, s.to), l = part(loud, s.from, s.to);
+        if (h.size() < 8 || l.size() < 8) return;
+        const double length = s.to - s.from, middle = (s.from + s.to) / 2;
+        double q = s.line.period;
+        const double near = s.line.next(middle);
+        const double step = std::max(0.003 / length, 2e-6);
+        double best = -1;
+        for (double d = -0.03 / length; d <= 0.03 / length; d += step) {
+            const double p = s.line.period * (1 + d);
+            if (const double sharp = peakOf(fold(h, p, 0.0025, 0.008)); sharp > best) best = sharp, q = p;
+        }
+        // Not where that loses beats: a piece of a drift is sharpest where it lasts longest on one tempo
+        double held = sumOn(s.line, s.from, s.to);
+        for (const double p : {q, base.period}) { // (the song's own period even if it holds a little less)
+            if (std::abs(p / s.line.period - 1) * length > 0.03) continue;
+            const Line line{p, near - Line{p, phaseOf(h, l, p, std::fmod(near, p))}.off(near)};
+            if (const double sum = sumOn(line, s.from, s.to); sum >= held * (p == base.period ? 0.93 : 0.98)) held = std::max(held, sum), s.line = line;
+        }
+    };
+    for (Span& s : spans) pin(s);
+
+    // Neighbours that are one line after all, or whose jump the sound does not show: joined
+    const Bands bands(v, n);
+    double song[kProfileBands] = {};
+    for (const Span& s : spans) {
+        const Profile p = bands.profile(s.line, s.from, s.to);
+        for (int f = 0; f < kProfileBands; ++f)
+            song[f] = std::max(song[f], std::accumulate(p.begin() + f * kPhases, p.begin() + (f + 1) * kPhases, 0.0));
+    }
+    const auto same = [&](const Span& a, const Span& b, const Line& l) { // does l hold both?
+        double worst = 0;
+        for (const Span* s : {&a, &b})
+            for (double t : {s->from, (s->from + s->to) / 2, s->to}) worst = std::max(worst, std::abs(l.off(s->line.next(t))));
+        return worst <= kStraight;
+    };
+    std::vector<std::optional<double>> sureAt(spans.size()); // of the jump after span i, kept while its spans stay
+    const auto join = [&](size_t i, const Line& l) {
+        sureAt.erase(sureAt.begin() + long(i));
+        for (size_t j = i < 2 ? 0 : i - 2; j < std::min(sureAt.size(), i + 2); ++j) sureAt[j].reset();
+        spans[i].to = spans[i + 1].to;
+        spans[i].line = l;
+        spans.erase(spans.begin() + long(i) + 1);
+        pin(spans[i]);
+    };
+    // The line for two stretches that are one: the song's, where one of them has it, else the one that holds more
+    const auto better = [&](const Span& a, const Span& b) {
+        for (const Span* s : {&a, &b})
+            if (std::abs(base.off(s->line.next(s->from))) < kStraight && std::abs(base.off(s->line.next(s->to))) < kStraight) return base;
+        return sumOn(a.line, a.from, a.to) >= sumOn(b.line, b.from, b.to) ? a.line : b.line;
+    };
+    for (bool again = true; again && spans.size() > 1;) {
+        again = false;
+        for (size_t i = 0; i + 1 < spans.size() && !again; ++i) {
+            const Span &a = spans[i], &b = spans[i + 1];
+            for (const Line& l : {base, a.line, b.line})
+                if (!again && same(a, b, l)) join(i, l), again = true;
+        }
+        if (again) continue;
+        // Jumps, the least certain one first
+        int worst = -1;
+        double least = 0;
+        for (size_t i = 0; i + 1 < spans.size(); ++i) {
+            if (sureAt[i]) {
+                if (*sureAt[i] < 1 && (worst < 0 || *sureAt[i] < least)) worst = int(i), least = *sureAt[i];
+                continue;
+            }
+            const Span &a = spans[i], &b = spans[i + 1];
+            const double ratio = b.line.period / a.line.period, at = b.from;
+            const double jump = a.line.off(b.line.next(at)) / a.line.period; // beats, -0.5 .. 0.5
+            const double own = meanOn(b.line, b.from, b.to), ownA = meanOn(a.line, a.from, a.to);
+            double sure = 0; // from 1 on it stays
+            if (std::min((a.to - a.from) / a.line.period, (b.to - b.from) / b.line.period) < kLeastBeats) {
+                sure = -1;
+            } else if (std::min(own, ownA) < kClear) {
+                sure = 0;
+            } else if (std::abs(ratio - 1) > kTempoSteps * kTempoStep) { // another tempo: does it hold the beats much better?
+                const double old = meanOn(a.line, b.from, b.to), newA = meanOn(b.line, a.from, a.to);
+                sure = own > old + 1 && ownA > newA + 1 ? 9 : 0;
+            } else if (std::abs(jump) * a.line.period < kStraight) { // the beat goes on, a little faster or slower
+                sure = 9;
+            } else {
+                const double reach = 64 * a.line.period; // (the sound around the jump, not the whole song)
+                const double sum = moved(bands.profile(a.line, std::max(a.from, a.to - reach), a.to), bands.profile(b.line, b.from, std::min(b.to, b.from + reach)),
+                                         int(std::lround(jump * kPhases)), song);
+                // A stretch between two of the same line: only when the whole sound moved
+                const auto back = [&](size_t before, size_t after) {
+                    const Span &p = spans[before], &q = spans[after];
+                    return std::abs(p.line.off(q.line.next(q.from))) < 2 * kStraight;
+                };
+                const bool between = (i > 0 && back(i - 1, i + 1)) || (i + 2 < spans.size() && back(i, i + 2));
+                sure = sum / (between ? 1.5 : 1.2);
+            }
+            sureAt[i] = sure;
+            if (sure < 1 && (worst < 0 || sure < least)) worst = int(i), least = sure;
+        }
+        if (worst >= 0) {
+            join(size_t(worst), better(spans[size_t(worst)], spans[size_t(worst) + 1]));
+            again = true;
+        }
+    }
+    if (spans.size() < 2) return spans;
+
+    // Where one line gives way to the next: most beats on both sides, and over a pause the first beat after it
+    for (size_t i = 0; i + 1 < spans.size(); ++i) {
+        Span &a = spans[i], &b = spans[i + 1];
+        if (const double t = b.line.next(b.from - b.line.period / 2); std::abs(a.line.off(t)) < kStraight) { // it only drifts
+            a.to = b.from = t;
+            continue;
+        }
+        const double from = std::max(a.from + 4 * a.line.period, b.from - 24 * a.line.period);
+        const double to = std::min(b.to - 4 * b.line.period, b.from + 24 * b.line.period);
+        const auto clear = [&](double t) { return std::max(0.0, double(strengthAt(y, t)) - 0.5); };
+        double sum = 0, best = -1e9, at = b.from;
+        for (double t = b.line.next(from); t < to; t += b.line.period) sum += clear(t);
+        double ta = a.line.next(from);
+        for (double t = b.line.next(from); t < to; t += b.line.period) { // b from its beat t on
+            for (; ta < t - 0.55 * a.line.period; ta += a.line.period) sum += clear(ta);
+            if (sum >= best - 1e-6) best = std::max(best, sum), at = t;
+            sum -= clear(t);
+        }
+        a.to = b.from = at;
+    }
+    return spans;
+}
+
+// The first `n` beats of the grid taken away
+void cutFront(Result& r, int n)
+{
+    r.beats -= n;
+    if (r.sections.empty()) {
+        r.phase += n * r.period;
+        return;
+    }
+    while (r.sections.size() > 1 && n >= r.sections[1].first) {
+        const int gone = r.sections[1].first;
+        r.sections.erase(r.sections.begin());
+        for (Section& s : r.sections) s.first -= gone;
+        n -= gone;
+    }
+    r.sections[0].phase += n * r.sections[0].period;
+    for (size_t i = 1; i < r.sections.size(); ++i) r.sections[i].first -= n;
+}
+
+// The first section's values are the song's; a single one is no section
+void leadBySections(Result& r)
+{
+    while (r.sections.size() > 1 && r.sections.back().first >= r.beats) r.sections.pop_back();
+    if (r.sections.empty()) return;
+    const Section& s = r.sections[0];
+    r.period = s.period;
+    r.phase = s.phase;
+    r.bpm = 60.0 / s.period;
+    r.confidence = s.confidence;
+    if (r.sections.size() == 1) r.sections.clear();
+}
+
 } // namespace
 
 // ---- Features ----
@@ -238,7 +793,7 @@ double Features::Biquad::run(double x)
     return y;
 }
 
-Features::Features(int sampleRate) : m_rate(std::max(1, sampleRate)), m_onsets(m_rate)
+Features::Features(int sampleRate) : m_rate(std::max(1, sampleRate)), m_onsets(m_rate, true)
 {
     m_next = (m_rate + kRate - 1) / kRate;
     // 4th order Butterworth low pass at 120 Hz (kick and bass), 2nd order high pass at 5 kHz (hi-hats, cymbals)
@@ -286,14 +841,114 @@ Values Features::take()
 {
     finishValue();
     Values out = std::move(m_out);
+    out.bands = m_onsets.takeBands();
     out.onset = m_onsets.take();
     const size_t n = std::min({out.onset.size(), out.energy.size(), out.bass.size(), out.high.size()});
     out.onset.resize(n);
     out.energy.resize(n);
     out.bass.resize(n);
     out.high.resize(n);
+    out.bands.resize(n * size_t(AudioSync::kBands));
     *this = Features(m_rate);
     return out;
+}
+
+// ---- The grid ----
+
+namespace {
+
+int sectionBeats(const Result& r, int s)
+{
+    return (s + 1 < int(r.sections.size()) ? r.sections[size_t(s) + 1].first : r.beats) - r.sections[size_t(s)].first;
+}
+
+// Bar ones of a section. The last one does not count where the next section's follows within a beat
+int barOnes(const Result& r, int s)
+{
+    const Section& x = r.sections[size_t(s)];
+    const int end = x.first + sectionBeats(r, s);
+    if (s + 1 == int(r.sections.size())) return std::max(0, (end - x.downbeat) / 4); // whole bars only
+    const int n = std::max(0, (end - x.downbeat + 3) / 4);
+    return n > 0 && r.sections[size_t(s) + 1].downbeat - (x.downbeat + 4 * (n - 1)) < 2 ? n - 1 : n;
+}
+
+} // namespace
+
+int sectionOf(const Result& r, double k)
+{
+    int s = 0;
+    while (s + 1 < int(r.sections.size()) && k >= r.sections[size_t(s) + 1].first) ++s;
+    return s;
+}
+
+double beatTime(const Result& r, double k)
+{
+    if (r.sections.empty()) return r.phase + k * r.period;
+    const Section& s = r.sections[size_t(sectionOf(r, k))];
+    return s.phase + (k - s.first) * s.period;
+}
+
+int nearestBeat(const Result& r, double t)
+{
+    if (r.sections.empty()) return r.period > 0 ? int(std::lround((t - r.phase) / r.period)) : 0;
+    size_t i = 0;
+    while (i + 1 < r.sections.size() && t >= r.sections[i + 1].phase) ++i;
+    const Section& s = r.sections[i];
+    const int k = s.first + int(std::lround((t - s.phase) / s.period));
+    if (i + 1 == r.sections.size()) return k;
+    // Between the last beat of a section and the first of the next one
+    const Section& next = r.sections[i + 1];
+    const int last = std::min(k, next.first - 1);
+    return std::abs(next.phase - t) < std::abs(beatTime(r, last) - t) ? next.first : last;
+}
+
+int beatInBar(const Result& r, int k)
+{
+    const int one = r.sections.empty() ? r.downbeat : r.sections[size_t(sectionOf(r, k))].downbeat;
+    return ((k - one) % 4 + 4) % 4;
+}
+
+int bars(const Result& r) { return int(r.barEnergyDb.size()); }
+
+int barBeat(const Result& r, int b)
+{
+    if (r.sections.empty()) return r.downbeat + 4 * b;
+    const int last = int(r.sections.size()) - 1;
+    for (int s = 0; s < last; ++s) {
+        const int n = barOnes(r, s);
+        if (b < n) return r.sections[size_t(s)].downbeat + 4 * b;
+        b -= n;
+    }
+    return r.sections[size_t(last)].downbeat + 4 * b;
+}
+
+int barAt(const Result& r, int k)
+{
+    if (r.sections.empty()) return int(std::floor((k - r.downbeat) / 4.0));
+    int bar = -1;
+    for (int s = 0; s < int(r.sections.size()) && k >= r.sections[size_t(s)].downbeat; ++s) {
+        const int before = bar;
+        bar += std::min(barOnes(r, s), (k - r.sections[size_t(s)].downbeat) / 4 + 1);
+        if (s + 1 == int(r.sections.size())) bar = before + (k - r.sections[size_t(s)].downbeat) / 4 + 1;
+    }
+    return bar;
+}
+
+bool phraseStart(const Result& r, int b)
+{
+    if (b == 0) return true;
+    int from = r.phraseOffset;
+    if (!r.sections.empty()) {
+        const int s = sectionOf(r, barBeat(r, b));
+        from = r.sections[size_t(s)].phraseBar;
+        if (b > 0 && s > 0 && barBeat(r, b) == r.sections[size_t(s)].downbeat) return true;
+    }
+    return b >= from && (b - from) % std::max(1, r.phraseBars) == 0;
+}
+
+double sectionEnd(const Result& r, int section)
+{
+    return section + 1 < int(r.sections.size()) ? r.sections[size_t(section) + 1].phase : beatTime(r, r.beats);
 }
 
 // ---- Analysis ----
@@ -318,38 +973,45 @@ Result analyze(const Values& v, const Options& o)
         }
     }
     if (hits.size() < 8 || loud.size() < 8) return r;
+    std::vector<double> rises(size_t(n), 0.0);
+    for (const Hit& h : loud) rises[size_t(h.t * kRate)] = h.w;
     const int maxLag = std::min(n - 1, std::max(int(std::ceil(4 * 60.0 * kRate / o.minBpm)) + 4, 4 * kRate));
     const std::vector<double> ac = autocorrelation(x, maxLag);
     double p = finePeriod(hits, coarsePeriod(ac, o), duration);
 
-    // Octaves: twice as fast when every second beat of it is about as loud as the others (Tekk: a kick on every
-    // beat), half as fast when those are much quieter (an off-beat bass or hi-hat, however sharp its attack)
-    bool faster = false;
-    while (60.0 / (p / 2) <= o.maxBpm * 1.001 && halfRatio(loud, p) >= 0.5) {
-        p /= 2;
-        faster = true;
-    }
-    if (!faster && 60.0 / (2 * p) >= o.minBpm * 0.999 && halfRatio(loud, 2 * p) < 0.3) p *= 2;
+    p = octave(loud, p, o);
     r.period = p;
     r.bpm = 60.0 / p;
 
-    // Phase: the peak of both folds together (an off-beat with a sharp attack does not win over a louder beat), and
-    // how sharp the grid is
-    {
-        std::vector<double> h = fold(hits, p, 0.001, 0.006);
-        const std::vector<double> hl = fold(loud, p, 0.001, 0.006);
-        const double mh = peakOf(h), ml = peakOf(hl);
-        for (size_t j = 0; j < h.size() && j < hl.size(); ++j) h[j] = h[j] / mh + (ml > 0 ? hl[j] / ml : 0);
-        const int top = int(std::max_element(h.begin(), h.end()) - h.begin());
-        const double pos = refine(h, top, true);
-        r.phase = std::fmod((pos + 0.5) * p / double(h.size()) + p, p);
-        const std::vector<double> c = fold(hits, p, 0.0025, 0.008);
-        const double peak = peakOf(c), mean = std::accumulate(c.begin(), c.end(), 0.0) / double(c.size());
-        r.confidence = peak + mean > 0 ? std::clamp((peak - mean) / (peak + mean), 0.0, 1.0) : 0.0;
-    }
+    r.phase = phaseOf(hits, loud, p);
+    r.confidence = sharpness(hits, p);
     r.beats = std::max(0, int(std::floor((duration - r.phase) / p + 1e-9)));
     r.found = true;
     if (r.beats < 8) return r;
+
+    // Where the song leaves that grid: its sections
+    const std::vector<float> y = strength(x, rises);
+    if (int(v.bands.size()) >= n * AudioSync::kBands) {
+        const std::vector<Span> spans = findSpans(v, x, hits, loud, y, {p, r.phase}, o);
+        if (spans.size() > 1) {
+            int k = 0;
+            for (size_t i = 0; i < spans.size(); ++i) {
+                const Span& g = spans[i];
+                Section s;
+                s.first = k;
+                s.period = g.line.period;
+                s.phase = i == 0 ? g.line.next(0) : g.from;
+                const double end = i + 1 < spans.size() ? spans[i + 1].from : duration;
+                const auto before = [](const Hit& h, double t) { return h.t < t; };
+                s.confidence = sharpness({std::lower_bound(hits.begin(), hits.end(), s.phase, before), std::lower_bound(hits.begin(), hits.end(), end, before)}, s.period);
+                k += i + 1 < spans.size() ? int(std::ceil((end - 0.55 * s.period - s.phase) / s.period - 1e-6))
+                                          : std::max(0, int(std::floor((end - s.phase) / s.period + 1e-9)));
+                r.sections.push_back(s);
+            }
+            r.beats = k;
+            leadBySections(r);
+        }
+    }
 
     // Per beat: level of the whole sound, the bass and the highs (dB), and the bass attack at the beat (kick)
     std::vector<double> pe(size_t(n) + 1, 0.0), pb(size_t(n) + 1, 0.0), ph(size_t(n) + 1, 0.0);
@@ -386,8 +1048,9 @@ Result analyze(const Values& v, const Options& o)
         while (first < last && energy[size_t(first)] < top - 60) ++first;
         while (last > first && energy[size_t(last) - 1] < top - 60) --last;
         if (first > 0 || last < r.beats) {
-            r.phase += first * p;
-            r.beats = last - first;
+            r.beats = last;
+            cutFront(r, first);
+            leadBySections(r);
             if (r.beats < 8) return r;
             perBeat();
         }
@@ -399,20 +1062,34 @@ Result analyze(const Values& v, const Options& o)
     const std::vector<double> fe = floored(energy, 50), fb = floored(bass, 50), fh = floored(high, 50);
     {
         const std::vector<double> nov = novelty({&fe, &fb, &fh}, 4);
-        std::vector<double> s = perResidue(nov, 4), a = perResidue(kick, 4);
-        const double ns = std::accumulate(s.begin(), s.end(), 0.0), na = std::accumulate(a.begin(), a.end(), 0.0);
-        for (int j = 0; j < 4; ++j)
-            s[size_t(j)] = (ns > 0 ? s[size_t(j)] / ns : 0.25) + 0.25 * (na > 0 ? a[size_t(j)] / na : 0.25);
-        const auto [best, clear] = bestResidue(s);
-        r.downbeat = best;
-        r.downbeatConfidence = clear;
+        const auto barOne = [&](int from, int to) {
+            const auto cut = [&](const std::vector<double>& f) { return std::vector<double>(f.begin() + from, f.begin() + to); };
+            std::vector<double> s = perResidue(cut(nov), 4), a = perResidue(cut(kick), 4);
+            const double ns = std::accumulate(s.begin(), s.end(), 0.0), na = std::accumulate(a.begin(), a.end(), 0.0);
+            for (int j = 0; j < 4; ++j)
+                s[size_t(j)] = (ns > 0 ? s[size_t(j)] / ns : 0.25) + 0.25 * (na > 0 ? a[size_t(j)] / na : 0.25);
+            return bestResidue(s);
+        };
+        if (r.sections.empty()) {
+            std::tie(r.downbeat, r.downbeatConfidence) = barOne(0, beats);
+        } else {
+            for (size_t i = 0; i < r.sections.size(); ++i) {
+                Section& s = r.sections[i];
+                const auto [best, clear] = barOne(s.first, i + 1 < r.sections.size() ? r.sections[i + 1].first : beats);
+                s.downbeat = s.first + best;
+                if (i == 0) r.downbeat = best, r.downbeatConfidence = clear;
+            }
+        }
     }
 
     // Per whole bar from the first bar one
-    const int bars = (beats - r.downbeat) / 4;
+    int bars = 0;
+    if (r.sections.empty()) bars = (beats - r.downbeat) / 4;
+    else
+        for (int s = 0; s < int(r.sections.size()); ++s) bars += barOnes(r, s);
     std::vector<double> barHigh;
     for (int b = 0; b < bars; ++b) {
-        const int a = index(beatTime(r, r.downbeat + 4 * b)), e = index(beatTime(r, r.downbeat + 4 * b + 4));
+        const int a = index(beatTime(r, barBeat(r, b))), e = index(beatTime(r, barBeat(r, b + 1)));
         r.barEnergyDb.push_back(dB(mean(pe, a, e)));
         r.barBassDb.push_back(dB(mean(pb, a, e)));
         barHigh.push_back(dB(mean(ph, a, e)));
@@ -429,15 +1106,28 @@ Result analyze(const Values& v, const Options& o)
             const double sum = std::accumulate(part.begin(), part.end(), 0.0);
             for (size_t i = 0; i < nov.size() && sum > 0; ++i) nov[i] += part[i] / sum;
         }
-        const auto [q, clear] = bestResidue(perResidue(nov, 4));
-        r.phraseOffset = q;
-        r.phraseConfidence = clear;
-        const std::vector<double> s8 = perResidue(nov, 8);
-        const double a = s8[size_t(q)], b = s8[size_t(q + 4)];
-        if (bars >= 16 && std::max(a, b) > 0 && std::min(a, b) < 0.35 * std::max(a, b)) {
-            r.phraseBars = 8;
-            r.phraseOffset = a >= b ? q : q + 4;
+        // Per section (one for a song on one grid), then eight bars or four for all
+        const size_t parts = std::max<size_t>(1, r.sections.size());
+        std::vector<int> from(parts + 1, 0), offset(parts, 0);
+        for (size_t i = 0; i < parts; ++i) from[i + 1] = r.sections.empty() ? bars : from[i] + barOnes(r, int(i));
+        std::vector<std::vector<double>> eight(parts);
+        double weak = 0, strong = 0;
+        for (size_t i = 0; i < parts; ++i) {
+            const std::vector<double> part(nov.begin() + from[i], nov.begin() + from[i + 1]);
+            const auto [q, clear] = bestResidue(perResidue(part, 4));
+            offset[i] = q;
+            if (i == 0) r.phraseConfidence = clear;
+            eight[i] = perResidue(part, 8);
+            const double a = eight[i][size_t(q)], b = eight[i][size_t(q + 4)];
+            weak += std::min(a, b), strong += std::max(a, b);
         }
+        if (bars >= 16 && strong > 0 && weak < 0.35 * strong) {
+            r.phraseBars = 8;
+            for (size_t i = 0; i < parts; ++i)
+                if (eight[i][size_t(offset[i])] < eight[i][size_t(offset[i]) + 4]) offset[i] += 4;
+        }
+        r.phraseOffset = offset[0];
+        for (size_t i = 0; i < r.sections.size(); ++i) r.sections[i].phraseBar = from[i] + offset[i];
     }
 
     // Breaks: beats whose bass is far below the song's usual bass (the louder quarter), or the whole sound far
@@ -484,7 +1174,7 @@ Result analyze(const Values& v, const Options& o)
         Drop d;
         d.beat = br.to;
         d.breakIndex = i;
-        d.breakS = (br.to - br.from) * p;
+        d.breakS = r.sections.empty() ? (br.to - br.from) * p : beatTime(r, br.to) - beatTime(r, br.from);
         d.bassJumpDb = levelDb(bassLin, d.beat, d.beat + 8) - levelDb(bassLin, std::max(br.from, d.beat - 8), d.beat);
         d.energyJumpDb =
             levelDb(energyLin, d.beat, d.beat + 8) - levelDb(energyLin, std::max(br.from, d.beat - 8), d.beat);
@@ -495,6 +1185,28 @@ Result analyze(const Values& v, const Options& o)
         r.drops.push_back(d);
     }
     std::stable_sort(r.drops.begin(), r.drops.end(), [](const Drop& a, const Drop& b) { return a.score > b.score; });
+
+    // Stretches without a beat: 16 beats and more whose strengths on the grid are far below the song's
+    {
+        std::vector<double> on(nb), around(nb, 0.0);
+        for (int k = 0; k < beats; ++k) on[size_t(k)] = strengthAt(y, beatTime(r, k));
+        const int w = 16;
+        std::vector<double> prefix(nb + 1, 0.0);
+        for (size_t k = 0; k < nb; ++k) prefix[k + 1] = prefix[k] + on[k];
+        for (int k = 0; k + w <= beats; ++k) around[size_t(k)] = (prefix[size_t(k + w)] - prefix[size_t(k)]) / w;
+        const double limit = std::max(0.3, 0.1 * percentile({around.begin(), around.begin() + std::max(1, beats - w + 1)}, 0.8));
+        for (int k = 0; k + w <= beats; ++k) {
+            if (around[size_t(k)] >= limit) continue;
+            int a = k, b = k + w;
+            while (b < beats && around[size_t(b - w + 1)] < limit) ++b;
+            k = b - w;
+            while (a < b && on[size_t(a)] > 2 * limit) ++a; // the beats at its edges
+            while (b > a && on[size_t(b) - 1] > 2 * limit) --b;
+            if (b - a < w - 4) continue;
+            if (const double from = beatTime(r, a); !r.noBeat.empty() && r.noBeat.back().to >= from) r.noBeat.back().to = std::max(r.noBeat.back().to, beatTime(r, b));
+            else r.noBeat.push_back({from, beatTime(r, b)});
+        }
+    }
     return r;
 }
 
@@ -503,7 +1215,7 @@ std::vector<double> snapToGrid(const std::vector<double>& times, const Result& r
     std::vector<double> out = times;
     if (!r.found || !(r.period > 0) || !(maxShift >= 0)) return out;
     for (double& t : out) {
-        const double beat = beatTime(r, std::round((t - r.phase) / r.period));
+        const double beat = beatTime(r, nearestBeat(r, t));
         if (std::abs(beat - t) <= maxShift + 1e-9) t = beat;
     }
     return out;
@@ -511,7 +1223,7 @@ std::vector<double> snapToGrid(const std::vector<double>& times, const Result& r
 
 bool fitToTimes(Result& r, const std::vector<double>& times, double tolerance)
 {
-    if (!r.found || !(r.period > 0) || times.size() < 6) return false;
+    if (!r.found || !(r.period > 0) || !r.sections.empty() || times.size() < 6) return false;
     const auto share = [&](double period, double phase) {
         const auto on = std::count_if(times.begin(), times.end(), [&](double t) {
             return std::abs(t - phase - std::round((t - phase) / period) * period) <= tolerance;
