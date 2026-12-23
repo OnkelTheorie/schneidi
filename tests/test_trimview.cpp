@@ -352,6 +352,18 @@ void testWidget()
         if (const QString dump = qEnvironmentVariable("TRIMVIEW_DUMP"); !dump.isEmpty())
             w.grab().save(QDir(dump).filePath("slide-last.png"));
     }
+    // Slide of a clip with nothing beside it: its own two pictures only, inside, no empty row below
+    {
+        Model alone;
+        Timeline tl = alone.project.timeline();
+        tl.video[0].clips = {clip(1, "/x/a.mp4", 50, 10, 100)};
+        w.setView(TrimFrames::compute(tl, TimelineOps::TrimEdit{TrimKind::Slide, {1}, {}, Edge::End}, 0, {}));
+        const QVector<QRect> big = w.mainRects(), small = w.smallRects();
+        if (!w.view().isNull() && CHECK_EQ(big.size(), 2) && CHECK_EQ(small.size(), 2)) {
+            CHECK(big[0].isEmpty() && big[1].isEmpty());
+            CHECK(w.rect().contains(small[0].united(small[1])) && small[0].width() > w.width() / 3);
+        }
+    }
     w.setView(m.view(TrimKind::Roll, 1, Edge::End, 5));
     CHECK(w.setImage("/x/a.mp4", 114, solid(Qt::red)));
 

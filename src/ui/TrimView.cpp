@@ -108,6 +108,15 @@ void TrimView::layoutRects(QVector<QRect>* main, QVector<QRect>* small) const
     // No clip on one side (end of the last clip, start of the first): the other pane alone, as large as fits
     const bool left = m_view.main.value(0).clipId != 0, right = m_view.main.value(1).clipId != 0;
     const bool one = left != right;
+    if (four && !left && !right) { // slide of a clip alone: only its own In/Out, side by side
+        const double w = std::min((width() - 2 * kMargin - kGap) / 2.0,
+                                  std::max(8.0, double(height() - 2 * kMargin - 3 * label)) * m_aspect.width() / m_aspect.height());
+        const double h = w * m_aspect.height() / m_aspect.width();
+        const double top = kMargin + label + std::max(0.0, (height() - 2 * kMargin - 3 * label - h) / 2);
+        for (int i = 0; i < 2; ++i) *small << QRectF((width() - 2 * w - kGap) / 2 + i * (w + kGap), top, w, h).toRect();
+        *main << QRect() << QRect();
+        return;
+    }
     // space: header line (kind) on top, delta line at the bottom
     const int availW = width() - 2 * kMargin - (one ? 0 : kGap);
     const int availH = height() - 2 * kMargin - 2 * label;
@@ -202,7 +211,7 @@ void TrimView::paintEvent(QPaintEvent*)
     p.setPen(Theme::textDim);
     p.drawText(QRect(0, top - label, width(), label), Qt::AlignHCenter | Qt::AlignVCenter, m_view.plainTrim ? T("Trimmen") : kindName(m_view.kind));
     // trim amount below, signed like the readout at the edit in the timeline
-    const int bottom = large.bottom() + label;
+    const int bottom = (large.isEmpty() ? above : large).bottom() + label;
     const QString delta = (m_view.delta >= 0 ? "+" : "") + TimelineOptions::formatTime(m_view.delta, m_rate);
     p.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     p.setPen(m_view.delta ? Theme::primary : Theme::textDim);

@@ -534,7 +534,7 @@ bool MainWindow::applyLoaded(ProjectData data, const QString& path, bool ask)
     OpenTrace::mark("engine showTimeline");
     m_timeline->view()->setPlayhead(data.playhead);
     restoreViews(data);
-    setProjectPath(path);
+    setProjectPath(path, !m_reloadingSame);
     OpenTrace::mark("views restored, path set");
     // Missing media ("Media Offline"): looked for near their old places in the background, the project is usable
     // meanwhile; only what is not found clearly is asked about (MainWindowRelink.cpp)

@@ -104,6 +104,7 @@ private:
     void applyPreset(int comboIndex);
     void updateEncoders(); // encoder choices for the format (hardware ones once the graphics card probe is done)
     void updateRange();
+    QString typedName() const;     // what stands in the name field, without a format's extension (.mp4 before switching to WAV)
     QString suggestedName() const; // project's name (with several timelines: and the timeline's); never saved: the timeline's
     void updateName();   // file name = suggestedName(), as long as the user has not typed another one
     void updateFormat(); // resolutions matching the project settings

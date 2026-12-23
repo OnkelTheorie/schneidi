@@ -672,6 +672,8 @@ int main(int argc, char** argv)
         CHECK_EQ(panel.chosenName(), QString());
         name->setText("valo: Abend");
         CHECK_EQ(panel.chosenName(), QString("valo - Abend"));
+        name->setText("valo: Abend.mp4"); // typed with the ending: not "….mp4.schneidi"
+        CHECK_EQ(panel.chosenName(), QString("valo - Abend"));
         CHECK(panel.addToQueue(false));
         name->clear();
         CHECK_EQ(panel.chosenName(), QString("valo - Abend")); // from the job

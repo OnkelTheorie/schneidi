@@ -1071,9 +1071,20 @@ void DeliverPanel::setProjectFile(const QString& path, bool another)
     updateName();
 }
 
+QString DeliverPanel::typedName() const
+{
+    QString name = m_name->text().trimmed();
+    for (const RenderFormatInfo& f : renderFormats())
+        if (name.endsWith(QString(".") + f.extension, Qt::CaseInsensitive)) {
+            name.chop(int(qstrlen(f.extension)) + 1);
+            break;
+        }
+    return name;
+}
+
 QString DeliverPanel::chosenName() const
 {
-    const QString typed = m_name->text().trimmed();
+    const QString typed = typedName();
     if (!typed.isEmpty() && typed != m_autoName) return renderFileBaseName(typed);
     const QVector<RenderJob> jobs = m_project->renderQueue();
     for (auto it = jobs.crbegin(); it != jobs.crend(); ++it) {
@@ -1264,14 +1275,8 @@ RenderJob DeliverPanel::makeJob() const
     RenderJob job;
     job.settings = settings();
     const RenderFormatInfo& f = renderFormat(job.settings.format);
-    QString name = m_name->text().trimmed();
+    QString name = typedName();
     const QString ext = QString(".") + f.extension;
-    // Replace a different extension (e.g. .mp4 after switching to WAV)
-    for (const RenderFormatInfo& other : renderFormats())
-        if (name.endsWith(QString(".") + other.extension, Qt::CaseInsensitive)) {
-            name.chop(int(qstrlen(other.extension)) + 1);
-            break;
-        }
     // Empty: the suggested name. Typed names too: no characters a file system refuses (Windows: : ? * …)
     name = name.isEmpty() ? suggestedName() : renderFileBaseName(name);
     job.review = m_review->isChecked() && m_review->isEnabled();
