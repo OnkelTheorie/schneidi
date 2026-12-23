@@ -74,8 +74,8 @@ int timelineAtSource(const Project& p, const Clip& c, double source)
 }
 
 // Speech, not music: a voice-named track, or at least 40 % of its clips' time holds transcribed words or a speech file
-// (op 'speak', `storyboard`)
-bool isSpeechTrack(const Project& p, const Timeline& tl, int track)
+// (op 'speak', `storyboard`). heard = false: without the transcribed words, which may be sung
+bool isSpeechTrack(const Project& p, const Timeline& tl, int track, bool heard = true)
 {
     const Track& t = tl.audio[track];
     if (Transcript::isVoiceName(t.name) || Voiceover::isVoiceoverTrack(t)) return true;
@@ -89,7 +89,9 @@ bool isSpeechTrack(const Project& p, const Timeline& tl, int track)
             whole << c.id;
         }
     }
-    for (const TranscriptCut::Word& w : TranscriptCut::timelineWords(tl, p.media(), p.format().rate.fps(), track, true))
+    const QVector<TranscriptCut::Word> words =
+        heard ? TranscriptCut::timelineWords(tl, p.media(), p.format().rate.fps(), track, true) : QVector<TranscriptCut::Word>();
+    for (const TranscriptCut::Word& w : words)
         if (!whole.contains(w.clipId)) speech += std::max(0, w.spokenTo - w.from);
     return total > 0 && speech >= 0.4 * total;
 }
@@ -102,7 +104,8 @@ bool isSfxTrack(const Track& t)
 }
 
 // The music track: given ("A2", "off"), else the first audio track with sound whose clips are all free (not linked to
-// a picture) and from files without video, else the first whose clips are all free; never speech or effect sounds
+// a picture) and from files without video, else the first whose clips are all free; never speech or effect sounds.
+// With a speaker's track and no other music, a track with transcribed words is a song with lyrics
 int beatTrackOf(const Project& p, const Timeline& tl, const QJsonValue& v)
 {
     if (v.isString() && v.toString().compare("off", Qt::CaseInsensitive) == 0) return -1;
@@ -115,13 +118,15 @@ int beatTrackOf(const Project& p, const Timeline& tl, const QJsonValue& v)
                                   .arg(tl.audio.size()));
         return i;
     }
-    for (int pass = 0; pass < 2; ++pass)
+    bool speaker = false;
+    for (int i = 0; i < tl.audio.size() && !speaker; ++i) speaker = isSpeechTrack(p, tl, i, false);
+    for (int pass = 0; pass < (speaker ? 4 : 2); ++pass)
         for (int i = 0; i < tl.audio.size(); ++i) {
             const Track& t = tl.audio[i];
-            if (t.muted || t.clips.isEmpty() || isSfxTrack(t) || isSpeechTrack(p, tl, i)) continue;
+            if (t.muted || t.clips.isEmpty() || isSfxTrack(t) || isSpeechTrack(p, tl, i, pass < 2)) continue;
             const bool fits = std::all_of(t.clips.begin(), t.clips.end(), [&](const Clip& c) {
                 if (c.linkId != 0) return false;
-                if (pass == 1) return true;
+                if (pass % 2 == 1) return true;
                 const MediaInfo* m = p.mediaInfo(c.mediaPath);
                 return m && !m->hasVideo;
             });
@@ -356,7 +361,7 @@ std::shared_ptr<const ReviewSheet::Data> reviewData(const Project& p, const Proj
         if (beats) d->musicWave = int(d->waves.size());
         d->waves << sound->wave;
     }
-    if (beatTrack < 0) notes << "no music track for the beat grid (only speech, effects or video sound): pass beats_track";
+    if (beatTrack < 0) notes << "no music track for the beat grid (only speech or sung words, effects, video sound): pass beats_track";
     // Pace of the edit (the same measure as `check`)
     const ExportCheck::Pace pace = ExportCheck::pace(tl, 0, end, d->format);
     d->pace.assign(pace.curve.begin(), pace.curve.end());

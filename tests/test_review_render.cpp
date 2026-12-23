@@ -263,6 +263,14 @@ int main(int argc, char** argv)
                                   {"review_hits", false}, {"overwrite", true}});
         };
         CHECK_EQ(sheet().value("beats").toObject().value("track").toString(), QString("A3"));
+        // Sung words make no speaker of the song when the speaker has a track of their own
+        const ProjectData spoken = d;
+        d.timeline.audio[0].name = "Voice";
+        for (MediaInfo& m : d.media)
+            if (m.path == song) m.transcripts = {tr};
+        CHECK(ProjectFile::save(d, talk, nullptr));
+        CHECK_EQ(sheet().value("beats").toObject().value("track").toString(), QString("A3"));
+        d = spoken;
         // Without music there is no grid
         d.timeline.audio[2].clips.clear();
         CHECK(ProjectFile::save(d, talk, nullptr));
