@@ -548,6 +548,160 @@ int main(int argc, char** argv)
             CHECK(stillFull(clip(2, 0, 100, "/x/vert.webm")));
             // A non-full-frame 16:9 clip on V2 does NOT hide V1's bars above/below it
             CHECK(stillFull(clip(2, 0, 100, "/x/wide.mp4")));
+
+            // 7. Split screen across V1..V4: opaque pictures together covering the frame -> no bars warning
+            {
+                const double halfZoom = 960.0 / (1080.0 * 9.0 / 16.0); // height 607.5 -> 960 px
+                auto halfClip = [&](int id, double posY, const QString& media = "/x/wide.mp4") {
+                    Clip c = clip(id, 0, 100, media);
+                    c.transform.zoomX = c.transform.zoomY = halfZoom;
+                    c.transform.posY = posY;
+                    return c;
+                };
+                // 2-way split (top [0, 960] + bottom [960, 1920]) -> covered
+                Timeline split2;
+                split2.video.resize(2);
+                split2.video[0].clips << halfClip(1, 480);
+                split2.video[1].clips << halfClip(2, -480);
+                CHECK(ExportCheck::bars(split2, 0, 100, v, aspectOf).isEmpty());
+
+                // 4-way quad split on V1..V4 (each cropped to half width and moved to its quadrant) -> covered
+                auto quadClip = [&](int id, double posX, double posY, bool cropLeftSide) {
+                    Clip c = clip(id, 0, 100, "/x/wide.mp4");
+                    c.transform.zoomX = c.transform.zoomY = halfZoom;
+                    // fitted width is 1080; at halfZoom, 540 px on screen = 540 / halfZoom = 341.71875 fitted px
+                    const double cut = 1080.0 - 540.0 / halfZoom;
+                    if (cropLeftSide) c.transform.cropLeft = cut;
+                    else c.transform.cropRight = cut;
+                    // centre of uncropped part shifts by +-cut/2 * halfZoom; place it at posX
+                    c.transform.posX = posX + (cropLeftSide ? -cut / 2.0 : cut / 2.0) * halfZoom;
+                    c.transform.posY = posY;
+                    return c;
+                };
+                Timeline split4;
+                split4.video.resize(4);
+                split4.video[0].clips << quadClip(1, -270, 480, false);
+                split4.video[1].clips << quadClip(2, 270, 480, true);
+                split4.video[2].clips << quadClip(3, -270, -480, false);
+                split4.video[3].clips << quadClip(4, 270, -480, true);
+                CHECK(ExportCheck::bars(split4, 0, 100, v, aspectOf).isEmpty());
+
+                // Real gap in 2-way split (120 px black band in the middle) -> still warns
+                Timeline gap2 = split2;
+                gap2.video[0].clips[0].transform.posY = 540;  // covers [0, 900]
+                gap2.video[1].clips[0].transform.posY = -540; // covers [1020, 1920]
+                CHECK_EQ(checks(ExportCheck::bars(gap2, 0, 100, v, aspectOf)), QStringList({"bars"}));
+
+                // Missing quadrant in 4-way split (25% uncovered) -> still warns
+                Timeline gap4 = split4;
+                gap4.video[3].clips.clear();
+                CHECK_EQ(checks(ExportCheck::bars(gap4, 0, 100, v, aspectOf)), QStringList({"bars"}));
+
+                // Rotated, tilted, faded, masked, see-through or hidden clips do not count as covering
+                auto checkNotCovered = [&](const Clip& v2Clip, bool hideTrack = false) {
+                    Timeline t = split2;
+                    t.video[1].hidden = hideTrack;
+                    t.video[1].clips = {v2Clip};
+                    const auto res = ExportCheck::bars(t, 0, 100, v, aspectOf);
+                    return res.size() == 1 && res[0].check == "bars" && res[0].from == 0 && res[0].to == 100;
+                };
+                Clip rot = halfClip(2, -480);
+                rot.transform.rotation = 10;
+                CHECK(checkNotCovered(rot));
+
+                Clip tilt = halfClip(2, -480);
+                tilt.transform.tiltX = 10;
+                CHECK(checkNotCovered(tilt));
+
+                Clip op50 = halfClip(2, -480);
+                op50.transform.opacity = 50;
+                CHECK(checkNotCovered(op50));
+
+                Clip mask = halfClip(2, -480);
+                mask.effects << EffectInstance{"clip_shape", {}, true};
+                CHECK(checkNotCovered(mask));
+
+                Clip key = halfClip(2, -480);
+                key.effects << EffectInstance{"chromakey", {}, true};
+                CHECK(checkNotCovered(key));
+
+                // See-through PNG and .mov do not count; solid opaque PNG does
+                QImage wideAlpha(160, 90, QImage::Format_ARGB32);
+                wideAlpha.fill(Qt::transparent);
+                const QString wideSee = pics.filePath("wide_alpha.png");
+                const QString wideSolid = pics.filePath("wide_solid.png");
+                CHECK(wideAlpha.save(wideSee));
+                wideAlpha.fill(QColor(20, 30, 40, 255));
+                CHECK(wideAlpha.save(wideSolid));
+                const auto aspectWithWide = [&](const Clip& c) -> double {
+                    if (c.mediaPath.endsWith("wide_alpha.png") || c.mediaPath.endsWith("wide_solid.png")
+                        || c.mediaPath.endsWith("wide.mov"))
+                        return 16.0 / 9.0;
+                    return aspectOf(c);
+                };
+                {
+                    Timeline tSee = split2;
+                    tSee.video[1].clips = {halfClip(2, -480, wideSee)};
+                    CHECK_EQ(checks(ExportCheck::bars(tSee, 0, 100, v, aspectWithWide)), QStringList({"bars"}));
+
+                    Timeline tMov = split2;
+                    tMov.video[1].clips = {halfClip(2, -480, "/x/wide.mov")};
+                    CHECK_EQ(checks(ExportCheck::bars(tMov, 0, 100, v, aspectWithWide)), QStringList({"bars"}));
+
+                    Timeline tSolid = split2;
+                    tSolid.video[1].clips = {halfClip(2, -480, wideSolid)};
+                    CHECK(ExportCheck::bars(tSolid, 0, 100, v, aspectWithWide).isEmpty());
+                }
+
+                // Hidden track does not count
+                CHECK(checkNotCovered(halfClip(2, -480), true));
+
+                // V1 rotated does not count either
+                {
+                    Timeline tRot1 = split2;
+                    tRot1.video[0].clips[0].transform.rotation = 10;
+                    CHECK_EQ(checks(ExportCheck::bars(tRot1, 0, 100, v, aspectOf)), QStringList({"bars"}));
+                }
+
+                // Faded V2 (fadeIn=15, fadeOut=10) -> warns ONLY during fades [0, 15) and [90, 100)
+                {
+                    Timeline tFade = split2;
+                    tFade.video[1].clips[0].fadeIn = 15;
+                    tFade.video[1].clips[0].fadeOut = 10;
+                    const auto res = ExportCheck::bars(tFade, 0, 100, v, aspectOf);
+                    if (CHECK_EQ(checks(res), QStringList({"bars", "bars"}))) {
+                        CHECK_EQ(res[0].from, 0);
+                        CHECK_EQ(res[0].to, 15);
+                        CHECK_EQ(res[1].from, 90);
+                        CHECK_EQ(res[1].to, 100);
+                    }
+                }
+
+                // Keyframes: seam moves together -> covered; V2 opens a gap at a middle keyframe -> warns
+                {
+                    Timeline tAnim = split2;
+                    // Both zoomed to full height (3.1605x), cropped so seam moves from y=960 (t=0) to y=1200 (t=99)
+                    const double fullZoom = 1920.0 / (1080.0 * 9.0 / 16.0);
+                    tAnim.video[0].clips[0] = clip(1, 0, 100, "/x/wide.mp4");
+                    tAnim.video[0].clips[0].transform.zoomX = tAnim.video[0].clips[0].transform.zoomY = fullZoom;
+                    tAnim.video[1].clips[0] = clip(2, 0, 100, "/x/wide.mp4");
+                    tAnim.video[1].clips[0].transform.zoomX = tAnim.video[1].clips[0].transform.zoomY = fullZoom;
+                    // Fitted height is 607.5. Seam at y=960 -> cropBottom=303.75, cropTop=303.75.
+                    // Seam at y=1200 -> cropBottom=(1920-1200)/fullZoom = 227.8125, cropTop=1200/fullZoom = 379.6875.
+                    Keys::setKey(tAnim.video[0].clips[0], AnimParam::CropBottom, 0, 303.75);
+                    Keys::setKey(tAnim.video[0].clips[0], AnimParam::CropBottom, 99, 227.8125);
+                    Keys::setKey(tAnim.video[1].clips[0], AnimParam::CropTop, 0, 303.75);
+                    Keys::setKey(tAnim.video[1].clips[0], AnimParam::CropTop, 99, 379.6875);
+                    CHECK(ExportCheck::bars(tAnim, 0, 100, v, aspectOf).isEmpty());
+
+                    // Gap opens at t=50 (V2 shifts down by 200 px) -> warns
+                    Timeline tGapKey = split2;
+                    Keys::setKey(tGapKey.video[1].clips[0], AnimParam::PosY, 0, -480);
+                    Keys::setKey(tGapKey.video[1].clips[0], AnimParam::PosY, 50, -680);
+                    Keys::setKey(tGapKey.video[1].clips[0], AnimParam::PosY, 99, -480);
+                    CHECK(!ExportCheck::bars(tGapKey, 0, 100, v, aspectOf).isEmpty());
+                }
+            }
         }
     }
 
