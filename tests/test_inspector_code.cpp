@@ -120,6 +120,9 @@ int main(int argc, char** argv)
     CHECK_EQ(text->toPlainText(), foreign);
     CHECK(allow->isVisibleTo(&w) && !take->isVisibleTo(&w) && error->isVisibleTo(&w));
     if (!dump.isEmpty()) w.grab().save(dump + "/inspector-foreign.png");
+    take->click(); // what Ctrl+Return does: allows nothing
+    settle(50);
+    CHECK(!CodeTrust::isTrusted(foreign));
     allow->click();
     settle(50);
     CHECK(CodeTrust::isTrusted(foreign) && !allow->isVisibleTo(&w) && take->isVisibleTo(&w) && !error->isVisibleTo(&w));

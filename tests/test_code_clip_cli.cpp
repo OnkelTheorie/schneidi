@@ -126,6 +126,13 @@ int main(int argc, char** argv)
     CHECK(near(pixel(25, 100), Qt::black));
     CHECK(near(pixel(60, 150), Qt::red));
 
+    CHECK(!QJsonDocument(run("check", {{"source", g_project}})).toJson().contains("without a cut")); // it moves by itself
+    CHECK(!QJsonDocument(edit({{"op", "code"}, {"clip", id}, {"file", [&] {
+        QFile f(dir.filePath("same.js"));
+        if (f.open(QIODevice::WriteOnly)) f.write(kScript.toUtf8());
+        return f.fileName();
+    }()}})).toJson().contains("read as 'media'")); // its own key
+
     // Values: only these change; null = the default again
     edit({{"op", "code"}, {"clip", id}, {"values", QJsonObject{{"tint", "#0000ff"}, {"speed", 2}}}});
     CHECK(near(pixel(20, 120), Qt::blue));

@@ -1838,8 +1838,8 @@ void applyOp(Session& s, const QJsonObject& given)
             s.why << w;
         }
     }
-    // The file under the name other commands give it ("file", "path"; no op has such a key): taken as 'media'
-    if (!op.contains("media"))
+    // The file under the name other commands give it ("file", "path"; only op code has its own 'file'): taken as 'media'
+    if (!op.contains("media") && name != QLatin1String("code"))
         for (const char* alias : {"file", "path"})
             if (op.value(alias).isString()) {
                 op["media"] = op.value(alias);

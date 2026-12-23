@@ -1247,7 +1247,7 @@ void Inspector::buildCodeSection(QVBoxLayout* page,
     };
     const auto applyDraft = [this, V, edit, error, shown, current, errorText] {
         const Clip* c = current();
-        if (!c) return;
+        if (!c || !CodeTrust::isTrusted(c->title.code.source)) return; // someone else's: only "Code erlauben" (Ctrl+Return too)
         CodeStyle code = c->title.code;
         code.source = edit->toPlainText();
         if (CodeScene::available()) {

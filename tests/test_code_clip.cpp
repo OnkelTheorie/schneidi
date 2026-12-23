@@ -9,6 +9,7 @@
 #include "core/CodeClip.h"
 #include "core/CodeTrust.h"
 #include "core/Editor.h"
+#include "core/ExportCheck.h"
 #include "core/Project.h"
 #include "core/ProjectFile.h"
 #include "core/ProjectRefs.h"
@@ -337,6 +338,13 @@ void testRender()
     CHECK(at(zoomed, 100, 90, kRed) && at(zoomed, 60, 90, QColor(0, 0, 0)) && at(zoomed, 200, 90, QColor(0, 0, 0)));
 }
 
+// The pace check counts a code clip as moving (else every one was "5 s without a cut, zoom or text")
+void testPace()
+{
+    const Timeline tl = timelineOf({codeClip(1, body(""), 200)});
+    CHECK(ExportCheck::pace(tl, 0, 200, kFormat).still.isEmpty());
+}
+
 void testFile()
 {
     QTemporaryDir dir;
@@ -454,6 +462,7 @@ int main(int argc, char** argv)
     testLimits();
     testErrors();
     testRender();
+    testPace();
     testFile();
     testEditor();
     testScenes();

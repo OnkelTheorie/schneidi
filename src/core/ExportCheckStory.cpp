@@ -95,6 +95,11 @@ QVector<Change> allChanges(const Timeline& tl, int from, int to, const ProjectFo
             const ChangeKind edge = c.isTitle() ? ChangeKind::Text : t == 0 ? ChangeKind::Cut : ChangeKind::Overlay;
             add(c.start, edge, c.id);
             if (c.end() > from && c.end() < to) ends << Change{c.end(), edge, c.id};
+            // A code clip moves by itself: counted like a slow move, a change every second (where its picture stands
+            // still the edit op says so)
+            if (c.isTitle() && c.title.isCode())
+                for (int step = std::max(1, framesOf(1.0, f)), x = c.start + step; x < c.end() - step / 2; x += step)
+                    add(x, ChangeKind::Motion, c.id);
             // Keyframes where the value moves (a single one, or one between equal neighbours, holds still)
             // Also every animated value of the clip's compositing graph (a 3D text turning, a mask sweeping, a glitch
             // burst): on screen that is motion like a zoom
