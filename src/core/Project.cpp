@@ -3,6 +3,7 @@
 
 #include <atomic>
 
+#include "core/CodeTiming.h"
 #include "core/CompGraph.h"
 #include "core/I18n.h"
 #include "core/MainTrack.h"
@@ -928,6 +929,7 @@ Timeline Project::renderTimeline(int sequenceId) const
     Timeline tl = s ? s->timeline : timeline();
     tl.frameSize = sequenceFormat(s ? s->id : 0).size();
     tl.audioChannels = m_format.audioChannels;
+    CodeTiming::fill(tl, m_media, m_format.rate.fps()); // the words and beats under code clips, as they lie now
     auto nested = std::make_shared<NestedTimelines>();
     for (const Sequence& x : m_sequences) {
         Timeline t = x.timeline;
@@ -935,10 +937,26 @@ Timeline Project::renderTimeline(int sequenceId) const
         t.angles = x.multicam ? x.angles : QVector<MulticamAngle>{};
         t.frameSize = sequenceFormat(x.id).size();
         t.audioChannels = m_format.audioChannels;
+        CodeTiming::fill(t, m_media, m_format.rate.fps());
         nested->insert(x.id, t);
     }
     tl.nested = std::move(nested);
     return tl;
+}
+
+void Project::setBeats(const QString& path, const MediaBeats& beats)
+{
+    for (MediaInfo& m : m_media) {
+        if (m.path != path) continue;
+        const MediaBeats* old = m.beatsOf(beats.audioStream);
+        if (old && *old == beats) return;
+        m.beats.removeIf([&](const MediaBeats& b) { return b.audioStream == beats.audioStream; });
+        m.beats << beats;
+        m_mediaDirty = true;
+        emit beatsChanged(path);
+        emit modifiedChanged(true);
+        return;
+    }
 }
 
 const MediaInfo* Project::mediaInfo(const QString& path) const

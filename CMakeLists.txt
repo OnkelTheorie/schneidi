@@ -156,6 +156,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/core/SettingsIsolation.h  src/core/SettingsIsolation.cpp
     src/core/AppPaths.h           src/core/AppPaths.cpp
     src/core/CodeTrust.h          src/core/CodeTrust.cpp
+    src/core/CodeTiming.h         src/core/CodeTiming.cpp
     src/core/Timecode.h
     src/core/TimelineOps.h        src/core/TimelineOps.cpp
     src/core/MainTrack.h          src/core/MainTrack.cpp

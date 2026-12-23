@@ -684,12 +684,17 @@ void testScenes()
         auto it = block.globalMatch(QString::fromUtf8(f.readAll()).replace("\r\n", "\n"));
         while (it.hasNext()) scenes << it.next().captured(1);
     }
-    if (!CHECK_EQ(scenes.size(), 3)) return;
+    if (!CHECK_EQ(scenes.size(), 5)) return;
     CHECK_EQ(scenes[0].trimmed(), scenes[2].trimmed()); // the starter is the guide's second scene: one to keep
+    CodeTimes heard; // the last two follow the sound (test_code_clip_timing: from where)
+    for (const auto& [from, text] : {std::pair{15, "Record"}, {27, "it,"}, {48, "drop"}, {60, "it,"}, {90, "done."}}) heard.words << CodeTimes::Word{from, from + 10, text};
+    for (int i = 0; i < 10; ++i) heard.beats << CodeTimes::Beat{6 + i * 15, i % 4 == 0};
+    heard.key = "scenes";
     const QString dump = qEnvironmentVariable("SCHNEIDI_PICTURE_DUMP");
     for (int i = 0; i < scenes.size(); ++i) {
         const ProjectFormat vertical{1080, 1920, {30, 1}};
-        const CodeStyle c = style(scenes[i]);
+        CodeStyle c = style(scenes[i]);
+        if (i >= 3) c.times.data = std::make_shared<const CodeTimes>(heard);
         const CodeScene::Report r = CodeScene::check(c, vertical, 0, 5, {});
         if (!CHECK(r.outcome.ok)) std::printf("       scene %d at %.2f s: %s\n", i, r.at, qPrintable(r.outcome.text()));
         CHECK(!r.empty);

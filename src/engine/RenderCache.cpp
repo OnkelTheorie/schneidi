@@ -220,6 +220,8 @@ QString RenderCache::key(const Clip& c, const ProjectFormat& f)
     QByteArray trust;
     for (const CodeTrust::Item& it : CodeTrust::itemsOf(c)) trust += CodeTrust::isTrusted(it) ? "t" : "u";
     if (!trust.isEmpty()) trust.prepend("trust:");
+    // The words and beats a code clip draws with come from the rest of the timeline, not from its JSON
+    if (const QByteArray times = c.title.code.times.key(); c.isTitle() && !times.isEmpty()) trust += "times:" + times;
     for (const EffectInstance& e : c.effects) {
         if (e.effectId == QLatin1String(Comp::kEffectId)) {
             // A compositing graph's files (Comp::fileKeys: media, LUTs, textures; its node values hold the paths)

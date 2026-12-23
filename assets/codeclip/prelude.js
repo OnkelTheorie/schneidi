@@ -55,6 +55,30 @@
     return 1 - Math.exp(-(11 - 6 * bounce) * x) * Math.cos(14 * bounce * x);
   };
 
+  // ---- the sound: input.words and input.beats of this picture (set by draw below) ----
+  let now = 0, words = [], beats = [];
+  const bare = function (s) { return String(s).toLowerCase().replace(/^[\s.,;:!?…"'„“”‚‘’«»()\[\]¿¡-]+|[\s.,;:!?…"'„“”‚‘’«»()\[\]¿¡-]+$/g, ""); };
+  // Seconds since a word began (its text: the first one of it; its place in the list, -1 = the last; a word or beat
+  // itself), negative before it, -Infinity when it is not there
+  const since = function (what) {
+    let item = what;
+    if (typeof what === "number") item = words[what < 0 ? words.length + what : what];
+    else if (typeof what === "string") {
+      const wanted = bare(what);
+      item = words.find(function (x) { return x.text.toLowerCase().indexOf(wanted) >= 0 && bare(x.text) === wanted; });
+    }
+    const at = item ? (item.start === undefined ? item.t : item.start) : undefined;
+    return typeof at === "number" ? now - at : -Infinity;
+  };
+  // 1 on a beat, falling to 0 within `length` seconds; strong = only the first beat of each bar
+  const pulse = function (length, strong) {
+    length = length === undefined ? 0.3 : length;
+    let last = -Infinity;
+    for (let i = 0; i < beats.length && beats[i].t <= now; i++) if (!strong || beats[i].strong) last = beats[i].t;
+    const k = length > 0 ? clamp(1 - (now - last) / length) : 0;
+    return k * k;
+  };
+
   // ---- limits: these run inside the engine, where the time limit cannot stop them ----
   const RealArray = Array;
   const LimitedArray = function () {
@@ -203,6 +227,8 @@
   global.progress = progress;
   global.ease = ease;
   global.spring = spring;
+  global.since = since;
+  global.pulse = pulse;
   // The clock, raw memory and threads
   ["Date", "ArrayBuffer", "SharedArrayBuffer", "DataView", "Atomics", "Promise", "WeakMap", "WeakSet", "Int8Array",
    "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array",
@@ -298,7 +324,10 @@
     seed: function (s) { seed = s | 0; state = Math.imul(s | 0, 0x9e3779b1) ^ 0x5bd1e995; },
     open: facade,
     params: function (script) { return guarded(function () { return script().params; }); },
-    draw: function (script, ctx, t, w, h, input) {
+    draw: function (script, ctx, t, w, h, input, heardWords, heardBeats) {
+      now = t;
+      words = heardWords;
+      beats = heardBeats;
       return guarded(function () {
         const s = script();
         if (typeof s.draw !== "function") throw new Error("the script has no function draw(ctx, t, w, h, input)");

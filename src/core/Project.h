@@ -183,6 +183,8 @@ public:
     // Transcript of one audio stream of a media file (Transcript panel); replaces the old one of that stream, empty
     // words remove it. Not in the undo history (like source marks), but counts as a change.
     void setTranscript(const QString& path, const MediaTranscript& transcript);
+    // Beat grid of one audio stream of a media file (replaces the old one of that stream); like setTranscript
+    void setBeats(const QString& path, const MediaBeats& beats);
     // Replace media info (e.g. lengths after a new frame rate), does not count as a change
     void replaceMedia(const QVector<MediaInfo>& media);
     // A file overwritten under its name, probed again (`probed`, Engine::probe): its pool entry takes the file's
@@ -350,6 +352,7 @@ signals:
     void poolChanged(); // bins/clip colors/flags changed (media list unchanged)
     void mediaMarksChanged(const QString& path); // source in/out changed (without mediaChanged)
     void transcriptChanged(const QString& path);
+    void beatsChanged(const QString& path);
     void modifiedChanged(bool modified);
     void renderQueueChanged();
     void importPresetsChanged(); // own import presets set/removed, or another project loaded

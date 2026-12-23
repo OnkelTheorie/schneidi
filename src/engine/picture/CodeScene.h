@@ -4,6 +4,7 @@
 // Canvas-2D commands (CodeCanvas.h), run by Qt's JavaScript engine (Qt6Qml, optional: available()).
 // - The picture depends only on the time: the script starts afresh for every picture (nothing kept from the one before),
 //   random() and noise() come from the clip's seed, there is no Date. Seeking, playing and exporting give the same.
+// - It hears nothing itself: input.words and input.beats are CodeStyle::times, worked out by core/CodeTiming.h.
 // - One engine per thread; any number of threads may draw at once.
 // - The script reaches no file and no network. A picture taking longer than the time limit is stopped; a script that
 //   was stopped kStrikes times is not run again until check() or retry(). Lists and texts have a size limit, so that no

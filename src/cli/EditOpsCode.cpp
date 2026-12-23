@@ -4,6 +4,7 @@
 // edit is done: an error comes back with its line. What `info` shows of a code clip is codeJson.
 #include "cli/CommandsDetail.h"
 
+#include "core/CodeTiming.h"
 #include "core/CodeTrust.h"
 #include "core/TimelineOps.h"
 #include "engine/picture/CodeScene.h"
@@ -11,6 +12,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QSet>
 
 #include <algorithm>
@@ -66,6 +68,40 @@ void setValues(CodeStyle& code, const QJsonObject& values, const QVector<CodeSce
     }
 }
 
+// The words and beats the script will find: the clip as the op places it, on a copy of the timeline
+CodeTimesRef timesAt(Session& s, const CodeStyle& code, const Clip* old, int start, int frames)
+{
+    Timeline tl = s.project.timeline();
+    Clip c;
+    if (old) c = *old;
+    c.kind = ClipKind::Title;
+    c.title.kind = TitleKind::Code;
+    c.title.code = code;
+    c.id = -1;
+    c.start = start;
+    c.out = c.in + frames - 1;
+    if (old)
+        for (Track& t : tl.video) t.clips.removeIf([&](const Clip& x) { return x.id == old->id; });
+    tl.video << Track{TrackKind::Video};
+    tl.video.last().clips << c;
+    return CodeTiming::timesOf(tl, s.project.media(), s.format().rate.fps(), c.id);
+}
+
+// How many there are (never the words themselves: they are other people's text), and how to get them
+void noteTimes(QJsonObject& note, const CodeStyle& code)
+{
+    const int words = int(code.times.data->words.size()), beats = int(code.times.data->beats.size());
+    note["words"] = words;
+    note["beats"] = beats;
+    static const QRegularExpression usesWords("\\.words\\b|\\bsince\\s*\\("), usesBeats("\\.beats\\b|\\bpulse\\s*\\(");
+    if (words == 0 && code.source.contains(usesWords))
+        note["words_hint"] = "no word times under this clip: run `transcribe` with source = the project, apply:true and captions:\"karaoke\" "
+                             "(or readable:true), the script then has them without another edit (not wanted in the picture: op track, ST1, enabled:false)";
+    if (beats == 0 && code.source.contains(usesBeats))
+        note["beats_hint"] = "no beats under this clip: run `beats` with file = the song's file (the whole file, no from/to), then "
+                             "this op again with only clip";
+}
+
 void opCode(Session& s, const QJsonObject& op)
 {
     if (!CodeScene::available())
@@ -115,6 +151,7 @@ void opCode(Session& s, const QJsonObject& op)
         if (length <= 0) fail("BAD_ARGUMENT", "until must lie after from/at");
     }
     if ((op.contains("duration") || op.contains("until")) && length <= 0) fail("BAD_ARGUMENT", "duration must be at least one frame");
+    keepBeats(s.project, true);
     const Clip* old = created ? nullptr : &clipOf(s, op);
     const int frames = length > 0 ? length : old ? old->length() : 5 * s.project.fps();
     checkFrameLimit(qint64(at >= 0 ? at : old ? old->start : 0) + frames, "code clip");
@@ -137,9 +174,11 @@ void opCode(Session& s, const QJsonObject& op)
         setValues(code, op.value("values").toObject(), params, trusted);
     }
     QJsonObject note;
+    CodeStyle tried = code;
+    tried.times = timesAt(s, code, old, at >= 0 ? at : old ? old->start : 0, frames);
     if (trusted) {
         const double fps = f.rate.fps(), from = old ? old->in / fps : 0;
-        const CodeScene::Report r = CodeScene::check(code, f, from, frames / fps, CodeScene::readImages(code, true));
+        const CodeScene::Report r = CodeScene::check(tried, f, from, frames / fps, CodeScene::readImages(code, true));
         if (!r.outcome.ok) fail("BAD_ARGUMENT", QString("the script fails at %1 s: %2").arg(r.at, 0, 'f', 2).arg(r.outcome.text()));
         note["ms_per_frame"] = std::round(r.msPerFrame * 10) / 10;
         if (!params.isEmpty()) note["params"] = paramsJson(params, code.values);
@@ -154,6 +193,7 @@ void opCode(Session& s, const QJsonObject& op)
         note["untrusted"] = true;
         note["hint"] = "the script is someone else's and does not run until the user allows it (trust_custom_code)";
     }
+    noteTimes(note, tried);
 
     int id = 0;
     if (created) {
@@ -256,7 +296,10 @@ void addCodeOps(QVector<OpDef>& ops)
                  "spring, random, noise. const params = {title: \"Hello\", count: {type:'number', default:3, min:1, "
                  "max:9}, tint: \"#ffcc00\", on: true} declares values the script reads as input.title …; values: "
                  "{title: \"Bye\"} sets them for this clip (null = back to the default), so one script serves several "
-                 "clips. input.duration = the clip's end in seconds, input.fps, input.seed. images: {logo: "
+                 "clips. input.duration = the clip's end in seconds, input.fps, input.seed. "
+                 "input.words [{text, start, end}] = the speech under the clip, input.beats [{t, strong}] = the music's "
+                 "beats, in seconds of t, following the timeline (the note counts them: words, beats); since('word') = "
+                 "seconds since it was said, pulse() = 1 on a beat, falling to 0. images: {logo: "
                  "\"/path/logo.png\"} = picture files for ctx.drawImage(\"logo\", x, y, w, h) (null removes one); no other file and no network "
                  "is reachable. seed: another row of random()/noise(). The script is tried over the whole clip before "
                  "the edit is done: an error comes back with its line and nothing changes. The answer's note has "

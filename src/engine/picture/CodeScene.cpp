@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/picture/CodeScene.h"
 
+#include "core/CodeTiming.h"
 #include "core/CodeTrust.h"
 #include "core/I18n.h"
 #include "engine/video/Compose.h"
@@ -83,7 +84,7 @@ QString keyOf(const CodeStyle& c)
         const QFileInfo f(it.value());
         files += QStringLiteral("%1=%2:%3:%4|").arg(it.key(), it.value()).arg(f.size()).arg(f.lastModified().toMSecsSinceEpoch());
     }
-    return QString::number(c.seed) + QLatin1Char('|') + files
+    return QString::number(c.seed) + QLatin1Char('|') + QString::fromLatin1(c.times.key()) + QLatin1Char('|') + files
            + QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(c.values)).toJson(QJsonDocument::Compact)) + c.source;
 }
 Record recordOf(int clip, const CodeStyle& c) // g_recordMutex held
@@ -406,6 +407,35 @@ QVariant valueOf(const Param& p, const QMap<QString, QVariant>& values)
     return v.toString();
 }
 
+// input.words: [{text, start, end}], input.beats: [{t, strong}] in seconds. Divided like the picture's t: what starts at a
+// frame is there in exactly that frame
+QJSValue wordsOf(QJSEngine& js, const CodeTimes* times, double fps)
+{
+    const int n = times ? int(times->words.size()) : 0;
+    QJSValue list = js.newArray(uint(n));
+    for (int i = 0; i < n; ++i) {
+        const CodeTimes::Word& w = times->words[i];
+        QJSValue o = js.newObject();
+        o.setProperty(QStringLiteral("text"), w.text);
+        o.setProperty(QStringLiteral("start"), w.from / fps);
+        o.setProperty(QStringLiteral("end"), w.to / fps);
+        list.setProperty(quint32(i), o);
+    }
+    return list;
+}
+QJSValue beatsOf(QJSEngine& js, const CodeTimes* times, double fps)
+{
+    const int n = times ? int(times->beats.size()) : 0;
+    QJSValue list = js.newArray(uint(n));
+    for (int i = 0; i < n; ++i) {
+        QJSValue o = js.newObject();
+        o.setProperty(QStringLiteral("t"), times->beats[i].at / fps);
+        o.setProperty(QStringLiteral("strong"), times->beats[i].strong);
+        list.setProperty(quint32(i), o);
+    }
+    return list;
+}
+
 } // namespace
 
 bool available() { return true; }
@@ -419,16 +449,21 @@ Outcome draw(QPainter& painter, const CodeStyle& code, const Moment& at, const I
     painter.save();
     painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
     // Everything that touches the engine is within the limit, the preparation too
-    const Outcome o = limited(h, lineCount(code.source), [&] {
+    Outcome o = limited(h, lineCount(code.source), [&] {
         QJSValue input = h.js.newObject();
+        const double fps = at.fps > 0 ? at.fps : 25;
+        const QJSValue words = wordsOf(h.js, code.times.data.get(), fps), beats = beatsOf(h.js, code.times.data.get(), fps);
+        input.setProperty(QStringLiteral("words"), words); // a param of that name takes its place
+        input.setProperty(QStringLiteral("beats"), beats);
         for (const Param& p : s.params) input.setProperty(p.name, h.js.toScriptValue(valueOf(p, code.values)));
         input.setProperty(QStringLiteral("duration"), at.duration);
         input.setProperty(QStringLiteral("fps"), at.fps);
         input.setProperty(QStringLiteral("seed"), code.seed);
         h.seed.call({code.seed});
         h.canvas.begin(&painter, &images);
-        return h.draw.call({s.factory, h.ctx, at.t, at.size.width(), at.size.height(), input});
+        return h.draw.call({s.factory, h.ctx, at.t, at.size.width(), at.size.height(), input, words, beats});
     });
+    if (!o.ok && code.times.data) o.error = CodeTiming::withoutSpoken(o.error, *code.times.data);
     h.canvas.finish();
     painter.restore();
     if (o.timeout) {

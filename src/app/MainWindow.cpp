@@ -334,6 +334,12 @@ void MainWindow::buildUi()
         else
             m_engineTimer.start(int(std::max<qint64>(0, kEngineGap - m_engineSent.elapsed())));
     });
+    // Code clips draw with the words and beats of the media (core/CodeTiming.h): not in the model, but in the picture.
+    // Nothing is rendered when the timeline's picture stays the same
+    for (auto changed : {&Project::transcriptChanged, &Project::beatsChanged})
+        connect(m_project, changed, m_ui, [this] {
+            if (!m_engineTimer.isActive()) m_engineTimer.start(int(kEngineGap));
+        });
     // Proxy finished/deleted or "use proxy media" toggled -> rebuild the preview
     ProxyManager* proxies = m_engine->proxies();
     auto proxiesChanged = [this] { m_engine->updateTimeline(m_project->renderTimeline()); };

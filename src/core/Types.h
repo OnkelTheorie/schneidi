@@ -204,11 +204,33 @@ struct DrawingStyle {
 
 // A code clip (0.30, TitleKind::Code; engine/picture/CodeScene.h): a small script draws the picture of every moment,
 // `draw(ctx, t, w, h, input)` with Canvas-2D commands. Runs only when trusted (core/CodeTrust.h).
+// What is heard under a code clip, for its script (input.words, input.beats): frames of the script's own time, 0 = its
+// t 0. Never saved: worked out from the timeline as it is (core/CodeTiming.h)
+struct CodeTimes {
+    struct Word {
+        int from = 0, to = 0; // spoken [from, to)
+        QString text;
+    };
+    struct Beat {
+        int at = 0;
+        bool strong = false; // the first beat of a bar
+    };
+    QVector<Word> words;
+    QVector<Beat> beats;
+    QByteArray key; // over both: the same times have the same
+};
+// Two are the same when the times are, not the object
+struct CodeTimesRef {
+    std::shared_ptr<const CodeTimes> data;
+    QByteArray key() const { return data ? data->key : QByteArray(); }
+    bool operator==(const CodeTimesRef& o) const { return data == o.data || key() == o.key(); }
+};
 struct CodeStyle {
     QString source;                 // JavaScript
     QMap<QString, QVariant> values; // of the parameters the script declares (missing = its default)
     QMap<QString, QString> images;  // name in the script (drawImage) -> picture file of the project
     int seed = 1;                   // of random() and noise()
+    CodeTimesRef times;             // for rendering only (Project::renderTimeline): never saved, empty in the project
     bool operator==(const CodeStyle&) const = default;
 };
 // How a counter writes its number: thousands separator and decimal point. Stored with the title (default: the UI
@@ -1156,6 +1178,16 @@ struct MediaTranscript {
     bool operator==(const MediaTranscript&) const = default;
 };
 
+// The beat grid of one audio stream of a media file, as `beats` found it (core/Beats.h): beat k lies at
+// phase + k * period seconds of the file, every fourth one from `downbeat` on starts a bar
+struct MediaBeats {
+    int audioStream = 0;
+    double period = 0, phase = 0;
+    int count = 0;
+    int downbeat = 0;
+    bool operator==(const MediaBeats&) const = default;
+};
+
 struct MediaInfo {
     QString path;
     QString name;
@@ -1212,6 +1244,15 @@ struct MediaInfo {
     // Size of the file in bytes when it was last seen (import, saving; "size" in the project file; 0 = not known):
     // finding a moved file tells it from another file of the same name (core/Relink.h)
     qint64 fileSize = 0;
+    // Beat grids, at most one per audio stream: kept in the project (a few numbers), so that what follows the beats
+    // (code clips) needs neither the analysis nor its cache
+    QVector<MediaBeats> beats;
+    const MediaBeats* beatsOf(int stream) const
+    {
+        for (const MediaBeats& b : beats)
+            if (b.audioStream == stream) return &b;
+        return nullptr;
+    }
 };
 
 // After a clip got another file or audio stream: channel routing (Clip::sourceChannels) the clip's stream of m lacks

@@ -302,6 +302,9 @@ QJsonObject songBeatsJson(const Beats::Result& r);
 // (op 'music_bed' stores the grid of the bed it made, so nothing analyses it)
 std::optional<Beats::Result> cachedSongBeats(const QString& path, int stream);
 void storeSongBeats(const QString& path, int stream, const Beats::Result& r);
+// The cached grids of the sound clips on timelines with a code clip go into the project (Project::setBeats), where the
+// scripts find them. Reads the cache only, analyses nothing
+void keepBeats(Project& project, bool current = false); // current = the open timeline gets its first code clip just now
 // Op 'music_bed' (EditOpsMusicBed.cpp): the moods for `effects kind:'music'`; live, the bed is made here in
 // schneidi-cli before the edit goes to the app
 QJsonArray musicBedMoods();

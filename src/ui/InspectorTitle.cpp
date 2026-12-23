@@ -6,6 +6,7 @@
 
 #include "app/Theme.h"
 #include "core/BrandKit.h"
+#include "core/CodeTiming.h"
 #include "core/CodeTrust.h"
 #include "core/CompGraph.h"
 #include "core/CompTrack.h"
@@ -1252,6 +1253,7 @@ void Inspector::buildCodeSection(QVBoxLayout* page,
         if (CodeScene::available()) {
             const ProjectFormat f = m_editor->project()->timelineFormat();
             const double fps = f.rate.fps();
+            code.times = CodeTiming::timesOf(m_editor->project()->timeline(), m_editor->project()->media(), fps, c->id);
             const CodeScene::Report r = CodeScene::check(code, f, c->in / fps, c->length() / fps, CodeScene::readImages(code, false));
             if (!r.outcome.ok) {
                 shown->failed = code.source;
@@ -1351,7 +1353,7 @@ void Inspector::buildCodeSection(QVBoxLayout* page,
         fields->setVisible(!params.isEmpty());
     };
 
-    m_refreshers << [current, shown, edit, error, take, allow, build, errorText] {
+    m_refreshers << [this, current, shown, edit, error, take, allow, build, errorText] {
         const Clip* c = current();
         if (!c) return;
         const CodeStyle& code = c->title.code;
@@ -1372,7 +1374,10 @@ void Inspector::buildCodeSection(QVBoxLayout* page,
         allow->setVisible(!trusted);
         take->setVisible(trusted);
         if (!shown->failed.isEmpty()) return; // the draft's error stays while it is worked on
-        const CodeScene::Outcome o = CodeScene::lastError(c->id, code);
+        CodeStyle drawn = code; // as the preview draws it: errors are kept with the words and beats
+        const Project* project = m_editor->project();
+        drawn.times = CodeTiming::timesOf(project->timeline(), project->media(), project->timelineFormat().rate.fps(), c->id);
+        const CodeScene::Outcome o = CodeScene::lastError(c->id, drawn);
         const QString text = !CodeScene::available() ? CodeScene::why()
                              : !trusted ? T("Dieser Code stammt nicht von dir und läuft noch nicht. Nur erlauben, wenn du der Quelle vertraust.")
                              : o.ok ? QString() : errorText(o);

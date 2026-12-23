@@ -701,6 +701,7 @@ QJsonObject applyEdit(Session& s, const QJsonArray& ops, const QJsonObject& a, b
             last = now;
         }
     }
+    keepBeats(s.project); // the music may have come after the code clip, its analysis after both
     // The timeline edited last (save() may switch back to the one the app opens): what changed and a summary; the
     // whole timeline only on request (an AI reads every answer: it was up to 56 KB per edit)
     const QJsonObject tl = timelineJson(s.project);

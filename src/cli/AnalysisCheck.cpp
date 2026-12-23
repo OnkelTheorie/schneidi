@@ -910,8 +910,8 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
                 }
             }
         // Code clips whose script fails somewhere in the clip (trusted ones; edit refuses such a script, but values,
-        // pictures or the format may have changed since)
-        for (const Track& t : tl.video)
+        // pictures, the format or the words and beats under it may have changed since)
+        for (const Track& t : render.video)
             for (const Clip& c : t.clips) {
                 if (t.hidden || !c.enabled || c.end() <= from || c.start >= to || !c.isTitle() || !c.title.isCode()) continue;
                 if (!Picture::CodeScene::available() || !CodeTrust::isScriptTrusted(c.title.code.source)) continue;
