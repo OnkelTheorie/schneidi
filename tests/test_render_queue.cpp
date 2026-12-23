@@ -660,6 +660,46 @@ int main(int argc, char** argv)
         p.setCurrentSequence(1);
         CHECK_EQ(name->text(), first);
     }
+    // --- ... or of the project's file once there is one; the other way round the export's name is offered for saving
+    {
+        Project p;
+        DeliverPanel panel(&p);
+        auto* name = panel.findChild<QLineEdit*>("renderName");
+        panel.findChild<QLineEdit*>("renderFolder")->setText(tmp.path());
+        const QString first = p.sequenceName(p.currentSequence());
+        CHECK_EQ(panel.chosenName(), QString()); // "Timeline 1" is no name anybody chose
+        CHECK(panel.addToQueue(false));
+        CHECK_EQ(panel.chosenName(), QString());
+        name->setText("valo: Abend");
+        CHECK_EQ(panel.chosenName(), QString("valo - Abend"));
+        CHECK(panel.addToQueue(false));
+        name->clear();
+        CHECK_EQ(panel.chosenName(), QString("valo - Abend")); // from the job
+        panel.setProjectFile("/x/valo - Abend.schneidi", false); // saved under it
+        CHECK_EQ(name->text(), QString("valo - Abend"));
+        CHECK_EQ(QFileInfo(panel.makeJob().path).fileName(), QString("valo - Abend.mp4"));
+        p.addTimeline("Short"); // several timelines: not over each other
+        CHECK_EQ(name->text(), QString("valo - Abend - Short"));
+        name->setText("typed");
+        panel.setProjectFile("/x/b.schneidi", false); // saved under another name: typed stays
+        CHECK_EQ(name->text(), QString("typed"));
+        panel.setProjectFile("/x/c.d.schneidi", true); // another project: it goes
+        CHECK_EQ(name->text(), QString("c.d - Short"));
+        name->clear();
+        CHECK_EQ(QFileInfo(panel.makeJob().path).fileName(), QString("c.d - Short.mp4"));
+    }
+    // --- render/preferS264: the built-in H.264 presets use s264 and still count as chosen
+    if (HardwareEncoders::formatAvailable("s264")) {
+        QSettings().setValue("render/preferS264", true);
+        Project p;
+        DeliverPanel panel(&p);
+        CHECK_EQ(panel.settings().format, QString("s264"));
+        CHECK_EQ(panel.currentPreset(), 0);
+        CHECK_EQ(panel.makeJob().preset, QString("YouTube 1080p"));
+        QSettings().remove("render/preferS264");
+        DeliverPanel plain(&p);
+        CHECK_EQ(plain.settings().format, QString("h264"));
+    }
 
     // --- Rendering (small and short)
     if (!Check::haveFfmpeg() || QStandardPaths::findExecutable("ffprobe").isEmpty())

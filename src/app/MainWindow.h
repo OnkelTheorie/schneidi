@@ -570,7 +570,7 @@ private:
     void updateFindMissingAction();
     // Project file changed outside (schneidi-cli, an AI, another window): reload; unsaved changes here ask first
     void checkProjectFile();
-    void setProjectPath(const QString& path);
+    void setProjectPath(const QString& path, bool another = true); // another: not the same project saved
     void updateTitle();
     static QString appName(); // "schneidi 0.9.0" or "schneidi 0.9.0 → 0.10.0" (without the build state)
     void addRecent(const QString& path);
