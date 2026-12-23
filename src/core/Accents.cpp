@@ -96,7 +96,8 @@ ShakePoint shakeAt(const QVector<ShakePoint>& pts, double x)
 }
 
 // Keyframes of p at `times` (clip frames, inside the clip): value(base value there, t); keyframes the clip had inside a
-// hit move with it. New keyframes in `landing` get Ease In (the slow end of a punch/flash).
+// hit move with it. New keyframes in `landing` get Ease In (the slow end of a punch/flash). New keyframes and those of
+// an earlier accent carry the mark of origin (Keyframe::accent), the clip's own ones stay without.
 void write(Clip& c, const Clip& before, AnimParam p, QVector<int> times, const QVector<Hit>& hits,
            const std::function<double(double, int)>& value, const QSet<int>& landing)
 {
@@ -110,9 +111,12 @@ void write(Clip& c, const Clip& before, AnimParam p, QVector<int> times, const Q
         if (t < 0 || t >= c.length()) continue;
         double v = value(Keys::valueAt(before, p, t), t);
         if (lo < hi) v = std::clamp(v, lo, hi);
-        const bool existed = Keys::keyAt(before, p, t);
+        const Keyframe* old = Keys::keyAt(before, p, t);
         Keys::setKey(c, p, t, v);
-        if (!existed && landing.contains(t)) Keys::setEase(c, {t}, KeyEase::EaseIn, {p});
+        if (!old && landing.contains(t)) Keys::setEase(c, {t}, KeyEase::EaseIn, {p});
+        if (old && !old->accent) continue;
+        for (Keyframe& k : c.keys[p])
+            if (k.frame == c.in + t) k.accent = true;
     }
 }
 

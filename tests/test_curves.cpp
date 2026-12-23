@@ -361,13 +361,18 @@ void testUi()
     auto yOf = [&](double v) { return int(std::lround(203 - (v - lo) / (hi - lo) * 91)); };
     auto xOf = [&](double t) { return int(std::lround(kH + t * ppf)); };
 
-    // Point at 80 by 10 frames to the right and 20 px up: one undo step, value rises
+    // Point at 80 by 10 frames to the right and 20 px up: one undo step, value rises. An accent's keyframe that is dragged
+    // is the user's from then on, the others keep their mark
+    project.edit("mark", [](Timeline& tl) {
+        for (Keyframe& key : tl.video[0].clips[0].keys[AnimParam::Opacity]) key.accent = true;
+    });
     const int undo0 = project.undoStack()->count();
     drag(tv, {xOf(80), yOf(80)}, {xOf(80) + int(10 * ppf), yOf(80) - 20});
     KeyTrack k = opacity();
     CHECK_EQ(k.size(), 2);
     CHECK_EQ(k.last().frame, 90);
     CHECK(k.last().value > 95 && k.last().value < 98);
+    CHECK(k.first().accent && !k.last().accent);
     CHECK_EQ(project.undoStack()->count(), undo0 + 1);
     CHECK(sel.keyClip() == 1 && sel.keyParam() == int(AnimParam::Opacity) && sel.keyTimes() == QSet<int>{90});
     project.undoStack()->undo();

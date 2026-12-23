@@ -468,6 +468,7 @@ void TimelineView::curveMove(const QPoint& pos, Qt::KeyboardModifiers mods)
             if (times.contains(key.frame - c->in)) {
                 key.frame += delta;
                 key.value = clampValue(param, key.value + dv);
+                if (delta != 0 || dv != 0) key.accent = false; // the user's from now on
                 moved << key;
             } else {
                 kept << key;

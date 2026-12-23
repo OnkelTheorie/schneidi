@@ -17,7 +17,7 @@ ones and the `help` call to make).
 **Music and sound effects are built in**, don't synthesize your own: edit ops `music_bed` (generated music: moods,
 length, bpm) and `sfx` (built-in sounds). An `adjustment` clip also changes titles on tracks below it: put titles on a
 track above it. `transform` without `at` on a clip with `accent` keyframes moves the whole curve, so the accents stay
-around the new zoom and place.
+around the new zoom and place; with keyframes you set yourself the clip's first frame gets the value.
 
 ## Open wish ("make a sick edit", "make it cool", no style given)
 

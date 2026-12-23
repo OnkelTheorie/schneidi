@@ -444,6 +444,27 @@ double valueAt(const Clip& c, AnimParam p, double t)
     return k.last().value;
 }
 
+double baseValue(const Clip& c, AnimParam p)
+{
+    const double first = valueAt(c, p, 0);
+    const auto it = c.keys.constFind(p);
+    if (it == c.keys.cend() || it->isEmpty()) return first;
+    const KeyTrack& k = *it;
+    // Inside an accent at the first frame? The keyframe in force there (the last one up to it, else the first one) and,
+    // between two, also the next one are the accent's
+    int i = 0;
+    while (i + 1 < k.size() && k[i + 1].frame <= c.in) ++i;
+    if (!k[i].accent) return first;
+    if (k[i].frame < c.in && i + 1 < k.size() && !k[i + 1].accent) return first;
+    // Accents on a value without keyframes rest on that value; next to the user's own keyframes only when the accent
+    // lands on it before the next of those
+    const double rest = staticValue(c, p);
+    if (std::all_of(k.cbegin(), k.cend(), [](const Keyframe& x) { return x.accent; })) return rest;
+    for (int j = i; j < k.size() && k[j].accent; ++j)
+        if (std::abs(k[j].value - rest) < 1e-6) return rest;
+    return first;
+}
+
 const Keyframe* keyAt(const Clip& c, AnimParam p, int t)
 {
     const auto it = c.keys.constFind(p);
@@ -474,6 +495,7 @@ void setKey(Clip& c, AnimParam p, int t, double v)
     KeyTrack& k = c.keys[p];
     for (Keyframe& x : k)
         if (x.frame == c.in + t) {
+            if (x.value != v) x.accent = false;
             x.value = v;
             return;
         }
@@ -619,6 +641,7 @@ void setEase(Clip& c, const QVector<int>& times, KeyEase ease, const QVector<Ani
         for (int i = 0; i < k.size(); ++i)
             if (times.contains(k[i].frame - c.in)) {
                 if (ease == KeyEase::Bezier && k[i].ease != KeyEase::Bezier) fresh << i;
+                if (k[i].ease != ease) k[i].accent = false;
                 k[i].ease = ease;
             }
         for (int i : fresh) autoHandles(k, i);
@@ -635,6 +658,7 @@ void autoHandles(KeyTrack& k, int i)
 {
     if (i < 0 || i >= k.size()) return;
     Keyframe& key = k[i];
+    key.accent = false;
     const Keyframe* prev = i > 0 ? &k[i - 1] : nullptr;
     const Keyframe* next = i + 1 < k.size() ? &k[i + 1] : nullptr;
     // Slope like Catmull-Rom; flat at peaks/valleys and at the ends (no overshoot)
@@ -670,6 +694,7 @@ void setHandle(KeyTrack& k, int i, bool out, double dt, double dv, bool broken)
 {
     if (i < 0 || i >= k.size()) return;
     Keyframe& key = k[i];
+    key.accent = false;
     if (key.ease != KeyEase::Bezier) { // take over the previous shape of both sides as handles
         derivedHandle(k, i, false, &key.inDt, &key.inDv);
         derivedHandle(k, i, true, &key.outDt, &key.outDv);
@@ -720,6 +745,7 @@ void move(Clip& c, const QVector<int>& times, int delta, const QVector<AnimParam
             if (times.contains(k.frame - c.in)) {
                 Keyframe m = k;
                 m.frame += delta;
+                m.accent = false;
                 moved << m;
             } else {
                 kept << k;

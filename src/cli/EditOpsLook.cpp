@@ -82,14 +82,8 @@ void clampToRange(AnimParam p, double* v)
 void setBase(Clip& c, AnimParam p, double v)
 {
     const bool animated = Keys::animated(c, p);
-    double old = animated ? Keys::valueAt(c, p, 0) : 0;
-    // An accent on the first frame peaks there: its base is the value it lands on again (an Ease In keyframe with
-    // the value without keyframes, Accents::apply), not the peak
-    if (animated) {
-        const double rest = Keys::staticValue(c, p);
-        for (const Keyframe& k : std::as_const(c.keys[p]))
-            if (k.ease == KeyEase::EaseIn && std::abs(k.value - rest) < 1e-6) old = rest;
-    }
+    // An accent on the first frame peaks there: its base is the value it lands on again, not the peak
+    const double old = animated ? Keys::baseValue(c, p) : 0;
     Keys::setStaticValue(c, p, v); // also with keyframes: the value without them, what `info` shows as transform
     if (!animated) return;
     const bool scale = (p == AnimParam::ZoomX || p == AnimParam::ZoomY) && std::abs(old) > 1e-9;
@@ -1481,7 +1475,9 @@ void addLookOps(QVector<OpDef>& ops)
                  "take it. reset:true sets all back first. "
                  "Values that have keyframes: with `at` a keyframe there; without `at` the whole curve follows (zoom "
                  "scaled, the others shifted by the difference at the clip start), so accents keep their shape around "
-                 "a new zoom or place. transform_on/crop_on/opacity_on:false switch that "
+                 "a new zoom or place: the first frame gets the value, with an `accent` on it the value the accent "
+                 "lands on (only while its keyframes are as the accent wrote them; "
+                 "accents from projects of versions before 0.30 count as set by hand). transform_on/crop_on/opacity_on:false switch that "
                  "Inspector section off (its values and keyframes stay but do not apply, e.g. to compare), true on "
                  "again; `info` shows them when off.",
                  opTransform, kClipKeys}
