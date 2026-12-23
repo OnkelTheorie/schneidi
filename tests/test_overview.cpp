@@ -2,15 +2,23 @@
 // `overview` (cli/AnalysisOverview.cpp): windows on whole seconds (a short rest joins the last one), sound level and
 // silent share, motion, cuts and brightness of a file (a cut from a moving test picture to black silence), the
 // clips and sound of a project, several files.
+#include "cli/AnalysisDetail.h"
 #include "cli/Commands.h"
 #include "cli/Mcp.h"
+#include "engine/AnalysisCache.h"
 
 #include "check.h"
 
+#include <QDirIterator>
+#include <QFile>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTemporaryDir>
+
+#include <algorithm>
+#include <limits>
+#include <vector>
 
 int main(int argc, char** argv)
 {
@@ -134,6 +142,76 @@ int main(int argc, char** argv)
         CHECK_EQ(run("overview", {{"file", media}, {"from", "5s"}, {"to", "3s"}})["failed"].toString(),
                  QString("BAD_ARGUMENT"));
         CHECK_EQ(run("overview", {{"file", media}, {"from", "10s"}})["failed"].toString(), QString("BAD_ARGUMENT"));
+    }
+
+    // A range reads only the pictures of the range, and says the same about them as the whole file does. 24 s with a
+    // cut every 4 s (the file is long enough to be decoded in several stretches at once), B-frames, long GOPs
+    {
+        const QString film = Check::makeMedia(
+            dir.filePath("film.mp4"),
+            {"-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=24", "-vf", "negate=enable='gte(mod(t,8),4)'", "-c:v",
+             "libx264", "-g", "50", "-bf", "3", "-pix_fmt", "yuv420p"});
+        if (!CHECK(!film.isEmpty())) return Check::result();
+        // Pictures measured so far, by the entries of the analysis cache
+        const auto measured = [] {
+            qint64 n = 0;
+            QDirIterator it(AnalysisCache::folder() + "/picture-scores", {"*.json"}, QDir::Files, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                QFile f(it.next());
+                if (!f.open(QIODevice::ReadOnly)) continue;
+                const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+                n += (o.contains("count") ? o : o["result"].toObject())["count"].toInteger();
+            }
+            return n;
+        };
+        const qint64 before = measured();
+        CHECK(before > 0);
+        // 12 s = a cut: its score needs the two pictures before the range
+        const QJsonObject part = run("overview", {{"file", film}, {"from", "12s"}, {"to", "14s"}, {"window", 5}, {"numbers", true}});
+        const qint64 read = measured() - before;
+        Check::report(read >= 50 && read <= 60, "overview from/to: pictures measured", __FILE__, __LINE__,
+                      QString("%1 for a range of 50").arg(read));
+        const QJsonArray all = run("overview", {{"file", film}, {"window", 5}, {"numbers", true}})["windows"].toArray();
+        const QJsonArray some = part["windows"].toArray();
+        if (CHECK_EQ(all.size(), 120) && CHECK_EQ(some.size(), 10)) {
+            for (int i = 0; i < 10; ++i) CHECK(some[i] == all[60 + i]);
+            CHECK_EQ(some[0].toObject()["cuts"].toInt(), 1);
+            CHECK(some[1].toObject()["motion"].toInt() > 0);
+        }
+
+        // The scores themselves are exactly those of the whole file, in every part: from the start, across the
+        // stretches decoded at once, up to the end, behind it, and right after a picture that stood for 9 s
+        const QString still = Check::makeMedia(
+            dir.filePath("still.mkv"), {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=20", "-vf",
+                                        "select='not(between(t,5.01,13.99))'", "-fps_mode", "vfr", "-c:v", "libx264", "-g",
+                                        "50", "-bf", "3", "-pix_fmt", "yuv420p"});
+        if (!CHECK(!still.isEmpty())) return Check::result();
+        using Cli::detail::PictureScore;
+        const double inf = std::numeric_limits<double>::infinity();
+        for (const QString& file : {film, still}) {
+            const Cli::detail::MediaSource m = Cli::detail::openMedia({{"file", file}});
+            const QVector<QPair<double, double>> parts{{0, 3}, {3.98, 4.5}, {14, 15}, {2, 17}, {18.5, inf}, {30, 40}};
+            // The parts first: with the whole file in the cache they would come from there
+            QVector<std::vector<PictureScore>> got;
+            for (const auto& [from, to] : parts) got << Cli::detail::pictureScores(m, 96, {}, from, to);
+            const std::vector<PictureScore> whole = Cli::detail::pictureScores(m, 96, {});
+            for (int k = 0; k < 2; ++k) { // measured, then out of the whole file's entry
+                for (int i = 0; i < parts.size(); ++i) {
+                    const auto [from, to] = parts[i];
+                    std::vector<PictureScore> want;
+                    for (const PictureScore& p : whole)
+                        if (p.seconds >= from && p.seconds < to) want.push_back(p);
+                    const std::vector<PictureScore> have = k ? Cli::detail::pictureScores(m, 96, {}, from, to) : got[i];
+                    const bool same = std::equal(have.begin(), have.end(), want.begin(), want.end(),
+                                                 [](const PictureScore& a, const PictureScore& b) {
+                                                     return a.seconds == b.seconds && a.score == b.score && a.luma == b.luma;
+                                                 });
+                    Check::report(same && have.empty() == (i == 5), "scores of a part = those of the whole file", __FILE__,
+                                  __LINE__, QString("%1 part %2: %3 pictures, expected %4")
+                                                .arg(file).arg(i).arg(have.size()).arg(want.size()));
+                }
+            }
+        }
     }
 
     // Time range on a project

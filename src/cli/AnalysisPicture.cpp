@@ -114,11 +114,22 @@ namespace {
 // Raise when the scores of the same file come out differently (old cache entries are then ignored)
 constexpr int kScoresVersion = 1;
 
-std::vector<PictureScore> measureScores(const MediaSource& m, int width, const std::function<void(double)>& progress)
+std::vector<PictureScore> within(std::vector<PictureScore> v, double from, double to)
+{
+    std::erase_if(v, [&](const PictureScore& p) { return (from > 0 && p.seconds < from) || p.seconds >= to; });
+    return v;
+}
+
+std::vector<PictureScore> measureScores(const MediaSource& m, int width, const std::function<void(double)>& progress,
+                                        double from, double to, double lead = 0.5)
 {
     const std::atomic<bool>* stop = cancelFlag(); // stops with the review render too (the callbacks may run elsewhere)
-    if (ffmpegAnalysis()) return scoresFfmpeg(m, width, progress);
+    if (ffmpegAnalysis()) return within(scoresFfmpeg(m, width, progress), from, to); // the comparison: always all of it
     Video::Scan::Options o;
+    // A score needs the two pictures before (its difference and the one before that): the scan starts a little earlier
+    // and hands the first picture there its previous one
+    o.from = from > 0 ? std::max(0.0, from - lead) : 0;
+    o.to = to;
     o.width = width;
     o.height = -2;
     o.format = AV_PIX_FMT_YUV420P;
@@ -138,6 +149,10 @@ std::vector<PictureScore> measureScores(const MediaSource& m, int width, const s
     if (stop && stop->load()) fail("CANCELED", "canceled");
     if (!r.ok) fail("DECODE_FAILED", "could not read the video of " + m.info.path + ": " + r.error);
     std::sort(out.begin(), out.end(), [](const PictureScore& a, const PictureScore& b) { return a.seconds < b.seconds; });
+    // No picture between the scan's start and `from` (one that stood still for longer): start earlier
+    if (o.from > 0 && !out.empty() && out.back().seconds >= from
+        && (out.front().seconds >= from || out.front().score == kNoScore))
+        return measureScores(m, width, progress, from, to, lead * 8);
     // Scene score as ffmpeg's select filter defines it: the smaller of the difference to the picture before and its
     // change against the difference before (a pan changes every picture alike: not a cut), in 0..1
     double before = 0;
@@ -150,28 +165,37 @@ std::vector<PictureScore> measureScores(const MediaSource& m, int width, const s
         s.score = std::clamp(std::min(mad, std::abs(mad - before)) / 100.0, 0.0, 1.0);
         before = mad;
     }
-    return out;
+    return within(std::move(out), from, to);
 }
 
 } // namespace
 
-std::vector<PictureScore> pictureScores(const MediaSource& m, int width, const std::function<void(double)>& progress)
+std::vector<PictureScore> pictureScores(const MediaSource& m, int width, const std::function<void(double)>& progress,
+                                        double from, double to)
 {
     // Per file in the analysis cache: `scenes` with other thresholds, highlights and the moments of a second recipe
     // read the same scores (the way of reading is part of the key: ffmpeg's are the comparison)
-    const QJsonObject options{{"width", width}, {"way", ffmpegAnalysis() ? "ffmpeg" : "own"}};
-    const AnalysisCache::Key key = AnalysisCache::key("picture-scores", m.info.path, options, kScoresVersion);
-    if (const auto hit = AnalysisCache::get(key)) {
+    QJsonObject options{{"width", width}, {"way", ffmpegAnalysis() ? "ffmpeg" : "own"}};
+    AnalysisCache::Key key = AnalysisCache::key("picture-scores", m.info.path, options, kScoresVersion);
+    auto hit = AnalysisCache::get(key);
+    const bool part = from > 0 || !std::isinf(to);
+    if (part && !hit) { // the whole file is not known: a part has an entry of its own
+        options["from"] = from;
+        if (!std::isinf(to)) options["to"] = to;
+        key = AnalysisCache::key("picture-scores", m.info.path, options, kScoresVersion);
+        hit = AnalysisCache::get(key);
+    }
+    if (hit) {
         // seconds, score, luma of each picture in a row
         const std::vector<double> v = AnalysisCache::unpackDoubles((*hit)["scores"]);
         if (v.size() % 3 == 0 && (*hit)["count"].toInteger(-1) == qint64(v.size() / 3)) {
             std::vector<PictureScore> out(v.size() / 3);
             for (size_t i = 0; i < out.size(); ++i) out[i] = {v[3 * i], v[3 * i + 1], v[3 * i + 2]};
             if (progress) progress(1.0);
-            return out;
+            return within(std::move(out), from, to);
         }
     }
-    std::vector<PictureScore> out = measureScores(m, width, progress);
+    std::vector<PictureScore> out = measureScores(m, width, progress, from, to);
     std::vector<double> v;
     v.reserve(out.size() * 3);
     for (const PictureScore& p : out) v.insert(v.end(), {p.seconds, p.score, p.luma});
