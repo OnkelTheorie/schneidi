@@ -8,6 +8,7 @@ class QAction;
 class QListWidget;
 class QPushButton;
 class QLabel;
+struct RenderJob;
 
 // Render queue on the right of the Deliver page: jobs as cards with name, settings, range, target and status
 // (progress bar while rendering). "Render all" resp. "Render selection", stop; drag jobs to change the order;
@@ -16,6 +17,10 @@ class QLabel;
 class RenderQueuePanel : public QWidget {
     Q_OBJECT
 public:
+    // A finished job whose file is too loud (RenderJob::sound): the master limiter of the timeline it was rendered from
+    // on and at the ceiling that solves it, one undo step. false = nothing to do (also when it is there already)
+    bool canLowerLimiter(int id) const;
+    void lowerLimiter(int id);
     void setBelowSettings(bool on); // the empty hint says where the settings are
     RenderQueuePanel(Project* project, RenderQueue* queue, QWidget* parent = nullptr);
 
@@ -46,7 +51,9 @@ private:
     void updateButton();
     void contextMenu(const QPoint& pos);
     void jobDoubleClicked(int id);
+    bool limiterLowered(const RenderJob& job) const;
 
+    QVector<int> m_lowered; // too loud jobs shown with the limiter lowered meanwhile
     Project* m_project;
     RenderQueue* m_queue;
     QLabel* m_title;

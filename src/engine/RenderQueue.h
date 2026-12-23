@@ -80,6 +80,15 @@ public:
     using ReviewMarks = std::function<Overlay(const ProjectData& project, int sequence, const std::atomic<bool>& cancel)>;
     static void setReviewMarks(ReviewMarks make);
 
+    // After a job is done its file's sound is measured in the background (AudioAnalysis::finishedSound) and noted with
+    // the job (RenderJob::sound); the next job does not wait for it. Nothing is noted for files without (audible)
+    // sound, review renders, or when the file cannot be read. It stops when the job goes, is rendered again or another
+    // job writes the same file.
+    bool isMeasuring() const { return !m_measuring.isEmpty(); }
+    // Tests: something else than AudioAnalysis::finishedSound ({} = that again)
+    using SoundCheck = std::function<std::optional<FinishedSound>(const QString& path, const std::function<bool(double)>& goOn)>;
+    static void setSoundCheck(SoundCheck check);
+
 signals:
     void progress(int jobId, int percent); // percent 0 = preparing has ended, frames are rendered
     void preparing(int jobId);             // a job starts: preparing (isPreparing()) until its first progress()
@@ -88,10 +97,21 @@ signals:
     void finished(int done, int failed); // queue finished resp. canceled
 
 private:
+    // The timeline of the running job as it is rendered, to measure the finished file's sound
+    struct RenderedMix {
+        ProjectFormat format;
+        Timeline timeline;
+        int from = 0, to = 0;
+    };
+
     void next();
     bool launch(); // starts the exporter for m_current; false = failed at once (status set)
     void makeReviewMarks(const RenderJob& job); // in a worker thread, then launch() again with m_overlay
     void onExportFinished(bool ok, const QString& message);
+    void measureSound(const RenderJob& job, RenderedMix mix); // in a worker thread
+    void dropStaleMeasurements(); // cancels those whose job is gone, waits or renders again
+    // Measurements still reading `path` are canceled; true = launch() comes again when they have let go of it
+    bool waitForFile(const QString& path);
     // A job with a size limit came out larger: renders it once more at a lower rate (true = started that)
     bool retryForSize(int id);
     // sourceBitrateK >= 0: quality "like source" aimed at it (0 = unknown, "High"); kept with the job
@@ -116,6 +136,15 @@ private:
         QPointer<QThread> thread;
         std::shared_ptr<std::atomic<bool>> cancel;
     };
+    std::optional<RenderedMix> m_mix;
+    struct Measuring {
+        QPointer<QThread> thread;
+        std::shared_ptr<std::atomic<bool>> cancel;
+        int job = 0, token = 0;
+        QString path;
+    };
+    QVector<Measuring> m_measuring; // still running, the canceled ones too
+    bool m_fileWait = false;        // the current job waits for a canceled measurement to let go of its file
     QVector<MarksThread> m_threads; // still running mark threads (canceled and waited for when the queue goes)
     int m_done = 0, m_failed = 0;
     bool m_canceling = false;

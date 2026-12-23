@@ -5,6 +5,7 @@
 // and ducking. The sound comes from the own audio engine (Audio::Mixer, the same mix as the export).
 
 #include "core/Ducking.h"
+#include "core/FinishedSound.h"
 #include "core/ProjectFormat.h"
 #include "core/Types.h"
 
@@ -41,6 +42,13 @@ std::optional<Loudness> clipLoudness(const ProjectFormat& format, const Clip& cl
 // Loudness and true peak of a media file's audio stream as it is, over all its channels: the check of a finished
 // render (a lossy encoder goes over the peaks of the mix it was given). nullopt = no such stream, unreadable or canceled.
 std::optional<Loudness> fileLoudness(const QString& path, int stream = 0, const std::function<bool(double)>& progress = {});
+
+// The sound of a finished export: fileLoudness of its (first) stream and, when that is too loud, the mix it was rendered
+// from ([from, to) of `timeline`) for the limiter ceiling that solves it. writtenChannels = as the exporter wrote it.
+// nullopt = no sound, unreadable, read errors or canceled.
+std::optional<FinishedSound> finishedSound(const QString& path, const ProjectFormat& format, const Timeline& timeline,
+                                           int from, int to, int writtenChannels,
+                                           const std::function<bool(double)>& progress = {});
 
 // "Normalize audio levels": the level of every clip in `ids` (sample peak dBFS, or with loudness the integrated
 // LUFS), without its volume; with loudness also the true peaks and the loudness of all clips together (the reference

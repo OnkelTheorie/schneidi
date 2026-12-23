@@ -4,6 +4,7 @@
 // Data + JSON only; rendering happens in engine/RenderQueue (via the Exporter).
 
 #include "core/ColorSpace.h"
+#include "core/FinishedSound.h"
 #include "core/ProjectFormat.h"
 
 #include <QJsonArray>
@@ -215,6 +216,11 @@ struct RenderJob {
     // (0 = unknown / other quality)
     int sourceBitrateK = 0;
     qint64 renderMs = 0; // duration of the last render
+    // Of this session only, not in the project file (the file may have changed since) and not part of ==: the finished
+    // file's sound, measured after the render, and the token of the measurement still running for this very job
+    // (0 = none; ids come back after a job was deleted, tokens do not). See Project::noteRenderSound.
+    std::optional<FinishedSound> sound;
+    int soundCheck = 0;
 
     bool operator==(const RenderJob& o) const;
 };

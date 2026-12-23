@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/AudioAnalysis.h"
 
+#include "core/ChannelLayout.h"
 #include "core/Loudness.h"
 #include "core/TimelineOps.h"
 #include "engine/AudioEvents.h"
@@ -254,6 +255,26 @@ std::optional<Loudness> fileLoudness(const QString& path, int stream, const std:
     // The peaks between the last samples: the meter's filter runs out (the loudness counts the file alone)
     m.truePeak.add(TruePeakMeter::kTaps - 1, ch, kRate, [](int, int) { return 0.f; });
     return m.result();
+}
+
+std::optional<FinishedSound> finishedSound(const QString& path, const ProjectFormat& format, const Timeline& timeline,
+                                           int from, int to, int writtenChannels,
+                                           const std::function<bool(double)>& progress)
+{
+    const auto file = fileLoudness(path, 0, progress);
+    if (!file) return std::nullopt;
+    FinishedSound s;
+    s.truePeakDb = file->truePeakDb;
+    s.integratedLufs = file->integrated;
+    if (!s.tooLoud()) return s;
+    const int channels = writtenChannels == ChannelLayout::valid(format.audioChannels) ? 0 : writtenChannels;
+    const auto mix = timelineLoudness(format, timeline, from, to, progress, nullptr, channels);
+    s.mixMeasured = mix.has_value();
+    s.mixPeakDb = mix                      ? mix->truePeakDb
+                  : timeline.masterLimiter ? timeline.masterLimiterDb
+                                           : FinishedSound::kMaxTruePeakDb;
+    s.ceilingDb = s.neededCeilingDb();
+    return s;
 }
 
 std::optional<Loudness> timelineLoudness(const ProjectFormat& format, const Timeline& timeline, int from, int to,

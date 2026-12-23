@@ -115,6 +115,16 @@ public:
         range->setObjectName("jobRange"); // (tests)
         summary->setObjectName("jobSummary"); // (tests)
         message->setStyleSheet(QString("color: %1; font-size: 8pt;").arg(Theme::warning.name()));
+        // The finished file's sound: the values, and above the limit what to do (a whole sentence: it wraps)
+        sound = new ElidedLabel;
+        sound->setObjectName("jobSound");
+        sound->setStyleSheet(QString("color: %1; font-size: 8pt;").arg(Theme::textDim.name()));
+        lay->addWidget(sound);
+        soundNote = new QLabel;
+        soundNote->setObjectName("jobSoundNote");
+        soundNote->setWordWrap(true);
+        soundNote->setStyleSheet(QString("color: %1; font-size: 8pt;").arg(Theme::warning.name()));
+        lay->addWidget(soundNote);
         progress = new QProgressBar;
         progress->setRange(0, 100);
         progress->setTextVisible(false);
@@ -125,8 +135,14 @@ public:
         lay->addWidget(progress);
         setAttribute(Qt::WA_TransparentForMouseEvents); // selection/context menu are handled by the list
     }
-    ElidedLabel *title, *summary, *range, *path, *message;
-    QLabel* status;
+    // Height at the list's width (the note wraps; the list's border takes a pixel on every side)
+    int heightAt(int width) const
+    {
+        soundNote->ensurePolished(); // its own font size
+        return layout()->hasHeightForWidth() ? layout()->totalHeightForWidth(width - 2) + 2 : sizeHint().height();
+    }
+    ElidedLabel *title, *summary, *range, *path, *message, *sound;
+    QLabel *status, *soundNote;
     QProgressBar* progress;
 };
 
@@ -141,6 +157,8 @@ QString statusColor(RenderStatus s)
 }
 
 constexpr int kIdRole = Qt::UserRole + 1;
+
+QString decibels(double db) { return QString::number(db, 'f', 1).replace('.', I18n::decimalPoint()); }
 
 // The job list: dragging jobs reorders the queue. The list does not move its items itself, the panel changes the
 // project's queue and rebuilds the cards in the new order.
@@ -283,6 +301,13 @@ RenderQueuePanel::RenderQueuePanel(Project* project, RenderQueue* queue, QWidget
     connect(m_list, &QWidget::customContextMenuRequested, this, &RenderQueuePanel::contextMenu);
     connect(m_project, &Project::renderQueueChanged, this, &RenderQueuePanel::rebuild);
     connect(m_project, &Project::sequencesChanged, this, &RenderQueuePanel::rebuild); // timeline name
+    // The limiter was set (or that undone): a too loud job's sentence says what is left to do
+    connect(m_project, &Project::timelineChanged, this, [this] {
+        QVector<int> lowered;
+        for (const RenderJob& j : m_project->renderQueue())
+            if (limiterLowered(j)) lowered << j.id;
+        if (lowered != m_lowered) rebuild();
+    });
     connect(m_queue, &RenderQueue::runningChanged, this, &RenderQueuePanel::updateButton);
     connect(m_queue, &RenderQueue::progress, this, [this](int id, int percent) {
         for (int i = 0; i < m_list->count(); ++i)
@@ -308,6 +333,7 @@ void RenderQueuePanel::rebuild()
 {
     const QVector<int> selected = selectedJobs();
     m_list->clear();
+    m_lowered.clear();
     const auto& jobs = m_project->renderQueue();
     for (int n = 0; n < jobs.size(); ++n) {
         const RenderJob& j = jobs[n];
@@ -333,6 +359,28 @@ void RenderQueuePanel::rebuild()
         // The whole settings line (the card's may be cut off at its end)
         itemTip += '\n' + shown.summary(size, j.sourceBitrateK);
         if (j.status == RenderStatus::Done) itemTip += '\n' + T("Doppelklick: im Dateimanager zeigen");
+        const std::optional<FinishedSound> sound = j.status == RenderStatus::Done ? j.sound : std::nullopt;
+        if (sound) {
+            const bool brief = sound->integratedLufs <= -200; // shorter than the loudness needs
+            card->sound->setFullText(brief ? T("True Peak %1 dBTP").arg(decibels(sound->truePeakDb))
+                                           : T("Lautheit %1 LUFS, True Peak %2 dBTP")
+                                                 .arg(decibels(sound->integratedLufs), decibels(sound->truePeakDb)));
+            itemTip += "\n\n" + card->sound->fullText() + '\n'
+                       + T("Lautheit: wie laut die ganze Datei wirkt. True Peak: ihre höchste Spitze; über −1 dBTP kann es "
+                           "verzerren, wenn eine Plattform die Datei umwandelt.");
+        }
+        card->sound->setVisible(sound.has_value());
+        const bool lowered = sound && limiterLowered(j);
+        if (sound && sound->tooLoud()) {
+            card->soundNote->setText(
+                lowered ? T("Der Limiter steht jetzt auf %1 dB: noch einmal rendern.")
+                              .arg(decibels(m_project->sequence(j.sequence)->timeline.masterLimiterDb))
+                        : T("Kann nach dem Hochladen verzerren: im Mischpult den Limiter auf %1 dB stellen und noch einmal "
+                            "rendern.").arg(decibels(sound->ceilingDb)));
+            if (canLowerLimiter(j.id)) itemTip += '\n' + T("Rechtsklick: Limiter auf %1 dB stellen").arg(decibels(sound->ceilingDb));
+        }
+        card->soundNote->setVisible(sound && sound->tooLoud());
+        if (lowered) m_lowered << j.id;
         item->setToolTip(itemTip); // the list shows it (the card lets the mouse through)
         const bool current = j.status == RenderStatus::Rendering && m_queue->currentJob() == j.id;
         card->status->setText(current && m_queue->isPreparing() ? T("Wird vorbereitet …")
@@ -370,7 +418,8 @@ void RenderQueuePanel::rebuild()
                                      ? m_queue->currentProgress()
                                      : 0);
         card->progress->setVisible(j.status == RenderStatus::Rendering || j.status == RenderStatus::Done);
-        item->setSizeHint(QSize(m_list->viewport()->width() - 4, card->sizeHint().height()));
+        const int width = m_list->viewport()->width() - 4;
+        item->setSizeHint(QSize(width, card->heightAt(width)));
         m_list->setItemWidget(item, card);
         item->setSelected(selected.contains(j.id));
     }
@@ -425,6 +474,48 @@ void RenderQueuePanel::removeJobs(const QVector<int>& ids)
     m_project->setRenderQueue(q);
 }
 
+// A too loud job whose timeline has the limiter at the ceiling it needs by now
+bool RenderQueuePanel::limiterLowered(const RenderJob& j) const
+{
+    if (j.status != RenderStatus::Done || !j.sound || !j.sound->tooLoud()) return false;
+    const Sequence* s = m_project->sequence(j.sequence);
+    return s && s->timeline.masterLimiter && s->timeline.masterLimiterDb <= j.sound->ceilingDb + 1e-6;
+}
+
+bool RenderQueuePanel::canLowerLimiter(int id) const
+{
+    for (const RenderJob& j : m_project->renderQueue())
+        if (j.id == id)
+            return j.status == RenderStatus::Done && j.sound && j.sound->tooLoud() && m_project->sequence(j.sequence)
+                   && !limiterLowered(j);
+    return false;
+}
+
+void RenderQueuePanel::lowerLimiter(int id)
+{
+    if (!canLowerLimiter(id)) return;
+    int sequence = 0;
+    double ceiling = 0;
+    for (const RenderJob& j : m_project->renderQueue())
+        if (j.id == id) {
+            sequence = j.sequence;
+            ceiling = j.sound->ceilingDb;
+        }
+    const auto set = [ceiling](Timeline& tl) {
+        tl.masterLimiter = true;
+        tl.masterLimiterDb = ceiling;
+    };
+    if (sequence == m_project->currentSequence()) {
+        m_project->edit(T("Limiter-Obergrenze"), set);
+        return;
+    }
+    // The job's timeline, not the open one (which stays open)
+    m_project->editSequences(T("Limiter-Obergrenze"), [&](QVector<Sequence>& list, int&) {
+        for (Sequence& s : list)
+            if (s.id == sequence) set(s.timeline);
+    });
+}
+
 void RenderQueuePanel::moveJobs(const QVector<int>& ids, int beforeId)
 {
     const int running = m_queue->isRunning() ? m_queue->currentJob() : 0;
@@ -460,7 +551,9 @@ bool RenderQueuePanel::eventFilter(QObject* obj, QEvent* e)
     if (obj == m_list->viewport() && e->type() == QEvent::Resize)
         for (int i = 0; i < m_list->count(); ++i) {
             QListWidgetItem* item = m_list->item(i);
-            item->setSizeHint(QSize(m_list->viewport()->width() - 4, item->sizeHint().height()));
+            const int width = m_list->viewport()->width() - 4;
+            const auto* card = static_cast<JobCard*>(m_list->itemWidget(item));
+            item->setSizeHint(QSize(width, card ? card->heightAt(width) : item->sizeHint().height()));
         }
     if (obj == m_renderBtn && (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseButtonRelease ||
                                e->type() == QEvent::MouseButtonDblClick)) {
@@ -484,6 +577,12 @@ void RenderQueuePanel::contextMenu(const QPoint& pos)
     QMenu menu(this);
     QAction* render = menu.addAction(T("Rendern"), this, [this, ids] { m_queue->start(ids); });
     render->setEnabled(!ids.isEmpty() && !running);
+    if (ids.size() == 1 && canLowerLimiter(ids.first()))
+        for (const RenderJob& j : m_project->renderQueue())
+            if (j.id == ids.first())
+                menu.addAction(T("Limiter auf %1 dB stellen").arg(decibels(j.sound->ceilingDb)), this,
+                               [this, id = j.id] { lowerLimiter(id); })
+                    ->setObjectName("lowerLimiter");
     QAction* load = menu.addAction(T("Einstellungen laden"), this, [this, ids] { emit loadJobRequested(ids.first()); });
     load->setEnabled(ids.size() == 1);
     QAction* reset = menu.addAction(T("Wieder auf „Wartet“ setzen"), this, [this, ids] {

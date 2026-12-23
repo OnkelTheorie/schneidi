@@ -1252,6 +1252,18 @@ void Project::setRenderQueue(const QVector<RenderJob>& jobs)
     markModified();
 }
 
+void Project::noteRenderSound(int jobId, int check, const std::optional<FinishedSound>& sound)
+{
+    for (RenderJob& j : m_renderQueue) {
+        if (j.id != jobId) continue;
+        const bool visible = j.sound.has_value() || sound.has_value();
+        j.soundCheck = check;
+        j.sound = sound;
+        if (visible) emit renderQueueChanged();
+        return;
+    }
+}
+
 void Project::setFixedFormat(bool resolution, bool frameRate)
 {
     if (resolution == m_fixedResolution && frameRate == m_fixedFrameRate) return;

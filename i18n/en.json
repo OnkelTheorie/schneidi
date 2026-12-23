@@ -4484,5 +4484,11 @@
  "Gilt für: %1": "Applies to: %1",
  "Vorlieben ruhen: „KI an mich anpassen“ ist aus.": "Preferences are paused: “Adapt the AI to me” is off.",
  "Eine Notiz wurde anderswo geändert – die Liste wurde neu geladen.": "A note was changed elsewhere – the list has been reloaded.",
- "Mindestens eine Notiz wurde anderswo geändert – die Liste wurde neu geladen.": "At least one note was changed elsewhere – the list has been reloaded."
+ "Mindestens eine Notiz wurde anderswo geändert – die Liste wurde neu geladen.": "At least one note was changed elsewhere – the list has been reloaded.",
+ "True Peak %1 dBTP": "True peak %1 dBTP",
+ "Lautheit: wie laut die ganze Datei wirkt. True Peak: ihre höchste Spitze; über −1 dBTP kann es verzerren, wenn eine Plattform die Datei umwandelt.": "Loudness: how loud the whole file sounds. True peak: its highest peak; above −1 dBTP it may distort when a platform converts the file.",
+ "Der Limiter steht jetzt auf %1 dB: noch einmal rendern.": "The limiter is at %1 dB now: render again.",
+ "Kann nach dem Hochladen verzerren: im Mischpult den Limiter auf %1 dB stellen und noch einmal rendern.": "May distort after uploading: set the limiter in the mixer to %1 dB and render again.",
+ "Rechtsklick: Limiter auf %1 dB stellen": "Right-click: set the limiter to %1 dB",
+ "Limiter auf %1 dB stellen": "Set Limiter to %1 dB"
 }
