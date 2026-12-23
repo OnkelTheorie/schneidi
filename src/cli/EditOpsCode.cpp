@@ -12,6 +12,7 @@
 #include <QFileInfo>
 #include <QImageReader>
 #include <QJsonArray>
+#include <QSet>
 
 #include <algorithm>
 #include <cmath>
@@ -216,15 +217,40 @@ QJsonObject codeJson(const TitleStyle& t)
     return o;
 }
 
+QString codeClipError(const Clip& c, const ProjectFormat& f)
+{
+    CodeScene::Images images = readImages(c.title.code);
+    for (auto it = c.title.code.images.cbegin(); it != c.title.code.images.cend(); ++it)
+        if (!QFileInfo::exists(it.value())) images.remove(it.key()); // gone: the render has no picture either
+    const double fps = f.rate.fps();
+    const CodeScene::Report r = CodeScene::check(c.title.code, f, c.in / fps, c.length() / fps, images);
+    return r.outcome.ok ? QString() : r.outcome.text();
+}
+
+void forgetCodeErrors(const Timeline& tl)
+{
+    const auto scan = [](const Timeline& t) {
+        for (const Track& track : t.video)
+            for (const Clip& c : track.clips)
+                if (c.isTitle() && c.title.isCode()) CodeScene::retry(c.title.code);
+    };
+    scan(tl);
+    if (tl.nested)
+        for (const Timeline& t : *tl.nested) scan(t);
+}
+
 QJsonArray codeErrorsJson(const Timeline& tl)
 {
     QJsonArray out;
+    QSet<int> seen; // the open timeline can be among the nested ones too
     const auto scan = [&](const Timeline& t) {
         for (const Track& track : t.video)
             for (const Clip& c : track.clips)
-                if (c.isTitle() && c.title.isCode())
-                    if (const Picture::CodeScene::Outcome o = Picture::CodeScene::lastError(c.title.code); !o.ok)
+                if (c.isTitle() && c.title.isCode() && !seen.contains(c.id))
+                    if (const Picture::CodeScene::Outcome o = Picture::CodeScene::lastError(c.title.code); !o.ok) {
+                        seen << c.id;
                         out << QJsonObject{{"clip", c.id}, {"error", o.text()}};
+                    }
     };
     scan(tl);
     if (tl.nested)

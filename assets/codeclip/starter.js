@@ -15,14 +15,12 @@ function draw(ctx, t, w, h, input) {
   ctx.translate(w / 2, h / 2);
   ctx.textAlign = "center";
 
-  // 0 s: the title, a line draws itself under it
-  ctx.globalAlpha = progress(t, 0, 0.3);
+  // The title is there from the first picture on, a line draws itself under it
   ctx.font = `800 ${9 * u}px sans-serif`;
   ctx.fillStyle = "#f4f1ea";
   ctx.fillText(input.title, 0, -33 * u, 90 * u);
-  ctx.globalAlpha = 1;
   ctx.fillStyle = input.tint;
-  const line = 30 * u * ease.out(progress(t, 0.2, 0.5));
+  const line = 30 * u * ease.out(progress(t, 0, 0.5));
   ctx.fillRect(-line / 2, -28 * u, line, 0.8 * u);
 
   // 0.6 s: the first bar grows; 1.8 s: the second one passes it

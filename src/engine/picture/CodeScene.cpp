@@ -515,7 +515,7 @@ void paint(uint8_t* rgba, int w, int h, QPoint origin, QSize output, const CodeS
         message = why();
     } else if (!CodeTrust::isTrusted(code.source)) {
         title = T("Code-Clip nicht ausgeführt");
-        message = T("Der Code stammt aus einem fremden Projekt und wurde noch nicht erlaubt (Inspector › Code).");
+        message = T("Der Code stammt aus einem fremden Projekt und wurde noch nicht erlaubt (Inspektor › Code).");
     } else {
         Record known;
         {

@@ -1296,7 +1296,7 @@ void EffectsLibrary::rebuild()
                                       true, {"credits", "Rolltitel", "roll", "Laufschrift", "crawl", "scroll", "Nachspann"}},
                                 Entry{T("Code-Clip"), kCodeData, cachedIcon("title:code", [] { return titleIcon(TitleKind::Code); }),
                                       T("Bild, das ein kleines Programm zeichnet (JavaScript): animierte Diagramme, "
-                                        "Vergleiche, Abläufe; Code und Werte im Inspector"),
+                                        "Vergleiche, Abläufe; Code und Werte im Inspektor"),
                                       true, {"code", "script", "javascript", "canvas", "animation", "Diagramm"}},
                                 Entry{T("Einstellungsebene"), kAdjustmentData, cachedIcon("title:adjustment", [] { return adjustmentIcon(); }),
                                       T("Clip ohne eigenes Bild: seine Effekte, Farbe, Zoom und Deckkraft wirken auf alle "

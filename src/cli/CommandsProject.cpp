@@ -1325,6 +1325,7 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
     }
     job.size = job.settings.outputSize(s.project.timelineFormat().size());
     Timeline tl = s.project.renderTimeline();
+    forgetCodeErrors(tl);
     // Tracks left out of this render only (a voice-over, a music bed): the project keeps its mixer
     for (const QJsonValue& v : a["mute_tracks"].toArray()) {
         TrackKind k = TrackKind::Video;

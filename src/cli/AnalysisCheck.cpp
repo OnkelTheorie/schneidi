@@ -7,6 +7,7 @@
 #include "core/BrandKit.h"
 #include "core/ChannelLayout.h"
 #include "core/CodeTrust.h"
+#include "engine/picture/CodeScene.h"
 #include "core/CompGraph.h"
 #include "core/EffectRegistry.h"
 #include "core/ExportCheck.h"
@@ -907,6 +908,18 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
                                                  T("Effekt „%1“ wird hier übersprungen: %2").arg(e.effectId, why),
                                                  std::max(from, c.start), std::min(to, c.end()), c.id};
                 }
+            }
+        // Code clips whose script fails somewhere in the clip (trusted ones; edit refuses such a script, but values,
+        // pictures or the format may have changed since)
+        for (const Track& t : tl.video)
+            for (const Clip& c : t.clips) {
+                if (t.hidden || !c.enabled || c.end() <= from || c.start >= to || !c.isTitle() || !c.title.isCode()) continue;
+                if (!Picture::CodeScene::available() || !CodeTrust::isTrusted(c.title.code.source)) continue;
+                const QString error = codeClipError(c, f);
+                if (error.isEmpty()) continue;
+                issues << ExportCheck::Issue{ExportCheck::Severity::Error, "code_error",
+                                             T("Code-Clip „%1“ zeigt statt seines Bildes einen Hinweis: %2").arg(c.displayName(), error),
+                                             std::max(from, c.start), std::min(to, c.end()), c.id};
             }
         // Custom code the user did not confirm (a project or recipe from someone else, core/CodeTrust.h): kept but not
         // run until trusted (render/edit/open with trust_custom_code:true, or "Ausführen" in the app). Only what the render uses: enabled clips on shown tracks of the open timeline and the sequences its

@@ -193,6 +193,14 @@ int main(int argc, char** argv)
     };
     CHECK(near(fileColor(out), Qt::red));
 
+    // A picture gone since: check names the clip, render its error (the op itself refuses such a script)
+    CHECK(!QJsonDocument(run("check", {{"source", g_project}})).toJson().contains("code_error"));
+    CHECK(QFile::rename(dir.filePath("logo.png"), dir.filePath("away.png")));
+    CHECK(QJsonDocument(run("check", {{"source", g_project}})).toJson().contains("code_error"));
+    CHECK_EQ(run("render", {{"project", g_project}, {"out", dir.filePath("gone.mp4")}})["code_errors"].toArray().size(), 1);
+    CHECK(QFile::rename(dir.filePath("away.png"), dir.filePath("logo.png")));
+    CHECK(!run("render", {{"project", g_project}, {"out", dir.filePath("back.mp4")}}).contains("code_errors")); // forgotten
+
     // Another computer: kept, not run, said everywhere; sending the same code back does not make it the caller's
     CodeTrust::resetForTests();
     QSettings().remove("trust");

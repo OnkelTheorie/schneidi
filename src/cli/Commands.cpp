@@ -1898,7 +1898,7 @@ const QVector<Command>& commands()
                   "(before rendering): missing media files, effects this version does not have (missing_effect: kept "
                   "in the project, skipped when rendering - e.g. frei0r plugins of old projects; remove or replace "
                   "them; custom_effect_skipped: a shader or filter chain this machine cannot draw - no graphics card, "
-                  "no qsb, no libavfilter; custom_code_untrusted: custom code of a project or recipe from someone else, not run "
+                  "no qsb, no libavfilter; code_error: the script of a code clip fails, with its line; custom_code_untrusted: custom code of a project or recipe from someone else, not run "
                   "until the user trusts it), frames without any picture (a gap = black; 'clip' = a disabled video clip there), subtitles too "
                   "short/too fast to read or past the end, recordings with stutter in the range a clip uses "
                   "(stutter: jumps in the time stamps, see `probe` gaps), black_bars (black bars baked into a "
