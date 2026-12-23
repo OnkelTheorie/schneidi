@@ -230,6 +230,28 @@ std::optional<Loudness> clipLoudness(const ProjectFormat& format, const Clip& cl
     return m.result();
 }
 
+std::optional<Loudness> fileLoudness(const QString& path, int stream, const std::function<bool(double)>& progress)
+{
+    const auto reader = Audio::Reader::open(path, stream, Audio::Reader::Options{kRate, 0});
+    if (!reader) return std::nullopt;
+    const int ch = reader->channels();
+    const int64_t start = reader->info().start, end = reader->info().end;
+    if (ch < 1 || end <= start) return std::nullopt;
+    constexpr int kBlock = kRate / 10; // the loudness meter's 100 ms chunks
+    std::vector<float> buf(size_t(kBlock) * size_t(ch));
+    std::vector<float*> out(static_cast<size_t>(ch));
+    Measure m;
+    for (int64_t pos = start; pos < end; pos += kBlock) {
+        if (progress && (pos - start) % (10 * kBlock) == 0 && !progress(double(pos - start) / double(end - start)))
+            return std::nullopt;
+        const int n = int(std::min<int64_t>(kBlock, end - pos));
+        for (int c = 0; c < ch; ++c) out[size_t(c)] = buf.data() + size_t(c) * size_t(n);
+        if (!reader->read(pos, n, out.data())) return std::nullopt;
+        m.add(buf.data(), n, ch, kRate);
+    }
+    return m.result();
+}
+
 std::optional<Loudness> timelineLoudness(const ProjectFormat& format, const Timeline& timeline, int from, int to,
                                          const std::function<bool(double)>& progress, std::vector<float>* framePeaks,
                                          int channels)

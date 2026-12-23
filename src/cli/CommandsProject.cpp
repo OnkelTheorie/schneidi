@@ -1094,6 +1094,32 @@ void checkExtension(const QString& out, const QString& formatId)
 
 } // namespace
 
+namespace {
+
+// What to do about a finished file whose true peak (dBTP) is above -1: an op for `edit` as it stands. Empty = nothing to
+// do; judged as shown (0.1 dB), like `check`
+QString truePeakHint(double peak, const Timeline& tl)
+{
+    constexpr double kMaxDb = -1.0;
+    const double shown = std::round(peak * 10) / 10;
+    if (shown <= kMaxDb) return {};
+    // The ceiling lower by what is over the limit and a little more (the overshoot is not the same every time).
+    // Without the limiter how far the mix itself goes is not known here: a usual ceiling for lossy formats
+    const double ceiling = tl.masterLimiter ? tl.masterLimiterDb - (shown - kMaxDb) - 0.3 : -2.0;
+    const QString op = QString("{\"op\":\"mixer\",\"track\":\"master\",\"limiter\":true,\"limiter_db\":%1}")
+                           .arg(std::max(-20.0, std::floor(ceiling * 10 + 1e-6) / 10), 0, 'f', 1);
+    return QString("the finished file peaks at %1 dBTP, over the -1 dBTP limit%2: %3. Lower the ceiling with `edit` %4 "
+                   "and render again")
+        .arg(shown, 0, 'f', 1)
+        .arg(shown > 0 ? QStringLiteral(" and over full scale (it can distort when played)") : QString())
+        .arg(tl.masterLimiter ? QString("the master limiter holds the mix at %1 dB, lossy encoding (AAC, MP3, Opus) goes "
+                                        "over that").arg(tl.masterLimiterDb, 0, 'f', 1)
+                              : QStringLiteral("the master limiter is off"))
+        .arg(op);
+}
+
+} // namespace
+
 QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
 {
     Session s(a["project"].toString());
@@ -1562,6 +1588,18 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
     if (es.outputColor != OutputColorSpace::Auto && !srtOnly && !marks)
         o["output_color"] = QString::fromLatin1(ColorSpace::id(es.outputColor));
     if (job.settings.hasAudio() && !srtOnly) o["channels"] = ex.audioChannels() == 1 ? QStringLiteral("mono") : ChannelLayout::name(ex.audioChannels());
+    // The sound of the file as written: lossy encoders go over the peaks `check` measured on the mix. Only information:
+    // when it cannot be measured (or is canceled now) the finished render still counts
+    if (job.settings.hasAudio()) {
+        const std::atomic<bool>* stop = detail::cancelFlag();
+        const auto sound = AudioAnalysis::fileLoudness(out, 0, [stop](double) { return !stop || !stop->load(); });
+        if (sound) {
+            const auto db1 = [](double v) { return std::round(v * 10) / 10; };
+            o["true_peak_db"] = db1(sound->truePeakDb);
+            o["integrated_lufs"] = db1(sound->integrated);
+            if (const QString hint = truePeakHint(sound->truePeakDb, tl); !hint.isEmpty()) o["true_peak_hint"] = hint;
+        }
+    }
     if (job.settings.hasAudio() && !srtOnly && !job.settings.audioFormat.isEmpty()) o["audio_codec"] = job.settings.audioCodec();
     if (job.settings.sourceQuality() && !marks) {
         o["quality"] = "source";

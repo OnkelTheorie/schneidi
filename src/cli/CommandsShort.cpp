@@ -886,7 +886,10 @@ QJsonObject cmdShort(const QJsonObject& a, Context& ctx)
     if (rendered.contains("encoder")) o["encoder"] = rendered["encoder"];
     for (const char* k : {"threads", "threads_reason"}) // how many render threads, fewer when little RAM was free
         if (rendered.contains(k)) o[k] = rendered[k];
-    if (rendered.contains("encoder_hint")) notes << rendered["encoder_hint"];
+    for (const char* k : {"true_peak_db", "integrated_lufs"}) // measured on the finished file
+        if (rendered.contains(k)) o[k] = rendered[k];
+    for (const char* k : {"encoder_hint", "true_peak_hint"})
+        if (rendered.contains(k)) notes << rendered[k];
     if (!sheet.isEmpty()) o["sheet"] = sheet;
     if (!notes.isEmpty()) o["notes"] = notes;
     if (!noteKeys.isEmpty()) o["note_keys"] = noteKeys;
