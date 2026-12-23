@@ -402,6 +402,7 @@ int main(int argc, char** argv)
 
     // Help and guide
     const QJsonObject help = run("help", {{"command", "edit"}, {"op", "code"}});
+    CHECK(QString(QJsonDocument(help).toJson()).contains("ctx.imageSize(")); // not imageSize(name)
     CHECK(QJsonDocument(help).toJson().contains("function draw(ctx, t, w, h, input)"));
     CHECK(Cli::Guide::topics().contains("code"));
     CHECK(Cli::Guide::text("code").contains("Show the thing the sentence is about"));
