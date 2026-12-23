@@ -459,7 +459,9 @@ QVector<Issue> timeline(const Timeline& tl, int from, int to, const ProjectForma
             } else if (between && n / fps >= 0.1 - 1e-6 && n / fps <= 0.5 + 1e-6) {
                 // A short black beat may be meant; a frame or two is a slip
                 i.severity = Severity::Info;
-                i.message += QStringLiteral(" – ") + T("in Ordnung, falls als schwarzer Takt gewollt");
+                i.message += QStringLiteral(" – ")
+                             + T("in Ordnung, falls als schwarzer Takt gewollt – sonst schließen (delete_range from %1 to %2, gap:true)")
+                                   .arg(a).arg(b);
             }
             out << i;
         };
@@ -854,7 +856,9 @@ Fix planFix(const QVector<Issue>& issues, const Timeline& tl, int from, int to,
     if (!tl.video.isEmpty() && !tl.video[0].hidden && !tl.video[0].locked) {
         QVector<QPair<int, int>> gaps;
         for (const Issue& i : issues) {
-            if (i.check != QLatin1String("black") || i.clip != 0 || !i.clips.isEmpty()) continue;
+            // A short gap reported only as a hint may be meant (a black beat): never closed unasked
+            if (i.check != QLatin1String("black") || i.severity == Severity::Info || i.clip != 0 || !i.clips.isEmpty())
+                continue;
             if (i.from < from || i.to > to || i.to <= i.from) continue;
             const QPair<int, int> span{i.from, i.to};
             if (!gaps.contains(span)) gaps << span;
