@@ -1126,6 +1126,35 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
     // The help says that an sfx takes 'on' or 'at', not both
     CHECK(QJsonDocument(runCmd("help", {{"command", "edit"}, {"op", "storyboard"}})).toJson().contains("'on' or 'at'"));
 
+    // Piper words that whisper heard differently ("whisper-span": spread over the span, not measured) protect no
+    // pause: max_gap cuts it, as in a recording
+    {
+        const QString proj = QDir(dir).filePath("span.schneidi");
+        const QJsonObject op{{"op", "storyboard"}, {"voice", voice}, {"captions", "word"}, {"max_gap", 0.3},
+                             {"lines", QJsonArray{QJsonObject{{"text", "Before the gap and after."}, {"media", clips[0]}}}}};
+        writeBlankProject(proj);
+        runCmd("edit", {{"project", proj}, {"ops", QJsonArray{op}}});
+        const QDir tts(Speech::folder(proj));
+        const QStringList wavs = tts.entryList({"*before*.wav"}, QDir::Files);
+        const QStringList sidecars = tts.entryList({"*before*.json"}, QDir::Files);
+        if (CHECK_EQ(int(wavs.size()), 1) && CHECK_EQ(int(sidecars.size()), 1)) {
+            writeSegmentedWav(tts.filePath(wavs[0]), 22050, {{0.2, false}, {0.8, true}, {1.5, false}, {0.8, true}, {0.2, false}});
+            QJsonArray words;
+            const QStringList said{"Before", "the", "gap", "and", "after."};
+            for (int i = 0; i < said.size(); ++i)
+                words << QJsonObject{{"from", 200 + i * 620}, {"to", 200 + (i + 1) * 620}, {"text", said[i]}};
+            QFile f(tts.filePath(sidecars[0]));
+            CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(QJsonDocument(QJsonObject{{"source", "whisper-span"}, {"words", words}}).toJson());
+            f.close();
+            writeBlankProject(proj);
+            runCmd("edit", {{"project", proj}, {"ops", QJsonArray{op}}});
+            ProjectData back;
+            CHECK(ProjectFile::load(proj, &back, nullptr));
+            CHECK_EQ(int(back.timeline.audio[0].clips.size()), 2);
+        }
+    }
+
     // ---- 2. Occupied track refused with NOTHING changed ----
     {
         ProjectData beforeData;

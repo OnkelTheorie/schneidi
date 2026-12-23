@@ -655,7 +655,13 @@ int runTests(int argc, char** argv)
              {"op":"add_track","kind":"audio"},
              {"op":"add_track","kind":"audio","name":"Laser"},
              {"op":"remove_track","track":"V2"},
-             {"op":"remove_track","track":"Laser"}])");
+             {"op":"remove_track","track":"Laser"},
+             {"op":"add_track","kind":"audio","at":null,"name":"Last"}])");
+    {
+        const QJsonArray all = run("info", {{"project", g_path}})["timeline"].toObject()["tracks"].toArray();
+        CHECK_EQ(all.last().toObject()["name"].toString(), QString("Last"));
+    }
+    edit(R"([{"op":"remove_track","track":"Last"}])");
     QJsonObject tl = run("info", {{"project", g_path}})["timeline"].toObject();
     const QJsonArray cues = tl["subtitles"][0]["cues"].toArray();
     CHECK_EQ(tl["subtitles"][0]["name"].toString(), QString("AI"));

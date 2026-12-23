@@ -260,6 +260,22 @@ void testStory()
         CHECK_EQ(by, QString("accent"));
         CHECK(!ExportCheck::strongMoments(t, 0, 500, v, nullptr, {}).contains(400));
         CHECK(ExportCheck::story(t, 0, 500, v, ExportCheck::strongMoments(t, 0, 500, v, nullptr, {}), true, {}).isEmpty());
+        // No accent without a return: a fade-in from black, a zoom step that holds, the last step of a slow push-in,
+        // a tiny change of a zoom that starts at 0
+        const auto first = [&](AnimParam param, const KeyTrack& keys) {
+            Timeline x = t;
+            x.video[0].clips[0].keys = {{param, keys}};
+            return ExportCheck::strongMoments(x, 0, 500, v, nullptr, {}).value(0, -1);
+        };
+        CHECK_EQ(first(AnimParam::GradeExposure, {{0, -5.0}, {4, 0.0}}), -1);
+        CHECK_EQ(first(AnimParam::ZoomX, {{0, 1.0}, {4, 1.05}}), -1);
+        CHECK_EQ(first(AnimParam::ZoomX, {{0, 1.0}, {4, 1.05}, {100, 1.05}, {104, 1.0}}), -1);
+        CHECK_EQ(first(AnimParam::ZoomX, {{0, 1.0}, {100, 1.2}, {104, 1.23}}), -1);
+        CHECK_EQ(first(AnimParam::ZoomX, {{0, 0.0}, {4, 0.001}, {8, 0.0}}), -1);
+        // The keys of op 'accent' carry a mark: it counts on the clip's first frame too (nothing to rise from there)
+        KeyTrack marked{{0, 1.15}, {10, 1.0}};
+        for (Keyframe& k : marked) k.accent = true;
+        CHECK_EQ(first(AnimParam::ZoomX, marked), 0);
         Timeline s = plain;
         Clip hit;
         hit.id = 901;

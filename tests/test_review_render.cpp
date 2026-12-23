@@ -277,6 +277,44 @@ int main(int argc, char** argv)
         const QJsonObject none = sheet();
         CHECK(!none.contains("beats"));
         CHECK(QJsonDocument(none).toJson().contains("no music track"));
+
+        // Several tracks that may be sung or spoken: none is guessed, the note names them for beats_track
+        const QString voice2 = dir.filePath("voice2.wav");
+        CHECK(QFile::copy(song, voice2));
+        const auto note = [&](const ProjectData& data) {
+            CHECK(ProjectFile::save(data, talk, nullptr));
+            const QJsonObject o = sheet();
+            CHECK(!o.contains("beats"));
+            return QString::fromUtf8(QJsonDocument(o.value("review_notes").toArray()).toJson());
+        };
+        {
+            ProjectData x = spoken; // an unnamed speaker on A1, a transcribed song on A3
+            for (MediaInfo& m : x.media)
+                if (m.path == song) m.transcripts = {tr};
+            const QString n = note(x);
+            CHECK(n.contains("beats_track") && n.contains("A1") && n.contains("A3"));
+            // ... and a named speaker, then a second unnamed one before the song
+            MediaInfo second{voice2, "voice2.wav", 200, false, true, false};
+            second.transcripts = {tr};
+            x.media << second;
+            x.timeline.audio[0].name = "Voice";
+            x.timeline.audio[1].clips.first().mediaPath = voice2;
+            x.timeline.audio[1].clips.first().out = 174;
+            const QString m = note(x);
+            CHECK(m.contains("A2") && m.contains("A3") && !m.contains("A1"));
+        }
+        {
+            // A muted or empty track named like a voice is no speaker
+            ProjectData x = spoken;
+            x.timeline.audio[2].clips.clear();
+            x.timeline.audio[1].clips.clear();
+            x.timeline.audio[1].name = "Voice";
+            note(x);
+            x.timeline.audio[1] = x.timeline.audio[0];
+            x.timeline.audio[1].name = "Voice";
+            x.timeline.audio[1].muted = true;
+            note(x);
+        }
     }
 
     const QByteArray before = fileHash(project);

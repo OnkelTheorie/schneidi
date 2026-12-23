@@ -1349,10 +1349,10 @@ void opAddTrack(Session& s, const QJsonObject& op)
     if (kind != "video" && kind != "audio") fail("BAD_ARGUMENT", "kind must be 'video' or 'audio'");
     const TrackKind k = kind == "audio" ? TrackKind::Audio : TrackKind::Video;
     const int n = s.project.timeline().tracks(k).size();
-    const int at = op.contains("at") ? parseTrack(op.value("at")) : n; // default: on top / at the bottom
-    s.editor.addTrack(k, at);
-    if (const QString name = op.value("name").toString().trimmed(); !name.isEmpty())
-        s.editor.renameTrack({k, std::clamp(at, 0, n)}, name);
+    // default (also at: null): on top / at the bottom
+    const int at = op.value("at").isUndefined() || op.value("at").isNull() ? n : parseTrack(op.value("at"));
+    const int index = s.editor.addTrack(k, at);
+    if (const QString name = op.value("name").toString().trimmed(); !name.isEmpty()) s.editor.renameTrack({k, index}, name);
 }
 
 void opRemoveTrack(Session& s, const QJsonObject& op)

@@ -704,8 +704,8 @@ void opStoryboard(Session& s, const QJsonObject& op)
         // Piper's silence before and after is trimmed like a recording's
         qint64 durMs = qint64(std::llround(double(vm.length) * 1000.0 / fps));
         const QVector<double> lv = Tts::audioLevels(vm.path, &durMs, 10);
-        const bool wordsMeasured = (res.wordSource == QLatin1String("whisper")
-                                    || res.wordSource == QLatin1String("whisper-span"));
+        // "whisper-span" words are only spread over the span (whisper heard others): they protect no pause
+        const bool wordsMeasured = res.wordSource == QLatin1String("whisper");
         const Storyboard::VoiceEditResult edited = Storyboard::editVoiceRange(
             vm.path, vm.length, lv, 10, 0, durMs, fps, true, maxGapMs, lineInputs[i].text, res.words, wordsMeasured);
         lineInputs[i].voiceClips = edited.clips;

@@ -282,7 +282,8 @@ int firstText(const Timeline& tl, int from, int to)
 
 namespace {
 
-// Accents (op 'accent', or keyframes like it): zoom or exposure jumping up within 0.2 s to a peak. A slow push-in is none.
+// Accents: the peaks of zoom or exposure. Keys op 'accent' wrote carry a mark; keys set by hand count only when they
+// jump up within 0.2 s and come back within 1 s (no fade-in, no zoom step that holds, no push-in).
 QVector<int> accentMoments(const Timeline& tl, double fps)
 {
     QVector<int> out;
@@ -292,12 +293,20 @@ QVector<int> accentMoments(const Timeline& tl, double fps)
             if (!c.enabled) continue;
             for (AnimParam param : {AnimParam::ZoomX, AnimParam::GradeExposure}) {
                 const KeyTrack keys = c.keys.value(param);
-                for (int i = 1; i < keys.size(); ++i) {
-                    const double rise = keys[i].value - keys[i - 1].value;
-                    const double least = param == AnimParam::ZoomX ? 0.02 * std::abs(keys[i - 1].value) : 0.1;
-                    if (rise < least || keys[i].frame - keys[i - 1].frame > 0.2 * fps) continue;
-                    if (i + 1 < keys.size() && keys[i + 1].value > keys[i].value) continue;
-                    const int at = c.start + keys[i].frame - c.in;
+                for (int i = 0; i + 1 < keys.size(); ++i) {
+                    const Keyframe &k = keys[i], &next = keys[i + 1];
+                    if (next.value >= k.value) continue;
+                    const double rise = i > 0 ? k.value - keys[i - 1].value : 0.0;
+                    if (k.accent) {
+                        if (i > 0 && rise <= 0) continue;
+                    } else {
+                        const double least = param == AnimParam::ZoomX
+                                                 ? 0.02 * std::max(1.0, i > 0 ? std::abs(keys[i - 1].value) : 1.0)
+                                                 : 0.1;
+                        if (i == 0 || rise < least || k.frame - keys[i - 1].frame > 0.2 * fps) continue;
+                        if (k.value - next.value < 0.5 * rise || next.frame - k.frame > fps) continue;
+                    }
+                    const int at = c.start + k.frame - c.in;
                     if (at >= c.start && at < c.end()) out << at;
                 }
             }
