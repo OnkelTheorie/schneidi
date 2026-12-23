@@ -103,7 +103,7 @@ A fixed shape the user wants every time (title, five clips with the Edit look, s
   every time is a timeline frame, no offset to add. Beat k is at `beat_phase` +
   k * `beat_period`, bar ones every `downbeats.every_s`; `phrases` are the sections (4 or 8 bars) with their
   energy, `drops` the big moments (best first). Many songs jump by half a beat or change their tempo: then the
-  answer has `sections`, each with its own grid (`first`, `every`, `until`); `beat_phase` is only the first one's. Put the best moment on the top drop, change scenes on bar ones or
+  answer has `sections`, each with its own grid (`first`, `every`, `beats`); `beat_phase` is only the first one's. Put the best moment on the top drop, change scenes on bar ones or
   phrase starts, let the end land on a phrase end. `apply` `"markers"` marks the phrase starts on the timeline.
 - Kills on the beat: cut the clips on beats first, then one `align` puts each clip's kill on its nearest beat (or
   bar one) by slipping the content - the cuts stay put: `{"op":"align","events":[{"media":"/path/clip.mkv",

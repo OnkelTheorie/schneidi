@@ -1655,6 +1655,7 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
                 }
                 b.sections << s;
             }
+            if (b.sections.size() == 1) b.sections.clear(); // one grid: the fields before
             if (sane(b.period, b.phase) && b.count > 0 && b.count <= 1000000 && !m.beatsOf(b.audioStream))
                 m.beats << b;
         }

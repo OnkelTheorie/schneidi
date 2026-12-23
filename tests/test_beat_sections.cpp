@@ -234,6 +234,20 @@ void testSections()
         song.play(20, 150, FourKicks | Hats | Bass);
         CHECK(holds("two songs", song, song.analyze(), 2, 0.03));
     }
+    for (const auto& [from, to] : {std::pair{100.0, 150.0}, std::pair{120.0, 80.0}, std::pair{150.0, 100.0}, std::pair{90.0, 135.0}}) { // 3:2 and 2:3
+        Song song;
+        song.play(16, from, kAll), song.play(16, to, kAll);
+        CHECK(holds(qPrintable(QString("%1 to %2").arg(from).arg(to)), song, song.analyze(), 2, 0.03));
+    }
+    {
+        // A long intro without a beat does not hide the tempo change after it (the longest weak stretch is the intro)
+        Song song;
+        for (double f : {220.0, 277.2, 329.6})
+            song.add(0, 50, [&](double x) { return 0.05 * std::sin(2 * kPi * f * x) * std::min({1.0, x, 50 - x}); });
+        song.rest(50);
+        song.play(24, 120, kAll), song.play(10, 140, kAll);
+        CHECK(holds("a long intro without a beat, then two tempos", song, song.analyze(), 2, 0.03));
+    }
     {
         Song song;
         song.play(40, 118, kAll, 122);
@@ -364,6 +378,29 @@ void testReaders(const QTemporaryDir& dir)
         CHECK_EQ(run("edit", {{"project", kills}, {"ops", QJsonArray{align}}})["failed"].toString(), QString("BAD_ARGUMENT"));
     }
 
+    // A section says how many beats it has: half a beat before a jump there is none
+    {
+        const QString border = dir.filePath("border.schneidi");
+        run("new", {{"project", border}, {"fps", 50}, {"width", 320}, {"height", 180}});
+        run("edit", {{"project", border}, {"ops", QJsonArray{QJsonObject{{"op", "place"}, {"media", file}, {"at", 480}, {"in", 300}, {"out", 400}, {"track", "A1"}}}}});
+        // Source 346 plays at 526: next to the beat that is not there (525), nearest is 537 or 538
+        for (const bool counted : {false, true}) { // a list written by hand may have no number of beats
+            QJsonObject one{{"first", 0}, {"every", 0.5}, {"until", 10.75}}, two{{"first", 10.75}, {"every", 0.5}, {"until", 20.75}};
+            if (counted) one["beats"] = 21, two["beats"] = 20;
+            const QJsonObject align{{"op", "align"}, {"events", QJsonArray{QJsonObject{{"clip", 1}, {"source", 346}}}}, {"to", QJsonArray{one, two}}};
+            CHECK(!run("edit", {{"project", border}, {"ops", QJsonArray{align}}}).contains("failed"));
+            const Clip clip = load(border).audio[0].clips[0];
+            if (!CHECK(std::abs(clip.start + 346 - clip.in - 538) <= 1)) std::printf("       at %d\n", clip.start + 346 - clip.in);
+            run("restore", {{"project", border}});
+        }
+        // The answer of `beats` rebuilds its own list of beats
+        QVector<double> rebuilt;
+        for (const QJsonValue& v : sections)
+            for (int k = 0; k < v["beats"].toInt(); ++k) rebuilt << v["first"].toDouble() + k * v["every"].toDouble();
+        CHECK_EQ(int(rebuilt.size()), int(all.size()));
+        for (int i = 0; i < std::min(rebuilt.size(), all.size()); ++i) CHECK(std::abs(rebuilt[i] - all[i]["s"].toDouble()) < 0.004);
+    }
+
     // The review sheet: cuts on the true beats of both halves are on the beat
     {
         const QString cuts = dir.filePath("cuts.schneidi");
@@ -395,6 +432,32 @@ void testReaders(const QTemporaryDir& dir)
         CHECK(plan.ok && !plan.cuts.empty());
         for (const MusicFit::Cut& c : plan.cuts)
             for (double t : {c.from, c.to}) CHECK(std::abs(trueBeat(t - 0.03) - t) < 0.03);
+    }
+
+    // The lengths it takes from the tempo are those of the section they lie in
+    {
+        Beats::Result two;
+        two.found = true;
+        two.period = 0.75, two.bpm = 80, two.beats = 32 + 128;
+        two.sections = {{0, 0, 0.75, 1, 0, 0}, {32, 24, 0.375, 1, 32, 8}};
+        for (int i = 0; i < 40; ++i) two.barEnergyDb.push_back(i < 8 ? 2 * i - 40 : 0.5 * i - 28), two.barBassDb.push_back(-20);
+        MusicFit::Options o;
+        o.length = 40;
+        o.end = MusicFit::End::Fade;
+        CHECK_EQ(MusicFit::plan(two, 72, o).fadeOut, 3.0); // two bars of 160 BPM, where it ends
+        o.length = 20;
+        CHECK_EQ(MusicFit::plan(two, 72, o).fadeOut, 5.0);
+        o.end = MusicFit::End::Natural;
+        int early = 0, late = 0;
+        for (double length : {30.0, 36.0, 45.0, 60.0, 63.0, 66.0, 69.0}) {
+            o.length = length;
+            const MusicFit::Plan plan = MusicFit::plan(two, 72, o);
+            CHECK(plan.ok);
+            for (const MusicFit::Cut& c : plan.cuts)
+                if (c.levelDb > 3) CHECK_EQ(c.crossfade, c.from > 24 ? 0.75 : 1.5), ++(c.from > 24 ? late : early);
+        }
+        CHECK(late > 0);
+        std::printf("    crossfades: %d in the first section, %d in the second\n", early, late);
     }
 
     // The project file and code clips: the grid of each half
@@ -432,6 +495,7 @@ void testReaders(const QTemporaryDir& dir)
     CHECK(reload([](QJsonObject& g) { g["sections"] = QJsonArray{QJsonArray{0, 0.5, 1}, QJsonArray{0, 0.5, 2, 0}}; }) == first);
     CHECK(reload([](QJsonObject& g) { g["sections"] = QJsonArray{QJsonArray{0, 0.5, 1, 0}, QJsonArray{9, 0, 20, 0}}; }) == first);
     CHECK(reload([](QJsonObject& g) { g["sections"] = "x"; }) == first);
+    CHECK(reload([&](QJsonObject& g) { g["sections"] = QJsonArray{g["sections"][0]}; }) == first); // one is none
 
     Timeline tl = emptyTimeline();
     TimelineOps::ensureTracks(tl, TrackKind::Video, 1);

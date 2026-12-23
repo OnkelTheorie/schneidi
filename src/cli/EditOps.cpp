@@ -693,7 +693,7 @@ const QStringList& deleteRangeAnswerKeys()
     return keys;
 }
 const QStringList kAlignGridKeys{"first", "every"};
-const QStringList kAlignGridsKeys{"first", "every", "until", "bar_one", "bpm", "confidence"}; // a list of them: `beats` sections
+const QStringList kAlignGridsKeys{"first", "every", "until", "beats", "bar_one", "bpm", "confidence"}; // a list of them: `beats` sections
 const QStringList kReadableKeys{"lines", "line_chars", "cps", "min", "pause"};
 const QStringList kSubWordKeys{"from", "to", "text"};
 const QStringList kSubCueKeys{"from", "to", "text", "words"};
@@ -788,7 +788,12 @@ void opAlign(Session& s, const QJsonObject& op)
             const double from = secs("first") * fps, step = secs("every") * fps, until = secs("until") * fps;
             if (!(step >= 1) || !(from >= 0) || !(until > from) || until > double(kMaxFrame) || (until - from) / step > 100000)
                 fail("BAD_ARGUMENT", what + ": first before until, every at least one frame");
-            for (int k = 0; from + k * step < until - 0.5; ++k) list << int(std::lround(from + k * step));
+            // As many as it says; else those before `until`, without one right before the first beat of the next grid
+            // (where the beat jumps, the gap is half a beat too short for it)
+            const double next = i + 1 < arr.size() && arr[i + 1].toObject().value("first").isDouble() ? arr[i + 1]["first"].toDouble() * fps : until + step;
+            const double most = g.contains("beats") ? g.value("beats").toDouble() : 100000;
+            for (int k = 0; k < most && from + k * step < until - 0.5; ++k)
+                if (g.contains("beats") || from + k * step < next - 0.55 * step) list << int(std::lround(from + k * step));
             grids = grids > 0 ? std::min(grids, step) : step;
         }
         std::sort(list.begin(), list.end());

@@ -19,7 +19,7 @@ struct Grid {
     double songLength = 0;
     int bars = 0;               // whole bars from the first bar one
     std::vector<double> start;  // bar b starts at start[b], b = 0..bars
-    double bar = 0, lead = 0;   // bar length; time before the first bar one
+    double bar = 0, lead = 0;   // bar length (the first section's); time before the first bar one
     int lastPhrase = 0;         // start of the last phrase (the song's end part)
 
     explicit Grid(const Beats::Result& res, double len) : r(res), songLength(len)
@@ -31,6 +31,14 @@ struct Grid {
         lastPhrase = 0;
         for (int b = 0; b < bars; ++b)
             if (phrase(b) && (bars - b) * 2 >= r.phraseBars) lastPhrase = b;
+    }
+    // Seconds per beat where the song is at time t
+    double beat(double t) const
+    {
+        double period = r.period;
+        for (const Beats::Section& s : r.sections)
+            if (s.phase <= t) period = s.period;
+        return period;
     }
     bool phrase(int b) const
     {
@@ -61,7 +69,7 @@ struct Grid {
                 break;
             }
         *inBar = true;
-        return 20 + s0 / std::max(bar, 0.1);
+        return 20 + s0 / std::max(4 * beat(s0), 0.1);
     }
 };
 
@@ -152,13 +160,14 @@ Plan plan(const Beats::Result& r, double songLength, const Options& o)
         p.segments.push_back({s0, s0 + T});
         p.startTrim = s0;
         p.startInBar = inBar;
-        p.fadeOut = std::min({2 * g.bar > 0 ? 2 * g.bar : 4.0, T / 4, 5.0});
+        const double bars = 8 * g.beat(s0 + T); // two, of where it ends
+        p.fadeOut = std::min({bars > 0 ? bars : 4.0, T / 4, 5.0});
     } else {
         Candidate best;
         const auto consider = [&](Candidate c) {
             const std::vector<Segment> parts = partsOf(g, c);
             for (const Segment& s : parts)
-                if (s.to - s.from < g.bar * 0.99) return; // every part at least a bar
+                if (s.to - s.from < 4 * g.beat(s.from) * 0.99) return; // every part at least a bar
             bool inBar = false;
             double cost = g.startCost(c.s0, &inBar);
             if (cost == kBad) return;
@@ -224,11 +233,11 @@ Plan plan(const Beats::Result& r, double songLength, const Options& o)
             c.toBar = best.to[i];
             c.phrase = g.phrase(c.fromBar) && g.phrase(c.toBar);
             c.levelDb = g.level(c.fromBar, c.toBar);
-            c.crossfade = o.crossfade >= 0 ? o.crossfade : c.levelDb > kChangeDb ? 2 * r.period : kShortFade;
+            c.crossfade = o.crossfade >= 0 ? o.crossfade : c.levelDb > kChangeDb ? 2 * g.beat(c.from - kEps) : kShortFade;
             p.cuts.push_back(c);
         }
     }
-    if (p.startInBar) p.fadeIn = std::min(r.period > 0 ? r.period / 2 : 0.25, 0.25);
+    if (p.startInBar) p.fadeIn = std::min(r.period > 0 ? g.beat(p.startTrim) / 2 : 0.25, 0.25);
     p.length = 0;
     for (const Segment& s : p.segments) p.length += s.to - s.from;
     if (haveDrop) {

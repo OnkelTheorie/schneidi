@@ -92,7 +92,7 @@ Beats::Result beatsFrom(const QJsonObject& o)
         const QJsonArray a = v.toArray();
         const Beats::Section s{a[0].toInt(), a[1].toDouble(), a[2].toDouble(), a[3].toDouble(), a[4].toInt(), a[5].toInt()};
         const bool after = r.sections.empty() ? s.first == 0 : s.first > r.sections.back().first && s.phase > r.sections.back().phase;
-        if (!after || !(s.period > 0)) { // no grid this version writes
+        if (!after || !(s.period > 0) || s.first >= r.beats) { // no grid this version writes
             r.sections.clear();
             break;
         }

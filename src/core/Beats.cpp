@@ -328,10 +328,11 @@ std::vector<std::vector<double>> follow(const std::vector<float>& y, const std::
     std::vector<Tempo> tempos;
     std::vector<int> tempoOf;
     for (double p : periods) {
-        for (int j = -kTempoSteps; j <= kTempoSteps; ++j) {
+        const int steps = tempos.empty() ? kTempoSteps : kTempoSteps / 3; // (a drift is followed around the song's tempo only)
+        for (int j = -steps; j <= steps; ++j) {
             const double q = p * (1 + j * kTempoStep);
             const int count = std::max(1, int(std::lround(q * kRate))), me = int(tempos.size());
-            tempos.push_back({q, int(tempoOf.size()), count, j > -kTempoSteps ? me - 1 : -1, j < kTempoSteps ? me + 1 : -1});
+            tempos.push_back({q, int(tempoOf.size()), count, j > -steps ? me - 1 : -1, j < steps ? me + 1 : -1});
             tempoOf.insert(tempoOf.end(), size_t(count), me);
         }
     }
@@ -549,31 +550,74 @@ std::vector<Span> findSpans(const Values& v, const std::vector<double>& x, const
         return std::vector<Hit>(std::lower_bound(all.begin(), all.end(), from, before), std::lower_bound(all.begin(), all.end(), to, before));
     };
 
-    // The tempo of a stretch: 0 = none that is clear, or one of `known`
-    const auto tempoOf = [&](double from, double to, const std::vector<double>& known, double clear) {
+    // The tempo of a stretch: 0 = none that is clear, or one of `known`. Of its octaves the one next to `like`
+    const auto tempoOf = [&](double from, double to, const std::vector<double>& known, double clear, double like) {
         const std::vector<double> cut(x.begin() + int(from * kRate), x.begin() + std::min(n, int(to * kRate)));
         const std::vector<Hit> h = part(hits, from, to), l = part(loud, from, to);
         if (h.size() < 8 || l.size() < 8) return 0.0;
         const int lag = std::min(int(cut.size()) - 1, std::max(int(std::ceil(4 * 60.0 * kRate / o.minBpm)) + 4, 4 * kRate));
         double q = octave(l, finePeriod(h, coarsePeriod(autocorrelation(cut, lag), o), to - from), o);
         double strong = meanOn({q, phaseOf(h, l, q)}, from, to);
-        for (const double k : {0.5, 2.0}) { // the octave next to the song's tempo, where it holds the beats too
+        for (const double k : {0.5, 2.0}) { // (where it holds the beats too)
             if (60 / (q * k) < o.minBpm * 0.999 || 60 / (q * k) > o.maxBpm * 1.001) continue;
-            if (std::abs(std::log(q * k / base.period)) >= std::abs(std::log(q / base.period))) continue;
+            if (std::abs(std::log(q * k / like)) >= std::abs(std::log(q / like))) continue;
             if (const double other = meanOn({q * k, phaseOf(h, l, q * k)}, from, to); other > 0.85 * strong) {
                 q *= k, strong = other;
                 break;
             }
         }
-        for (double p : known)
-            for (double k : {1.0, 2.0, 0.5, 1.5, 2.0 / 3})
+        for (double p : known) // (half or double: the same beats counted another way, a feel and no change of the tempo)
+            for (double k : {1.0, 2.0, 0.5})
                 if (std::abs(q / (p * k) - 1) < kTempoSteps * kTempoStep) return 0.0;
         return strong >= clear ? q : 0.0;
     };
 
+    // A tempo 3:2 or 2:3 of the song's never leaves a stretch weak: every second beat still falls on one. Taken only when
+    // some 12 s are clearly on the one and others as clearly on the other; a tempo misread as 2/3 is that everywhere,
+    // a syncopated part is not. 0 = none
+    const auto threeToTwo = [&] {
+        const double w = 8, hop = 4;
+        const auto best = [&](double q, int a, int b) { // the mean strength of the best phase
+            const int bins = std::max(1, int(std::lround(q * kRate)));
+            std::vector<float> sum(size_t(bins), 0.f);
+            const double turn = 1 / (q * kRate);
+            double place = turn / 2; // (the middle of a value: a period of whole values stays in its bins)
+            for (int i = a; i < b; ++i, place += turn) {
+                if (place >= 1) place -= 1;
+                sum[size_t(std::min(bins - 1, int(place * bins)))] += y[size_t(i)];
+            }
+            return double(*std::max_element(sum.begin(), sum.end())) / std::max(1.0, (b - a) * turn);
+        };
+        for (const double k : {2.0 / 3, 1.5}) {
+            const double q = base.period * k;
+            if (60 / q > o.maxBpm * 1.001 || 60 / q < o.minBpm * 0.999) continue;
+            int mine = 0, others = 0, mineMost = 0, othersMost = 0;
+            double from = 0;
+            for (double t = 0; t + w <= duration; t += hop) {
+                const int a = int(t * kRate), b = std::min(n, int((t + w) * kRate));
+                double own = 0, other = 0;
+                for (int d = -3; d <= 3; ++d) {
+                    own = std::max(own, best(base.period * (1 + 0.01 * d), a, b));
+                    other = std::max(other, best(q * (1 + 0.01 * d), a, b));
+                }
+                mine = own > other + 1.5 && own > kClear ? mine + 1 : 0;
+                others = other > own + 1.5 && other > kClear ? others + 1 : 0;
+                mineMost = std::max(mineMost, mine);
+                if (others > othersMost) othersMost = others, from = t - (others - 1) * hop;
+            }
+            if (mineMost < 2 || othersMost < 2) continue;
+            const double found = tempoOf(from, std::min(duration, from + w + std::min(othersMost - 1, 8) * hop), {base.period}, kClear, q);
+            if (found > 0 && std::abs(found / q - 1) < kTempoSteps * kTempoStep) return found;
+        }
+        return 0.0;
+    };
+
     // The path; stretches it finds no beat in may have a tempo of their own (another song): looked for there, then again
     std::vector<double> periods{base.period};
+    if (const double other = threeToTwo(); other > 0) periods.push_back(other);
     std::vector<Span> spans;
+    std::vector<std::pair<double, double>> tried;
+    double budget = 100 + duration / 2; // for looking at stretches (the cost grows with the square of their seconds)
     for (int round = 0; round < 4; ++round) {
         const std::vector<std::vector<double>> runs = follow(y, periods, base.period);
         spans.clear();
@@ -598,23 +642,34 @@ std::vector<Span> findSpans(const Values& v, const std::vector<double>& x, const
             window.push_back(count > 0 ? sum / count : 0);
         }
         const double limit = std::max(1.0, 0.4 * percentile(window, 0.8));
-        double from = -1, to = -1, most = 0, mostTo = 0;
+        std::vector<std::pair<double, double>> weak, pieces;
+        double from = -1, to = -1;
         for (size_t i = 0; i <= window.size(); ++i) {
             if (i < window.size() && window[i] < limit) {
                 if (from < 0) from = double(i) * hop;
                 to = double(i) * hop + w;
             } else if (from >= 0) {
-                if (to - from > mostTo - most) most = from, mostTo = to;
+                weak.push_back({from, to});
                 from = -1;
             }
         }
-        if (mostTo - most < w || round == 3) break;
-        // Its tempo, or that of its first or second half (it may reach into the next song)
-        const double end = std::min(mostTo, most + 40), half = (most + end) / 2;
+        if (weak.empty() || round == 3) break;
+        // The tempo there, or that of a part (a stretch may reach into the next song, or start with a long intro); the
+        // longest stretch first, each part once
+        std::stable_sort(weak.begin(), weak.end(), [](const auto& a, const auto& b) { return a.second - a.first > b.second - b.first; });
+        for (const auto& [a, b] : weak) {
+            pieces.push_back({a, std::min(b, a + 40)});
+            const double part = std::clamp((b - a) / 2, 0.75 * w, 20.0);
+            for (double t = a; t + part <= b + 1e-9 && part < b - a; t += part) pieces.push_back({t, t + part});
+        }
         double found = 0;
-        for (const auto& [a, b] : {std::pair{most, end}, std::pair{most, half}, std::pair{half, end}}) {
-            if (b - a >= 0.75 * w) found = tempoOf(a, b, periods, 1.5 * limit);
-            if (found > 0) break;
+        for (const auto& piece : pieces) {
+            const double cost = (piece.second - piece.first) * (piece.second - piece.first) / 20;
+            if (budget < cost) continue;
+            if (std::find(tried.begin(), tried.end(), piece) != tried.end()) continue;
+            tried.push_back(piece);
+            budget -= cost;
+            if ((found = tempoOf(piece.first, piece.second, periods, 1.5 * limit, base.period)) > 0) break;
         }
         if (found <= 0) break;
         periods.push_back(found);
@@ -654,8 +709,10 @@ std::vector<Span> findSpans(const Values& v, const std::vector<double>& x, const
     }
     const auto same = [&](const Span& a, const Span& b, const Line& l) { // does l hold both?
         double worst = 0;
-        for (const Span* s : {&a, &b})
+        for (const Span* s : {&a, &b}) {
+            if (std::abs(l.period / s->line.period - 1) > kTempoSteps * kTempoStep) return false; // (3:2 meets on every second beat)
             for (double t : {s->from, (s->from + s->to) / 2, s->to}) worst = std::max(worst, std::abs(l.off(s->line.next(t))));
+        }
         return worst <= kStraight;
     };
     std::vector<std::optional<double>> sureAt(spans.size()); // of the jump after span i, kept while its spans stay

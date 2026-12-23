@@ -173,12 +173,13 @@ QJsonObject cmdBeats(const QJsonObject& a, Context& ctx)
         for (int i = 0; i < int(r.sections.size()); ++i) {
             const Beats::Section& s = r.sections[size_t(i)];
             sections << QJsonObject{{"first", seconds(s.phase)}, {"every", round(s.period, 5)}, {"until", seconds(Beats::sectionEnd(r, i))},
+                                    {"beats", (i + 1 < int(r.sections.size()) ? r.sections[size_t(i) + 1].first : r.beats) - s.first},
                                     {"bar_one", seconds(Beats::beatTime(r, s.downbeat))}, {"bpm", round(60 / s.period, 2)},
                                     {"confidence", round(s.confidence, 2)}};
         }
         out["sections"] = sections;
-        out["sections_note"] = "the beat jumps or changes its tempo: every section has its own grid (beat k at first + k * every, before "
-                               "until; seconds). beat_phase, beat_period, downbeats and bpm are the first section's only";
+        out["sections_note"] = "the beat jumps or changes its tempo: every section has its own grid (beat k at first + k * every, "
+                               "k = 0 .. beats - 1, until = the next section; seconds). beat_phase, beat_period, downbeats and bpm are the first section's only";
     }
     if (!r.noBeat.empty()) {
         QJsonArray list;
