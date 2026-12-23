@@ -477,6 +477,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/app/StreamPresetsDialog.h src/app/StreamPresetsDialog.cpp
     src/app/StartTemplatesPage.h src/app/StartTemplatesPage.cpp
     src/app/AiMemoryDialog.h src/app/AiMemoryDialog.cpp
+    src/app/RulePacksDialog.h src/app/RulePacksDialog.cpp
     src/app/BrandKitDialog.h src/app/BrandKitDialog.cpp
     src/app/TemplateDialogs.h src/app/TemplateDialogs.cpp
     src/app/DuckingDialog.h src/app/DuckingDialog.cpp

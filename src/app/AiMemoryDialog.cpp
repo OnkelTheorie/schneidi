@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "app/AiMemoryDialog.h"
 
+#include "app/RulePacksDialog.h"
 #include "app/Theme.h"
 #include "core/I18n.h"
 #include "ui/touch/Touch.h"
@@ -288,6 +289,13 @@ AiMemoryDialog::AiMemoryDialog(const std::optional<QString>& projectRules, QWidg
                     [this] { m_accept->setChecked(m_project.text() != m_project.opened); });
         }
     }
+
+    auto* packs = new QPushButton(T("Regelpakete…"));
+    packs->setObjectName("ai_rule_packs");
+    packs->setAutoDefault(false);
+    packs->setToolTip(T("Fertige Regeln zum Anschalten, auch aus einer Datei. Schalten gilt sofort."));
+    connect(packs, &QPushButton::clicked, this, [this] { RulePacksDialog(this).exec(); });
+    layout->addWidget(packs, 0, Qt::AlignLeft);
 
     layout->addSpacing(8);
     layout->addWidget(heading(T("Notizen der KI")));
