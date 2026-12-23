@@ -186,13 +186,17 @@ TrackDynamics dynamicsFromJson(const QJsonObject& o)
 //     when a clip or still has curve keyframes, or a clip uses a space other than Auto / Unchanged (writtenVersion).
 // 10: code clips (title "kind":"code", 0.30). Older versions would read one as an empty text title: it draws nothing, and
 //     the next save there drops the script. Written only when a timeline has one (writtenVersion).
+//     Also hits as transitions (impact, zoom, spin, glitch: TransitionStyle::isHit; same 0.30 cycle, version 10 was not
+//     released without them): older versions would show a dissolve, or nothing where the cut has no spare material.
 constexpr int kFormatVersion = 10;
 
 bool usesVersion10(const Timeline& t)
 {
     for (const Track& track : t.video)
         for (const Clip& c : track.clips)
-            if (c.isTitle() && c.title.isCode()) return true;
+            if ((c.isTitle() && c.title.isCode()) || (c.transIn > 0 && c.transInStyle.isHit())
+                || (c.transOut > 0 && c.transOutStyle.isHit()))
+                return true;
     return false;
 }
 
@@ -305,7 +309,7 @@ const std::array<Migration, kFormatVersion - 1> kMigrations = {
     [](QJsonObject&) {}, // 6 -> 7: nothing to convert (tilt in depth is new)
     [](QJsonObject&) {}, // 7 -> 8: nothing to convert (a stereo mix and clips with all channels are the defaults)
     [](QJsonObject&) {}, // 8 -> 9: nothing to convert (no "curveKeys" = static curves, no "inputColorSpace" = Auto)
-    [](QJsonObject&) {}, // 9 -> 10: nothing to convert (code clips are new)
+    [](QJsonObject&) {}, // 9 -> 10: nothing to convert (code clips and hits are new)
 };
 
 // Format 4: pixelate windows have a finer scale (GradeWindows::pixelBlock: amount 100 = 1/50 of the picture height,

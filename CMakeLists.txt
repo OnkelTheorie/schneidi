@@ -382,6 +382,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/engine/picture/CompEval.h src/engine/picture/CompEval.cpp src/engine/video/Blend.h
     src/engine/picture/ReviewOverlay.h src/engine/picture/ReviewOverlay.cpp
     src/engine/picture/Interpolate.h src/engine/picture/Interpolate.cpp
+    src/engine/picture/HitTransitions.h src/engine/picture/HitTransitions.cpp src/engine/picture/ParallelRows.h
     src/engine/picture/Pump.h     src/engine/picture/Pump.cpp
     src/engine/picture/MediaStills.h src/engine/picture/MediaStills.cpp
     src/engine/picture/gpu/Gpu.h  src/engine/picture/gpu/Gpu.cpp

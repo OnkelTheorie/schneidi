@@ -267,6 +267,64 @@ QPixmap transitionIcon(TransitionType type)
         wipe(QRect(0, cy, w, h - cy), QPolygon({{cx - 5, cy + 4}, {cx + 5, cy + 4}, {cx, cy - 4}}));
         break;
     case TransitionType::Luma: break; // listed per image with its own preview (Lumas::preview)
+    case TransitionType::Impact: { // the cut as a negative flash
+        p.fillRect(QRect(0, 0, cx, h), kA);
+        p.fillRect(QRect(cx, 0, w - cx, h), kB);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setCompositionMode(QPainter::CompositionMode_Difference);
+        p.setPen(Qt::NoPen);
+        p.setBrush(Qt::white);
+        p.drawEllipse(QPointF(cx, cy), h * 0.36, h * 0.36);
+        p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        break;
+    }
+    case TransitionType::ZoomIn:
+    case TransitionType::ZoomOut: { // B within A, speed lines out of (into) the middle
+        p.fillRect(r, kA);
+        p.fillRect(QRect(cx - w / 5, cy - h / 5, 2 * (w / 5), 2 * (h / 5)), kB);
+        p.setRenderHint(QPainter::Antialiasing);
+        const bool in = type == TransitionType::ZoomIn;
+        for (int sx : {-1, 1})
+            for (int sy : {-1, 1}) {
+                const QPointF near(cx + sx * w * 0.26, cy + sy * h * 0.26), far(cx + sx * w * 0.43, cy + sy * h * 0.43);
+                const QPointF tip = in ? far : near;
+                const double back = in ? -4 : 4;
+                p.setPen(QPen(QColor(0xf0, 0xf0, 0xf0), 1.5));
+                p.drawLine(near, far);
+                p.drawLine(tip, tip + QPointF(sx * back, 0));
+                p.drawLine(tip, tip + QPointF(0, sy * back));
+            }
+        break;
+    }
+    case TransitionType::SpinRight:
+    case TransitionType::SpinLeft: { // a round arrow over both halves
+        p.fillRect(QRect(0, 0, cx, h), kA);
+        p.fillRect(QRect(cx, 0, w - cx, h), kB);
+        p.setRenderHint(QPainter::Antialiasing);
+        if (type == TransitionType::SpinLeft) {
+            p.translate(w, 0);
+            p.scale(-1, 1);
+        }
+        const double rad = h * 0.3;
+        p.setPen(QPen(QColor(0xf0, 0xf0, 0xf0), 2));
+        p.drawArc(QRectF(cx - rad, cy - rad, 2 * rad, 2 * rad), 0, 270 * 16);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xf0, 0xf0, 0xf0));
+        p.drawPolygon(QPolygonF({{cx + rad - 4, double(cy)}, {cx + rad + 4, double(cy)}, {cx + rad, cy + 6.0}}));
+        p.resetTransform();
+        break;
+    }
+    case TransitionType::Glitch: { // torn strips
+        const int strips = 5;
+        for (int k = 0; k < strips; ++k) {
+            const int y = h * k / strips, y1 = h * (k + 1) / strips, seam = cx + (k % 2 ? 7 : -5) + k;
+            p.fillRect(QRect(0, y, seam, y1 - y), kA);
+            p.fillRect(QRect(seam, y, w - seam, y1 - y), kB);
+            p.fillRect(QRect(seam - 2, y, 2, y1 - y), QColor(0x30, 0xe0, 0xe0));
+            p.fillRect(QRect(seam, y, 2, y1 - y), QColor(0xf0, 0x40, 0x60));
+        }
+        break;
+    }
     default: { // push/whip: B pushes A out (both halves), a whip with speed lines
         const int dir = TransitionStyle{type}.direction();
         const bool horizontal = dir < 2, forward = dir == 0 || dir == 2;
@@ -702,7 +760,7 @@ bool EffectsLibrary::parseTransition(const QByteArray& data, TrackKind* kind, Tr
         if (d.mid(6) == i.id) {
             *kind = TrackKind::Video;
             *style = {};
-            style->type = i.type;
+            style->choose(i.type);
             return true;
         }
     return false;

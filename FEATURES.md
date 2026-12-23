@@ -81,7 +81,7 @@ the overview. Everything listed here is also reachable from the command line and
 ## Titles and text
 
 - Titles (also an animated counter and a progress bar) with **title looks** – gradient or texture fill, a 2.5D edge, drop shadow, glow – and **real 3D text** (extruded, beveled, lit, turned in space)
-- Fades and transitions (dissolves, dips, wipes, push and whip)
+- Fades and transitions (dissolves, dips, wipes, push and whip; negative hit, zoom, spin and glitch for cuts on the beat)
 - Subtitles from speech (whisper.cpp, offline) – pick the voice tracks, one subtitle track each; in game recordings with a separate microphone stream it listens to the microphone, so song lyrics stay out of the subtitles; an optional download under Workspace → Extensions
 - **Captions per speaker:** for a short, each voice stream (microphone, voice chat) is transcribed on its own; every speaker gets a caption track with its own colour, at the time the words were spoken, edges snapped to the sound; automatic captions keep a line only when both installed Whisper models hear the same words (`captions_check`, a setting; the lines left out are listed)
 - **Word list** for names and slang that speech recognition should know (Settings › General › Transcription, `transcribe vocabulary`), common game terms as a switch (off by default)

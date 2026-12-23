@@ -413,7 +413,9 @@ public:
     // Remove the transition between leftId and rightId (0 = black/silence) or change its length
     void removeTransition(int leftId, int rightId);
     void setTransitionLength(int leftId, int rightId, int length, const QString& mergeKey = {});
-    void setTransitionStyle(int leftId, int rightId, const TransitionStyle& style, const QString& mergeKey = {});
+    // To a hit (TransitionStyle::isHit) or away from one it also gets the new kind's length. false = locked or no
+    // material at the cut for it (nothing changed)
+    bool setTransitionStyle(int leftId, int rightId, const TransitionStyle& style, const QString& mergeKey = {});
     // Effective transitions of a track (for display)
     QVector<TimelineOps::TransitionSpan> transitions(TrackRef ref) const;
 

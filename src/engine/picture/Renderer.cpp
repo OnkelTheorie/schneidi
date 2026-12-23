@@ -29,6 +29,7 @@
 #include "engine/picture/CompEval.h"
 #include "engine/picture/CustomEffects.h"
 #include "engine/picture/Effects.h"
+#include "engine/picture/HitTransitions.h"
 #include "engine/picture/Interpolate.h"
 #include "engine/picture/CompTrack.h"
 #include "engine/picture/ShapePaint.h"
@@ -2516,6 +2517,7 @@ struct Renderer::Impl {
             if (f < s.start || f >= s.end) continue;
             const Clip* a = s.leftId ? byId(s.leftId) : nullptr;
             const Clip* b = s.rightId ? byId(s.rightId) : nullptr;
+            if (s.style.isHit()) return hitLayer(a, b, s, f, laneOf, ctx, tl, depth);
             const bool sameFile = a && b && a->mediaPath == b->mediaPath;
             Image ia = a ? clipLayer(*a, f, laneOf(*a, nullptr), ctx, tl, depth) : Image();
             Image ib = b ? clipLayer(*b, f, laneOf(*b, a), ctx, tl, depth) : Image();
@@ -2539,6 +2541,27 @@ struct Renderer::Impl {
             return std::move(one);
         }
         return {};
+    }
+
+    // A hit (HitTransitions) at frame f: only the pictures it shows, none beyond the cut (before it the new clip's
+    // first one, held). Where the new clip is alone it reads its own decoder, as after a plain cut.
+    template <typename LaneOf>
+    Image hitLayer(const Clip* a, const Clip* b, const TimelineOps::TransitionSpan& s, int f, const LaneOf& laneOf,
+                   const Ctx& ctx, const Timeline& tl, int depth)
+    {
+        const Hits::Moment m{f - s.start, s.length(), s.cut - s.start, ctx.fps};
+        const auto picture = [&](const Clip* c, int at, const Clip* left) {
+            Image img = clipLayer(*c, at, laneOf(*c, left), ctx, tl, depth);
+            if (!img.empty()) scaleAlpha(img, TimelineOps::fadeRamp(*c, at - c->start));
+            return img;
+        };
+        const bool old = a && Hits::showsOld(s.style, m);
+        const Image ia = old ? picture(a, f, nullptr) : Image();
+        const Image ib = b && Hits::showsNew(s.style, m) ? picture(b, std::max(f, b->start), old ? a : nullptr) : Image();
+        if (ia.empty() && ib.empty()) return {};
+        Image out(ctx.W, ctx.H);
+        Hits::render(out.data(), ia.empty() ? nullptr : ia.data(), ib.empty() ? nullptr : ib.data(), ctx.W, ctx.H, s.style, m);
+        return out;
     }
 
     // Transition spans of a track (cached per render call would be nicer; cheap enough for now)
@@ -3551,7 +3574,7 @@ struct Renderer::Impl {
         const bool wipe = type == TransitionType::WipeRight || type == TransitionType::WipeLeft
                           || type == TransitionType::WipeDown || type == TransitionType::WipeUp;
         const bool styled = type != TransitionType::CrossDissolve && (!st.isLuma() || both);
-        if (styled && ((wipe && (!both || st.border >= 0.5)) || st.isSlide())) {
+        if (styled && ((wipe && (!both || st.border >= 0.5)) || st.isSlide() || st.isHit())) {
             // Not on the card yet: the CPU's picture of the track
             Image layer = trackLayer(track, trackIndex, f, ctx, tl, prefix, depth);
             if (!layer.empty()) ops.push_back(cpuOp(std::move(layer), 1.0));
