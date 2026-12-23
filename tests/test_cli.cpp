@@ -1380,6 +1380,24 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK_EQ(master["ops"][0]["op"].toString(), QString("mixer"));
         CHECK(master["hint"].toString().contains("'master' is no op") && master["hint"].toString().contains("mixer"));
         CHECK(!run("help", {{"op", "mixer"}})["commands"][0].toObject().contains("hint"));
+        // A value of another key is no op: 'audio' showed add_track (kind:'video'|'audio') without a word (blind test
+        // 23.12.); it names the ops that are meant instead
+        CHECK_EQ(errorOf("help", {{"command", "edit"}, {"op", "audio"}}), QString("NOT_FOUND"));
+        CHECK(messageOf("help", {{"command", "edit"}, {"op", "audio"}}).contains("op 'volume'"));
+        CHECK_EQ(errorOf("help", {{"command", "edit"}, {"op", "video"}}), QString("NOT_FOUND"));
+        // Some known, some not: the answer says which one it left out
+        CHECK(run("help", {{"op", "trim,audio"}})["commands"][0]["hint"].toString().contains("'audio' is no op"));
+        // Several commands (or ops) in one call: all of them
+        const auto namesOf = [](const QJsonObject& r) {
+            QStringList out;
+            for (const QJsonValue& c : r["commands"].toArray()) out << c["name"].toString();
+            return out;
+        };
+        CHECK_EQ(namesOf(run("help", {{"command", "render,frames"}})), QStringList({"render", "frames"}));
+        const QJsonObject mixed = run("help", {{"command", "edit sfx frames"}});
+        CHECK_EQ(namesOf(mixed), QStringList({"frames", "edit"}));
+        CHECK_EQ(mixed["commands"][1]["ops"][0]["op"].toString(), QString("sfx"));
+        CHECK_EQ(errorOf("help", {{"command", "render,nope"}}), QString("NOT_FOUND"));
         // An unknown effect names the close ones, and a blur the background fill
         const QString blur = messageOf("edit", {{"project", g_path}, {"dry_run", true},
                                                 {"ops", R"([{"op":"effect","clips":[1],"effect":"Gaussian Blur"}])"}});
@@ -1459,24 +1477,6 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         CHECK_EQ(slow["src_in"].toInt(), 10);
         CHECK_EQ(slow["src_out"].toInt(), 30);
         // keep: per range or for all; the next range follows the retimed length
-        ed(R"([{"op":"clear"},{"op":"keep","media":"/x/a.mp4","ranges":[[0,10],{"from":20,"to":40,"speed":2}]}])");
-        CHECK_EQ(track(0), QString("V1: a[0-10|0-9] a[10-20|10-19]"));
-        CHECK_EQ(clipsOf(0)[1].toObject()["src_in"].toInt(), 20);
-        CHECK_EQ(clipsOf(0)[1].toObject()["src_out"].toInt(), 40);
-        // speed without ripple keeps the first file frame (the answer said 20 for 40 before: material frames)
-        ed(R"([{"op":"clear"},{"op":"place","media":"/x/a.mp4","at":0,"in":40,"out":60}])");
-        int v = clipsOf(0)[0].toObject()["id"].toInt();
-        ed(QString(R"([{"op":"speed","clips":[%1],"speed":2,"ripple":false}])").arg(v));
-        CHECK_EQ(clipsOf(0)[0].toObject()["src_in"].toInt(), 40);
-        CHECK_EQ(clipsOf(0)[0].toObject()["src_out"].toInt(), 80);
-        // Slow motion: a strong slowdown without interpolate gets a hint; interpolate sets the in-between pictures
-        // (picture and sound clip alike, info shows it), an unknown mode is an error
-        QJsonObject hinted = ed(QString(R"([{"op":"speed","clips":[%1],"speed":0.25}])").arg(v));
-        CHECK(hinted["notes"][0].toString().contains("interpolate:'flow'"));
-        ed(QString(R"([{"op":"speed","clips":[%1],"interpolate":"flow"}])").arg(v));
-        CHECK_EQ(clipsOf(0)[0].toObject()["interpolate"].toString(), QString("flow"));
-        CHECK_EQ(clipsOf(0)[0].toObject()["speed"].toDouble(), 0.25);
-        hinted = ed(QString(R"([{"op":"speed","clips":[%1],"speed":0.3}])").arg(v));
         // A retimed length that is rounded down by more than half a frame is told, with the `out` that gives the frame
         // back (cuts on a beat ended one frame early: blind test 23.12.); a length that comes out even is not
         const auto roundedNote = [](const QJsonObject& r) {
@@ -1504,6 +1504,24 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
             CHECK_EQ(run("info", {{"project", g_path}})["timeline"]["tracks"][0]["clips"][0]["end"].toInt(), 40);
             CHECK_EQ(stretch(ed(QString(R"([{"op":"speed","clips":[%1],"freeze":true}])").arg(id))), QString());
         }
+        ed(R"([{"op":"clear"},{"op":"keep","media":"/x/a.mp4","ranges":[[0,10],{"from":20,"to":40,"speed":2}]}])");
+        CHECK_EQ(track(0), QString("V1: a[0-10|0-9] a[10-20|10-19]"));
+        CHECK_EQ(clipsOf(0)[1].toObject()["src_in"].toInt(), 20);
+        CHECK_EQ(clipsOf(0)[1].toObject()["src_out"].toInt(), 40);
+        // speed without ripple keeps the first file frame (the answer said 20 for 40 before: material frames)
+        ed(R"([{"op":"clear"},{"op":"place","media":"/x/a.mp4","at":0,"in":40,"out":60}])");
+        int v = clipsOf(0)[0].toObject()["id"].toInt();
+        ed(QString(R"([{"op":"speed","clips":[%1],"speed":2,"ripple":false}])").arg(v));
+        CHECK_EQ(clipsOf(0)[0].toObject()["src_in"].toInt(), 40);
+        CHECK_EQ(clipsOf(0)[0].toObject()["src_out"].toInt(), 80);
+        // Slow motion: a strong slowdown without interpolate gets a hint; interpolate sets the in-between pictures
+        // (picture and sound clip alike, info shows it), an unknown mode is an error
+        QJsonObject hinted = ed(QString(R"([{"op":"speed","clips":[%1],"speed":0.25}])").arg(v));
+        CHECK(hinted["notes"][0].toString().contains("interpolate:'flow'"));
+        ed(QString(R"([{"op":"speed","clips":[%1],"interpolate":"flow"}])").arg(v));
+        CHECK_EQ(clipsOf(0)[0].toObject()["interpolate"].toString(), QString("flow"));
+        CHECK_EQ(clipsOf(0)[0].toObject()["speed"].toDouble(), 0.25);
+        hinted = ed(QString(R"([{"op":"speed","clips":[%1],"speed":0.3}])").arg(v));
         if (!CHECK(!hinted.contains("notes"))) std::printf("       %s\n", QJsonDocument(hinted["notes"].toArray()).toJson().constData()); // flow already on
         CHECK_EQ(errorOf("edit", {{"project", g_path}, {"ops", QString(R"([{"op":"speed","clips":[%1],"interpolate":"smooth"}])").arg(v)}}),
                  QString("BAD_ARGUMENT"));
@@ -1638,6 +1656,21 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
                 p.waitForFinished(60000);
                 const QString message = QJsonDocument::fromJson(p.readAllStandardOutput())["error"]["message"].toString();
                 CHECK(message.contains("b.mp4") && message.contains("--files"));
+            }
+            // `help a b` as separate words; an action given as a word names the option it is
+            const auto cli = [](const QStringList& args) {
+                QProcess p;
+                p.start(Check::cliPath(), args);
+                p.waitForFinished(60000);
+                return QJsonDocument::fromJson(p.readAllStandardOutput()).object();
+            };
+            CHECK_EQ(cli({"help", "render", "frames"})["commands"].toArray().size(), 2);
+            CHECK_EQ(cli({"help", "edit", "sfx"})["commands"][0]["ops"][0]["op"].toString(), QString("sfx"));
+            for (const QStringList& args : {QStringList{"extensions", "--action", "install", "whisper"},
+                                            QStringList{"extensions", "--action", "install"},
+                                            QStringList{"extensions", "install", "whisper"}}) {
+                const QString message = cli(args)["error"].toObject()["message"].toString();
+                if (!CHECK(message.contains("--install"))) std::printf("       %s\n", qPrintable(message));
             }
         }
         QFile f(srt);

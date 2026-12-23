@@ -151,6 +151,14 @@ QJsonObject errorJson(const QString& code, const QString& message)
     return {{"ok", false}, {"error", QJsonObject{{"code", code}, {"message", message}}}};
 }
 
+// The option of a command a plain word names ("install" of `extensions`), or none
+const Cli::Param* optionNamed(const Cli::Command& cmd, const QString& word)
+{
+    for (const Cli::Param& p : cmd.params)
+        if (!p.positional && p.name == word) return &p;
+    return nullptr;
+}
+
 // Command line -> raw JSON arguments: positional values fill the positional parameters in order
 // (the last one takes all remaining values if it is a list), --name value / --flag set the others.
 // "-" as a value reads it from stdin (e.g. edit operations).
@@ -208,8 +216,14 @@ QJsonObject parseArgs(const Cli::Command& cmd, const QStringList& args)
         if (next >= positional.size()) {
             const bool several = std::any_of(cmd.params.begin(), cmd.params.end(),
                                              [](const Cli::Param& p) { return p.name == "files"; });
+            // `extensions install whisper`, `extensions --action install whisper`: the word is an option here
+            const Cli::Param* option = optionNamed(cmd, a);
+            for (auto it = raw.begin(); it != raw.end() && !option; ++it) option = optionNamed(cmd, it.value().toString());
             throw Cli::Error{"USAGE", "unexpected argument: " + a
-                                          + (several ? " (several files: --files a.mp4,b.mp4)" : "")};
+                                          + (option ? QString(" ('%1' is an option: %2 --%1%3)")
+                                                          .arg(option->name, cmd.name,
+                                                               option->type == Cli::ParamType::Boolean ? "" : " <value>")
+                                             : several ? " (several files: --files a.mp4,b.mp4)" : "")};
         }
         const Cli::Param* p = positional[next];
         const bool list = p->type == Cli::ParamType::Paths || p->type == Cli::ParamType::Times;
@@ -281,6 +295,9 @@ int main(int argc, char* argv[])
             name = "help";
         }
     }
+    // `help render frames`, `help edit sfx` = one list (the second word was refused)
+    if (name == "help")
+        while (args.size() > 1 && !args[0].startsWith("--") && !args[1].startsWith("--")) args[0] += ',' + args.takeAt(1);
     // `template <action> [value] …` = `templates --<action> value …` (info, fill, save, import, export, remove, rename;
     // list = all)
     if (name == "template") {
