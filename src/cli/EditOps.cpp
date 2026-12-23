@@ -1349,7 +1349,10 @@ void opAddTrack(Session& s, const QJsonObject& op)
     if (kind != "video" && kind != "audio") fail("BAD_ARGUMENT", "kind must be 'video' or 'audio'");
     const TrackKind k = kind == "audio" ? TrackKind::Audio : TrackKind::Video;
     const int n = s.project.timeline().tracks(k).size();
-    s.editor.addTrack(k, op.contains("at") ? parseTrack(op.value("at")) : n); // default: on top / at the bottom
+    const int at = op.contains("at") ? parseTrack(op.value("at")) : n; // default: on top / at the bottom
+    s.editor.addTrack(k, at);
+    if (const QString name = op.value("name").toString().trimmed(); !name.isEmpty())
+        s.editor.renameTrack({k, std::clamp(at, 0, n)}, name);
 }
 
 void opRemoveTrack(Session& s, const QJsonObject& op)
@@ -1612,7 +1615,7 @@ QVector<OpDef> makeOps()
          "= fixed noise level in dBFS used when track is false. voiceclean (\"Stimme säubern\", ~57 ms delay, compensated): "
          "see the op clean_voice for its parameters amount, gate, clicks, shape, room.",
          opEffect, kClipKeys},
-        {"add_track", "{op:'add_track', kind:'video'|'audio', at?}", "new track (default: above/below the others)",
+        {"add_track", "{op:'add_track', kind:'video'|'audio', at?, name?}", "new track (default: above/below the others)",
          {}, opAddTrack},
         {"remove_track", "{op:'remove_track', track} or {op:'remove_track', tracks:[…]}",
          "remove tracks with their clips (V1/A2 or a track's name like 'Mix'; not the last one of a kind; ST1 … = "
