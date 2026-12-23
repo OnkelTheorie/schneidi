@@ -1761,7 +1761,8 @@ QJsonObject cmdEffects(const QJsonObject& a, Context&)
     }
     if (a.contains("export") || a.contains("import") || a.contains("remove"))
         fail("BAD_ARGUMENT", "export, import and remove belong to kind:'recipes'");
-    if (!kind.isEmpty()) fail("BAD_ARGUMENT", "kind: 'sfx', 'music', 'nodes' or 'recipes' (or leave it out)");
+    if (!kind.isEmpty() && kind != "effects" && kind != "luts" && kind != "transitions")
+        fail("BAD_ARGUMENT", "kind: 'effects', 'luts', 'transitions', 'sfx', 'music', 'nodes' or 'recipes' (or leave it out)");
     // The user's favourites and recently used entries of the Effects Library (marked in the app), as the ops take them
     if (a["favorites"].toBool())
         return {{"favorites", libraryEntriesJson(EffectFavorites::favorites())},
@@ -1838,9 +1839,14 @@ QJsonObject cmdEffects(const QJsonObject& a, Context&)
         list << o;
     }
     if (list.isEmpty() && !only.isEmpty()) fail("NOT_FOUND", "no effect " + only);
-    if (!only.isEmpty() || category != EffectCategory::None) return {{"effects", list}};
+    if (!only.isEmpty() || category != EffectCategory::None || kind == "effects") return {{"effects", list}};
+    const QJsonArray luts = assetsJson(EffectFolders::builtinLuts() + EffectFolders::userLuts(), EffectFolders::LutPrefix);
+    if (kind == "luts") return {{"luts", luts}};
     QJsonArray types;
     for (const auto& t : kTransitionTypes) types << t.id;
+    const QJsonArray lumas =
+        assetsJson(EffectFolders::builtinTransitions() + EffectFolders::userTransitions(), "luma:");
+    if (kind == "transitions") return {{"transition_types", types}, {"lumas", lumas}};
     // Accents on hits (op 'accent'): what each preset does, so a model picks one instead of writing keyframes
     QJsonArray accents;
     for (const Accents::Preset& p : Accents::presets())
@@ -1858,9 +1864,9 @@ QJsonObject cmdEffects(const QJsonObject& a, Context&)
                  "kind:'recipes'); blend_modes = value 'mode' of node 'merge'"}};
     return {{"effects", list},
             {"compositing", compositing},
-            {"luts", assetsJson(EffectFolders::builtinLuts() + EffectFolders::userLuts(), EffectFolders::LutPrefix)},
+            {"luts", luts},
             {"transition_types", types},
-            {"lumas", assetsJson(EffectFolders::builtinTransitions() + EffectFolders::userTransitions(), "luma:")},
+            {"lumas", lumas},
             {"presets", assetsJson(EffectFolders::builtinPresets() + EffectFolders::userPresets(), Presets::Prefix)},
             {"accents", accents},
             {"sounds", sfxSounds()}};

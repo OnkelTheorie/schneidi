@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
@@ -651,6 +652,25 @@ QString scopesLine(const QStringList& scopes, const QString& unmatchedScope)
         .arg(scopes.join(QStringLiteral(", ")));
 }
 
+namespace {
+
+// The words a scope is compared by: letters and digits, case folded. Words every scope may carry ("edits", "for") say
+// nothing; a picture shape ("9:16") counts as one word, so that it does not match "16:9"
+QStringList scopeWords(const QString& scope)
+{
+    static const QStringList filler{"edit", "edits", "video", "videos", "clip", "clips",
+                                    "and",  "und",   "for",   "für",    "only", "nur"};
+    static const QRegularExpression word(QStringLiteral("\\d+:\\d+|[\\p{L}\\p{M}\\p{N}]+"),
+                                         QRegularExpression::UseUnicodePropertiesOption);
+    QStringList out;
+    auto it = word.globalMatch(scope.normalized(QString::NormalizationForm_C).toCaseFolded());
+    while (it.hasNext())
+        if (const QString w = it.next().captured(); !filler.contains(w)) out << w;
+    return out;
+}
+
+} // namespace
+
 PreferenceSelection selectPreferences(const Notes& notes, bool adaptOn, const QString& scope)
 {
     PreferenceSelection out;
@@ -660,31 +680,44 @@ PreferenceSelection selectPreferences(const Notes& notes, bool adaptOn, const QS
         Note note;
         qint64 key = 0;
     };
-    QVector<Ranked> specific, general;
+    const QStringList wantedWords = scopeWords(wanted);
+    const auto exact = [&wanted](const QString& sc) { return !wanted.isEmpty() && sc.compare(wanted, Qt::CaseInsensitive) == 0; };
+    const auto matches = [&](const QString& sc) {
+        if (exact(sc)) return true;
+        const QStringList words = scopeWords(sc);
+        return std::any_of(words.begin(), words.end(), [&](const QString& w) { return wantedWords.contains(w); });
+    };
+    QVector<Ranked> specific, partial, general;
     for (const Note& note : notes.list) {
         if (!note.isPreference()) continue;
         const QString sc = note.scope.simplified();
         if (!sc.isEmpty()) {
             const bool seen = std::any_of(out.availableScopes.begin(), out.availableScopes.end(),
                                           [&sc](const QString& x) { return x.compare(sc, Qt::CaseInsensitive) == 0; });
-            if (!seen) out.availableScopes << sc;
+            if (!seen) {
+                out.availableScopes << sc;
+                if (!matches(sc)) out.otherScopes << sc;
+            }
         }
         if (sc.isEmpty()) {
             general << Ranked{note, recencyKey(note)};
-        } else if (!wanted.isEmpty() && sc.compare(wanted, Qt::CaseInsensitive) == 0) {
-            specific << Ranked{note, recencyKey(note)};
+        } else if (matches(sc)) {
+            (exact(sc) ? specific : partial) << Ranked{note, recencyKey(note)};
             out.scopeMatched = true;
         }
     }
-    std::sort(out.availableScopes.begin(), out.availableScopes.end(),
-              [](const QString& a, const QString& b) { return a.compare(b, Qt::CaseInsensitive) < 0; });
+    for (QStringList* list : {&out.availableScopes, &out.otherScopes})
+        std::sort(list->begin(), list->end(),
+                  [](const QString& a, const QString& b) { return a.compare(b, Qt::CaseInsensitive) < 0; });
     const auto byKey = [](const Ranked& a, const Ranked& b) {
         return a.key != b.key ? a.key > b.key : a.note.id > b.note.id;
     };
     std::sort(specific.begin(), specific.end(), byKey);
+    std::sort(partial.begin(), partial.end(), byKey);
     std::sort(general.begin(), general.end(), byKey);
 
     QVector<Ranked> candidates = specific;
+    candidates += partial;
     candidates += general;
     qsizetype chars = 0;
     for (const Ranked& entry : candidates) {
@@ -709,6 +742,13 @@ PreferenceSelection selectPreferences(const QString& scope)
     return selectPreferences(notes(), adaptEnabled(), scope);
 }
 
+QString scopesNote(const PreferenceSelection& selection, const QString& wanted)
+{
+    // Nothing matched: the line says so and names them all; else only the ones left out
+    if (selection.scopeMatched) return scopesLine(selection.otherScopes);
+    return scopesLine(selection.availableScopes, wanted.simplified());
+}
+
 QString prompt(qsizetype maxChars, const QString& scope, std::optional<bool> adaptOverride,
                std::optional<bool> offeredOverride)
 {
@@ -719,11 +759,7 @@ QString prompt(qsizetype maxChars, const QString& scope, std::optional<bool> ada
     const bool adaptOn = adaptOverride.value_or(adaptEnabled());
     const bool offered = offeredOverride.value_or(adaptOffered());
     const PreferenceSelection prefs = selectPreferences(n, adaptOn, scope);
-    const QString wanted = scope.simplified();
-    const QString scopesNote =
-        (!prefs.availableScopes.isEmpty() && (wanted.isEmpty() || !prefs.scopeMatched))
-            ? scopesLine(prefs.availableScopes, wanted)
-            : QString();
+    const QString otherScopes = scopesNote(prefs, scope);
     const bool hasOrdinary = std::any_of(n.list.begin(), n.list.end(), [](const Note& m) { return m.isOrdinary(); });
     const bool hasAnyNotes = n.enabled && (hasOrdinary || !prefs.preferences.isEmpty());
     if (const QString all = rules(); !all.isEmpty()) {
@@ -748,7 +784,7 @@ QString prompt(qsizetype maxChars, const QString& scope, std::optional<bool> ada
         }
         if (!lines.isEmpty()) parts << "Notes from earlier chats about what the user wants ([id]):\n" + lines.join('\n');
     }
-    if (n.enabled && (!prefs.preferences.isEmpty() || !scopesNote.isEmpty())) {
+    if (n.enabled && (!prefs.preferences.isEmpty() || !otherScopes.isEmpty())) {
         QStringList lines;
         for (const Note& pref : prefs.preferences) {
             const QString line = formatPreference(pref);
@@ -760,7 +796,7 @@ QString prompt(qsizetype maxChars, const QString& scope, std::optional<bool> ada
             lines << line;
         }
         if (prefs.cut) cut = true;
-        if (!scopesNote.isEmpty()) lines << scopesNote;
+        if (!otherScopes.isEmpty()) lines << otherScopes;
         if (!lines.isEmpty())
             parts << "Learned preferences of this user ([id], kind, optional scope). The current request always beats a "
                      "preference:\n"

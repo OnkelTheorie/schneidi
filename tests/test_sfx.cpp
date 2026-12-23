@@ -633,6 +633,16 @@ void testRiserBedAndWhoosh(const QString& dir)
     CHECK_EQ(n["placed"].toArray().size(), 0);
     if (!CHECK(n["note"].toString().startsWith("nothing placed") && n["note"].toString().contains("overlaps")))
         std::printf("       %s\n", QJsonDocument(n).toJson(QJsonDocument::Compact).constData());
+    // A whoosh next to the riser on its track: min_gap '0s' does not help, the answer says what does (also when
+    // other sounds of the call were placed)
+    n = sfxNote(edit(project, {QJsonObject{{"op", "sfx"}, {"at", QJsonArray{"5.8s", "10s"}}, {"kind", "whoosh"},
+                                           {"track", bedTrack}, {"min_gap", "0s"}}}));
+    CHECK_EQ(n["placed"].toArray().size(), 1);
+    if (!CHECK(n["skipped"].toArray().size() == 1 && n["skipped"][0]["why"].toString() == "overlaps"
+               && n["skipped"][0]["fix"].toString().contains("add_track")
+               && n["skipped"][0]["fix"].toString().contains("riser")))
+        std::printf("       %s\n", QJsonDocument(n).toJson(QJsonDocument::Compact).constData());
+    CHECK(QJsonDocument(run("help", {{"command", "edit"}, {"op", "sfx"}})).toJson().contains("add_track"));
 }
 
 // The level follows the mix where a sound lands: as heard (momentary loudness) as loud as it (mild) or 3 LU louder
@@ -688,6 +698,15 @@ void testUnderMix(const QString& dir)
     n = sfxNote(edit(project, {QJsonObject{{"op", "sfx"}, {"at", "7.4s"}, {"kind", "click"}, {"volume_db", -20}}}));
     if (CHECK_EQ(n["placed"].toArray().size(), 1))
         CHECK(std::abs(n["placed"][0]["clip_db"].toDouble() - (-20 + SfxSynth::levelGainDb(SfxSynth::Kind::Click, 1, 0))) < 0.01);
+    CHECK(!n["placed"][0].toObject().contains("below_wanted_db"));
+    // A very quiet own sound: the clip's volume ends at +12 dB, and the answer says by how much it stays below
+    const QString quiet = Check::makeMedia(dir + "/quiet.wav", {"-f", "lavfi", "-i", "anoisesrc=d=1:c=pink:a=0.003:seed=3"});
+    if (!CHECK(!quiet.isEmpty())) return;
+    n = sfxNote(edit(project, {QJsonObject{{"op", "sfx"}, {"at", "3.5s"}, {"kind", quiet}, {"min_gap", "0s"}}}));
+    if (!CHECK_EQ(n["placed"].toArray().size(), 1)) return;
+    CHECK(std::abs(n["placed"][0]["clip_db"].toDouble() - 12) < 0.01);
+    if (!CHECK(n["placed"][0]["below_wanted_db"].toDouble() > 3))
+        std::printf("       %s\n", QJsonDocument(n).toJson(QJsonDocument::Compact).constData());
 }
 
 // A sound pack needs its licence file: without LICENSE it is not installed (a local archive, no download)

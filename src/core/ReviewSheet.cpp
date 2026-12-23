@@ -223,9 +223,10 @@ QVector<Offset> offsets(const Data& d, MarkKind kind)
 QVector<Offset> cutsOffBeat(const Data& d)
 {
     QVector<Offset> out;
-    const double half = 500.0 / d.fps(); // ms
+    // A cut can only sit on whole frames: less than one frame from the beat is on it
+    const double frame = 1.0 / d.fps();
     for (const Offset& o : offsets(d, MarkKind::Cut))
-        if (std::abs(o.offMs) > half + 0.5) out << o;
+        if (std::abs(o.at - o.beat) >= frame - 1e-6) out << o;
     return out;
 }
 

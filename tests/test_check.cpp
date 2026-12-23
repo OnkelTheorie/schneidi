@@ -565,6 +565,20 @@ int main(int argc, char** argv)
             CHECK_EQ(gap->to, 51);
             CHECK(gap->severity == ExportCheck::Severity::Warning);
         }
+        // A short black beat between two clips may be meant (a hint); one or two frames and long gaps stay warnings
+        for (const auto& [frames, info] : {std::pair{2, false}, {3, true}, {12, true}, {13, false}}) {
+            Timeline beat;
+            beat.video.resize(1);
+            beat.video[0].clips << clip(1, 0, 40) << clip(2, 40 + frames, 60 - frames);
+            const auto found = ExportCheck::timeline(beat, 0, 100, f);
+            if (const auto* g = find(found, "black"); CHECK(g)) {
+                CHECK(g->severity == (info ? ExportCheck::Severity::Info : ExportCheck::Severity::Warning));
+                CHECK_EQ(g->message.contains("gewollt"), info);
+                // ... says how to close it, and `check` fix leaves it alone
+                if (info) CHECK(!g->message.contains("delete_range")); // the app shows this text too
+                CHECK_EQ(ExportCheck::planFix(found, beat, 0, 100, {}, -1000).gaps.isEmpty(), info);
+            }
+        }
         tl.video[1].hidden = false;
         CHECK(ExportCheck::timeline(tl, 0, 100, f).isEmpty());
         tl.video[1].clips[0].enabled = false;
@@ -1280,11 +1294,11 @@ int main(int argc, char** argv)
             tl.audio.resize(1);
             Clip v1 = clip(1, 0, 50, "/x/a.mp4");
             v1.linkId = 1;
-            Clip v2 = clip(2, 60, 40, "/x/b.mp4");
+            Clip v2 = clip(2, 70, 30, "/x/b.mp4");
             v2.linkId = 2;
             Clip a1 = clip(3, 0, 50, "/x/a.mp4");
             a1.linkId = 1;
-            Clip a2 = clip(4, 60, 40, "/x/b.mp4");
+            Clip a2 = clip(4, 70, 30, "/x/b.mp4");
             a2.linkId = 2;
             tl.video[0].clips << v1 << v2;
             tl.audio[0].clips << a1 << a2;
@@ -1293,13 +1307,13 @@ int main(int argc, char** argv)
             if (CHECK_EQ(fix.gaps.size(), 1)) {
                 CHECK(!fix.gaps[0].extend); // video clip ripples instead of extending
                 CHECK_EQ(fix.gaps[0].from, 50);
-                CHECK_EQ(fix.gaps[0].to, 60);
+                CHECK_EQ(fix.gaps[0].to, 70);
             }
             ExportCheck::apply(fix, tl);
             CHECK_EQ(tl.video[0].clips[0].end(), 50);
             CHECK_EQ(tl.video[0].clips[1].start, 50);
             CHECK_EQ(tl.audio[0].clips[1].start, 50);
-            CHECK(!checks(ExportCheck::timeline(tl, 0, 90, f)).contains("black"));
+            CHECK(!checks(ExportCheck::timeline(tl, 0, 80, f)).contains("black"));
 
             // Unlinked still image before gap: extends to cover the gap
             Timeline stillTl;
@@ -1339,32 +1353,32 @@ int main(int argc, char** argv)
             tl.subtitles.resize(1);
             Clip v1 = clip(1, 0, 50, "/x/a.mp4");
             v1.linkId = 1;
-            Clip v2 = clip(2, 60, 40, "/x/b.mp4");
+            Clip v2 = clip(2, 70, 30, "/x/b.mp4");
             v2.linkId = 2;
             Clip a1 = clip(3, 0, 50, "/x/a.mp4");
             a1.linkId = 1;
-            Clip a2 = clip(4, 60, 40, "/x/b.mp4");
+            Clip a2 = clip(4, 70, 30, "/x/b.mp4");
             a2.linkId = 2;
             tl.video[0].clips << v1 << v2;
             tl.audio[0].clips << a1 << a2;
-            tl.subtitles[0].cues << SubtitleCue{20, 70, 95, "Later"};
-            tl.markers << 55 << 80;
-            tl.markerNames.insert(80, "Part 2");
+            tl.subtitles[0].cues << SubtitleCue{20, 80, 95, "Later"};
+            tl.markers << 55 << 90;
+            tl.markerNames.insert(90, "Part 2");
             const auto issues = ExportCheck::timeline(tl, 0, 100, f);
             const auto fix = ExportCheck::planFix(issues, tl, 0, 100);
             if (CHECK_EQ(fix.gaps.size(), 1)) {
                 CHECK(!fix.gaps[0].extend);
                 CHECK_EQ(fix.gaps[0].from, 50);
-                CHECK_EQ(fix.gaps[0].to, 60);
+                CHECK_EQ(fix.gaps[0].to, 70);
             }
             ExportCheck::apply(fix, tl);
             CHECK_EQ(tl.video[0].clips[1].start, 50);
             CHECK_EQ(tl.audio[0].clips[1].start, 50);
             CHECK_EQ(tl.subtitles[0].cues[0].start, 60);
-            CHECK_EQ(tl.subtitles[0].cues[0].end, 85);
+            CHECK_EQ(tl.subtitles[0].cues[0].end, 75);
             CHECK_EQ(tl.markers, QVector<int>({50, 70}));
             CHECK_EQ(tl.markerNames.value(70), QString("Part 2"));
-            CHECK(!checks(ExportCheck::timeline(tl, 0, 90, f)).contains("black"));
+            CHECK(!checks(ExportCheck::timeline(tl, 0, 80, f)).contains("black"));
         }
 
         // 3. Locked tracks refused (like closeLeadGap): V1 locked (even for a still), A1 locked,
@@ -1377,11 +1391,11 @@ int main(int argc, char** argv)
             tl.subtitles.resize(1);
             Clip v1 = clip(1, 0, 50, "/x/a.mp4");
             v1.linkId = 1;
-            Clip v2 = clip(2, 60, 40, "/x/b.mp4");
+            Clip v2 = clip(2, 70, 30, "/x/b.mp4");
             v2.linkId = 2;
             Clip a1 = clip(3, 0, 50, "/x/a.mp4");
             a1.linkId = 1;
-            Clip a2 = clip(4, 60, 40, "/x/b.mp4");
+            Clip a2 = clip(4, 70, 30, "/x/b.mp4");
             a2.linkId = 2;
             tl.video[0].clips << v1 << v2;
             tl.audio[0].clips << a1 << a2;
@@ -1528,16 +1542,16 @@ int main(int argc, char** argv)
             d.timeline.subtitles.resize(1);
             Clip v1 = clip(1, 0, 50, "/x/a.mp4");
             v1.linkId = 1;
-            Clip v2 = clip(2, 60, 140, "/x/b.mp4");
+            Clip v2 = clip(2, 70, 130, "/x/b.mp4");
             v2.linkId = 2;
             Clip a1 = clip(3, 0, 50, "/x/a.mp4");
             a1.linkId = 1;
-            Clip a2 = clip(4, 60, 140, "/x/b.mp4");
+            Clip a2 = clip(4, 70, 130, "/x/b.mp4");
             a2.linkId = 2;
             d.timeline.video[0].clips << v1 << v2;
             d.timeline.audio[0].clips << a1 << a2;
             d.timeline.audio[1].name = "Musik";
-            d.timeline.audio[1].clips << clip(5, 60, 140, "/x/song.mp3");
+            d.timeline.audio[1].clips << clip(5, 70, 130, "/x/song.mp3");
             d.timeline.subtitles[0].cues << SubtitleCue{10, 170, 230, "Trim me"}
                                          << SubtitleCue{11, 210, 250, "Drop me"};
             d.lastClipId = 11;
@@ -1555,11 +1569,11 @@ int main(int argc, char** argv)
             proj.edit("Check fix all", [&](Timeline& tl) { ExportCheck::apply(fix, tl); });
             CHECK_EQ(proj.undoStack()->count(), stepsBefore + 1);
             const Timeline& after = proj.timeline();
-            CHECK_EQ(after.video[0].clips[1].start, 50); // rippled left by 10
+            CHECK_EQ(after.video[0].clips[1].start, 50); // rippled left by 20
             CHECK_EQ(after.audio[1].clips[0].start, 50);
             CHECK_EQ(after.subtitles[0].cues.size(), 1);
-            CHECK_EQ(after.subtitles[0].cues[0].start, 160); // trimmed to 200, then rippled -10 -> [160, 190)
-            CHECK_EQ(after.subtitles[0].cues[0].end, 190);
+            CHECK_EQ(after.subtitles[0].cues[0].start, 150); // trimmed to 200, then rippled -20 -> [150, 180)
+            CHECK_EQ(after.subtitles[0].cues[0].end, 180);
             CHECK(std::abs(after.audio[1].volumeDb + 8.0) < 1e-9);
             CHECK(after.masterLimiter && std::abs(after.masterVolumeDb - 6.0) < 1e-9);
             proj.undoStack()->undo();
@@ -1683,13 +1697,13 @@ int main(int argc, char** argv)
         if (CHECK(!speech.isEmpty() && !bgm.isEmpty())) {
             run("new", {{"project", cliFix}, {"width", 320}, {"height", 180}, {"fps", 25},
                         {"media", QJsonArray{speech, bgm, photo}}});
-            // Still at 0..1 s -> gap 1..1.4 s (still extends to 1.4 s); speech clip at 1.4..7.4 s; music on A2 louder
-            // than A1 (-25 dB); subtitle 1 crosses 5 s (for sub-range test), subtitle 2 runs past 7.4 s, subtitle 3
-            // starts after 7.4 s
+            // Still at 0..1 s -> gap 1..1.6 s (still extends to 1.6 s); speech clip at 1.6..7.6 s; music on A2 louder
+            // than A1 (-25 dB); subtitle 1 crosses 5 s (for sub-range test), subtitle 2 runs past 7.6 s, subtitle 3
+            // starts after 7.6 s
             run("edit", {{"project", cliFix},
                          {"ops", QString(R"([{"op":"place","media":"%3","at":0,"duration":"1s"},
-                                            {"op":"place","media":"%1","at":"1.4s","in":0,"out":"6s"},
-                                            {"op":"place","media":"%2","at":"1.4s","track":"A2"},
+                                            {"op":"place","media":"%1","at":"1.6s","in":0,"out":"6s"},
+                                            {"op":"place","media":"%2","at":"1.6s","track":"A2"},
                                             {"op":"track","track":"A2","name":"Musik"},
                                             {"op":"mixer","track":"A1","volume_db":-25},
                                             {"op":"subtitles","cues":[{"from":"4.2s","to":"5.5s","text":"Mid"},
@@ -1742,7 +1756,7 @@ int main(int argc, char** argv)
             const QString gapProj = dir.filePath("cligap.schneidi");
             run("new", {{"project", gapProj}, {"width", 320}, {"height", 180}, {"fps", 25}, {"media", QJsonArray{media}}});
             run("edit", {{"project", gapProj},
-                         {"ops", QString(R"([{"op":"place","media":"%1","at":"4.4s"},
+                         {"ops", QString(R"([{"op":"place","media":"%1","at":"4.6s"},
                                             {"op":"place","media":"%1","at":0},
                                             {"op":"marker","at":105},
                                             {"op":"marker","at":130,"name":"After"}])")
@@ -1757,8 +1771,8 @@ int main(int argc, char** argv)
                        .contains("failed"));
             ProjectData loaded;
             if (CHECK(ProjectFile::load(gapProj, &loaded, nullptr))) {
-                CHECK_EQ(loaded.timeline.markers, QVector<int>({100, 120})); // 105 -> cut 100, 130 -> 120
-                CHECK_EQ(loaded.timeline.markerNames.value(120), QString("After"));
+                CHECK_EQ(loaded.timeline.markers, QVector<int>({100, 115})); // 105 -> cut 100, 130 -> 115
+                CHECK_EQ(loaded.timeline.markerNames.value(115), QString("After"));
             }
         }
     }
