@@ -1560,7 +1560,7 @@ void addEditOps(QVector<OpDef>& ops)
                  "earlier title there; without track it goes on the video track "
                  "above the clips in that range, so overlapping titles all show) or with clip: change one (a new duration "
                  "keeps its start; longer overwrites only the added range)",
-                 "Style (pixels of the timeline format, from the center, y up): " + kStyleFields
+                 "Style (pixels of the timeline format, from the center, y up; default: Sans, size 80, white, centered): " + kStyleFields
                      + ". Colors \"#rrggbb\" or \"#aarrggbb\". text may have several lines (\\n). " + kLookFields + ". "
                      + kAnimFields + ". " + kScrollFields + ". Placing over an earlier title: the notes say what was cut or removed. "
                      + kGeneratorFields

@@ -39,6 +39,7 @@ answer fields and the errors for the installed version. A guessed key costs a fa
 | Shapes, arrows, lines that draw themselves | op `shape` (`reveal`, `draw_on`), op `draw` |
 | Word-by-word captions, the spoken word lit up | op `captions` |
 | Script to gapless voiced picture story with timed action | op `storyboard` ([references/story.md](references/story.md)) |
+| Picture without its sound, a part of a file | `video_only`, `in` / `out` in op `place` and `append` |
 | Speed ramp, freeze frame, reverse | op `speed_ramp`, op `speed` |
 | Zoom punch on hits or beats | op `accent` |
 | One grade, blur, flash or punch over all tracks below (adjustment layer) | op `adjustment`, then `color` / `effect` / `accent` on its id |
@@ -68,6 +69,14 @@ Details: [references/compositing.md](references/compositing.md); every value: `e
 5. **Render, then look at the file**: `check` on it, a `frames` sheet, `probe` ([references/check.md](references/check.md)).
    Say "done" only after that.
 6. **Report briefly**: files, length, what you did and chose, measured loudness, what you could not do or check.
+
+A whole small job (talk with music under it):
+
+```
+schneidi-cli new /w/a.schneidi --media /w/talk.mp4
+schneidi-cli edit /w/a.schneidi --ops '[{"op":"append","media":"/w/talk.mp4"},{"op":"place","media":"/w/song.mp3","at":0,"in":0,"out":"12s","track":"A2"},{"op":"duck","track":"A2","under":"A1"},{"op":"mixer","track":"master","limiter":true,"target_lufs":-14}]'
+schneidi-cli render /w/a.schneidi /w/a.mp4
+```
 
 ## Facts that save a failed call
 

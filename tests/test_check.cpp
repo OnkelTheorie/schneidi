@@ -1136,6 +1136,29 @@ int main(int argc, char** argv)
             voiceHole.audio[0].clips << clip(1, 0, 100, "/x/cam1.mp4") << clip(2, 120, 220, "/x/cam2.mp4");
             CHECK(hasWarning(ExportCheck::audioHoles(voiceHole, pShort, 0, f)));
 
+            // 8e. A pause taken out of one take (`cut_pauses` leaves 0.15 s of quiet at both ends): the short quiet at
+            // that cut is the take's own, no matter what the file is called; a longer one, a cut to another file or
+            // one that goes back in the take still warns
+            {
+                std::vector<float> pPad(220, lin(-20));
+                for (int i = 96; i < 104; ++i) pPad[size_t(i)] = 0; // 0.32 s at 25 fps around the cut at 100
+                Timeline take = voiceHole;
+                take.audio[0].clips = {clip(1, 0, 100, "/x/take.mp4"), clip(2, 100, 120, "/x/take.mp4")};
+                take.audio[0].clips[1].in = 150;
+                take.audio[0].clips[1].out = 269;
+                CHECK(ExportCheck::audioHoles(take, pPad, 0, f).isEmpty());
+                Timeline other = take;
+                other.audio[0].clips[1].mediaPath = "/x/other.mp4";
+                CHECK(hasWarning(ExportCheck::audioHoles(other, pPad, 0, f)));
+                Timeline back = take;
+                back.audio[0].clips[1].in = 20;
+                back.audio[0].clips[1].out = 139;
+                CHECK(hasWarning(ExportCheck::audioHoles(back, pPad, 0, f)));
+                std::vector<float> pLong = pPad;
+                for (int i = 90; i < 110; ++i) pLong[size_t(i)] = 0;
+                CHECK(hasWarning(ExportCheck::audioHoles(take, pLong, 0, f)));
+            }
+
             // 8d. A piece cut out of one file (the rest stays in step) while the picture goes on is a wanted stop, on
             // any track; a few frames, a file that does not go on in step or a gap in the picture too stay a Warning
             Timeline cutOut = voiceHole;

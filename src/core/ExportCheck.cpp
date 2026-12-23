@@ -1317,6 +1317,22 @@ QVector<Issue> audioHoles(const Timeline& tl, const std::vector<float>& framePea
                 }
             }
         }
+        // A part of one take cut out (forward, nothing between): the short quiet at that cut is the pads `cut_pauses` leaves
+        bool cutPause = !gap && b - a <= int(std::lround(kCutPauseMaxS * fps));
+        if (cutPause) {
+            cutPause = false;
+            for (const Track& t : tl.audio) {
+                if (!heard(t)) continue;
+                for (const Clip& l : t.clips)
+                    for (const Clip& c : t.clips)
+                        cutPause = cutPause
+                                   || (l.enabled && c.enabled && l.kind == ClipKind::Media && c.kind == ClipKind::Media
+                                       && l.end() == c.start && c.start >= a && c.start <= b && c.in > l.out
+                                       && l.speed == c.speed && !l.reverse && !c.reverse
+                                       && l.audioStream == c.audioStream && PathKey::same(l.mediaPath, c.mediaPath));
+            }
+        }
+        if (cutPause) continue;
         const QVector<QPair<int, int>> pic = pictureCoverage(tl, a, b);
         const bool pictureContinuous = pic.size() == 1 && pic[0].first <= a && pic[0].second >= b;
         const bool speechPause = leftClips > 0 && rightClips > 0 && leftAllSpeech && rightAllSpeech && pictureContinuous;
