@@ -14,7 +14,10 @@
 #include <QStringList>
 #include <QVector>
 
+#include <memory>
 #include <optional>
+
+struct Timeline;
 
 // What a format writes: a video file, audio only, an animated GIF (rendered losslessly first, then converted with
 // ffmpeg's palette filters) or an image sequence (one file per frame in its own folder)
@@ -221,6 +224,9 @@ struct RenderJob {
     // (0 = none; ids come back after a job was deleted, tokens do not). See Project::noteRenderSound.
     std::optional<FinishedSound> sound;
     int soundCheck = 0;
+    // With `sound`: the timeline as it was rendered and its sequence id (the job's own may be 0), for the limiter advice
+    std::shared_ptr<const Timeline> soundMix;
+    int soundSequence = 0;
 
     bool operator==(const RenderJob& o) const;
 };

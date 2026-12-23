@@ -8,6 +8,7 @@
 #include "engine/Exporter.h"
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QVector>
@@ -100,15 +101,17 @@ private:
     // The timeline of the running job as it is rendered, to measure the finished file's sound
     struct RenderedMix {
         ProjectFormat format;
-        Timeline timeline;
+        std::shared_ptr<const Timeline> timeline;
+        int sequence = 0; // its id (RenderJob::sequence may be 0 = the open one)
         int from = 0, to = 0;
+        QHash<QString, int> mediaLengths; // as the exporter has them
     };
 
     void next();
     bool launch(); // starts the exporter for m_current; false = failed at once (status set)
     void makeReviewMarks(const RenderJob& job); // in a worker thread, then launch() again with m_overlay
     void onExportFinished(bool ok, const QString& message);
-    void measureSound(const RenderJob& job, RenderedMix mix); // in a worker thread
+    void measureSound(const RenderJob& job, const RenderedMix& mix); // in a worker thread
     void dropStaleMeasurements(); // cancels those whose job is gone, waits or renders again
     // Measurements still reading `path` are canceled; true = launch() comes again when they have let go of it
     bool waitForFile(const QString& path);

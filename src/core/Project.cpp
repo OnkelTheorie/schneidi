@@ -1252,13 +1252,16 @@ void Project::setRenderQueue(const QVector<RenderJob>& jobs)
     markModified();
 }
 
-void Project::noteRenderSound(int jobId, int check, const std::optional<FinishedSound>& sound)
+void Project::noteRenderSound(int jobId, int check, const std::optional<FinishedSound>& sound,
+                              std::shared_ptr<const Timeline> mix, int sequence)
 {
     for (RenderJob& j : m_renderQueue) {
         if (j.id != jobId) continue;
         const bool visible = j.sound.has_value() || sound.has_value();
         j.soundCheck = check;
         j.sound = sound;
+        j.soundMix = std::move(mix);
+        j.soundSequence = sequence;
         if (visible) emit renderQueueChanged();
         return;
     }

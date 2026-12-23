@@ -7,6 +7,7 @@
 #include "app/Theme.h"
 #include "core/I18n.h"
 #include "core/Project.h"
+#include "core/TimelineOps.h"
 #include "engine/RenderQueue.h"
 #include "ui/ElidedLabel.h"
 
@@ -301,12 +302,11 @@ RenderQueuePanel::RenderQueuePanel(Project* project, RenderQueue* queue, QWidget
     connect(m_list, &QWidget::customContextMenuRequested, this, &RenderQueuePanel::contextMenu);
     connect(m_project, &Project::renderQueueChanged, this, &RenderQueuePanel::rebuild);
     connect(m_project, &Project::sequencesChanged, this, &RenderQueuePanel::rebuild); // timeline name
-    // The limiter was set (or that undone): a too loud job's sentence says what is left to do
+    // The limiter was set, the sound changed (or that undone): a too loud job's sentence says what is left to do
     connect(m_project, &Project::timelineChanged, this, [this] {
-        QVector<int> lowered;
-        for (const RenderJob& j : m_project->renderQueue())
-            if (limiterLowered(j)) lowered << j.id;
-        if (lowered != m_lowered) rebuild();
+        QStringList notes;
+        for (const RenderJob& j : m_project->renderQueue()) notes << soundNote(j);
+        if (notes != m_soundNotes) rebuild();
     });
     connect(m_queue, &RenderQueue::runningChanged, this, &RenderQueuePanel::updateButton);
     connect(m_queue, &RenderQueue::progress, this, [this](int id, int percent) {
@@ -333,7 +333,7 @@ void RenderQueuePanel::rebuild()
 {
     const QVector<int> selected = selectedJobs();
     m_list->clear();
-    m_lowered.clear();
+    m_soundNotes.clear();
     const auto& jobs = m_project->renderQueue();
     for (int n = 0; n < jobs.size(); ++n) {
         const RenderJob& j = jobs[n];
@@ -370,17 +370,11 @@ void RenderQueuePanel::rebuild()
                            "verzerren, wenn eine Plattform die Datei umwandelt.");
         }
         card->sound->setVisible(sound.has_value());
-        const bool lowered = sound && limiterLowered(j);
-        if (sound && sound->tooLoud()) {
-            card->soundNote->setText(
-                lowered ? T("Der Limiter steht jetzt auf %1 dB: noch einmal rendern.")
-                              .arg(decibels(m_project->sequence(j.sequence)->timeline.masterLimiterDb))
-                        : T("Kann nach dem Hochladen verzerren: im Mischpult den Limiter auf %1 dB stellen und noch einmal "
-                            "rendern.").arg(decibels(sound->ceilingDb)));
-            if (canLowerLimiter(j.id)) itemTip += '\n' + T("Rechtsklick: Limiter auf %1 dB stellen").arg(decibels(sound->ceilingDb));
-        }
-        card->soundNote->setVisible(sound && sound->tooLoud());
-        if (lowered) m_lowered << j.id;
+        const QString note = soundNote(j);
+        card->soundNote->setText(note);
+        card->soundNote->setVisible(!note.isEmpty());
+        m_soundNotes << note;
+        if (canLowerLimiter(j.id)) itemTip += '\n' + T("Rechtsklick: Limiter auf %1 dB stellen").arg(decibels(j.sound->ceilingDb));
         item->setToolTip(itemTip); // the list shows it (the card lets the mouse through)
         const bool current = j.status == RenderStatus::Rendering && m_queue->currentJob() == j.id;
         card->status->setText(current && m_queue->isPreparing() ? T("Wird vorbereitet …")
@@ -474,20 +468,37 @@ void RenderQueuePanel::removeJobs(const QVector<int>& ids)
     m_project->setRenderQueue(q);
 }
 
-// A too loud job whose timeline has the limiter at the ceiling it needs by now
-bool RenderQueuePanel::limiterLowered(const RenderJob& j) const
+// A too loud job whose ceiling is for the timeline as it sounds now: it belongs to the mix that was rendered
+bool RenderQueuePanel::ceilingFits(const RenderJob& j) const
 {
-    if (j.status != RenderStatus::Done || !j.sound || !j.sound->tooLoud()) return false;
-    const Sequence* s = m_project->sequence(j.sequence);
-    return s && s->timeline.masterLimiter && s->timeline.masterLimiterDb <= j.sound->ceilingDb + 1e-6;
+    return j.status == RenderStatus::Done && j.sound && j.sound->tooLoud() && j.sound->mixMeasured && j.soundMix
+           && m_project->sequence(j.soundSequence)
+           && TimelineOps::sameSound(*j.soundMix, m_project->renderTimeline(j.soundSequence));
+}
+
+// What to do about a finished file that is too loud; empty = nothing to say
+QString RenderQueuePanel::soundNote(const RenderJob& j) const
+{
+    if (j.status != RenderStatus::Done || !j.sound || !j.sound->tooLoud()) return {};
+    if (!ceilingFits(j))
+        return j.sound->mixMeasured && m_project->sequence(j.soundSequence)
+                   ? T("Kann nach dem Hochladen verzerren. Der Ton der Timeline ist seitdem geändert: noch einmal rendern.")
+                   : T("Kann nach dem Hochladen verzerren.");
+    const Timeline& tl = m_project->sequence(j.soundSequence)->timeline;
+    if (tl.masterLimiter && tl.masterLimiterDb <= j.sound->ceilingDb + 1e-6)
+        return T("Der Limiter steht jetzt auf %1 dB: noch einmal rendern.").arg(decibels(tl.masterLimiterDb));
+    return T("Kann nach dem Hochladen verzerren: im Mischpult den Limiter auf %1 dB stellen und noch einmal rendern.")
+        .arg(decibels(j.sound->ceilingDb));
 }
 
 bool RenderQueuePanel::canLowerLimiter(int id) const
 {
     for (const RenderJob& j : m_project->renderQueue())
-        if (j.id == id)
-            return j.status == RenderStatus::Done && j.sound && j.sound->tooLoud() && m_project->sequence(j.sequence)
-                   && !limiterLowered(j);
+        if (j.id == id) {
+            if (!ceilingFits(j)) return false;
+            const Timeline& tl = m_project->sequence(j.soundSequence)->timeline;
+            return !tl.masterLimiter || tl.masterLimiterDb > j.sound->ceilingDb + 1e-6;
+        }
     return false;
 }
 
@@ -498,7 +509,7 @@ void RenderQueuePanel::lowerLimiter(int id)
     double ceiling = 0;
     for (const RenderJob& j : m_project->renderQueue())
         if (j.id == id) {
-            sequence = j.sequence;
+            sequence = j.soundSequence;
             ceiling = j.sound->ceilingDb;
         }
     const auto set = [ceiling](Timeline& tl) {

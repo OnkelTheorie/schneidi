@@ -1100,6 +1100,11 @@ namespace {
 // timeline = the `timeline` argument of the render
 QString truePeakHint(const FinishedSound& sound, const QJsonValue& timeline)
 {
+    if (!sound.mixMeasured)
+        return QString("the finished file peaks at %1 dBTP, over the -1 dBTP limit%2. The mix could not be measured (missing "
+                       "source files?), so there is no limiter value for it: relink them and render again")
+            .arg(sound.truePeakDb, 0, 'f', 1)
+            .arg(sound.truePeakDb > 0 ? QStringLiteral(" and over full scale (it can distort when played)") : QString());
     QJsonArray ops;
     if (!timeline.isUndefined() && !timeline.isNull()) ops << QJsonObject{{"op", "timeline"}, {"timeline", timeline}};
     ops << QJsonObject{{"op", "mixer"}, {"track", "master"}, {"limiter", true}, {"limiter_db", sound.ceilingDb}};
@@ -1107,7 +1112,7 @@ QString truePeakHint(const FinishedSound& sound, const QJsonValue& timeline)
                    "%4 and render again")
         .arg(sound.truePeakDb, 0, 'f', 1)
         .arg(sound.truePeakDb > 0 ? QStringLiteral(" and over full scale (it can distort when played)") : QString())
-        .arg(sound.mixMeasured && sound.addedDb() >= 0.1 ? QString(": the mix peaks at %1, the encoder adds %2 dB (AAC, MP3 and Opus do)")
+        .arg(sound.addedDb() >= 0.1 ? QString(": the mix peaks at %1, the encoder adds %2 dB (AAC, MP3 and Opus do)")
                                        .arg(sound.mixPeakDb, 0, 'f', 1).arg(sound.addedDb(), 0, 'f', 1)
                                  : QString())
         .arg(QString::fromUtf8(QJsonDocument(ops).toJson(QJsonDocument::Compact)));
@@ -1588,7 +1593,7 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
     if (job.settings.hasAudio()) {
         const std::atomic<bool>* stop = detail::cancelFlag();
         const auto goOn = [stop](double) { return !stop || !stop->load(); };
-        if (const auto sound = AudioAnalysis::finishedSound(out, s.format(), tl, rangeFrom, rangeTo, ex.audioChannels(), goOn)) {
+        if (const auto sound = AudioAnalysis::finishedSound(out, s.format(), tl, rangeFrom, rangeTo, ex.audioChannels(), goOn, es.mediaLengths)) {
             o["true_peak_db"] = FinishedSound::shown(sound->truePeakDb);
             o["integrated_lufs"] = FinishedSound::shown(sound->integratedLufs);
             if (sound->tooLoud()) o["true_peak_hint"] = truePeakHint(*sound, a["timeline"]);

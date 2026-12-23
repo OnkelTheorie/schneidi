@@ -13,6 +13,7 @@
 #include "core/TimelineOps.h"
 #include "engine/AudioAnalysis.h"
 
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QLocale>
@@ -80,13 +81,13 @@ RenderQueue::~RenderQueue()
             m.thread->wait();
             delete m.thread.data();
         }
-    // A finished file's sound still being measured: the same
+    // A finished file's sound still being measured: stop it. One that hangs in a read (a network folder that is gone)
+    // is left behind: it has copies of all it uses and deletes itself, closing must not wait for the network
     for (const Measuring& m : std::as_const(m_measuring)) m.cancel->store(true);
+    QElapsedTimer waited;
+    waited.start();
     for (const Measuring& m : std::as_const(m_measuring))
-        if (m.thread) {
-            m.thread->wait();
-            delete m.thread.data();
-        }
+        if (m.thread && m.thread->wait(QDeadlineTimer(std::max<qint64>(0, 2000 - waited.elapsed())))) delete m.thread.data();
 }
 
 int RenderQueue::skippedStart(const RenderJob& job, const Timeline& tl)
@@ -356,7 +357,8 @@ bool RenderQueue::launch()
         m_mix.reset();
         if (it->settings.hasAudio() && !it->review) { // (a review render is only for looking at the edit)
             const auto [from, to] = range(*it, tl);
-            m_mix = RenderedMix{m_project->sequenceFormat(it->sequence), tl, from, to};
+            m_mix = RenderedMix{m_project->sequenceFormat(it->sequence), std::make_shared<const Timeline>(tl),
+                                it->sequence ? it->sequence : m_project->currentSequence(), from, to, es.mediaLengths};
         }
         m_marksReady = false;
         m_overlay = {};
@@ -403,29 +405,31 @@ void RenderQueue::makeReviewMarks(const RenderJob& job)
     t->start(QThread::LowPriority);
 }
 
-void RenderQueue::measureSound(const RenderJob& job, RenderedMix mix)
+void RenderQueue::measureSound(const RenderJob& job, const RenderedMix& mix)
 {
     static int tokens = 0;
     const int token = ++tokens, id = job.id;
     auto result = std::make_shared<std::optional<FinishedSound>>();
     auto cancel = std::make_shared<std::atomic<bool>>(false);
-    QThread* t = QThread::create([path = job.path, mix = std::move(mix), channels = m_exporter->audioChannels(), result,
+    QThread* t = QThread::create([path = job.path, mix, channels = m_exporter->audioChannels(), result,
                                   cancel, check = g_soundCheck] {
         const auto goOn = [&cancel](double) { return !cancel->load(); };
         *result = check ? check(path, goOn)
-                        : AudioAnalysis::finishedSound(path, mix.format, mix.timeline, mix.from, mix.to, channels, goOn);
+                        : AudioAnalysis::finishedSound(path, mix.format, *mix.timeline, mix.from, mix.to, channels, goOn,
+                                                         mix.mediaLengths);
     });
+    connect(t, &QThread::finished, t, &QObject::deleteLater); // (also one the queue has left behind)
     m_measuring << Measuring{t, cancel, id, token, job.path};
     m_project->noteRenderSound(id, token, std::nullopt);
-    connect(t, &QThread::finished, this, [this, t, token, id, result, cancel] {
+    connect(t, &QThread::finished, this, [this, t, token, id, result, cancel, timeline = mix.timeline, sequence = mix.sequence] {
         m_measuring.erase(std::remove_if(m_measuring.begin(), m_measuring.end(),
                                          [t](const Measuring& m) { return m.thread == t || !m.thread; }),
                           m_measuring.end());
-        t->deleteLater();
         if (const RenderJob* j = findJob(*m_project, id);
             !cancel->load() && j && j->soundCheck == token && j->status == RenderStatus::Done) {
             const bool audible = *result && (*result)->truePeakDb > -90; // (a silent sound track says nothing)
-            m_project->noteRenderSound(id, 0, audible ? *result : std::nullopt);
+            if (audible) m_project->noteRenderSound(id, 0, *result, timeline, sequence);
+            else m_project->noteRenderSound(id, 0, std::nullopt);
         }
         if (m_fileWait) { // the current job writes this file or one still being let go
             m_fileWait = false;
@@ -527,7 +531,7 @@ void RenderQueue::onExportFinished(bool ok, const QString& message)
               ok ? m_exporter->usedCodec() : QString(), ok ? m_exporter->targetBitrateK() : -1);
     // The sound of the file as written, in the background: the job is done and the next one starts meanwhile
     if (std::optional<RenderedMix> mix = std::exchange(m_mix, std::nullopt); mix && status == RenderStatus::Done)
-        if (const RenderJob* j = findJob(*m_project, id)) measureSound(*j, std::move(*mix));
+        if (const RenderJob* j = findJob(*m_project, id)) measureSound(*j, *mix);
     emit jobFinished(id, status);
     if (m_canceling) {
         m_canceling = false;
@@ -585,6 +589,7 @@ void RenderQueue::setStatus(int id, RenderStatus status, const QString& message,
             for (RenderJob& j : q)
                 if (j.id == id || ((j.sound || j.soundCheck) && samePath(j.path, job->path))) {
                     j.sound.reset();
+                    j.soundMix.reset();
                     j.soundCheck = 0;
                 }
     for (RenderJob& j : q)

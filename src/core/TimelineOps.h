@@ -297,6 +297,9 @@ int endFrame(const Timeline& tl);
 // playingOnly (export): only what is seen or heard counts - no disabled clips, hidden video or muted audio tracks,
 // disabled subtitle tracks
 int leadGap(const Timeline& tl, bool playingOnly = false);
+// Do two render timelines (Project::renderTimeline) sound the same up to the master limiter? Compares the audio tracks,
+// the master fader, the mix's channels and the sequences nested in them; never true when they differ in any of it.
+bool sameSound(const Timeline& a, const Timeline& b);
 // The nested sequences (compound clips, multicam angles) of both are the same, their angles and frame sizes included;
 // Timeline's == leaves them out
 bool sameNested(const Timeline& a, const Timeline& b);

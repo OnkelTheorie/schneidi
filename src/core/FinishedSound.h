@@ -11,8 +11,9 @@ struct FinishedSound {
 
     double truePeakDb = -200;     // dBTP over all channels
     double integratedLufs = -200; // -200 = silence, or shorter than one 400 ms block
-    // Only when tooLoud(): the same range before encoding, and the master limiter's ceiling that solves it
-    bool mixMeasured = false; // false: could not be measured, mixPeakDb is what the limiter should have held
+    // Only when tooLoud(): the same range before encoding, and the master limiter's ceiling that solves it. Not
+    // measured (a source is gone by now): both mean nothing, there is no recommendation
+    bool mixMeasured = false;
     double mixPeakDb = 0;
     double ceilingDb = 0;
 

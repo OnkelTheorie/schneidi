@@ -267,7 +267,8 @@ public:
     void setRenderQueue(const QVector<RenderJob>& jobs);
     // The sound of a job's finished file and its running measurement (RenderJob::sound, soundCheck): no change of the
     // project, a result coming in late does not make a saved one unsaved
-    void noteRenderSound(int jobId, int check, const std::optional<FinishedSound>& sound);
+    void noteRenderSound(int jobId, int check, const std::optional<FinishedSound>& sound,
+                         std::shared_ptr<const Timeline> mix = {}, int sequence = 0);
 
     // From the start template (core/StartTemplates.h) or Project Settings: the first clip in an empty timeline leaves
     // the resolution / frame rate as they are. No undo, but counts as a change (saved in the project).

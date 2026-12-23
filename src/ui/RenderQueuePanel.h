@@ -51,9 +51,10 @@ private:
     void updateButton();
     void contextMenu(const QPoint& pos);
     void jobDoubleClicked(int id);
-    bool limiterLowered(const RenderJob& job) const;
+    bool ceilingFits(const RenderJob& job) const;
+    QString soundNote(const RenderJob& job) const;
 
-    QVector<int> m_lowered; // too loud jobs shown with the limiter lowered meanwhile
+    QStringList m_soundNotes; // soundNote of every job as shown
     Project* m_project;
     RenderQueue* m_queue;
     QLabel* m_title;

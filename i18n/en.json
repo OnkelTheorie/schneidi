@@ -4490,5 +4490,7 @@
  "Der Limiter steht jetzt auf %1 dB: noch einmal rendern.": "The limiter is at %1 dB now: render again.",
  "Kann nach dem Hochladen verzerren: im Mischpult den Limiter auf %1 dB stellen und noch einmal rendern.": "May distort after uploading: set the limiter in the mixer to %1 dB and render again.",
  "Rechtsklick: Limiter auf %1 dB stellen": "Right-click: set the limiter to %1 dB",
- "Limiter auf %1 dB stellen": "Set Limiter to %1 dB"
+ "Limiter auf %1 dB stellen": "Set Limiter to %1 dB",
+ "Kann nach dem Hochladen verzerren. Der Ton der Timeline ist seitdem geändert: noch einmal rendern.": "May distort after uploading. The timeline’s sound has changed since then: render again.",
+ "Kann nach dem Hochladen verzerren.": "May distort after uploading."
 }

@@ -11,20 +11,25 @@
 #include "core/Project.h"
 #include "core/RenderJob.h"
 #include "core/TimelineOps.h"
+#include "engine/AudioAnalysis.h"
 #include "engine/RenderQueue.h"
 #include "ui/DeliverPanel.h"
 #include "ui/ElidedLabel.h"
 #include "ui/RenderQueuePanel.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QDataStream>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <QUndoStack>
 
 #include <atomic>
@@ -45,8 +50,9 @@ bool waitUntil(const std::function<bool()>& done, int ms = 30000)
     return done();
 }
 
-// 48 kHz stereo WAV of noise pushed into the ceiling (dense sound, which lossy codecs overshoot)
-bool noiseWav(const QString& path, double seconds)
+// 48 kHz stereo WAV of noise pushed into the ceiling (dense sound, which lossy codecs overshoot); quietFrom: from that
+// second on 26 dB quieter
+bool noiseWav(const QString& path, double seconds, double quietFrom = 1e9)
 {
     QFile f(path);
     if (!f.open(QIODevice::WriteOnly)) return false;
@@ -63,7 +69,7 @@ bool noiseWav(const QString& path, double seconds)
     for (quint32 i = 0; i < frames * 2; ++i) {
         r = r * 1664525u + 1013904223u;
         const double v = (double(r >> 8) / double(1 << 23) - 1.0) * 3;
-        s << qint16(std::lround(std::clamp(v, -1.0, 1.0) * 32000));
+        s << qint16(std::lround(std::clamp(v, -1.0, 1.0) * (i / 2 >= quietFrom * 48000 ? 1600 : 32000)));
     }
     return s.status() == QDataStream::Ok;
 }
@@ -220,6 +226,27 @@ int main(int argc, char** argv)
     panel->lowerLimiter(1);
     CHECK(p.timeline().masterLimiter && p.timeline().masterLimiterDb == ceiling);
     if (german) CHECK(!shownText(panel, 0, "jobSoundNote").contains("Hochladen"));
+    // Lowered further by hand: the sentence names the ceiling as it is
+    p.edit("ceiling", [&](Timeline& tl) { tl.masterLimiterDb = ceiling - 3; });
+    CHECK(shownText(panel, 0, "jobSoundNote").contains(QString::number(ceiling - 3, 'f', 1).replace('.', I18n::decimalPoint()) + " dB"));
+    p.undoStack()->undo();
+    p.undoStack()->undo(); // (the action)
+    // The recommendation is about the mix that was rendered: the sound changed since, no ceiling and no action, the
+    // values stay (they are the file's); undone, it is back. An edit without sound changes nothing
+    CHECK(panel->canLowerLimiter(1));
+    setVolume(p, -12);
+    CHECK(!panel->canLowerLimiter(1));
+    CHECK(!shownText(panel, 0, "jobSoundNote").isEmpty() && !shownText(panel, 0, "jobSoundNote").contains(" dB"));
+    CHECK(shownText(panel, 0, "jobSound").contains("dBTP"));
+    p.undoStack()->undo();
+    CHECK(panel->canLowerLimiter(1) && shownText(panel, 0, "jobSoundNote").contains(number + " dB"));
+    p.edit("master", [](Timeline& tl) { tl.masterVolumeDb = -6; });
+    CHECK(!panel->canLowerLimiter(1));
+    p.undoStack()->undo();
+    p.edit("marker", [](Timeline& tl) { tl.markers << 10; });
+    CHECK(panel->canLowerLimiter(1));
+    p.undoStack()->undo();
+    panel->lowerLimiter(1);
     CHECK(q.start({1}));
     CHECK(shownText(panel, 0, "jobSound").isEmpty()); // the old file's values are gone at once
     CHECK(waitUntil(idle));
@@ -236,6 +263,59 @@ int main(int argc, char** argv)
     }
     // Not in the project file, and a late result does not make a saved project unsaved
     CHECK(!RenderQueueJson::fromJson(RenderQueueJson::toJson(p.renderQueue())).first().sound);
+
+    // --- The mix for the ceiling is the exporter's: a source gone since is no silent mix but no recommendation, and the
+    // project's media lengths count (a reversed clip starts at the end of the picture, longer than the sound here)
+    {
+        const QString half = dir.filePath("half.wav");
+        CHECK(noiseWav(half, 4, 2));
+        Timeline tl = emptyTimeline();
+        Clip c;
+        c.id = 1;
+        c.mediaPath = half;
+        c.reverse = true;
+        c.in = 50;
+        c.out = 99;
+        tl.audio[0].clips << c;
+        const QHash<QString, int> lengths{{half, 150}}; // frames 99..50 of the file: the quiet half
+        auto s = AudioAnalysis::finishedSound(wav, p.format(), tl, 0, 50, 2, {}, lengths);
+        if (CHECK(s && s->tooLoud() && s->mixMeasured)) {
+            std::printf("  reversed clip: mix %.1f dBTP\n", s->mixPeakDb);
+            CHECK(s->mixPeakDb < -15);
+        }
+        tl.audio[0].clips[0].mediaPath = dir.filePath("gone.wav");
+        s = AudioAnalysis::finishedSound(wav, p.format(), tl, 0, 50, 2);
+        CHECK(s && s->tooLoud() && !s->mixMeasured);
+        // Mono: the mean of the limited stereo mix, as it is written. Opposite sides cancel out
+        tl.audio[0].clips[0].mediaPath = half;
+        s = AudioAnalysis::finishedSound(wav, p.format(), tl, 0, 50, 1, {}, lengths);
+        CHECK(s && s->mixMeasured && s->mixPeakDb < -15);
+    }
+
+    // The same sound: a change inside a nested sequence counts, one in a sequence that is not used does not
+    {
+        Clip inner;
+        inner.id = 1;
+        inner.mediaPath = wav;
+        inner.out = 49;
+        Timeline sub = emptyTimeline();
+        sub.audio[0].clips << inner;
+        Clip outer = inner;
+        outer.id = 2;
+        outer.kind = ClipKind::Compound;
+        outer.sequenceId = 7;
+        Timeline x = emptyTimeline();
+        x.audio[0].clips << outer;
+        x.nested = std::make_shared<NestedTimelines>(NestedTimelines{{7, sub}, {8, sub}});
+        Timeline y = x;
+        CHECK(TimelineOps::sameSound(x, y));
+        Timeline other = sub;
+        other.audio[0].clips[0].volumeDb = -6;
+        y.nested = std::make_shared<NestedTimelines>(NestedTimelines{{7, sub}, {8, other}});
+        CHECK(TimelineOps::sameSound(x, y));
+        y.nested = std::make_shared<NestedTimelines>(NestedTimelines{{7, other}, {8, sub}});
+        CHECK(!TimelineOps::sameSound(x, y));
+    }
 
     // --- Nothing to show: no sound in the format, an image sequence, silence, a review render, a failed job
     {
@@ -260,7 +340,7 @@ int main(int argc, char** argv)
     // --- A measurement that lasts until it is told: the job is done, the next one renders meanwhile
     static std::atomic<int> started{0}, stopped{0};
     static std::atomic<bool> release{false};
-    RenderQueue::setSoundCheck([](const QString&, const std::function<bool(double)>& goOn) -> std::optional<FinishedSound> {
+    RenderQueue::setSoundCheck([](const QString& path, const std::function<bool(double)>& goOn) -> std::optional<FinishedSound> {
         ++started;
         QElapsedTimer t;
         t.start();
@@ -272,7 +352,9 @@ int main(int argc, char** argv)
             }
             QThread::msleep(2);
         }
-        return loud();
+        FinishedSound s = loud();
+        if (path.endsWith("b.wav")) s.truePeakDb = -3; // (each file its own values)
+        return s;
     });
     const auto reset = [&] {
         release = true;
@@ -293,6 +375,50 @@ int main(int argc, char** argv)
     release = true;
     CHECK(waitUntil(idle));
     CHECK(job(p, 1)->sound && job(p, 2)->sound && !p.isModified());
+    CHECK(job(p, 1)->sound && job(p, 1)->sound->truePeakDb == loud().truePeakDb);
+    CHECK(job(p, 2)->sound && job(p, 2)->sound->truePeakDb == -3);
+
+    // A job added while its "overwrite?" question is open: the result that came in meanwhile stays
+    reset();
+    p.setRenderQueue({makeJob(1, a, "wav", seq)});
+    CHECK(q.start());
+    CHECK(waitUntil([] { return started == 1; }));
+    {
+        RenderSettings wavSettings;
+        wavSettings.format = "wav";
+        settings->setSettings(wavSettings);
+        settings->findChild<QLineEdit*>("renderFolder")->setText(dir.path());
+        settings->findChild<QLineEdit*>("renderName")->setText("b");
+        bool asked = false;
+        QTimer::singleShot(0, &deliver, [&] {
+            release = true;
+            CHECK(waitUntil([&] { return job(p, 1)->sound.has_value(); }));
+            auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (!CHECK(box)) return;
+            asked = true;
+            box->button(QMessageBox::Yes)->click();
+        });
+        CHECK(settings->addToQueue());
+        CHECK(asked);
+    }
+    CHECK_EQ(p.renderQueue().size(), 2);
+    CHECK(job(p, 1)->sound);
+
+    // An old project's job without a timeline (0 = the open one): the action knows which one was rendered
+    reset();
+    p.edit("limiter", [](Timeline& tl) { tl.masterLimiterDb = -1.2; });
+    p.setRenderQueue({makeJob(1, a, "wav", 0)});
+    CHECK(q.start());
+    release = true;
+    CHECK(waitUntil(idle));
+    CHECK(panel->canLowerLimiter(1));
+    p.addTimeline("Later");
+    CHECK(panel->canLowerLimiter(1));
+    panel->lowerLimiter(1);
+    CHECK_EQ(p.sequence(seq)->timeline.masterLimiterDb, loud().ceilingDb);
+    p.undoStack()->undo();
+    p.undoStack()->undo();
+    CHECK_EQ(p.currentSequence(), seq);
 
     // The job is removed while measured, and a new one gets its id: nothing arrives there
     reset();
@@ -400,6 +526,43 @@ int main(int argc, char** argv)
         CHECK(job(p, 1)->status == RenderStatus::Done && !job(p, 1)->sound);
         p.edit("back", [&](Timeline& tl) { tl = before; });
     }
+
+    // One that hangs in a read (a network folder that is gone): closing does not wait for it forever
+    {
+        static std::atomic<bool> hang{true}, ended{false};
+        started = 0;
+        RenderQueue::setSoundCheck([](const QString&, const std::function<bool(double)>&) -> std::optional<FinishedSound> {
+            ++started;
+            QElapsedTimer t;
+            t.start();
+            while (hang && t.elapsed() < 8000) QThread::msleep(5);
+            ended = true;
+            return loud();
+        });
+        auto own = std::make_unique<RenderQueue>(&p);
+        CHECK(own->start({1}));
+        CHECK(waitUntil([] { return started == 1; }));
+        QElapsedTimer t;
+        t.start();
+        own.reset();
+        CHECK(t.elapsed() < 4000);
+        hang = false;
+        CHECK(waitUntil([] { return ended.load(); }));
+        waitUntil([] { return false; }, 50); // (its thread goes by itself)
+        CHECK(!job(p, 1)->sound);
+    }
+
+    // The mix could not be measured: the values and that it may distort, no ceiling
+    RenderQueue::setSoundCheck([](const QString&, const std::function<bool(double)>&) {
+        FinishedSound s;
+        s.truePeakDb = 0.4;
+        s.integratedLufs = -9;
+        return std::optional(s);
+    });
+    CHECK(q.start({1}));
+    CHECK(waitUntil(idle));
+    CHECK(shownText(panel, 0, "jobSound").contains("dBTP") && !shownText(panel, 0, "jobSoundNote").isEmpty());
+    CHECK(!shownText(panel, 0, "jobSoundNote").contains(" dB") && !panel->canLowerLimiter(1));
 
     // A measurement that fails: the job stays done, nothing is shown
     RenderQueue::setSoundCheck([](const QString&, const std::function<bool(double)>&) { return std::optional<FinishedSound>(); });

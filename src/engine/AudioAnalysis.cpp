@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/AudioAnalysis.h"
 
-#include "core/ChannelLayout.h"
 #include "core/Loudness.h"
 #include "core/TimelineOps.h"
 #include "engine/AudioEvents.h"
@@ -259,7 +258,8 @@ std::optional<Loudness> fileLoudness(const QString& path, int stream, const std:
 
 std::optional<FinishedSound> finishedSound(const QString& path, const ProjectFormat& format, const Timeline& timeline,
                                            int from, int to, int writtenChannels,
-                                           const std::function<bool(double)>& progress)
+                                           const std::function<bool(double)>& progress,
+                                           const QHash<QString, int>& mediaLengths)
 {
     const auto file = fileLoudness(path, 0, progress);
     if (!file) return std::nullopt;
@@ -267,12 +267,28 @@ std::optional<FinishedSound> finishedSound(const QString& path, const ProjectFor
     s.truePeakDb = file->truePeakDb;
     s.integratedLufs = file->integrated;
     if (!s.tooLoud()) return s;
-    const int channels = writtenChannels == ChannelLayout::valid(format.audioChannels) ? 0 : writtenChannels;
-    const auto mix = timelineLoudness(format, timeline, from, to, progress, nullptr, channels);
-    s.mixMeasured = mix.has_value();
-    s.mixPeakDb = mix                      ? mix->truePeakDb
-                  : timeline.masterLimiter ? timeline.masterLimiterDb
-                                           : FinishedSound::kMaxTruePeakDb;
+    // The mix as the Exporter makes it: the project's media lengths, mono as the mean of the limited stereo mix
+    Audio::Mixer::Options o;
+    o.rate = kRate;
+    o.outputChannels = writtenChannels > 0 ? std::max(2, writtenChannels) : 0;
+    o.limitOutput = true;
+    o.fileLength = [mediaLengths](const QString& p) { return mediaLengths.value(p); };
+    Audio::Mixer mixer(timeline, format.rate, o);
+    Measure m;
+    std::vector<float> mono;
+    const bool whole = renderFrames(mixer, from, to, progress, [&](const float* pcm, int samples, int channels, int freq) {
+        if (pcm && writtenChannels == 1) {
+            mono.resize(size_t(samples));
+            for (int i = 0; i < samples; ++i) mono[size_t(i)] = (pcm[i] + pcm[samples + i]) / 2;
+            m.add(mono.data(), samples, 1, freq);
+        } else {
+            m.add(pcm, samples, channels, freq);
+        }
+    }, true);
+    // A source that is gone by now plays as silence: no ceiling from a mix that was not rendered
+    if (!whole || mixer.stats().missing > 0) return s;
+    s.mixMeasured = true;
+    s.mixPeakDb = m.result().truePeakDb;
     s.ceilingDb = s.neededCeilingDb();
     return s;
 }
