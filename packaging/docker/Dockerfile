@@ -11,7 +11,7 @@ ARG GPL_ENCODERS=1
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         build-essential cmake ninja-build pkg-config git ca-certificates curl xz-utils \
-        qt6-base-dev qt6-base-private-dev libminiaudio-dev \
+        qt6-base-dev qt6-base-private-dev qt6-declarative-dev libminiaudio-dev \
         zlib1g-dev libbz2-dev liblzma-dev \
         nasm libopenh264-dev libkvazaar-dev libsvtav1enc-dev libvpx-dev libdav1d-dev \
         libopus-dev libvorbis-dev libmp3lame-dev libwebp-dev libva-dev libdrm-dev libvpl-dev \
@@ -28,7 +28,7 @@ COPY . .
 # GPL_ENCODERS=0 -> SCHNEIDI_NO_GPL: configure stops unless the FFmpeg it links is LGPL; `schneidi-cli --licenses`
 # says what the image has either way
 RUN NO_GPL=$([ "$GPL_ENCODERS" = 0 ] && echo ON || echo OFF) \
- && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCHNEIDI_NO_GPL=$NO_GPL \
+ && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCHNEIDI_NO_GPL=$NO_GPL -DSCHNEIDI_CODE_CLIPS=REQUIRED \
  && cmake --build build --target schneidi-cli \
  && strip build/schneidi-cli \
  && sh packaging/docker/runtime-packages.sh build/schneidi-cli /opt/ffmpeg/bin/ffmpeg > build/runtime-packages \

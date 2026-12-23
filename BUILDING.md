@@ -35,7 +35,7 @@ same command once more.
 with `Y`. This downloads a lot.
 
 ```bash
-pacman -S --needed git zip nasm make diffutils mingw-w64-ucrt-x86_64-{toolchain,cmake,ninja,pkgconf,qt6-base,qt6-svg,qt6-translations,ntldd,miniaudio}
+pacman -S --needed git zip nasm make diffutils mingw-w64-ucrt-x86_64-{toolchain,cmake,ninja,pkgconf,qt6-base,qt6-declarative,qt6-svg,qt6-translations,ntldd,miniaudio}
 pacman -S --needed mingw-w64-ucrt-x86_64-{openh264,kvazaar,svt-av1,libvpx,dav1d,opus,lame,libvpl,libx264,x265}
 ```
 
@@ -86,7 +86,7 @@ take the AppImage there. Open a terminal.
 
 ```bash
 sudo apt update
-sudo apt install git build-essential cmake ninja-build pkg-config qt6-base-dev qt6-base-private-dev libavformat-dev libavcodec-dev libswresample-dev libswscale-dev libavutil-dev libminiaudio-dev
+sudo apt install git build-essential cmake ninja-build pkg-config qt6-base-dev qt6-base-private-dev qt6-declarative-dev libavformat-dev libavcodec-dev libswresample-dev libswscale-dev libavutil-dev libminiaudio-dev
 ```
 
 **2. Get the source code.** This creates the folder `schneidi` in your home folder.
@@ -141,13 +141,15 @@ C++20, Qt 6 Widgets, FFmpeg libraries (own picture and audio engine), CMake.
 
 ### Linux
 
+Code clips (pictures drawn by a script) need Qt6Qml (`qt6-declarative-dev`; only the library). Without it the build works and code clips show a placeholder; `-DSCHNEIDI_CODE_CLIPS=REQUIRED` makes configure fail instead (the package scripts here do), `OFF` leaves them out.
+
 Optional: `libavfilter-dev` (effect "FFmpeg filter": a filter chain on a clip) and `qt6-shader-baker` (effect "Shader": own GLSL effects, compiled at run time by its `qsb` program; GPL-3, so the AppImage/Windows packages do not bundle it - an installed one is found). Without them those two effects say they are not available; everything else works.
 
 Other distributions: the same libraries (Qt 6 Widgets/Network and its private GUI headers, FFmpeg 7). Without a miniaudio package (openSUSE, Fedora) the build uses the copy in `third_party/miniaudio` (`-DSCHNEIDI_SYSTEM_MINIAUDIO=ON` insists on the system's). Notes for distribution packagers and an openSUSE spec file: [packaging/linux/opensuse](packaging/linux/opensuse).
 
 AppImage: `packaging/linux/build-appimage.sh` → `dist/schneidi-<version>-x86_64.AppImage` with an own slim FFmpeg including x264/x265 (GPL; build packages `libx264-dev libx265-dev`); `GPL_ENCODERS=0` builds a GPL-free one instead (`…-lgpl.AppImage`: OpenH264/kvazaar, x264/x265 as an optional download in the program); bundled libraries and their licenses: [THIRD_PARTY.md](THIRD_PARTY.md)
 
-Debian package (system Qt/FFmpeg, no bundling): `cmake --build build && cpack --config build/CPackConfig.cmake -G DEB` → `dist/schneidi_<version>_amd64.deb`
+Debian package (system Qt/FFmpeg, no bundling): `cmake -S . -B build-deb -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCHNEIDI_CODE_CLIPS=REQUIRED && cmake --build build-deb && cpack --config build-deb/CPackConfig.cmake -G DEB` → `dist/schneidi_<version>_amd64.deb`
 The .deb is built for Debian 13: it needs exactly its Qt 6.8.2 (the GPU viewer uses Qt's private RHI interface) and FFmpeg 7.1; on every other system use the AppImage.
 
 Arch Linux package: `packaging/linux/arch/PKGBUILD` (`makepkg -si`, against Arch's own Qt and FFmpeg; [packaging/linux/arch](packaging/linux/arch/README.md)); each release has the built `schneidi-<version>-1-x86_64.pkg.tar.zst` (`sudo pacman -U …`), which needs a rebuild after an Arch Qt update.

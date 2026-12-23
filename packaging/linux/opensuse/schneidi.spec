@@ -39,6 +39,8 @@ BuildRequires:  pkgconfig
 BuildRequires:  qt6-gui-private-devel
 BuildRequires:  cmake(Qt6DBus)
 BuildRequires:  cmake(Qt6Network)
+# code clips (the script engine only)
+BuildRequires:  cmake(Qt6Qml)
 BuildRequires:  cmake(Qt6Widgets)
 BuildRequires:  pkgconfig(libavcodec)
 BuildRequires:  pkgconfig(libavformat)
@@ -78,6 +80,7 @@ cp third_party/rnnoise/COPYING COPYING.rnnoise
 # From the tarball (no .git folder) schneidi's own code is linked statically into both programs.
 %cmake_qt6 \
   -DQT_NO_PRIVATE_MODULE_WARNING=ON \
+  -DSCHNEIDI_CODE_CLIPS=REQUIRED \
   -DSCHNEIDI_TESTS=%{?with_tests:ON}%{!?with_tests:OFF}
 %{qt6_build}
 

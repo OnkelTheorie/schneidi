@@ -17,7 +17,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config git ca-certificates \
-            qt6-base-dev qt6-base-private-dev \
+            qt6-base-dev qt6-base-private-dev qt6-declarative-dev \
             libavformat-dev libavcodec-dev libswresample-dev libswscale-dev libavutil-dev libminiaudio-dev \
             libavfilter-dev qt6-shader-baker \
             ffmpeg xvfb xauth locales ccache fonts-noto-core python3
@@ -37,7 +37,7 @@ jobs:
           key: ccache-linux-${{ github.run_id }}
           restore-keys: ccache-linux-
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DSCHNEIDI_TESTS=ON
+        run: cmake -S . -B build -G Ninja -DSCHNEIDI_TESTS=ON -DSCHNEIDI_CODE_CLIPS=REQUIRED
       - name: Build
         # $PWD, not github.workspace: in a container job that expression is the host's path
         run: |
@@ -52,6 +52,7 @@ jobs:
 
   # Without Qt RHI (no qt6-base-private-dev: some distributions, Windows without the private headers) the GPU parts
   # compile to stubs; nothing else builds them, so a stub that drifts from its header went unnoticed (b8a99b2)
+  # (no qt6-declarative-dev either: the build without code clips)
   linux-no-rhi:
     runs-on: ubuntu-24.04
     container: debian:trixie

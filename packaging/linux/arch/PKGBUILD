@@ -14,6 +14,7 @@ url='https://github.com/OnkelTheorie/schneidi'
 license=('AGPL-3.0-only AND BSD-3-Clause AND MIT AND CC0-1.0 AND (MIT-0 OR Unlicense)')
 depends=(
   'qt6-base'
+  'qt6-declarative' # Qt6Qml: code clips
   'ffmpeg'
   'alsa-lib'      # miniaudio opens ALSA/PulseAudio at run time (dlopen), invisible to the dependency scan
   'hicolor-icon-theme'
@@ -47,6 +48,7 @@ _cmake_common=(
   -DCMAKE_BUILD_TYPE=Release            # the configuration upstream tests and ships (NDEBUG)
   -DCMAKE_INSTALL_PREFIX=/usr
   -DSCHNEIDI_SYSTEM_MINIAUDIO=ON        # the system miniaudio.h (makedepends) instead of the bundled copy
+  -DSCHNEIDI_CODE_CLIPS=REQUIRED        # fail instead of a package without code clips (qt6-declarative)
   -DQT_NO_PRIVATE_MODULE_WARNING=ON
 )
 

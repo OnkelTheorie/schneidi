@@ -11,6 +11,7 @@ pkgbase = schneidi
 	makedepends = pkgconf
 	makedepends = miniaudio
 	depends = qt6-base
+	depends = qt6-declarative
 	depends = ffmpeg
 	depends = alsa-lib
 	depends = hicolor-icon-theme
