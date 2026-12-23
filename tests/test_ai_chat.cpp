@@ -2013,7 +2013,7 @@ void testMemory()
             w.setAiSettings(os);
             fake.requests.clear();
             fake.script = {openAiTool("call_gs1", "guide", {{"scope", "gaming"}}),
-                           openAiTool("call_gs2", "guide", {{"scope", "Gaming video"}}),
+                           openAiTool("call_gs2", "guide", {{"scope", "gmaing video"}}),
                            openAiText("Verstanden.")};
             panel->sendText("Gaming-Schnitt");
             CHECK(waitFor([&] { return !chat->busy(); }));

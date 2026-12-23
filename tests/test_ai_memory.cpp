@@ -246,6 +246,33 @@ void preferencesSelection()
         CHECK(f.endsWith(QString(210, QChar('a' + capped.preferences[i].id)))); // whole, never cut in the middle
     }
     CHECK(chars <= AiMemory::kMaxPreferenceChars);
+
+    // Scopes match by words: one shared meaningful word is enough, an exact scope ranks first
+    AiMemory::Notes w;
+    w.enabled = true;
+    w.list << AiMemory::Note{1, "exact", d1, AiMemory::Kind::Likes, "gaming"}
+           << AiMemory::Note{2, "partial", d3, AiMemory::Kind::Likes, "gaming/action edits"}
+           << AiMemory::Note{3, "talk", d2, AiMemory::Kind::Likes, "talking head"}
+           << AiMemory::Note{4, "tall", d2, AiMemory::Kind::Likes, "portrait 9:16"}
+           << AiMemory::Note{5, "umlaut", d2, AiMemory::Kind::Likes, QString::fromUtf8("Für Küchen-Videos")};
+    const auto ids = [&w](const QString& scope) {
+        QVector<int> out;
+        for (const AiMemory::Note& m : AiMemory::selectPreferences(w, true, scope).preferences) out << m.id;
+        return out;
+    };
+    CHECK_EQ(ids("Gaming"), QVector<int>({1, 2}));
+    CHECK_EQ(ids("action"), QVector<int>({2}));
+    CHECK_EQ(ids("talking"), QVector<int>({3}));
+    CHECK_EQ(ids(QString::fromUtf8("KÜCHEN")), QVector<int>({5}));
+    CHECK_EQ(ids("9:16"), QVector<int>({4}));
+    CHECK(ids("landscape 16:9").isEmpty()); // the numbers of a shape count only as the whole shape
+    CHECK(ids("video edits for clips only").isEmpty()); // filler words alone match nothing
+    CHECK(ids(QString::fromUtf8("für und")).isEmpty());
+    const AiMemory::PreferenceSelection some = AiMemory::selectPreferences(w, true, "gaming");
+    CHECK(some.scopeMatched);
+    const QString others = AiMemory::scopesNote(some, "gaming");
+    CHECK(others.contains("talking head") && others.contains("portrait 9:16") && !others.contains("gaming")
+          && !others.contains("No preferences"));
 }
 
 void prompt()
@@ -320,6 +347,8 @@ void prompt()
 void commands()
 {
     CHECK(!run("guide", {}).contains("user_rules") && !run("guide", {}).contains("user_notes"));
+    // Really nothing saved: said, so an AI can tell it from "not mentioned"
+    CHECK(run("guide", {})["user_note"].toString().contains("none saved"));
     CHECK(AiMemory::setRules("Immer 9:16"));
     const int id = run("memory", {{"action", "add"}, {"text", "Schrift Inter"}})["id"].toInt();
     CHECK(id > 0);
@@ -355,7 +384,7 @@ void commands()
         QTemporaryDir root;
         Cli::Sandbox::configure({root.path(), {}, false, libraryWrites});
         const QJsonObject g = run("guide", {});
-        CHECK(!g.contains("user_rules") && !g.contains("user_notes"));
+        CHECK(!g.contains("user_rules") && !g.contains("user_notes") && !g.contains("user_note"));
         o = run("memory", {});
         CHECK(!o.contains("suggested_rules"));
         CHECK_EQ(errorOf("memory", {{"action", "suggest"}, {"text", "x"}}), QString("READ_ONLY"));
@@ -592,16 +621,16 @@ void testReviewCoreAndCli()
         AiMemory::setAdaptEnabled(true);
         CHECK(AiMemory::addNote("Blitze sparsam", nullptr, nullptr, nullptr, AiMemory::Kind::Avoid, "gaming") > 0);
         CHECK(AiMemory::addNote("Große Schrift", nullptr, nullptr, nullptr, AiMemory::Kind::Likes, "portrait 9:16") > 0);
-        const AiMemory::PreferenceSelection miss = AiMemory::selectPreferences("Gaming video");
+        const AiMemory::PreferenceSelection miss = AiMemory::selectPreferences("gmaing video");
         CHECK(miss.preferences.isEmpty());
         CHECK(!miss.scopeMatched);
         CHECK_EQ(miss.availableScopes, QStringList({"gaming", "portrait 9:16"}));
-        const QString pMiss = AiMemory::prompt(0, "Gaming video");
+        const QString pMiss = AiMemory::prompt(0, "gmaing video");
         CHECK(pMiss.contains("gaming") && pMiss.contains("portrait 9:16"));
-        const QJsonObject mMiss = run("memory", {{"scope", "Gaming video"}});
+        const QJsonObject mMiss = run("memory", {{"scope", "gmaing video"}});
         CHECK(mMiss["preference_scopes"].toString().contains("gaming")
               && mMiss["preference_scopes"].toString().contains("portrait 9:16"));
-        const QJsonObject gMiss = run("guide", {{"scope", "Gaming video"}});
+        const QJsonObject gMiss = run("guide", {{"scope", "gmaing video"}});
         CHECK(gMiss["preference_scopes"].toString().contains("gaming")
               && gMiss["preference_scopes"].toString().contains("portrait 9:16"));
         AiMemory::setAdaptEnabled(false);

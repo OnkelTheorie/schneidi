@@ -8,6 +8,7 @@
 #include "core/AiMemory.h"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 
 namespace Cli::detail {
@@ -35,9 +36,7 @@ QJsonArray visibleNotesJson(const AiMemory::Notes& n, bool adaptOn, const QStrin
         if (note.isOrdinary()) list << noteJson(note);
     const AiMemory::PreferenceSelection sel = AiMemory::selectPreferences(n, adaptOn, scope);
     for (const AiMemory::Note& pref : sel.preferences) list << noteJson(pref);
-    const QString wanted = scope.simplified();
-    if (scopesOut && !sel.availableScopes.isEmpty() && (wanted.isEmpty() || !sel.scopeMatched))
-        *scopesOut = AiMemory::scopesLine(sel.availableScopes, wanted);
+    if (scopesOut) *scopesOut = AiMemory::scopesNote(sel, scope);
     return list;
 }
 
@@ -60,6 +59,10 @@ void addUserMemory(QJsonObject& guide, const QString& scope)
     if (guide.contains("user_rules") || guide.contains("user_notes") || guide.contains("preference_scopes"))
         guide["user_note"] = "user_rules (written by the user) and user_notes (kept in earlier chats) hold for every "
                              "edit; what the user asks for right now goes before them";
+    else if (AiMemory::rules().isEmpty() && all.list.isEmpty()
+             && (!all.raw.isEmpty() || !QFileInfo::exists(AiMemory::notesPath())))
+        // (a notes file that cannot be read also gives an empty list: nothing is claimed then)
+        guide["user_note"] = "user rules and notes: none saved";
 }
 
 QJsonObject cmdMemory(const QJsonObject& a, Context&)

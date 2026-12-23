@@ -67,7 +67,8 @@ A fixed shape the user wants every time (title, five clips with the Edit look, s
 - With music, follow the song, not a fixed grid: the strongest moments on its accents (the drop, the first beat
   after a break), a change of pace where the song changes, the end on the end of a phrase. Same scene length for
   every moment feels mechanical. `beats` tells you where those are (see Music).
-- **Effects (zoom punch, flash, shake) only when the user asks for them.** "Cut out the kills", "make a TikTok" is
+- **Effects (zoom punch, flash, shake) only when the user asks for them** (a "sick / krass / epic edit" counts as
+  asking). "Cut out the kills", "make a TikTok" is
   no request for effects: put none and offer them in one line at the end. Users find flash and shake on every kill
   too much, even mild ones, and short-video edits do not use them - when asked for effects on the kills: `hit` (a
   small zoom punch) on the kills, at most one `big` (a stronger punch) on the best moment; `flash` and `shake` only when

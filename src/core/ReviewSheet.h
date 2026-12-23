@@ -78,7 +78,7 @@ struct Offset {
 };
 // Every mark of `kind` within the beat grid (between the first beat - one period and the last + one period)
 QVector<Offset> offsets(const Data& d, MarkKind kind = MarkKind::Hit);
-// Cuts that miss their nearest beat by more than half a frame (a frame closer to the beat exists)
+// Cuts that miss their nearest beat by a frame of the timeline or more (less counts as on it)
 QVector<Offset> cutsOffBeat(const Data& d);
 
 // ---- The review video's lamps: a row of boxes that light up on the frame an event falls on

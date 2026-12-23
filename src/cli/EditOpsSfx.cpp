@@ -143,6 +143,10 @@ SfxPlace::Existing existingOf(const Clip& c, double fps, const SfxSource& src)
 
 double rounded(double seconds) { return std::round(seconds * 1000) / 1000; }
 
+// What to do about a sound skipped as "overlaps"
+constexpr char kOverlapFix[] = "another clip (e.g. a riser) is on the track where the sound would play; min_gap does "
+                               "not lift that - give it its own audio track (op add_track, then 'track')";
+
 // Why an op placed nothing, in words (an empty `placed` alone reads like a silent failure): each reason once, with
 // what to change
 QString nothingPlaced(const QJsonArray& skipped, const SfxPlace::Rules& rules, double end)
@@ -162,7 +166,7 @@ QString nothingPlaced(const QJsonArray& skipped, const SfxPlace::Rules& rules, d
         else if (why == "before_start") out << "before_start: the sound would begin before 0 (its lead-in is longer than the time before the moment)";
         else if (why == "after_end")
             out << QString("after_end: the sound would run past the picture's end (%1 s) - a shorter length or an earlier moment").arg(rounded(end));
-        else if (why == "overlaps") out << "overlaps: another clip is on the track where the sound would play - give another track";
+        else if (why == "overlaps") out << "overlaps: " + QString::fromLatin1(kOverlapFix);
     }
     return "nothing placed: " + (out.isEmpty() ? QString("no moment") : out.join("; "));
 }
@@ -185,7 +189,7 @@ Timeline withoutSounds(const Timeline& tl)
 double matchSfxVolumeDb(const Session& s, int track, int clipId, int start, int lengthFrames, const QString& mediaPath,
                         const SfxSource& src, double baseClipDb, double underMix,
                         const std::optional<AudioAnalysis::Loudness>& mix,
-                        QHash<QString, std::optional<AudioAnalysis::Loudness>>& aloneCache)
+                        QHash<QString, std::optional<AudioAnalysis::Loudness>>& aloneCache, double* shortDb = nullptr)
 {
     if (!mix || mix->maxMomentary <= -50) return baseClipDb;
     const ProjectFormat& f = s.format();
@@ -216,6 +220,7 @@ double matchSfxVolumeDb(const Session& s, int track, int clipId, int start, int 
     const double riserLess = src.kind == SfxSynth::Kind::Riser ? 3.0 : 0.0;
     double clipDb = mix->maxMomentary - underMix - sound->maxMomentary + shortBack - riserLess;
     if (sound->peakDb > -100 && mix->peakDb > -100) clipDb = std::min(clipDb, mix->peakDb + 3.0 - sound->peakDb);
+    if (shortDb && clipDb > 12.0) *shortDb = clipDb - 12.0;
     return std::clamp(clipDb, -40.0, 12.0);
 }
 
@@ -363,9 +368,15 @@ void opSfx(Session& s, const QJsonObject& op)
         int clipId = -1;
         for (const Clip& c : s.project.timeline().audio[track].clips)
             if (c.start == start && PathKey::same(c.mediaPath, m.path)) clipId = c.id;
-        clipDb = matchSfxVolumeDb(s, track, clipId, start, m.length, m.path, src, clipDb, underMix, mix, aloneCache);
+        double shortDb = 0;
+        clipDb = matchSfxVolumeDb(s, track, clipId, start, m.length, m.path, src, clipDb, underMix, mix, aloneCache, &shortDb);
         if (clipId >= 0) s.editor.setClipVolume(clipId, clipDb);
-        placed << QJsonObject{{"at_s", rounded(p.moment)}, {"start", tc(start, f)}, {"clip_db", rounded(clipDb)}};
+        QJsonObject one{{"at_s", rounded(p.moment)}, {"start", tc(start, f)}, {"clip_db", rounded(clipDb)}};
+        if (shortDb > 0.05) { // the sound itself is too quiet for the level
+            one["below_wanted_db"] = std::round(shortDb * 10) / 10;
+            one["limited"] = "clip volume ends at +12 dB: this sound stays below the wanted level";
+        }
+        placed << one;
         ++i;
     }
     QJsonObject note{{"kind", src.kind ? SfxSynth::kindName(*src.kind) : QFileInfo(src.file).fileName()},
@@ -373,7 +384,15 @@ void opSfx(Session& s, const QJsonObject& op)
     if (volumeGiven) note["volume_db"] = volume;
     else note["level"] = level == "normal" ? QString("normal: 3 LU louder than the mix (as heard)") : QString("mild: as loud as the mix (as heard)");
     if (track >= 0) note["track"] = QString("A%1").arg(track + 1);
-    if (!skipped.isEmpty()) note["skipped"] = skipped;
+    if (!skipped.isEmpty()) {
+        for (QJsonValueRef v : skipped) {
+            QJsonObject o = v.toObject();
+            if (o["why"].toString() != "overlaps") continue;
+            o["fix"] = QString::fromLatin1(kOverlapFix);
+            v = o;
+        }
+        note["skipped"] = skipped;
+    }
     if (placed.isEmpty()) note["note"] = nothingPlaced(skipped, rules, end);
     s.notes << QJsonObject{{"sfx", note}};
 }
@@ -589,7 +608,9 @@ void addSfxOps(QVector<OpDef>& ops)
                  "as heard; -10 dB over silence) or 'normal' (3 LU louder; -4 dB); volume_db sets it directly. All but the riser are "
                  "CC0 recordings (computed ones when a length is given); the riser is computed, and so is the whoosh "
                  "unless length is '0s' (its recordings are 0.15 s swipes; default the computed one, about 0.9 s). seed: one variant (default 1-3 in turn); length: "
-                 "of the sound ('2s'; a riser 0.5-8 s). Only where asked: never on every cut by default.",
+                 "of the sound ('2s'; a riser 0.5-8 s). Skipped as overlaps: the track is taken there, min_gap does not "
+                 "help - a riser needs its own audio track (op add_track, then track). Only where asked: never on every "
+                 "cut by default.",
                  opSfx,
                  {"seed", "length", "track", "min_gap", "max_per_min", "music", "game", "_kills", "_beats", "_by_hand"}};
 }
