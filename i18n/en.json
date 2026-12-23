@@ -4234,7 +4234,7 @@
  "gleicht Aufnahmen am Ton ab": "syncs recordings by their sound",
  "hochkant": "vertical",
  "in Ordnung": "fine",
- "in Ordnung, falls als schwarzer Takt gewollt – sonst schließen (delete_range from %1 to %2, gap:true)": "fine if meant as a black beat – otherwise close it (delete_range from %1 to %2, gap:true)",
+ "in Ordnung, falls als schwarzer Takt gewollt – sonst die Lücke schließen": "fine if meant as a black beat – otherwise close the gap",
  "in einem gelöschten Ordner": "in a deleted bin",
  "in „%1“": "in “%1”",
  "installiert": "installed",

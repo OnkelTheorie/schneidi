@@ -575,7 +575,7 @@ int main(int argc, char** argv)
                 CHECK(g->severity == (info ? ExportCheck::Severity::Info : ExportCheck::Severity::Warning));
                 CHECK_EQ(g->message.contains("gewollt"), info);
                 // ... says how to close it, and `check` fix leaves it alone
-                if (info) CHECK(g->message.contains(QString("delete_range from 40 to %1, gap:true").arg(40 + frames)));
+                if (info) CHECK(!g->message.contains("delete_range")); // the app shows this text too
                 CHECK_EQ(ExportCheck::planFix(found, beat, 0, 100, {}, -1000).gaps.isEmpty(), info);
             }
         }

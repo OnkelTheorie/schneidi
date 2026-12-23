@@ -460,8 +460,7 @@ QVector<Issue> timeline(const Timeline& tl, int from, int to, const ProjectForma
                 // A short black beat may be meant; a frame or two is a slip
                 i.severity = Severity::Info;
                 i.message += QStringLiteral(" – ")
-                             + T("in Ordnung, falls als schwarzer Takt gewollt – sonst schließen (delete_range from %1 to %2, gap:true)")
-                                   .arg(a).arg(b);
+                             + T("in Ordnung, falls als schwarzer Takt gewollt – sonst die Lücke schließen");
             }
             out << i;
         };
