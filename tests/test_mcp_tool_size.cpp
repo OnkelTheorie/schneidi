@@ -234,6 +234,34 @@ int main(int argc, char** argv)
             {"op", "append,place,keep,split,trim,move,delete,fade,title,volume,duck,speed"}})).object()["commands"][0].toObject();
         CHECK(many["ops"].toArray().size() == 10
               && many["more"].toString().section("ask again for: ", 1).section(' ', 0, 0).split(',').size() == 2);
+
+        // help edit --op X (CLI and MCP alike): only the op's own details + one line pointing to general edit help,
+        // without repeating the long general edit summary; op parameters and answer fields stay intact
+        const auto checkOpOnly = [](const QJsonObject& fullReply, const QString& opName) {
+            const QByteArray raw = QJsonDocument(fullReply).toJson(QJsonDocument::Compact);
+            CHECK(!raw.contains("PLAN_STALE"));
+            CHECK(!raw.contains("backup of the previous state"));
+            const QJsonObject cmd = fullReply["commands"].toArray()[0].toObject();
+            CHECK(!cmd.contains("summary"));
+            CHECK(!cmd.contains("params"));
+            CHECK(!cmd.contains("positional"));
+            const QString gen = cmd["general"].toString();
+            CHECK(!gen.isEmpty() && !gen.contains('\n') && gen.contains("help") && gen.contains("edit"));
+            const QJsonArray ops = cmd["ops"].toArray();
+            if (CHECK_EQ(ops.size(), 1)) {
+                const QJsonObject op = ops[0].toObject();
+                CHECK_EQ(op["op"].toString(), opName);
+                CHECK(!op["usage"].toString().isEmpty());
+                CHECK(!op["summary"].toString().isEmpty());
+                CHECK(!op["details"].toString().isEmpty());
+                if (opName == "align") CHECK(!op["nested_keys"].toObject().isEmpty());
+            }
+        };
+        const Cli::Command* helpCmd = Cli::find("help");
+        Cli::Context ctx;
+        checkOpOnly(Cli::execute(*helpCmd, Cli::normalize(*helpCmd, {{"command", "edit"}, {"op", "place"}}), ctx), "place");
+        checkOpOnly(QJsonDocument::fromJson(helpText({{"command", "edit"}, {"op", "place"}})).object(), "place");
+        checkOpOnly(QJsonDocument::fromJson(helpText({{"op", "align"}})).object(), "align");
     }
 
     // ---- Errors teach: the name meant, the valid ones, the help call ----

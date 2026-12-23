@@ -2627,6 +2627,10 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
                 }
                 ops = only;
                 o.remove("params");
+                o.remove("summary");
+                o.remove("positional");
+                o["general"] = "general edit parameters, rules and answer format: help {command:'edit'} "
+                               "(CLI: schneidi-cli help edit)";
                 if (!hints.isEmpty()) o["hint"] = hints.join("; ");
             }
             o["ops"] = ops;
