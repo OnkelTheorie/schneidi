@@ -89,7 +89,8 @@ def install(data):
 cd "$(git rev-parse --show-toplevel)" || exit 1
 commits=
 while read -r _ sha _ _; do
-    case "$sha" in *[!0]*) commits="$commits $(git rev-parse "$sha^{{commit}}")" ;; esac   # (all 0: a branch deleted)
+    case "$sha" in *[!0]*) ;; *) continue ;; esac   # all 0: a branch deleted
+    c=$(git rev-parse --verify -q "$sha^{{commit}}") && commits="$commits $c"   # (a tag may point to something else)
 done
 [ -z "$commits" ] && exit 0
 # Once for all of them; the build must be one of these commits
@@ -140,7 +141,7 @@ def main():
             continue
         entry = {"s": round(seconds, 2), "version": version, "at": time.strftime("%Y-%m-%d %H:%M")}
         history[key] = [entry] if worse else (history.get(key, []) + [entry])[-50:]
-    new = store.with_suffix(".new")
+    new = store.with_suffix(f".new{os.getpid()}")
     new.write_text(json.dumps(history, indent=1))
     new.replace(store)
     if slow:

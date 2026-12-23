@@ -244,7 +244,9 @@ public:
                     return;
                 }
                 const double t = secondsOf(m_in.frame);
-                if (t > m_range.from - need && at > 0 && attempt < 4) {
+                // (every picture: one exactly at the start still lacks the picture before it)
+                const bool late = need > 0 ? t > m_range.from - need : t >= m_range.from;
+                if (late && at > 0 && attempt < 4) {
                     warm *= 4;
                     continue;
                 }
