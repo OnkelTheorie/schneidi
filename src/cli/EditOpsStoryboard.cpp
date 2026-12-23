@@ -1106,6 +1106,21 @@ void opStoryboard(Session& s, const QJsonObject& op)
     QJsonObject sbNote{{"length_s", seconds(plan.endFrame - plan.startFrame, fmt)}, {"lines", linesJson}};
     if (!sfxNotesJson.isEmpty()) sbNote["sfx"] = sfxNotesJson;
     if (!musicNotesJson.isEmpty()) sbNote["music"] = musicNotesJson;
+    // The lines as one text, ready to hand to a reader who knows nothing else (three lines: shorter is no story yet)
+    QStringList told;
+    for (int i = 0; i < lineInputs.size(); ++i) {
+        QStringList words(lineInputs[i].text.simplified());
+        if (words.first().isEmpty()) // a recording without text: as whisper heard it
+            for (const TranscriptWord& w : speechResults[i].words) words << w.text.trimmed();
+        if (const QString t = words.join(' ').trimmed(); !t.isEmpty()) told << t;
+    }
+    if (told.size() >= 3)
+        sbNote["story_test"] = QJsonObject{
+            {"text", told.join(' ')},
+            {"ask", "a reader who knows only this text: retell it in two sentences; why does each turn happen? What it "
+                    "does not answer needs a line or goes out. Then: does each shot show what its line says?"}};
+    if (std::any_of(lineVoices.cbegin(), lineVoices.cend(), [](const QString& v) { return !v.isEmpty(); }))
+        sbNote["voice_note"] = "Piper, a stand-in: for a good voice give recordings as lines[].audio";
     s.notes << QJsonObject{{"storyboard", sbNote}};
 }
 
@@ -1224,6 +1239,10 @@ void addStoryboardOps(QVector<OpDef>& ops)
         "sfx?:[{sound, on?, at?, db?}], stress?:[words]}], music?:[{from_line, to_line?, mood|media, db?, seed?}], "
         "audio?, max_gap?, voice?, speed?, pause?, at?, captions?, max_words?, tail?, track?, voice_track?}",
         "script to gapless picture story: voices or recordings, timed shots with action-on-word, sfx, music, captions",
+        "Test the text before the pictures: each line follows from the one before (because / but / therefore), every "
+        "surprise has its reason, every new figure what it wants, the end answers the opening; a reader who knows only "
+        "the lines retells them and answers 'why?' for each turn (guide story). Piper is a stand-in: a good voice is a "
+        "recording in lines[].audio. "
         "Each entry in lines is one spoken sentence or beat in order (text spoken via Piper, cached per line like "
         "'speak', or lines[].audio = path to a finished recording of this line instead of Piper, or op-level audio = "
         "one recording for all spoken lines in order, split by aligning the script to whisper words at quiet stretches "
@@ -1259,7 +1278,7 @@ void addStoryboardOps(QVector<OpDef>& ops)
         "overwritten), voice_track (default first free audio track, one track for all lines). One undo step; all checks "
         "run before anything is placed. Notes: storyboard {length_s, lines:[{n, said, from_s, to_s, speech_rate?, "
         "shots:[{media, in_s, "
-        "out_s, speed, action_at_s, word, word_at_s, off_ms}]}], sfx?:[{line, sound, at_s, start_s, target, clip_db, "
+        "out_s, speed, action_at_s, word, word_at_s, off_ms}]}], story_test?:{text, ask}, voice_note?, sfx?:[{line, sound, at_s, start_s, target, clip_db, "
         "track}], music?:[{from_line, to_line, from_s, to_s, mood|media, track, gain_db, duck_db?}]}.",
         opStoryboard,
         {"_transcripts"},

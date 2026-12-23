@@ -576,10 +576,10 @@ bool clipLeavesBars(const Clip& c, double aspect, QSizeF frame, int tFrom, int t
 }
 
 // Whether a media file's picture can let the clips below show through. Video: only containers that carry no alpha in
-// practice count as opaque (ProRes 4444 in .mov, VP9 in .webm/.mkv may); pictures are read and looked at.
+// practice count as opaque (ProRes 4444 in .mov, VP9 in .webm may; .mkv is a recording); pictures are read and looked at.
 bool fileMayBeSeeThrough(const QString& path)
 {
-    static const QStringList kOpaque{"mp4", "m4v", "mts", "m2ts", "jpg", "jpeg", "bmp"};
+    static const QStringList kOpaque{"mp4", "m4v", "mts", "m2ts", "mkv", "avi", "mxf", "mpg", "mpeg", "wmv", "flv", "3gp", "jpg", "jpeg", "bmp"};
     const QFileInfo fi(path);
     if (kOpaque.contains(fi.suffix().toLower())) return false;
     static QMutex mutex;
@@ -688,7 +688,31 @@ std::optional<QPair<int, int>> opaqueFullFrameSpan(const Clip& b, const Track& t
     return qMakePair(opA, opB);
 }
 
+QVector<QPair<int, int>> joined(QVector<QPair<int, int>> spans)
+{
+    std::sort(spans.begin(), spans.end());
+    QVector<QPair<int, int>> out;
+    for (const auto& r : spans) {
+        if (!out.isEmpty() && r.first <= out.last().second) out.last().second = std::max(out.last().second, r.second);
+        else out.append(r);
+    }
+    return out;
+}
+
 } // namespace
+
+QVector<QPair<int, int>> hiddenAbove(const Timeline& tl, int track, int lo, int hi, const ProjectFormat& f,
+                                     const std::function<double(const Clip&)>& aspectOf)
+{
+    QVector<QPair<int, int>> out;
+    for (int t = track + 1; t < tl.video.size(); ++t) {
+        if (tl.video[t].hidden) continue;
+        for (const Clip& c : tl.video[t].clips)
+            if (const auto span = opaqueFullFrameSpan(c, tl.video[t], lo, hi, QSizeF(f.width, f.height), aspectOf))
+                out.append(*span);
+    }
+    return joined(out);
+}
 
 QVector<Issue> bars(const Timeline& tl, int from, int to, const ProjectFormat& f,
                     const std::function<double(const Clip&)>& aspectOf)
@@ -717,24 +741,10 @@ QVector<Issue> bars(const Timeline& tl, int from, int to, const ProjectFormat& f
                 covered.append({std::max(lo, b.start), std::min(hi, b.end())});
             }
         }
-        for (int tj = trackIdx + 1; tj < tl.video.size(); ++tj) {
-            if (tl.video[tj].hidden) continue;
-            for (const Clip& b : tl.video[tj].clips) {
-                if (const auto span = opaqueFullFrameSpan(b, tl.video[tj], lo, hi, frame, aspectOf))
-                    covered.append(*span);
-            }
-        }
-        std::sort(covered.begin(), covered.end());
-        QVector<QPair<int, int>> merged;
-        for (const auto& r : covered) {
-            if (!merged.isEmpty() && r.first <= merged.last().second)
-                merged.last().second = std::max(merged.last().second, r.second);
-            else
-                merged.append(r);
-        }
+        covered += hiddenAbove(tl, trackIdx, lo, hi, f, aspectOf);
         QVector<QPair<int, int>> free;
         int at = lo;
-        for (const auto& [a, b] : merged) {
+        for (const auto& [a, b] : joined(covered)) {
             if (a > at) free.append({at, a});
             at = std::max(at, b);
         }

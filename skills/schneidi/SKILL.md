@@ -93,7 +93,7 @@ node kinds and blend modes.
 | 3D text | op `title` with `text3d`; turning: node `text3d` with keyframes |
 | Shapes, arrows, lines that draw themselves | op `shape` (`reveal`, `draw_on`), op `draw` |
 | Word-by-word captions, the spoken word lit up | op `captions` |
-| Script to gapless voiced picture story with timed action | op `storyboard` ([references/story.md](references/story.md)) |
+| Script to gapless voiced picture story with timed action | op `storyboard`; test the text first ([references/story.md](references/story.md)) |
 | Speed ramp, freeze frame, reverse | op `speed_ramp`, op `speed` |
 | Zoom punch on hits or beats | op `accent` |
 | One grade, blur, flash or punch over all tracks below (adjustment layer) | op `adjustment`, then `color` / `effect` / `accent` on its id |
@@ -156,10 +156,10 @@ Details: [references/compositing.md](references/compositing.md); every value: `e
    If neither can do it (several inputs, a whole clip at once, a tool schneidi does not have), compute it outside
    (`ffmpeg`, Python) into a new file and place that file as a clip.
 4. **Check before rendering**: `check` on the project (gaps, missing media, subtitles, sound, game sound or
-   speech buried under the music, stutter in recordings, too long without a cut, zoom or text (`pace`), a late
-   hook and story sections; 9:16: text the apps cover, a slow start; its `hints` are optional ideas with ops: framing
-   all alike, hits without a sound, too much text), `info` (length,
-   tracks) and a `frames` sheet of the timeline. With music or kills, a **review render** shows what you would
+   speech buried under the music, stutter in recordings, too long without a cut, zoom or text (`pace`), the same
+   seconds of a shot twice in a row, a late hook and story sections; 9:16: text the apps cover, a slow start; its
+   `hints` are optional ideas with ops: framing all alike, hits without a sound, too much text), `info` (length, tracks)
+   and a `frames` sheet of the timeline. With music or kills, a **review render** shows what you would
    otherwise guess: `render` with `review` `"sheet"` (one PNG: a tile per shot, beat grid, cuts, hits, sections,
    waveforms) or `"video"` (small, fast, the marks burned in), and its answer has `offsets` (each hit next to its
    nearest beat in ms) and `cuts_off_beat`. It changes nothing in the project.

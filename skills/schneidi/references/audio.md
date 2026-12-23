@@ -37,7 +37,8 @@
 track (or `track`), `speed` 0.5-2, `pause` = seconds after each sentence, `voice` picks an installed voice. The same
 text and settings again reuse the file (in `<project name>-tts/` beside the project). `captions` `true` (or a style)
 adds word captions; with whisper installed their times are measured, else estimated (the notes say which). Piper
-voices are already loud and clean: `normalize` them with the other speech, then `duck` the music under them.
+is a stand-in: a good voice is a recording (in a `storyboard`: `lines[].audio`). Its voices are
+already loud and clean: `normalize` them with the other speech, then `duck` the music under them.
 
 ## Recordings with several audio streams
 OBS and similar recorders store e.g. "System" and "Mikrofon" separately. `probe` lists the streams; the user's import
