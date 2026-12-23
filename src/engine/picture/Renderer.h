@@ -110,6 +110,7 @@ enum class Mode {
 struct Options {
     ProjectFormat format;              // project size and frame rate (pixel values of the model refer to it)
     QSize output;                      // size of the produced frames; empty = format.size()
+    QSize timelineSize;                // an export in another size scaled the timeline: its size before; empty = format
     Mode mode = Mode::Export;
     // Which file is read for a media file (preview: proxy instead of original); empty function = always the original
     std::function<QString(const QString& path)> proxy;

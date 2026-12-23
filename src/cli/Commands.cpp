@@ -321,7 +321,7 @@ Session::Opened openSession(const QString& file, Session::Access access)
         // The custom code the app trusts (or the file's record) renders here too (core/CodeTrust.h)
         const QStringList codes = CodeTrust::codes(d);
         for (const QString& code : codes)
-            if (trustedCode.contains(CodeTrust::hashOf({code}))) CodeTrust::trust(code);
+            if (trustedCode.contains(CodeTrust::hashOf({code}))) CodeTrust::trust(QStringList{code});
         CodeTrust::admit(o.path, codes);
         o.own = std::make_unique<Project>();
         o.own->load(d);

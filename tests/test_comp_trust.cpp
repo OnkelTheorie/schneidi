@@ -60,11 +60,13 @@ void answer(const char* button, bool* asked)
     });
 }
 
+// (qApp as the receiver: the engine emits in its own thread, without one the function ran there while this one read
+// `got` or had already left - it aborted now and then)
 // The picture the viewer shows next (the engine's frameReady); null when none comes within `ms`
 QImage nextFrame(Engine& engine, const std::function<void()>& action, int ms = 3000)
 {
     QImage got;
-    const auto c = QObject::connect(&engine, &Engine::frameReady, [&got](const QImage& i) { got = i.copy(); });
+    const auto c = QObject::connect(&engine, &Engine::frameReady, qApp, [&got](const QImage& i) { got = i.copy(); });
     action();
     QElapsedTimer t;
     t.start();
@@ -80,7 +82,7 @@ QImage frameWhere(Engine& engine, const std::function<void()>& action, const std
 {
     QImage got;
     bool found = false;
-    const auto c = QObject::connect(&engine, &Engine::frameReady, [&](const QImage& i) {
+    const auto c = QObject::connect(&engine, &Engine::frameReady, qApp, [&](const QImage& i) {
         if (found) return;
         got = i.copy();
         found = wanted(got);

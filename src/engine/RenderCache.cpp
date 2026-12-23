@@ -218,8 +218,7 @@ QString RenderCache::key(const Clip& c, const ProjectFormat& f)
     // Custom code renders only once trusted (core/CodeTrust.h): a render from before stays apart. Clips without
     // custom code keep their key
     QByteArray trust;
-    for (const EffectInstance& e : c.effects)
-        for (const CodeTrust::Item& it : CodeTrust::itemsOf(e)) trust += CodeTrust::isTrusted(it.code) ? "t" : "u";
+    for (const CodeTrust::Item& it : CodeTrust::itemsOf(c)) trust += CodeTrust::isTrusted(it) ? "t" : "u";
     if (!trust.isEmpty()) trust.prepend("trust:");
     for (const EffectInstance& e : c.effects) {
         if (e.effectId == QLatin1String(Comp::kEffectId)) {

@@ -15,6 +15,7 @@
 #include "core/ProjectRefs.h"
 #include "core/Selection.h"
 #include "core/TimelineOps.h"
+#include "engine/RenderCache.h"
 #include "engine/picture/CodeScene.h"
 
 #include <QApplication>
@@ -182,11 +183,24 @@ void testDeterminism()
     CodeStyle other = c;
     other.seed = 2;
     CHECK(drawn(other, 0).image != played[0]);
-    // Ways to keep something for the next picture: closed, or gone in it
-    for (const char* keep : {"Math.kept = 1", "Array.prototype.kept = 1", "kept = 1", "ctx.kept = 1", "random.kept = 1", "ease.out.kept = 1",
-                             "Object.getPrototypeOf([][Symbol.iterator]()).kept = 1", "Function('return this')().kept = 1; if (Function('return this')().kept) throw new Error('kept')"}) {
-        const Drawn d = drawn(style(body(keep)));
-        if (!CHECK(!d.outcome.ok || QByteArray(keep).startsWith("Function"))) std::printf("       %s\n", keep);
+    // Ways to keep something for the next picture: refused, or gone in it (found = what the next picture looks for)
+    const QPair<const char*, const char*> keeps[] = {
+        {"Math.kept = 1", "Math.kept"}, {"Array.prototype.kept = 1", "[].kept"}, {"kept = 1", "typeof kept !== 'undefined'"},
+        {"ctx.kept = 1", "ctx.kept"}, {"random.kept = 1", "random.kept"}, {"ease.out.kept = 1", "ease.out.kept"},
+        {"Math.random.kept = 1", "Math.random.kept"}, {"Math.random.prototype.kept = 1", "(Math.random.prototype || {}).kept"},
+        {"[].map.kept = 1", "[].map.kept"}, {"''.replace.kept = 1", "''.replace.kept"}, {"Object.keys.kept = 1", "Object.keys.kept"},
+        {"JSON.stringify.kept = 1", "JSON.stringify.kept"}, {"ctx.fillRect.kept = 1", "ctx.fillRect.kept"},
+        {"Object.getPrototypeOf(ctx).kept = 1", "ctx.kept"},
+        {"Object.getPrototypeOf(ctx.createLinearGradient(0,0,1,1)).kept = 1", "ctx.createLinearGradient(0,0,1,1).kept"},
+        {"Object.getPrototypeOf([][Symbol.iterator]()).kept = 1", "[][Symbol.iterator]().kept"},
+        {"Object.getPrototypeOf(function* () {}).kept = 1", "(function* () {}).kept"},
+        {"Object.getOwnPropertyDescriptor(Map.prototype, 'size').get.kept = 1", "Object.getOwnPropertyDescriptor(Map.prototype, 'size').get.kept"},
+        {"/(ab)/.test('ab')", "RegExp.$1 || RegExp.lastMatch"},
+        {"Function('return this')().kept = 1", "Function('return this')().kept"}};
+    for (const auto& [keep, found] : keeps) {
+        drawn(style(body(keep)));
+        const Drawn d = drawn(style(body(QString("if (%1) throw new Error('kept')").arg(found))));
+        if (!CHECK(d.outcome.ok || !d.outcome.error.contains("kept"))) std::printf("       %s\n", keep);
     }
     CHECK(drawn(style(body("if (ctx.fillStyle !== '#000000' || ctx.objectName) throw new Error('left over'); ctx.fillStyle='red'; ctx.objectName='x'"))).outcome.ok);
     CHECK(drawn(style(body("if (ctx.fillStyle !== '#000000' || ctx.objectName) throw new Error('left over'); ctx.fillStyle='red'; ctx.objectName='x'"))).outcome.ok);
@@ -214,7 +228,7 @@ void testLimits()
     CHECK(drawn(style(body("ctx.fillRect(0,0,9,9)"))).outcome.ok); // the thread draws on
     // paint(): stopped twice, then not run again until retry()
     const CodeStyle endless = style(body("while (true) {} // endless"));
-    CodeTrust::trust(endless.source);
+    CodeTrust::trustScript(endless.source);
     std::vector<uint8_t> px(320 * 180 * 4);
     const auto paint = [&] {
         QElapsedTimer clock;
@@ -224,8 +238,8 @@ void testLimits()
     };
     for (int i = 0; i < CodeScene::kStrikes; ++i) CHECK(paint() >= 190);
     CHECK(paint() < 150);
-    CHECK(CodeScene::lastError(endless).timeout);
-    CodeScene::retry(endless);
+    CHECK(CodeScene::lastError(0, endless).timeout);
+    CodeScene::retry(0);
     CHECK(paint() >= 190);
     CodeScene::setTimeLimit(2000);
     // What runs inside the engine cannot be stopped: too large is refused at once
@@ -282,6 +296,50 @@ void testErrors()
     CHECK(!drawn(style("const params = {fps: 3};\n" + body(""))).outcome.ok);
 }
 
+// The time limit holds wherever a script can run: getters of params, the text of a thrown error
+void testWatchdog()
+{
+    CodeScene::setTimeLimit(200);
+    for (const QString& source : {"const params = {get x() { while (true) {} }};\n" + body(""),
+                                  "const params = {x: {type: 'text', get default() { while (true) {} }}};\n" + body(""),
+                                  "const params = {x: {toString() { while (true) {} }}};\n" + body(""),
+                                  body("const e = new Error('x'); e.toString = () => { while (true) {} }; throw e"),
+                                  body("const e = new Error('x'); Object.defineProperty(e, 'stack', {get() { while (true) {} }}); throw e"),
+                                  body("throw {toString() { while (true) {} }}")}) {
+        QElapsedTimer clock;
+        clock.start();
+        const Drawn d = drawn(style(source));
+        if (!CHECK(!d.outcome.ok && clock.elapsed() < 1500)) std::printf("       %s\n", qPrintable(source.left(70)));
+        CHECK(drawn(style(body("ctx.fillRect(0,0,9,9)"))).outcome.ok);
+    }
+    CodeScene::setTimeLimit(2000);
+}
+
+// What native functions put together is limited too, not only what goes in
+void testOutputLimits()
+{
+    for (const char* huge : {"Array(2000).fill('a'.repeat(1000)).join('')", "String(Array(2000).fill('a'.repeat(1000)))",
+                             "[1,2,3].join('a'.repeat(900000))", "'a'.repeat(3000).replace(/a/g, 'b'.repeat(1000))",
+                             "'a'.repeat(3000).replace(/a/g, () => 'b'.repeat(1000))", "'a'.repeat(3000).replace(/a+/, '$&'.repeat(1000))",
+                             "'a'.repeat(3000).replaceAll('a', 'b'.repeat(1000))", "''.concat('a'.repeat(600000), 'a'.repeat(600000))",
+                             "JSON.stringify(Array(2000).fill('a'.repeat(1000)))", "const a = Array(600000).fill(0); a.concat(a)",
+                             "Math.max.apply(null, {length: 4e9})", "Reflect.apply(Math.max, null, {length: 4e9})"}) {
+        QElapsedTimer clock;
+        clock.start();
+        const Drawn d = drawn(style(body(huge)));
+        if (!CHECK(!d.outcome.ok && clock.elapsed() < 1000)) std::printf("       %s: %s\n", huge, qPrintable(d.outcome.text()));
+    }
+    // and small ones work as everywhere
+    const Drawn d = drawn(style(body(
+        "const eq = (a, b) => { if (a !== b) throw new Error(a + ' / ' + b); };\n"
+        "eq([1, null, [2, 3]].join('-'), '1--2,3'); eq([1, 2].join(), '1,2'); eq('a.b'.replace('.', '$&$&'), 'a..b');\n"
+        "eq('John Smith'.replace(/(\\w+) (\\w+)/, '$2 $1'), 'Smith John'); eq('aXbX'.replace(/x/gi, (m, i) => m + i), 'aX1bX3');\n"
+        "eq('a'.concat('b', 1), 'ab1'); eq(JSON.stringify({a: [1, 'x'], b: undefined}), '{\"a\":[1,\"x\"]}');\n"
+        "eq(JSON.stringify({a: 1, b: 2}, ['a']), '{\"a\":1}'); eq(JSON.stringify([1], null, 1), '[\\n 1\\n]'); eq(JSON.stringify(undefined), undefined);\n"
+        "eq([1].concat([2], 3).length, 3); eq(Math.max.apply(null, [1, 5]), 5); eq(Math.max.apply(null), -Infinity); eq('a-b'.replaceAll('-', '$'), 'a$b');")));
+    if (!CHECK(d.outcome.ok)) std::printf("       %s\n", qPrintable(d.outcome.text()));
+}
+
 Clip codeClip(int id, const QString& source, int length = 50)
 {
     Clip c;
@@ -313,7 +371,7 @@ void testRender()
     CHECK(skipped.size() == 1 && skipped[0].effect == "code" && skipped[0].reason == "untrusted");
     Timeline frozen = tl;
     CHECK(CodeTrust::freeze(frozen));
-    CodeTrust::trust(source);
+    CodeTrust::trustScript(source);
     CHECK(!at(Check::renderFrame(frozen, kFormat, 25), 40, 90, kRed));
     CHECK(skippedEffects(tl).isEmpty());
     const QImage half = Check::renderFrame(tl, kFormat, 25);
@@ -323,7 +381,7 @@ void testRender()
     // An error later in the clip: the placeholder there, the reason kept
     const QImage broken = Check::renderFrame(tl, kFormat, 45);
     CHECK(!at(broken, 100, 90, kRed));
-    const CodeScene::Outcome o = CodeScene::lastError(tl.video[0].clips[0].title.code);
+    const CodeScene::Outcome o = CodeScene::lastError(1, tl.video[0].clips[0].title.code);
     CHECK(!o.ok && o.line == 2 && o.error.contains("nope"));
     // Split: the second part goes on where the first ended
     Clip a = codeClip(1, source), b = codeClip(2, source);
@@ -336,6 +394,76 @@ void testRender()
     small.transform.zoomX = small.transform.zoomY = 0.5;
     const QImage zoomed = Check::renderFrame(timelineOf({small}), kFormat, 25);
     CHECK(at(zoomed, 100, 90, kRed) && at(zoomed, 60, 90, QColor(0, 0, 0)) && at(zoomed, 200, 90, QColor(0, 0, 0)));
+}
+
+// Trust says which language it is for: the same text approved as a shader does not run as a script (and back), not in
+// this run and not through the record of the file
+void testTrustLanguage()
+{
+    const QString text = body("ctx.fillRect(0,0,9,9) // both");
+    const ProjectData shader = [&] {
+        Clip c;
+        c.id = 1;
+        c.kind = ClipKind::Title;
+        c.title.text = "x";
+        c.out = 49;
+        c.effects << EffectInstance{"shader", {{"code", text}}, true};
+        ProjectData d;
+        d.format = kFormat;
+        d.timeline = timelineOf({c});
+        return d;
+    }();
+    ProjectData script = shader;
+    script.timeline = timelineOf({codeClip(1, text)});
+    const QString path = "/nowhere/swap.schneidi";
+    for (const auto& [approved, other] : {std::pair<const ProjectData*, const ProjectData*>{&shader, &script}, {&script, &shader}}) {
+        CodeTrust::resetForTests();
+        CodeTrust::trust(CodeTrust::codes(*approved));
+        CHECK(CodeTrust::untrusted(*approved).isEmpty());
+        CHECK_EQ(CodeTrust::untrusted(*other).size(), 1);
+        CodeTrust::remember(path, CodeTrust::codes(*approved));
+        CodeTrust::resetForTests();
+        CHECK(!CodeTrust::admit(path, CodeTrust::codes(*other)));
+        CHECK_EQ(CodeTrust::untrusted(*other).size(), 1);
+        CHECK(CodeTrust::admit(path, CodeTrust::codes(*approved)));
+        CHECK(CodeTrust::untrusted(*approved).isEmpty());
+        CodeTrust::forget(path);
+    }
+    CodeTrust::resetForTests();
+}
+
+// Two clips with the same script: what one of them ran into does not stop the other
+void testNeighbours()
+{
+    QTemporaryDir dir;
+    QImage small(10, 10, QImage::Format_RGB32), large(40, 40, QImage::Format_RGB32);
+    small.fill(QColor(0, 255, 0));
+    large.fill(QColor(0, 255, 0));
+    CHECK(small.save(dir.filePath("small.png")) && large.save(dir.filePath("large.png")));
+    const QString source = body("if (ctx.imageSize('logo').width > 20 && w === 320) while (true) {}\nctx.drawImage('logo', 0, 0, w, h)");
+    ProjectData all;
+    all.timeline = timelineOf({codeClip(1, source)});
+    CodeTrust::trust(CodeTrust::codes(all));
+    Clip a = codeClip(1, source), b = codeClip(2, source);
+    a.title.code.images = {{"logo", dir.filePath("large.png")}};
+    b.title.code.images = {{"logo", dir.filePath("small.png")}};
+    CodeScene::setTimeLimit(150);
+    for (int i = 0; i < 2; ++i) CHECK(!at(Check::renderFrame(timelineOf({a}), kFormat, i), 160, 90, kLime));
+    CHECK(at(Check::renderFrame(timelineOf({b}), kFormat, 3), 160, 90, kLime));
+    CHECK(at(Check::renderFrame(timelineOf({a}), {640, 360, {25, 1}}, 3), 160, 90, kLime)); // another format: tried again
+    CodeScene::setTimeLimit(2000);
+}
+
+// Trusted meanwhile: a cached render of the placeholder is not used any more
+void testCacheKey()
+{
+    CodeTrust::resetForTests();
+    const Clip c = codeClip(1, body("ctx.fillRect(0,0,3,3) // cache"));
+    const QString before = RenderCache::key(c, kFormat);
+    ProjectData d;
+    d.timeline = timelineOf({c});
+    CodeTrust::trust(CodeTrust::codes(d));
+    CHECK(RenderCache::key(c, kFormat) != before);
 }
 
 // The pace check counts a code clip as moving (else every one was "5 s without a cut, zoom or text")
@@ -379,7 +507,7 @@ void testFile()
     // Trust: code of a file from elsewhere is listed, and the record of the file brings it back
     CodeTrust::resetForTests();
     CHECK_EQ(CodeTrust::untrusted(back).size(), 1);
-    CodeTrust::trust(c.title.code.source);
+    CodeTrust::trustScript(c.title.code.source);
     CHECK(CodeTrust::untrusted(back).isEmpty());
 }
 
@@ -395,7 +523,7 @@ void testEditor()
     for (const Track& t : p.timeline().video)
         for (const Clip& x : t.clips) c = &x;
     if (!CHECK(c && c->title.isCode() && c->title.code.source == CodeClip::starter())) return;
-    CHECK(!CodeClip::starter().isEmpty() && CodeTrust::isTrusted(CodeClip::starter())); // schneidi's own
+    CHECK(!CodeClip::starter().isEmpty() && CodeTrust::isScriptTrusted(CodeClip::starter())); // schneidi's own
     const int id = c->id;
     const QString changed = body("ctx.fillRect(0,0,1,1)");
     ed.modifyClips({id}, "Code", [&](Clip& x) { x.title.code.source = changed; });
@@ -418,7 +546,8 @@ void testScenes()
         auto it = block.globalMatch(QString::fromUtf8(f.readAll()).replace("\r\n", "\n"));
         while (it.hasNext()) scenes << it.next().captured(1);
     }
-    CHECK_EQ(scenes.size(), 3);
+    if (!CHECK_EQ(scenes.size(), 3)) return;
+    CHECK_EQ(scenes[0].trimmed(), scenes[2].trimmed()); // the starter is the guide's second scene: one to keep
     const QString dump = qEnvironmentVariable("SCHNEIDI_PICTURE_DUMP");
     for (int i = 0; i < scenes.size(); ++i) {
         const ProjectFormat vertical{1080, 1920, {30, 1}};
@@ -457,14 +586,12 @@ int main(int argc, char** argv)
         testFile();
         return Check::fails() ? 1 : Check::kSkip;
     }
-    testCommands();
-    testDeterminism();
-    testLimits();
-    testErrors();
-    testRender();
-    testPace();
-    testFile();
-    testEditor();
-    testScenes();
+    const std::pair<const char*, void (*)()> parts[] = {
+        {"commands", testCommands}, {"determinism", testDeterminism}, {"limits", testLimits}, {"output", testOutputLimits},
+        {"watchdog", testWatchdog}, {"errors", testErrors}, {"trust", testTrustLanguage}, {"neighbours", testNeighbours},
+        {"cache", testCacheKey}, {"render", testRender}, {"pace", testPace}, {"file", testFile}, {"editor", testEditor},
+        {"scenes", testScenes}};
+    for (const auto& [name, run] : parts) // one alone: test_code_clip <name>
+        if (argc < 2 || QByteArray(argv[1]) == name) run();
     return Check::result();
 }

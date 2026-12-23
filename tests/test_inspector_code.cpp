@@ -22,6 +22,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTimer>
+#include <QToolButton>
 #include <QUndoStack>
 
 #include <clocale>
@@ -69,16 +70,16 @@ int main(int argc, char** argv)
     if (auto* title = w.findChild<QPlainTextEdit*>("titleText"); CHECK(title)) CHECK(!title->isVisibleTo(&w));
 
     // A parameter
-    auto* before = w.findChild<QDoubleSpinBox*>("codeParam_before");
-    if (CHECK(before)) {
-        CHECK_EQ(before->value(), 38.0);
-        before->setValue(50);
+    auto* small = w.findChild<QDoubleSpinBox*>("codeParam_small");
+    if (CHECK(small)) {
+        CHECK_EQ(small->value(), 48.0);
+        small->setValue(50);
         settle(50);
-        CHECK_EQ(code().values.value("before").toDouble(), 50.0);
+        CHECK_EQ(code().values.value("small").toDouble(), 50.0);
         project->undoStack()->undo();
         settle(50);
-        CHECK(!code().values.contains("before"));
-        CHECK_EQ(w.findChild<QDoubleSpinBox*>("codeParam_before")->value(), 38.0);
+        CHECK(!code().values.contains("small"));
+        CHECK_EQ(w.findChild<QDoubleSpinBox*>("codeParam_small")->value(), 48.0);
     }
     const QString dump = qEnvironmentVariable("SCHNEIDI_PICTURE_DUMP");
     if (!dump.isEmpty()) {
@@ -107,11 +108,20 @@ int main(int argc, char** argv)
     CHECK(!error->isVisibleTo(&w));
     CHECK_EQ(code().source, good);
     CHECK_EQ(project->undoStack()->index(), steps + 1);
-    CHECK(CodeTrust::isTrusted(good));
+    CHECK(CodeTrust::isScriptTrusted(good));
     CHECK(w.findChild<QDoubleSpinBox*>("codeParam_size"));
     project->undoStack()->undo();
     settle(50);
     CHECK_EQ(text->toPlainText(), CodeClip::starter());
+
+    // A color with opacity (CSS: last) is shown as the script draws it
+    text->setPlainText("const params = {tint: '#ff000080'};\nfunction draw(ctx, t, w, h, input) {\n  ctx.fillStyle = input.tint; ctx.fillRect(0, 0, w, h);\n}");
+    take->click();
+    settle(50);
+    if (auto* tint = w.findChild<QToolButton*>("codeParam_tint"); CHECK(tint))
+        CHECK(tint->property("color").value<QColor>() == QColor(255, 0, 0, 128));
+    project->undoStack()->undo();
+    settle(50);
 
     // Someone else's script: not run, no parameters, the button allows it
     const QString foreign = good + "\n// foreign";
@@ -122,9 +132,9 @@ int main(int argc, char** argv)
     if (!dump.isEmpty()) w.grab().save(dump + "/inspector-foreign.png");
     take->click(); // what Ctrl+Return does: allows nothing
     settle(50);
-    CHECK(!CodeTrust::isTrusted(foreign));
+    CHECK(!CodeTrust::isScriptTrusted(foreign));
     allow->click();
     settle(50);
-    CHECK(CodeTrust::isTrusted(foreign) && !allow->isVisibleTo(&w) && take->isVisibleTo(&w) && !error->isVisibleTo(&w));
+    CHECK(CodeTrust::isScriptTrusted(foreign) && !allow->isVisibleTo(&w) && take->isVisibleTo(&w) && !error->isVisibleTo(&w));
     return Check::result();
 }

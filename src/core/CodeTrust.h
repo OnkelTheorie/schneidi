@@ -37,6 +37,14 @@ struct Item {
 QVector<Item> itemsOf(const EffectInstance& e);
 // The same for a clip: its effects and, for a code clip, its script
 QVector<Item> itemsOf(const Clip& c);
+// Trust is for a text in its language: approved as a shader it does not run as a script. So the lists below, the set of
+// this run and the records hold identities: the text itself for a filter chain or shader (as before 0.30), the marked
+// text for a script. The functions taking a plain text mean the code of an effect
+QString identityOf(const Item& it);
+bool isTrusted(const Item& it);
+bool isScriptTrusted(const QString& source);
+void trustScript(const QString& source);
+bool trustWrittenScript(const QString& source, const ProjectData& before);
 // Every piece of custom code of a project (all timelines, compound clips included), each once per place
 QVector<Item> items(const ProjectData& d);
 // The texts alone, sorted and unique
@@ -46,7 +54,7 @@ QStringList codes(const QVector<Item>& items);
 // Process-wide (thread-safe, a lookup per call): empty code is always trusted
 bool isTrusted(const QString& code);
 void trust(const QString& code);
-void trust(const QStringList& codes);
+void trust(const QStringList& codes); // identities, from codes()
 // The items whose code is not trusted (empty = all fine)
 QVector<Item> untrusted(const ProjectData& d);
 bool allTrusted(const QStringList& codes);

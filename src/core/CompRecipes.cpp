@@ -353,7 +353,8 @@ QStringList customCode(const CompRecipe& r)
     QStringList out;
     for (auto n = r.values.cbegin(); n != r.values.cend(); ++n)
         for (const char* key : {"e_chain", "e_code"})
-            if (const QString code = n.value().value(QLatin1String(key)).toString(); !code.trimmed().isEmpty()) out << code;
+            if (const QString code = n.value().value(QLatin1String(key)).toString(); !code.trimmed().isEmpty())
+                out << CodeTrust::identityOf({QString(), code});
     return out;
 }
 

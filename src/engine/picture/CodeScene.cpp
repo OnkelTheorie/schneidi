@@ -3,11 +3,13 @@
 
 #include "core/CodeTrust.h"
 #include "core/I18n.h"
-#include "engine/picture/CodeCanvas.h"
 #include "engine/video/Compose.h"
 
 #include <QElapsedTimer>
+#include <QDateTime>
 #include <QFile>
+#include <QFileInfo>
+#include <QImageReader>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
@@ -23,6 +25,8 @@
 #include <thread>
 
 #ifdef SCHNEIDI_HAVE_QML
+#include "engine/picture/CodeCanvas.h"
+
 #include <QJSEngine>
 #include <QJSValueIterator>
 #include <QRegularExpression>
@@ -58,27 +62,40 @@ void placeholder(QPainter& p, QSizeF size, const QString& title, const QString& 
                Qt::AlignHCenter | Qt::AlignTop | Qt::TextWrapAnywhere | Qt::TextWordWrap, message.left(400));
 }
 
-// Errors of this run, by script and values
+// Errors of this run, one per clip: they count while `key` (script, values, seed, files) is what the clip has now
 struct Record {
+    QString key;
+    QSizeF size;
     Outcome last;
     int strikes = 0;
 };
 std::mutex g_recordMutex;
-QHash<QString, Record>& records()
+QHash<int, Record>& records()
 {
-    static QHash<QString, Record> r;
+    static QHash<int, Record> r;
     return r;
 }
 QString keyOf(const CodeStyle& c)
 {
-    return QString::number(c.seed) + QLatin1Char('|') + c.images.keys().join(QLatin1Char(','))
+    QString files;
+    for (auto it = c.images.cbegin(); it != c.images.cend(); ++it) {
+        const QFileInfo f(it.value());
+        files += QStringLiteral("%1=%2:%3:%4|").arg(it.key(), it.value()).arg(f.size()).arg(f.lastModified().toMSecsSinceEpoch());
+    }
+    return QString::number(c.seed) + QLatin1Char('|') + files
            + QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(c.values)).toJson(QJsonDocument::Compact)) + c.source;
 }
-void noteError(const CodeStyle& c, const Outcome& o)
+Record recordOf(int clip, const CodeStyle& c) // g_recordMutex held
+{
+    const auto it = records().constFind(clip);
+    return it != records().cend() && it->key == keyOf(c) ? *it : Record{};
+}
+void noteError(const CodeStyle& c, const Moment& at, const Outcome& o)
 {
     std::lock_guard lock(g_recordMutex);
     if (records().size() > 200) records().clear();
-    Record& r = records()[keyOf(c)];
+    Record& r = records()[at.clip];
+    if (const QString key = keyOf(c); r.key != key || r.size != at.size) r = Record{key, at.size, {}, 0};
     const bool first = r.last.ok;
     r.last = o;
     if (o.timeout) ++r.strikes;
@@ -95,15 +112,36 @@ QString Outcome::text() const
 void setTimeLimit(int ms) { g_limit = std::max(1, ms); }
 int timeLimit() { return g_limit; }
 
-Outcome lastError(const CodeStyle& code)
+Outcome lastError(int clip, const CodeStyle& code)
 {
     std::lock_guard lock(g_recordMutex);
-    return records().value(keyOf(code)).last;
+    return recordOf(clip, code).last;
 }
-void retry(const CodeStyle& code)
+void retry(int clip)
 {
     std::lock_guard lock(g_recordMutex);
-    records().remove(keyOf(code));
+    records().remove(clip);
+}
+
+Images readImages(const CodeStyle& code, bool standIn)
+{
+    Images out;
+    for (auto it = code.images.cbegin(); it != code.images.cend(); ++it) {
+        const bool file = QFileInfo(it.value()).isFile();
+        QImage img;
+        if (file) {
+            QImageReader reader(it.value());
+            reader.setAutoTransform(true);
+            img = reader.read();
+        }
+        if (img.isNull()) {
+            if (!file && !standIn) continue;
+            img = QImage(640, 360, QImage::Format_RGB32);
+            img.fill(Qt::gray);
+        }
+        out.insert(it.key(), img);
+    }
+    return out;
 }
 
 #ifdef SCHNEIDI_HAVE_QML
@@ -258,14 +296,22 @@ Outcome timedOut()
 }
 
 // Runs `call` with the time limit. A stopped engine is thrown away (stopped = the caller must not use it again)
-Outcome limited(Host& h, int lines, const std::function<QJSValue()>& call, QJSValue* result = nullptr)
+// `read` looks at the result within the limit too: getters and toString() of a script are script as well, and so is the
+// text of an error
+Outcome limited(Host& h, int lines, const std::function<QJSValue()>& call, QJSValue* result = nullptr,
+                const std::function<Outcome(const QJSValue&)>& read = {})
 {
     const quint64 id = Watchdog::instance().arm(&h.js, g_limit);
     const QJSValue r = call();
+    Outcome o;
+    if (!h.js.isInterrupted()) {
+        if (r.isError()) o = outcomeOf(r, lines);
+        else if (read) o = read(r);
+        h.js.catchError(); // one thrown while reading
+    }
     if (Watchdog::instance().disarm(id)) return timedOut();
-    if (r.isError()) return outcomeOf(r, lines);
-    if (result) *result = r;
-    return {};
+    if (o.ok && result) *result = r;
+    return o;
 }
 
 int lineCount(const QString& s) { return int(s.count(QLatin1Char('\n'))) + 1; }
@@ -328,10 +374,9 @@ Host::Script script(const QString& source)
     s.outcome = limited(h, lines, [&] { return h.js.evaluate(wrapped, QStringLiteral("scene")); }, &s.factory);
     if (s.outcome.ok && !s.factory.isCallable()) s.outcome = failed(QStringLiteral("the script closes more brackets than it opens"));
     if (s.outcome.ok) {
-        QJSValue declared;
         h.seed.call({1});
-        s.outcome = limited(h, lines, [&] { return h.params.call({s.factory}); }, &declared);
-        if (s.outcome.ok) s.outcome = readParams(declared, s.params);
+        s.outcome = limited(h, lines, [&] { return h.params.call({s.factory}); }, nullptr,
+                            [&](const QJSValue& declared) { return readParams(declared, s.params); });
     }
     if (s.outcome.timeout) {
         s.factory = {};
@@ -365,7 +410,7 @@ QString why() { return {}; }
 
 Outcome draw(QPainter& painter, const CodeStyle& code, const Moment& at, const Images& images)
 {
-    const Host::Script s = script(code.source);
+    Host::Script s = script(code.source);
     if (!s.outcome.ok) return s.outcome;
     Host& h = host();
     QJSValue input = h.js.newObject();
@@ -385,7 +430,7 @@ Outcome draw(QPainter& painter, const CodeStyle& code, const Moment& at, const I
     if (o.timeout) {
         input = {};
         // s.factory still belongs to the engine: it goes with this scope, the engine right after its last value
-        const_cast<Host::Script&>(s).factory = {};
+        s.factory = {};
         hostSlot().reset();
     }
     return o;
@@ -402,6 +447,11 @@ QVector<Param> params(const QString& source, Outcome* outcome)
 
 bool available() { return false; }
 QString why() { return T("Diese schneidi-Version wurde ohne Qt6Qml gebaut und kann keine Code-Clips zeichnen."); }
+bool parseColor(const QString& text, QColor* out)
+{
+    *out = QColor(text);
+    return out->isValid();
+}
 Outcome draw(QPainter&, const CodeStyle&, const Moment&, const Images&)
 {
     Outcome o;
@@ -423,7 +473,6 @@ QVector<Param> params(const QString&, Outcome* outcome)
 Report check(const CodeStyle& code, const ProjectFormat& format, double from, double duration, const Images& images)
 {
     Report r;
-    retry(code);
     r.params = params(code.source, &r.outcome);
     if (!r.outcome.ok) return r;
     Moment m;
@@ -513,14 +562,15 @@ void paint(uint8_t* rgba, int w, int h, QPoint origin, QSize output, const CodeS
     if (!available()) {
         title = T("Code-Clip");
         message = why();
-    } else if (!CodeTrust::isTrusted(code.source)) {
+    } else if (!CodeTrust::isScriptTrusted(code.source)) {
         title = T("Code-Clip nicht ausgeführt");
         message = T("Der Code stammt aus einem fremden Projekt und wurde noch nicht erlaubt (Inspektor › Code).");
     } else {
         Record known;
         {
             std::lock_guard lock(g_recordMutex);
-            known = records().value(keyOf(code));
+            known = recordOf(at.clip, code);
+            if (known.size != at.size) known = {}; // another format: tried again
         }
         Outcome o = known.last;
         if (known.strikes < kStrikes) {
@@ -528,7 +578,7 @@ void paint(uint8_t* rgba, int w, int h, QPoint origin, QSize output, const CodeS
             QPainter p(&img);
             place(p, true);
             o = draw(p, code, at, images);
-            if (!o.ok) noteError(code, o);
+            if (!o.ok) noteError(code, at, o);
         }
         if (!o.ok) {
             title = o.line > 0 ? T("Fehler im Code, Zeile %1").arg(o.line) : T("Fehler im Code");

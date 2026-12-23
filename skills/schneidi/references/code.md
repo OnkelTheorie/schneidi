@@ -35,7 +35,8 @@ swing · `clamp(x, 0, 1)` · `lerp(a, b, k)` · `random()`, `random(i)` (always 
 **Language**: ES2016 plus `??`, `?.`, `at`, `flat`, `replaceAll`, `Object.fromEntries`. Not there: `{...object}` and
 `{a, ...rest}` (lists `[...a]` work), `catch {` without `(e)`, class fields, `??=`, async.
 
-**Limits**: 2 s per picture (then it is stopped), lists and texts up to 1,000,000 entries, no files, no network. Aim for under 15 ms per
+**Limits**: 2 s per picture (then it is stopped), lists and texts up to 1,000,000 entries, no files, no network.
+`frames` and `render` name failing clips in `code_errors`, `check` as `code_error`. Aim for under 15 ms per
 picture (`ms_per_frame` in the answer); large `shadowBlur` on many shapes is what costs.
 
 ## Design: what makes it worth watching
@@ -172,7 +173,7 @@ function draw(ctx, t, w, h, input) {
 }
 ```
 
-## Example 2: "Your recording is far too big to send, so it gets squeezed" (5 s, 9:16)
+## Example 2 (also the scene a new code clip starts with in the app): "Your recording is far too big to send, so it gets squeezed" (5 s, 9:16)
 
 Events: 0.0 the heavy file drops onto the scale plate, the plate gives way · 0.8 the chat refuses it (red cross) · 1.5 the press comes down in
 three strokes, each makes the file smaller and the number lower · 3.4 the small file flies into the chat · 4.0 sent, two ticks; chat and
@@ -181,9 +182,12 @@ weight take the middle.
 ```js
 // File squeezed until it fits
 const params = {
-  big: {type: "number", label: "MB before", default: 2400},
-  small: {type: "number", label: "MB after", default: 48},
-  name: "clip.mp4",
+  big: {type: "number", label: "MB before", default: 2400, min: 1, max: 900000},
+  small: {type: "number", label: "MB after", default: 48, min: 1, max: 900000},
+  name: {type: "text", label: "File", default: "clip.mp4"},
+  empty: {type: "text", label: "Chat: waiting", default: "drop file"},
+  refused: {type: "text", label: "Chat: refused", default: "too big"},
+  done: {type: "text", label: "Chat: done", default: "sent"},
   bg: "#efe9dc", ink: "#1d2430", file: "#3563d8", press: "#59626f", bad: "#d8432f", good: "#1f9d62",
 };
 
@@ -238,7 +242,7 @@ function draw(ctx, t, w, h, input) {
   ctx.textBaseline = "middle";
   ctx.fillStyle = t > 0.8 && t < 1.7 ? input.bad : sent > 0 ? input.good : "#a59c8a";
   ink(68);
-  ctx.fillText(t > 0.8 && t < 1.7 ? "too big" : sent > 0 ? "sent" : "drop file", -110, 0);
+  ctx.fillText(t > 0.8 && t < 1.7 ? input.refused : sent > 0 ? input.done : input.empty, -110, 0, sent > 0 ? 240 : 510);
   [0, 1].forEach((i) => { // two ticks, one after the other
     const k = progress(t, 4.15 + i * 0.25, 0.2);
     if (k <= 0) return;

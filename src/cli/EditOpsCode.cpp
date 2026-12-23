@@ -10,7 +10,6 @@
 
 #include <QFile>
 #include <QFileInfo>
-#include <QImageReader>
 #include <QJsonArray>
 #include <QSet>
 
@@ -36,23 +35,6 @@ QJsonArray paramsJson(const QVector<CodeScene::Param>& params, const QMap<QStrin
         }
         if (values.contains(p.name)) o["value"] = QJsonValue::fromVariant(values.value(p.name));
         out << o;
-    }
-    return out;
-}
-
-// The pictures for trying a script; one Qt cannot read (the renderer may) stands in as a plain area
-CodeScene::Images readImages(const CodeStyle& code)
-{
-    CodeScene::Images out;
-    for (auto it = code.images.cbegin(); it != code.images.cend(); ++it) {
-        QImageReader reader(it.value());
-        reader.setAutoTransform(true);
-        QImage img = reader.read();
-        if (img.isNull()) {
-            img = QImage(640, 360, QImage::Format_RGB32);
-            img.fill(Qt::gray);
-        }
-        out.insert(it.key(), img);
     }
     return out;
 }
@@ -139,11 +121,11 @@ void opCode(Session& s, const QJsonObject& op)
 
     // The caller's own code runs; someone else's sent back unchanged (or only its values set) stays unrun until trusted
     const bool given = op.contains("code") || op.contains("file");
-    const bool trusted = given ? CodeTrust::trustWritten(code.source, s.project.data()) : CodeTrust::isTrusted(code.source);
+    const bool trusted = given ? CodeTrust::trustWrittenScript(code.source, s.project.data()) : CodeTrust::isScriptTrusted(code.source);
     QVector<CodeScene::Param> params;
     if (trusted) {
         CodeScene::Outcome outcome;
-        CodeScene::retry(code);
+        if (old) CodeScene::retry(old->id);
         params = CodeScene::params(code.source, &outcome);
         if (!outcome.ok) fail("BAD_ARGUMENT", "the script does not run: " + outcome.text());
         // Values of params a new script no longer has go
@@ -157,7 +139,7 @@ void opCode(Session& s, const QJsonObject& op)
     QJsonObject note;
     if (trusted) {
         const double fps = f.rate.fps(), from = old ? old->in / fps : 0;
-        const CodeScene::Report r = CodeScene::check(code, f, from, frames / fps, readImages(code));
+        const CodeScene::Report r = CodeScene::check(code, f, from, frames / fps, CodeScene::readImages(code, true));
         if (!r.outcome.ok) fail("BAD_ARGUMENT", QString("the script fails at %1 s: %2").arg(r.at, 0, 'f', 2).arg(r.outcome.text()));
         note["ms_per_frame"] = std::round(r.msPerFrame * 10) / 10;
         if (!params.isEmpty()) note["params"] = paramsJson(params, code.values);
@@ -184,8 +166,11 @@ void opCode(Session& s, const QJsonObject& op)
         noteOverwritten(s, id, before);
     } else {
         id = old->id;
-        if (at >= 0 && at != old->start) s.editor.moveClips({id}, at - old->start, TrackKind::Video, 0);
-        if (length > 0) s.editor.setTitleLength(id, length);
+        // Each step overwrites what it covers: shorter first, longer once it is at its place
+        const int start = old->start, was = old->length(); // (`old` is gone after the first edit)
+        if (length > 0 && length < was) s.editor.setTitleLength(id, length);
+        if (at >= 0 && at != start) s.editor.moveClips({id}, at - start, TrackKind::Video, 0);
+        if (length > was) s.editor.setTitleLength(id, length);
         s.editor.modifyClips({id}, "Code clip", [&](Clip& c) { c.title.code = code; });
     }
     note["code"] = id;
@@ -206,7 +191,7 @@ QJsonObject codeJson(const TitleStyle& t)
         o["available"] = false;
         return o;
     }
-    if (!CodeTrust::isTrusted(t.code.source)) {
+    if (!CodeTrust::isScriptTrusted(t.code.source)) {
         o["untrusted"] = true;
         return o;
     }
@@ -219,9 +204,7 @@ QJsonObject codeJson(const TitleStyle& t)
 
 QString codeClipError(const Clip& c, const ProjectFormat& f)
 {
-    CodeScene::Images images = readImages(c.title.code);
-    for (auto it = c.title.code.images.cbegin(); it != c.title.code.images.cend(); ++it)
-        if (!QFileInfo::exists(it.value())) images.remove(it.key()); // gone: the render has no picture either
+    const CodeScene::Images images = CodeScene::readImages(c.title.code, false); // gone: the render has no picture either
     const double fps = f.rate.fps();
     const CodeScene::Report r = CodeScene::check(c.title.code, f, c.in / fps, c.length() / fps, images);
     return r.outcome.ok ? QString() : r.outcome.text();
@@ -232,7 +215,7 @@ void forgetCodeErrors(const Timeline& tl)
     const auto scan = [](const Timeline& t) {
         for (const Track& track : t.video)
             for (const Clip& c : track.clips)
-                if (c.isTitle() && c.title.isCode()) CodeScene::retry(c.title.code);
+                if (c.isTitle() && c.title.isCode()) CodeScene::retry(c.id);
     };
     scan(tl);
     if (tl.nested)
@@ -247,7 +230,7 @@ QJsonArray codeErrorsJson(const Timeline& tl)
         for (const Track& track : t.video)
             for (const Clip& c : track.clips)
                 if (c.isTitle() && c.title.isCode() && !seen.contains(c.id))
-                    if (const Picture::CodeScene::Outcome o = Picture::CodeScene::lastError(c.title.code); !o.ok) {
+                    if (const Picture::CodeScene::Outcome o = Picture::CodeScene::lastError(c.id, c.title.code); !o.ok) {
                         seen << c.id;
                         out << QJsonObject{{"clip", c.id}, {"error", o.text()}};
                     }

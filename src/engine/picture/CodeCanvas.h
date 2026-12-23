@@ -6,6 +6,8 @@
 // outlines of one large reference size: the same letters at every size, no jumping while it grows.
 // Not there: Path2D, getImageData/putImageData, filter, patterns, isPointInPath.
 
+#include "engine/picture/CodeScene.h"
+
 #include <QColor>
 #include <QFont>
 #include <QGradient>
@@ -24,8 +26,6 @@ class QJSEngine;
 
 namespace Picture::CodeScene {
 
-// CSS colours: names, #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), transparent
-bool parseColor(const QString& text, QColor* out);
 
 class CanvasGradient : public QObject {
     Q_OBJECT
@@ -191,7 +191,10 @@ private:
     const QImage* image(const QString& name);
 
     QJSEngine* m_js;
-    QPainter* m_p = nullptr;
+    // Between pictures a script has no business here (params are read then); should it get here, it draws on this
+    QImage m_nowhere{1, 1, QImage::Format_ARGB32_Premultiplied};
+    QPainter m_idle{&m_nowhere};
+    QPainter* m_p = &m_idle;
     const QHash<QString, QImage>* m_images = nullptr;
     QTransform m_base;
     State m;

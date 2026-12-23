@@ -914,7 +914,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
         for (const Track& t : tl.video)
             for (const Clip& c : t.clips) {
                 if (t.hidden || !c.enabled || c.end() <= from || c.start >= to || !c.isTitle() || !c.title.isCode()) continue;
-                if (!Picture::CodeScene::available() || !CodeTrust::isTrusted(c.title.code.source)) continue;
+                if (!Picture::CodeScene::available() || !CodeTrust::isScriptTrusted(c.title.code.source)) continue;
                 const QString error = codeClipError(c, f);
                 if (error.isEmpty()) continue;
                 issues << ExportCheck::Issue{ExportCheck::Severity::Error, "code_error",
@@ -936,7 +936,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
                         const Clip* shown = top ? top : &c;
                         if (shown->end() <= from || shown->start >= to) continue;
                         for (CodeTrust::Item it : CodeTrust::itemsOf(c))
-                            if (!CodeTrust::isTrusted(it.code)) {
+                            if (!CodeTrust::isTrusted(it)) {
                                 it.clip = c.id;
                                 found << std::pair{it, shown};
                             }

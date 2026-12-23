@@ -85,6 +85,69 @@
     });
   });
 
+  // What they put together is counted before it is made: a short list of long texts is a huge text
+  const text = function (x) { return x === null || x === undefined ? "" : String(x); };
+  const realJoin = RealArray.prototype.join, realConcat = RealArray.prototype.concat;
+  define(RealArray.prototype, "join", function (separator) {
+    const between = separator === undefined ? "," : String(separator), parts = [];
+    let size = 0;
+    if (this.length > MAX) throw tooBig("a list");
+    for (let i = 0; i < this.length; i++) {
+      parts.push(text(this[i]));
+      size += parts[i].length + between.length;
+      if (size > MAX + between.length) throw tooBig("a text");
+    }
+    return realJoin.call(parts, between);
+  });
+  define(RealArray.prototype, "toString", function () { return this.join(); });
+  define(RealArray.prototype, "concat", function () {
+    let size = this.length;
+    for (let i = 0; i < arguments.length; i++) size += RealArray.isArray(arguments[i]) ? arguments[i].length : 1;
+    if (size > MAX) throw tooBig("a list");
+    return realConcat.apply(this, arguments);
+  });
+  define(String.prototype, "concat", function () {
+    let out = String(this);
+    for (let i = 0; i < arguments.length; i++) {
+      out += String(arguments[i]);
+      if (out.length > MAX) throw tooBig("a text");
+    }
+    return out;
+  });
+  const realReplace = String.prototype.replace, realMatch = String.prototype.match;
+  define(String.prototype, "replace", function (what, by) {
+    const s = String(this);
+    let size = s.length;
+    if (typeof by === "function") {
+      return realReplace.call(s, what, function () {
+        const part = String(by.apply(undefined, arguments));
+        size += part.length;
+        if (size > MAX) throw tooBig("a text");
+        return part;
+      });
+    }
+    const insert = String(by);
+    const times = what instanceof RegExp && what.global ? (realMatch.call(s, what) || []).length : 1;
+    size += times * insert.length;
+    // $&, $1: all matches together are at most the whole text; $`, $' and a group in a lookahead: each one is
+    const wide = /\$[`']/.test(insert) || (what instanceof RegExp && what.source.indexOf("(?") >= 0);
+    size += (insert.split("$").length - 1) * s.length * (wide ? times : 1);
+    if (size > MAX) throw tooBig("a text");
+    return realReplace.call(s, what, insert);
+  });
+  const realStringify = JSON.stringify;
+  define(JSON, "stringify", function (value, pick, space) {
+    let size = 0;
+    const list = RealArray.isArray(pick) ? pick.map(String) : null;
+    return realStringify(value, function (key, v) {
+      if (list && key !== "" && !RealArray.isArray(this) && list.indexOf(key) < 0) return undefined;
+      if (typeof pick === "function") v = pick.call(this, key, v);
+      size += key.length + (typeof v === "string" ? v.length : 1);
+      if (size > MAX) throw tooBig("a text");
+      return v;
+    }, space);
+  });
+
   // ---- what AIs write and this engine (ES2016) does not have ----
   define(RealArray.prototype, "at", function (i) { return this[i < 0 ? this.length + i : i]; });
   define(RealArray.prototype, "flat", function (depth) {
@@ -131,20 +194,32 @@
    "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array",
    "Float64Array"].forEach(function (name) { delete global[name]; });
 
-  const freeze = Object.freeze, names = Object.getOwnPropertyNames;
-  names(global).forEach(function (name) {
-    const v = global[name];
-    if (v === null || v === global || (typeof v !== "object" && typeof v !== "function")) return;
-    if (v.prototype !== undefined && v.prototype !== null) freeze(v.prototype);
-    freeze(v);
-  });
-  names(ease).forEach(function (name) { if (typeof ease[name] === "function") freeze(ease[name]); });
-  [[][Symbol.iterator](), ""[Symbol.iterator](), new Map()[Symbol.iterator](), new Set()[Symbol.iterator](), (function* () {})()]
-    .forEach(function (it) { for (let p = Object.getPrototypeOf(it); p; p = Object.getPrototypeOf(p)) freeze(p); });
-  freeze(global);
+  // Everything a script can reach, functions and their properties too: one left open keeps state between pictures
+  const freeze = Object.freeze, seen = new Set(), open = [global];
+  const reach = function (v) {
+    if (v === null || (typeof v !== "object" && typeof v !== "function") || seen.has(v)) return;
+    seen.add(v);
+    open.push(v);
+  };
+  seen.add(global);
+  [[][Symbol.iterator](), ""[Symbol.iterator](), new Map()[Symbol.iterator](), new Set()[Symbol.iterator](),
+   function* () {}, (function* () {})()].forEach(reach);
+  while (open.length > 0) {
+    const o = open.pop();
+    reach(Object.getPrototypeOf(o));
+    Object.getOwnPropertyNames(o).concat(Object.getOwnPropertySymbols(o)).forEach(function (name) {
+      const d = Object.getOwnPropertyDescriptor(o, name);
+      if (!d) return;
+      reach(d.value);
+      reach(d.get);
+      reach(d.set);
+    });
+    freeze(o);
+  }
 
   // Errors only leave as Error objects (anything else thrown would look like a result)
   const guarded = function (fn) {
+    /(?:)/.exec(""); // RegExp.$1 and the like: not those of the picture before
     try {
       return fn();
     } catch (e) {

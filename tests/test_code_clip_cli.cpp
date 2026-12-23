@@ -17,6 +17,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
+#include <QProcess>
 #include <QSettings>
 #include <QTemporaryDir>
 
@@ -207,6 +209,76 @@ int main(int argc, char** argv)
     CHECK_EQ(run("render", {{"project", g_project}, {"out", dir.filePath("gone.mp4")}})["code_errors"].toArray().size(), 1);
     CHECK(QFile::rename(dir.filePath("away.png"), dir.filePath("logo.png")));
     CHECK(!run("render", {{"project", g_project}, {"out", dir.filePath("back.mp4")}}).contains("code_errors")); // forgotten
+
+    // frames says it too (the picture shows only a notice)
+    CHECK(QFile::rename(dir.filePath("logo.png"), dir.filePath("away.png")));
+    const auto framesAt = [&](int frame) {
+        return run("frames", {{"source", g_project}, {"out", QDir(g_out).filePath(QString("e%1").arg(++g_frame))}, {"width", 160}, {"at", QJsonArray{frame}}});
+    };
+    CHECK_EQ(framesAt(110)["code_errors"].toArray().size(), 1);
+    CHECK(!framesAt(10).contains("code_errors")); // the failing clip is not in this picture
+#ifdef Q_OS_UNIX
+    // A pipe nobody writes to under the picture's name: refused, not waited for
+    CHECK_EQ(QProcess::execute("mkfifo", {dir.filePath("logo.png")}), 0);
+    CHECK(QJsonDocument(run("check", {{"source", g_project}})).toJson().contains("code_error"));
+    CHECK(QFile::remove(dir.filePath("logo.png")));
+#endif
+    CHECK(QFile::rename(dir.filePath("away.png"), dir.filePath("logo.png")));
+    CHECK(!framesAt(110).contains("code_errors"));
+
+    // Exported in another size: the script still draws in the project's pixels
+    {
+        const QString project = dir.filePath("size.schneidi");
+        run("new", {{"project", project}, {"width", 1920}, {"height", 1080}, {"fps", 25}});
+        run("edit", {{"project", project}, {"ops", QJsonArray{QJsonObject{{"op", "code"}, {"duration", "1s"},
+                     {"code", "function draw(ctx, t, w, h) {\n  if (w !== 1920 || h !== 1080) throw new Error(w + 'x' + h);\n"
+                              "  ctx.fillStyle = '#f00'; ctx.fillRect(1200, 0, 300, h);\n}"}}}}});
+        const QJsonObject r = run("render", {{"project", project}, {"out", dir.filePath("half.mp4")}, {"height", 540}});
+        CHECK_EQ(r["width"].toInt(), 960);
+        CHECK(!r.contains("code_errors"));
+        const QJsonObject f = run("frames", {{"source", dir.filePath("half.mp4")}, {"out", dir.filePath("half")}, {"width", 960}, {"at", QJsonArray{5}}});
+        const QImage img(f["frames"].toArray().first().toObject()["file"].toString());
+        CHECK(near(img.pixelColor(img.width() * 1350 / 1920, img.height() / 2), Qt::red));
+        CHECK(near(img.pixelColor(img.width() * 1100 / 1920, img.height() / 2), Qt::black));
+    }
+
+    // Shorter and moved in one op: only what the short clip covers is overwritten; longer likewise from its new place
+    {
+        const QString project = dir.filePath("move.schneidi");
+        run("new", {{"project", project}, {"width", 320}, {"height", 180}, {"fps", 25}});
+        const auto op = [&](const QJsonObject& o) { return noteOf(run("edit", {{"project", project}, {"ops", QJsonArray{o}}}))["code"].toInt(); };
+        const auto spans = [&] {
+            ProjectData d;
+            CHECK(ProjectFile::load(project, &d, nullptr));
+            QMap<int, QPair<int, int>> out;
+            for (const Track& t : d.timeline.video)
+                for (const Clip& c : t.clips) out[c.id] = {c.start, c.end()};
+            return out;
+        };
+        const QString plain = "function draw(ctx, t, w, h) { ctx.fillRect(0, 0, w * t, h); }";
+        const int a = op({{"op", "code"}, {"code", plain}, {"track", "V1"}, {"at", 0}, {"duration", 100}});
+        const int b = op({{"op", "code"}, {"code", plain}, {"track", "V1"}, {"at", 230}, {"duration", 20}});
+        op({{"op", "code"}, {"clip", a}, {"at", 200}, {"duration", 20}});
+        auto now = spans();
+        CHECK(now.value(a) == qMakePair(200, 220) && now.value(b) == qMakePair(230, 250));
+        op({{"op", "code"}, {"clip", a}, {"at", 100}, {"duration", 100}}); // the old place grown would have eaten b
+        now = spans();
+        CHECK(now.value(a) == qMakePair(100, 200) && now.value(b) == qMakePair(230, 250));
+    }
+
+    // Two clips with the same script, only one long enough to reach the error: only that one is named
+    {
+        const QString project = dir.filePath("same.schneidi"), late = "function draw(ctx, t) {\n  ctx.imageSize(t > 1.5 ? 'b' : 'a');\n}";
+        run("new", {{"project", project}, {"width", 320}, {"height", 180}, {"fps", 25}});
+        QImage logo(4, 4, QImage::Format_RGB32);
+        logo.fill(Qt::red);
+        CHECK(logo.save(dir.filePath("b.png")));
+        const QJsonObject images{{"a", dir.filePath("logo.png")}, {"b", dir.filePath("b.png")}};
+        run("edit", {{"project", project}, {"ops", QJsonArray{QJsonObject{{"op", "code"}, {"code", late}, {"at", 0}, {"duration", "3s"}, {"images", images}},
+                                                             QJsonObject{{"op", "code"}, {"code", late}, {"at", "3s"}, {"duration", "1s"}, {"images", images}}}}});
+        CHECK(QFile::remove(dir.filePath("b.png")));
+        CHECK_EQ(run("render", {{"project", project}, {"out", dir.filePath("same.mp4")}})["code_errors"].toArray().size(), 1);
+    }
 
     // Another computer: kept, not run, said everywhere; sending the same code back does not make it the caller's
     CodeTrust::resetForTests();

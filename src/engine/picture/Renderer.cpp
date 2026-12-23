@@ -1995,12 +1995,21 @@ struct Renderer::Impl {
         at.t = (t + c.in) / fps;
         at.duration = (c.in + c.length()) / fps;
         at.fps = fps;
+        at.clip = c.id;
         at.size = QSizeF(ctx.PW, ctx.PH);
+        // An export in another size scaled the timeline (positions, title sizes): the script keeps the project's
+        // pixels, in another frame shape as many as its short side has (like scaleTimeline sizes titles)
+        if (const QSize was = options.timelineSize; !was.isEmpty() && was != options.format.size()) {
+            const QSize now = options.format.size();
+            const double x = double(was.width()) / now.width(), y = double(was.height()) / now.height();
+            if (std::abs(x / y - 1) < 0.01) at.size = QSizeF(std::round(ctx.PW * x), std::round(ctx.PH * y));
+            else at.size *= double(std::min(was.width(), was.height())) / std::min(now.width(), now.height());
+        }
         CodeScene::Images images;
         for (auto it = c.title.code.images.cbegin(); it != c.title.code.images.cend(); ++it)
             if (const Source s = source(it.value(), QStringLiteral("title")); s.still) images.insert(it.key(), s.still->image);
         CodeScene::paint(layer.data(), layer.w, layer.h, shift, QSize(ctx.W, ctx.H), c.title.code, at, images, 1, m.scale,
-                         m.rise * ctx.PH / 10);
+                         m.rise * at.size.height() / 10);
     }
 
     void drawDrawing(Image& layer, const Clip& c, double t, const Ctx& ctx, QPoint shift, QRect* bounds,
@@ -4377,7 +4386,7 @@ QVector<SkippedEffect> skippedEffects(const Timeline& tl)
                 if (!used(track, c, true)) continue;
                 if (c.isTitle() && c.title.isCode()) { // shows a placeholder instead
                     if (!CodeScene::available()) out << SkippedEffect{c.id, QStringLiteral("code"), true, sequence};
-                    else if (!CodeTrust::isTrusted(c.title.code.source))
+                    else if (!CodeTrust::isScriptTrusted(c.title.code.source))
                         out << SkippedEffect{c.id, QStringLiteral("code"), true, sequence, QStringLiteral("untrusted")};
                 }
                 for (const EffectInstance& e : c.effects) {
@@ -4386,7 +4395,7 @@ QVector<SkippedEffect> skippedEffects(const Timeline& tl)
                     // Custom code the user did not confirm (core/CodeTrust.h) stays unrun
                     const auto untrusted = [&](const EffectInstance& inst) {
                         for (const CodeTrust::Item& it : CodeTrust::itemsOf(inst))
-                            if (!CodeTrust::isTrusted(it.code))
+                            if (!CodeTrust::isTrusted(it))
                                 out << SkippedEffect{c.id, it.node ? QStringLiteral("comp:") + it.effect : it.effect,
                                                      true, sequence, QStringLiteral("untrusted")};
                     };

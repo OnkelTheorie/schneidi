@@ -31,7 +31,6 @@
 #include <QColorDialog>
 #include <QDoubleSpinBox>
 #include <QFontDatabase>
-#include <QImageReader>
 #include <QShortcut>
 #include <QTextBlock>
 #include <QDir>
@@ -1247,19 +1246,13 @@ void Inspector::buildCodeSection(QVBoxLayout* page,
     };
     const auto applyDraft = [this, V, edit, error, shown, current, errorText] {
         const Clip* c = current();
-        if (!c || !CodeTrust::isTrusted(c->title.code.source)) return; // someone else's: only "Code erlauben" (Ctrl+Return too)
+        if (!c || !CodeTrust::isScriptTrusted(c->title.code.source)) return; // someone else's: only "Code erlauben" (Ctrl+Return too)
         CodeStyle code = c->title.code;
         code.source = edit->toPlainText();
         if (CodeScene::available()) {
-            CodeScene::Images images;
-            for (auto it = code.images.cbegin(); it != code.images.cend(); ++it) {
-                QImageReader reader(it.value());
-                reader.setAutoTransform(true);
-                if (const QImage img = reader.read(); !img.isNull()) images.insert(it.key(), img);
-            }
             const ProjectFormat f = m_editor->project()->timelineFormat();
             const double fps = f.rate.fps();
-            const CodeScene::Report r = CodeScene::check(code, f, c->in / fps, c->length() / fps, images);
+            const CodeScene::Report r = CodeScene::check(code, f, c->in / fps, c->length() / fps, CodeScene::readImages(code, true));
             if (!r.outcome.ok) {
                 shown->failed = code.source;
                 error->setText(errorText(r.outcome));
@@ -1272,7 +1265,8 @@ void Inspector::buildCodeSection(QVBoxLayout* page,
             }
         }
         shown->failed.clear();
-        CodeTrust::trust(code.source); // written or confirmed here by the user
+        CodeScene::retry(c->id);
+        CodeTrust::trustScript(code.source); // written or confirmed here by the user
         const QString source = code.source;
         if (source == c->title.code.source) emit m_editor->project()->timelineChanged(); // allowed now, or run again
         else apply(V, {}, T("Code ändern"), [source](Clip& x) { if (x.title.isCode()) x.title.code.source = source; }, true);
@@ -1283,7 +1277,7 @@ void Inspector::buildCodeSection(QVBoxLayout* page,
     keys->setContext(Qt::WidgetShortcut);
     connect(keys, &QShortcut::activated, this, applyDraft);
     connect(allow, &QPushButton::clicked, this, [this, current] {
-        if (const Clip* c = current()) CodeTrust::trust(c->title.code.source);
+        if (const Clip* c = current()) CodeTrust::trustScript(c->title.code.source);
         emit m_editor->project()->timelineChanged(); // draw the picture again, now with the script
         refresh();
     });
@@ -1295,7 +1289,7 @@ void Inspector::buildCodeSection(QVBoxLayout* page,
         }
         shown->sync.clear();
         const QVector<CodeScene::Param> params =
-            CodeTrust::isTrusted(code.source) && CodeScene::available() ? CodeScene::params(code.source) : QVector<CodeScene::Param>();
+            CodeTrust::isScriptTrusted(code.source) && CodeScene::available() ? CodeScene::params(code.source) : QVector<CodeScene::Param>();
         int row = 0;
         for (const CodeScene::Param& p : params) {
             const QString name = p.name;
@@ -1325,14 +1319,18 @@ void Inspector::buildCodeSection(QVBoxLayout* page,
                 auto* w = new QToolButton;
                 w->setFixedSize(46, 18);
                 connect(w, &QToolButton::clicked, this, [this, w, set] {
-                    const QColor c = QColorDialog::getColor(w->property("color").value<QColor>(), this, T("%1 wählen").arg(T("Farbe")));
-                    if (c.isValid()) set(c.name());
+                    const QColor c = QColorDialog::getColor(w->property("color").value<QColor>(), this, T("%1 wählen").arg(T("Farbe")),
+                                                            QColorDialog::ShowAlphaChannel);
+                    if (!c.isValid()) return;
+                    const QString alpha = c.alpha() < 255 ? QStringLiteral("%1").arg(c.alpha(), 2, 16, QLatin1Char('0')) : QString();
+                    set(c.name() + alpha); // CSS has the opacity last, Qt first
                 });
                 shown->sync << [w, p](const CodeStyle& c) {
-                    QColor color(c.values.value(p.name, p.value).toString());
+                    QColor color;
+                    CodeScene::parseColor(c.values.value(p.name, p.value).toString(), &color); // as the script's ctx reads it
                     w->setProperty("color", color);
                     const QString css = QString("QToolButton { background: %1; border: 1px solid %2; border-radius: 2px; }")
-                                            .arg(color.name(), Theme::border.name());
+                                            .arg(color.name(QColor::HexArgb), Theme::border.name());
                     if (w->styleSheet() != css) w->setStyleSheet(css);
                 };
                 field = w;
@@ -1357,7 +1355,7 @@ void Inspector::buildCodeSection(QVBoxLayout* page,
         const Clip* c = current();
         if (!c) return;
         const CodeStyle& code = c->title.code;
-        const bool trusted = CodeTrust::isTrusted(code.source);
+        const bool trusted = CodeTrust::isScriptTrusted(code.source);
         // Another clip, or its script changed elsewhere (undo, an AI): the draft goes
         if (shown->clip != c->id || shown->source != code.source) {
             shown->clip = c->id;
@@ -1374,7 +1372,7 @@ void Inspector::buildCodeSection(QVBoxLayout* page,
         allow->setVisible(!trusted);
         take->setVisible(trusted);
         if (!shown->failed.isEmpty()) return; // the draft's error stays while it is worked on
-        const CodeScene::Outcome o = CodeScene::lastError(code);
+        const CodeScene::Outcome o = CodeScene::lastError(c->id, code);
         const QString text = !CodeScene::available() ? CodeScene::why()
                              : !trusted ? T("Dieser Code stammt nicht von dir und läuft noch nicht. Nur erlauben, wenn du der Quelle vertraust.")
                              : o.ok ? QString() : errorText(o);

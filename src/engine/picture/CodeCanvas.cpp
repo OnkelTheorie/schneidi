@@ -169,7 +169,7 @@ void Canvas::finish()
 {
     for (size_t i = 0; i < m_stack.size(); ++i) m_p->restore();
     m_stack.clear();
-    m_p = nullptr;
+    m_p = &m_idle;
     m_images = nullptr;
     m = State{};
 }

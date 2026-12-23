@@ -12,6 +12,7 @@
 #include "core/ProjectFormat.h"
 #include "core/Types.h"
 
+#include <QColor>
 #include <QHash>
 #include <QImage>
 #include <QPoint>
@@ -37,6 +38,7 @@ struct Moment {
     double duration = 0; // seconds at which the clip ends (input.duration)
     double fps = 25;
     QSizeF size;
+    int clip = 0; // its id: errors are kept per clip
 };
 struct Outcome {
     bool ok = true;
@@ -46,6 +48,11 @@ struct Outcome {
     QString text() const; // "line 12: ReferenceError: …"
 };
 using Images = QHash<QString, QImage>; // by the names of CodeStyle::images
+// The clip's pictures for trying a script (the renderer has its own sources). Regular files only: a pipe would block
+// before any time limit. standIn = a missing or unreadable one is a plain area, else only one Qt cannot read
+Images readImages(const CodeStyle& code, bool standIn);
+// CSS colors: names, #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), transparent
+bool parseColor(const QString& text, QColor* out);
 
 // Draws one moment; `painter` maps project pixels to its device already
 Outcome draw(QPainter& painter, const CodeStyle& code, const Moment& at, const Images& images);
@@ -77,9 +84,9 @@ Report check(const CodeStyle& code, const ProjectFormat& format, double from, do
 void paint(uint8_t* rgba, int w, int h, QPoint origin, QSize output, const CodeStyle& code, const Moment& at,
            const Images& images, double opacity = 1, double scale = 1, double rise = 0);
 
-// The last error paint() met with this script and these values in this run (ok = none)
-Outcome lastError(const CodeStyle& code);
-void retry(const CodeStyle& code); // forget the error: it runs again
+// The last error paint() met in this run with this clip as it is now (script, values, seed, files; ok = none)
+Outcome lastError(int clip, const CodeStyle& code);
+void retry(int clip); // forget the error: it runs again
 
 // Milliseconds a picture may take (default 2000). Tests set it lower
 void setTimeLimit(int ms);
