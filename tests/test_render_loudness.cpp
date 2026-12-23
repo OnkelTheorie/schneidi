@@ -60,7 +60,8 @@ bool noiseWav(const QString& path, double seconds, double drive, double tail = 0
     return s.status() == QDataStream::Ok;
 }
 
-QString project(const QString& dir, const QString& name, const QString& wav, double volumeDb, bool limiter)
+QString project(const QString& dir, const QString& name, const QString& wav, double volumeDb, bool limiter,
+                const QString& second = {}) // one more file at the same time
 {
     Project p;
     ProjectData d;
@@ -75,6 +76,12 @@ QString project(const QString& dir, const QString& name, const QString& wav, dou
         c.out = 99; // 4 s
         c.volumeDb = volumeDb;
         tl.audio[0].clips << c;
+        if (!second.isEmpty()) {
+            TimelineOps::ensureTracks(tl, TrackKind::Audio, 2);
+            c.id = p.newClipId();
+            c.mediaPath = second;
+            tl.audio[1].clips << c;
+        }
         tl.masterLimiter = limiter;
     });
     const QString path = dir + "/" + name;
@@ -163,6 +170,15 @@ int main(int argc, char** argv)
             checkHint("another timeline", two, {{"project", two}, {"timeline", other}, {"out", dir.filePath("two.wav")},
                                                 {"format", "wav"}, {"overwrite", true}});
         }
+    }
+
+    // A source is missing: the mix cannot be measured as a whole, the hint has no ops with a made-up ceiling
+    {
+        const QString gone = dir.filePath("gone.wav");
+        const QString part = project(dir.path(), "part.schneidi", wav, 0, false, gone);
+        r = run("render", {{"project", part}, {"out", dir.filePath("part.wav")}, {"format", "wav"}, {"allow_missing", true}});
+        CHECK(r["true_peak_db"].toDouble(-99) > -1);
+        CHECK(!r["true_peak_hint"].toString().isEmpty() && !r["true_peak_hint"].toString().contains("limiter_db"));
     }
 
     // Quiet sound: the value, no hint

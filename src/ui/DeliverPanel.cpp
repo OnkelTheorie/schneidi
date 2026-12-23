@@ -1295,15 +1295,15 @@ bool DeliverPanel::addToQueue(bool confirm)
         }
     }
 #endif
-    const RenderJob job = makeJob();
+    RenderJob job = makeJob();
     const QString file = QFileInfo(job.path).fileName();
     if (Exporter::readsFile(m_project->renderTimeline(job.sequence), job.path)) {
         QMessageBox::warning(this, T("Zur Render-Warteschlange hinzufügen"),
                              T("%1 wird in der Timeline verwendet und kann nicht überschrieben werden.").arg(file));
         return false;
     }
-    QVector<RenderJob> q = m_project->renderQueue();
-    const bool inQueue = std::any_of(q.cbegin(), q.cend(), [&](const RenderJob& j) {
+    const QVector<RenderJob> before = m_project->renderQueue();
+    const bool inQueue = std::any_of(before.cbegin(), before.cend(), [&](const RenderJob& j) {
         return j.path == job.path && j.status != RenderStatus::Done;
     });
     if (confirm && (inQueue || QFileInfo::exists(firstOutputFile(job.path, job.settings)))) {
@@ -1312,6 +1312,9 @@ bool DeliverPanel::addToQueue(bool confirm)
         if (QMessageBox::question(this, T("Zur Render-Warteschlange hinzufügen"), text) != QMessageBox::Yes)
             return false;
     }
+    // The queue as it is now: jobs finished (or came, went) while the question was open
+    QVector<RenderJob> q = m_project->renderQueue();
+    for (const RenderJob& j : std::as_const(q)) job.id = std::max(job.id, j.id + 1);
     q << job;
     m_project->setRenderQueue(q);
     setStatus(T("Job %1 hinzugefügt: %2").arg(job.id).arg(file));

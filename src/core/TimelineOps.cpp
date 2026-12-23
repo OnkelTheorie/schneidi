@@ -12,6 +12,7 @@
 #include <QSet>
 #include <QStringList>
 #include <algorithm>
+#include <functional>
 #include <climits>
 #include <cmath>
 #include <optional>
@@ -1700,6 +1701,26 @@ int endFrame(const Timeline& tl)
         for (const auto& t : tl.tracks(k))
             if (!t.clips.isEmpty()) end = std::max(end, t.clips.last().end());
     return end;
+}
+
+bool sameSound(const Timeline& a, const Timeline& b)
+{
+    QSet<int> seen;
+    const std::function<bool(const Timeline&, const Timeline&)> same = [&](const Timeline& x, const Timeline& y) {
+        if (x.audio != y.audio || x.masterVolumeDb != y.masterVolumeDb || x.audioChannels != y.audioChannels
+            || x.angles != y.angles)
+            return false;
+        for (const Track& t : x.audio)
+            for (const Clip& c : t.clips) {
+                if (!c.isNested() || seen.contains(c.sequenceId)) continue;
+                seen.insert(c.sequenceId);
+                const bool inA = a.nested && a.nested->contains(c.sequenceId), inB = b.nested && b.nested->contains(c.sequenceId);
+                if (inA != inB) return false;
+                if (inA && !same(*a.nested->constFind(c.sequenceId), *b.nested->constFind(c.sequenceId))) return false;
+            }
+        return true;
+    };
+    return same(a, b);
 }
 
 int leadGap(const Timeline& tl, bool playingOnly)

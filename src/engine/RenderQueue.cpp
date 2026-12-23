@@ -11,7 +11,9 @@
 #include "engine/MediaProbe.h"
 #include "core/SourceBitrate.h"
 #include "core/TimelineOps.h"
+#include "engine/AudioAnalysis.h"
 
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QLocale>
@@ -19,9 +21,21 @@
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 RenderQueue::ReviewMarks g_reviewMarks;
+RenderQueue::SoundCheck g_soundCheck;
+
+// Two spellings of one file (a link, on Windows other case) count as the same
+bool samePath(const QString& a, const QString& b) { return a == b || QFileInfo(a) == QFileInfo(b); }
+
+const RenderJob* findJob(const Project& project, int id)
+{
+    for (const RenderJob& j : project.renderQueue())
+        if (j.id == id) return &j;
+    return nullptr;
+}
 
 // What a finished job wrote: the file (an image sequence: its folder) and the subtitle files beside it
 QStringList outputFiles(const RenderJob& job)
@@ -36,6 +50,8 @@ QStringList outputFiles(const RenderJob& job)
     return out;
 }
 }
+
+void RenderQueue::setSoundCheck(SoundCheck check) { g_soundCheck = std::move(check); }
 
 void RenderQueue::setReviewMarks(ReviewMarks make) { g_reviewMarks = std::move(make); }
 
@@ -53,6 +69,7 @@ RenderQueue::RenderQueue(Project* project, QObject* parent)
         emit progress(m_current, 0);
     });
     connect(m_exporter, &Exporter::finished, this, &RenderQueue::onExportFinished);
+    connect(m_project, &Project::renderQueueChanged, this, &RenderQueue::dropStaleMeasurements);
 }
 
 RenderQueue::~RenderQueue()
@@ -64,6 +81,13 @@ RenderQueue::~RenderQueue()
             m.thread->wait();
             delete m.thread.data();
         }
+    // A finished file's sound still being measured: stop it. One that hangs in a read (a network folder that is gone)
+    // is left behind: it has copies of all it uses and deletes itself, closing must not wait for the network
+    for (const Measuring& m : std::as_const(m_measuring)) m.cancel->store(true);
+    QElapsedTimer waited;
+    waited.start();
+    for (const Measuring& m : std::as_const(m_measuring))
+        if (m.thread && m.thread->wait(QDeadlineTimer(std::max<qint64>(0, 2000 - waited.elapsed())))) delete m.thread.data();
 }
 
 int RenderQueue::skippedStart(const RenderJob& job, const Timeline& tl)
@@ -314,6 +338,8 @@ bool RenderQueue::launch()
     };
     if (it == q.cend()) { // cannot happen: the running job is not deleted (RenderQueuePanel::removeJobs)
         error = T("Export abgebrochen.");
+    } else if (waitForFile(it->path)) {
+        return true; // launch() again when the file is free
     } else if (it->sequence && !m_project->sequence(it->sequence)) {
         error = T("Die Timeline gibt es nicht mehr.");
     } else if (it->review && g_reviewMarks && !m_marksReady) {
@@ -328,12 +354,19 @@ bool RenderQueue::launch()
         // A review job renders the timeline its marks were made of (an edit while they were made would not fit them)
         const Timeline tl = it->review && m_marksTimeline ? *m_marksTimeline : m_project->renderTimeline(it->sequence);
         if (it->review) es.overlay = std::move(m_overlay);
+        m_mix.reset();
+        if (it->settings.hasAudio() && !it->review) { // (a review render is only for looking at the edit)
+            const auto [from, to] = range(*it, tl);
+            m_mix = RenderedMix{m_project->sequenceFormat(it->sequence), std::make_shared<const Timeline>(tl),
+                                it->sequence ? it->sequence : m_project->currentSequence(), from, to, es.mediaLengths};
+        }
         m_marksReady = false;
         m_overlay = {};
         m_marksTimeline.reset();
         // Preparing (opening the files) goes on in the background until the exporter reports started()
         if (m_exporter->start(tl, es, &error)) return true;
     }
+    m_mix.reset();
     m_retryVideoK = 0;
     m_marksReady = false;
     m_overlay = {};
@@ -370,6 +403,59 @@ void RenderQueue::makeReviewMarks(const RenderJob& job)
         if (!launch()) next();
     });
     t->start(QThread::LowPriority);
+}
+
+void RenderQueue::measureSound(const RenderJob& job, const RenderedMix& mix)
+{
+    static int tokens = 0;
+    const int token = ++tokens, id = job.id;
+    auto result = std::make_shared<std::optional<FinishedSound>>();
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    QThread* t = QThread::create([path = job.path, mix, channels = m_exporter->audioChannels(), result,
+                                  cancel, check = g_soundCheck] {
+        const auto goOn = [&cancel](double) { return !cancel->load(); };
+        *result = check ? check(path, goOn)
+                        : AudioAnalysis::finishedSound(path, mix.format, *mix.timeline, mix.from, mix.to, channels, goOn,
+                                                         mix.mediaLengths);
+    });
+    connect(t, &QThread::finished, t, &QObject::deleteLater); // (also one the queue has left behind)
+    m_measuring << Measuring{t, cancel, id, token, job.path};
+    m_project->noteRenderSound(id, token, std::nullopt);
+    connect(t, &QThread::finished, this, [this, t, token, id, result, cancel, timeline = mix.timeline, sequence = mix.sequence] {
+        m_measuring.erase(std::remove_if(m_measuring.begin(), m_measuring.end(),
+                                         [t](const Measuring& m) { return m.thread == t || !m.thread; }),
+                          m_measuring.end());
+        if (const RenderJob* j = findJob(*m_project, id);
+            !cancel->load() && j && j->soundCheck == token && j->status == RenderStatus::Done) {
+            const bool audible = *result && (*result)->truePeakDb > -90; // (a silent sound track says nothing)
+            if (audible) m_project->noteRenderSound(id, 0, *result, timeline, sequence);
+            else m_project->noteRenderSound(id, 0, std::nullopt);
+        }
+        if (m_fileWait) { // the current job writes this file or one still being let go
+            m_fileWait = false;
+            if (!launch()) next();
+        }
+    });
+    t->start(QThread::LowPriority);
+}
+
+void RenderQueue::dropStaleMeasurements()
+{
+    for (const Measuring& m : std::as_const(m_measuring)) {
+        const RenderJob* j = findJob(*m_project, m.job);
+        if (!j || j->soundCheck != m.token || j->status != RenderStatus::Done) m.cancel->store(true);
+    }
+}
+
+bool RenderQueue::waitForFile(const QString& path)
+{
+    m_fileWait = false;
+    for (const Measuring& m : std::as_const(m_measuring))
+        if (samePath(m.path, path)) {
+            m.cancel->store(true);
+            m_fileWait = true;
+        }
+    return m_fileWait;
 }
 
 QString RenderQueue::sizeMissNote(const RenderJob& job, const Project& project, qint64 bytes)
@@ -443,6 +529,9 @@ void RenderQueue::onExportFinished(bool ok, const QString& message)
             DeviceMedia::announce(outputFiles(*it)); // Android: the gallery and music apps list it (elsewhere nothing)
     setStatus(id, status, note, m_clock.elapsed(),
               ok ? m_exporter->usedCodec() : QString(), ok ? m_exporter->targetBitrateK() : -1);
+    // The sound of the file as written, in the background: the job is done and the next one starts meanwhile
+    if (std::optional<RenderedMix> mix = std::exchange(m_mix, std::nullopt); mix && status == RenderStatus::Done)
+        if (const RenderJob* j = findJob(*m_project, id)) measureSound(*j, *mix);
     emit jobFinished(id, status);
     if (m_canceling) {
         m_canceling = false;
@@ -477,6 +566,11 @@ void RenderQueue::cancel()
         onExportFinished(false, {});
         return;
     }
+    if (m_fileWait) { // still waiting for a measurement to let go of the file: the exporter has not started
+        m_fileWait = false;
+        onExportFinished(false, {});
+        return;
+    }
     if (m_probeWait) { // still waiting for the graphics card probe: the exporter has not started
         disconnect(m_probeWait);
         onExportFinished(false, {});
@@ -489,6 +583,15 @@ void RenderQueue::setStatus(int id, RenderStatus status, const QString& message,
                             int sourceBitrateK)
 {
     QVector<RenderJob> q = m_project->renderQueue();
+    // A render starts: what was measured on its file (by another job, too) does not count anymore
+    if (status == RenderStatus::Rendering)
+        if (const RenderJob* job = findJob(*m_project, id))
+            for (RenderJob& j : q)
+                if (j.id == id || ((j.sound || j.soundCheck) && samePath(j.path, job->path))) {
+                    j.sound.reset();
+                    j.soundMix.reset();
+                    j.soundCheck = 0;
+                }
     for (RenderJob& j : q)
         if (j.id == id) {
             j.status = status;
