@@ -11,12 +11,13 @@ in software. Takes well under a minute. history.json in the data folder keeps th
 
 Exit code 0 = as fast as before (the times are kept), 3 = slower by more than LIMIT, also when measured again,
 1 = no answer (build of another commit, render failed). --accept takes a slower time as the new measure, for a change
-that is worth it. Computer busy: measured again after a pause, then said so; a slow time under load never counts.
+that is worth it. A busy computer makes both slower: then push again later.
 """
 import argparse
 import json
 import os
 import platform
+import shlex
 import statistics
 import subprocess
 import sys
@@ -86,10 +87,13 @@ def install(data):
     hook.write_text(f"""#!/bin/sh
 # schneidi: render a video before every push (tools/push_render.py --install)
 cd "$(git rev-parse --show-toplevel)" || exit 1
+commits=
 while read -r _ sha _ _; do
-    case "$sha" in *[!0]*) ;; *) continue ;; esac   # a branch deleted: nothing to render
-    python3 tools/push_render.py --cli build/schneidi-cli --data '{data}' --commit "$sha" </dev/null || exit 1
+    case "$sha" in *[!0]*) commits="$commits $(git rev-parse "$sha^{{commit}}")" ;; esac   # (all 0: a branch deleted)
 done
+[ -z "$commits" ] && exit 0
+# Once for all of them; the build must be one of these commits
+exec python3 tools/push_render.py --cli build/schneidi-cli --data {shlex.quote(str(data))} --commit $commits </dev/null
 """)
     hook.chmod(0o755)
     print(f"installed: {hook}")
@@ -99,7 +103,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cli")
     ap.add_argument("--data", required=True)
-    ap.add_argument("--commit", help="the build must be of this commit")
+    ap.add_argument("--commit", nargs="+", help="the build must be of one of these commits")
     ap.add_argument("--accept", action="store_true")
     ap.add_argument("--install", action="store_true")
     a = ap.parse_args()
@@ -110,8 +114,8 @@ def main():
         sys.exit("push render: no schneidi-cli (build it first, or --cli)")
     cli = Path(a.cli).resolve()
     version = call(cli, "help", "render").get("version", "")
-    if a.commit and a.commit[:7] not in version:
-        sys.exit(f"push render: the build is {version}, pushed is {a.commit[:7]}: build it first")
+    if a.commit and not any(c[:7] in version for c in a.commit):
+        sys.exit(f"push render: the build is {version}, pushed is {', '.join(c[:7] for c in a.commit)}: build it first")
     folder.mkdir(parents=True, exist_ok=True)
     project = make_project(cli, folder, make_material(folder))
     store = folder / "history.json"
@@ -136,7 +140,9 @@ def main():
             continue
         entry = {"s": round(seconds, 2), "version": version, "at": time.strftime("%Y-%m-%d %H:%M")}
         history[key] = [entry] if worse else (history.get(key, []) + [entry])[-50:]
-    store.write_text(json.dumps(history, indent=1))
+    new = store.with_suffix(".new")
+    new.write_text(json.dumps(history, indent=1))
+    new.replace(store)
     if slow:
         load = os.getloadavg()[0]
         print(f"push render: slower than before, load {load:.1f} on {os.cpu_count()} processors. Busy computer: push again "
