@@ -382,7 +382,10 @@ void Canvas::ellipse(double x, double y, double rx, double ry, double rotation, 
     if (rotation != 0) t.rotateRadians(rotation);
     p = t.map(p);
     if (m_path.elementCount() == 0) m_path = p;
-    else m_path.connectPath(p);
+    else { // (not connectPath: it drops a moveTo right before, the centre of a pie slice)
+        m_path.lineTo(p.elementAt(0));
+        for (int i = 1; i + 2 < p.elementCount(); i += 3) m_path.cubicTo(p.elementAt(i), p.elementAt(i + 1), p.elementAt(i + 2));
+    }
     m_path.setFillRule(Qt::WindingFill);
 }
 void Canvas::arcTo(double x1, double y1, double x2, double y2, double radius)

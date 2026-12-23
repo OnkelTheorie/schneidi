@@ -45,7 +45,7 @@ picture (`ms_per_frame` in the answer); large `shadowBlur` on many shapes is wha
 2. **One event every 0.5 to 1 s**, each a consequence of the one before: appears → marked → cut → closes → result. Write the
    list of events with their seconds first, then the code. The op answers `still` where nothing changes for over a second.
 3. **Tie the events to the words.** Take the word times from `transcribe` and pass them as number params (`cut_at: 2.1`).
-4. **Fill the frame.** The main thing takes 70 to 85 % of the width; in 9:16 leave the bottom fifth and the right edge free
+4. **Fill the frame, the first picture too** (it is the thumbnail and the hook: never start empty). The main thing takes 70 to 85 % of the width; in 9:16 leave the bottom fifth and the right edge free
    (app buttons, captions).
 5. **Few words, large.** At most 4 on screen, 60 px or more at 1080 wide. The captions say the rest.
 6. **One background, one ink, one accent**, a warning color only for what goes away. Take the colors from the video or
@@ -73,8 +73,8 @@ const params = {
 function draw(ctx, t, w, h, input) {
   ctx.fillStyle = input.bg;
   ctx.fillRect(0, 0, w, h);
-  const s = Math.min(w / 1080, h / 1500);
-  ctx.translate(w / 2, h * 0.45);
+  const s = Math.min(w / 1080, h / 1560);
+  ctx.translate(w / 2, h * 0.46);
   ctx.scale(s, s);
 
   // The recording: speech and pauses in turn, 940 wide
@@ -82,17 +82,15 @@ function draw(ctx, t, w, h, input) {
   const total = parts.reduce((a, b) => a + b, 0), paused = parts.filter((p, i) => i % 2).reduce((a, b) => a + b, 0);
   const close = ease.inOut(progress(t, 3.2, 0.6));
   const width = total - paused * close, left = -width / 2;
-  const enter = ease.out(progress(t, 0, 0.5));
+  const enter = ease.out(0.35 + progress(t, 0, 0.45)); // already on its way in the first picture
   const head = -total / 2 + total * progress(t, 0.7, 1.4);
   const seconds = input.from * width / total;
 
   // The clock counts what is left
   ctx.textAlign = "center";
   ctx.fillStyle = close > 0 ? input.accent : input.ink;
-  ctx.font = "800 190px sans-serif";
-  ctx.globalAlpha = enter;
-  ctx.fillText("0:" + String(Math.round(seconds)).padStart(2, "0"), 0, -260);
-  ctx.globalAlpha = 1;
+  ctx.font = "800 330px sans-serif";
+  ctx.fillText("0:" + String(Math.round(seconds)).padStart(2, "0"), 0, -370);
 
   ctx.translate((1 - enter) * 1100, 0);
   let x = left;
@@ -103,12 +101,12 @@ function draw(ctx, t, w, h, input) {
       const fall = ease.in(progress(t, 2.7 + i * 0.05, 0.45));
       if (fall < 1) {
         ctx.save();
-        ctx.translate(x + p / 2, fall * 700);
+        ctx.translate(x + p / 2, fall * 900);
         ctx.rotate(fall * (i === 3 ? -0.5 : 0.4));
         ctx.globalAlpha = 1 - fall;
         ctx.fillStyle = seen > 0 ? input.pause : "#2a333c";
         ctx.beginPath();
-        ctx.roundRect(-p / 2 + 3, -130, p - 6, 260, 10);
+        ctx.roundRect(-p / 2 + 3, -240, p - 6, 480, 10);
         ctx.fill();
         ctx.fillStyle = seen > 0 ? input.bg : "#4a5662"; // silence: a flat line
         ctx.fillRect(-p / 2 + 16, -3, p - 32, 6);
@@ -119,14 +117,14 @@ function draw(ctx, t, w, h, input) {
     }
     ctx.fillStyle = "#1f4d49";
     ctx.beginPath();
-    ctx.roundRect(x + 3, -130, p - 6, 260, 14);
+    ctx.roundRect(x + 3, -240, p - 6, 480, 14);
     ctx.fill();
     ctx.fillStyle = input.voice;
     for (let b = 0; b * 14 < p - 34; b++) { // syllables: loud and quiet, soft at both ends
       const k = (b * 14) / (p - 34);
       const loud = 0.25 + 0.75 * Math.abs(noise(b * 0.55, i * 9)) * Math.sin(Math.PI * (0.12 + 0.76 * k));
       ctx.beginPath();
-      ctx.roundRect(x + 17 + b * 14, -105 * loud, 8, 210 * loud, 4);
+      ctx.roundRect(x + 17 + b * 14, -200 * loud, 8, 400 * loud, 4);
       ctx.fill();
     }
     x += p;
@@ -136,9 +134,9 @@ function draw(ctx, t, w, h, input) {
   if (t > 0.6 && t < 2.3) {
     ctx.globalAlpha = Math.min(progress(t, 0.6, 0.1), 1 - progress(t, 2.15, 0.15));
     ctx.fillStyle = input.ink;
-    ctx.fillRect(head - 3, -175, 6, 350);
+    ctx.fillRect(head - 4, -280, 8, 560);
     ctx.beginPath();
-    ctx.moveTo(head - 22, -190); ctx.lineTo(head + 22, -190); ctx.lineTo(head, -160);
+    ctx.moveTo(head - 26, -305); ctx.lineTo(head + 26, -305); ctx.lineTo(head, -265);
     ctx.fill();
     ctx.globalAlpha = 1;
   }
@@ -150,21 +148,21 @@ function draw(ctx, t, w, h, input) {
     const k = progress(t, 2.2 + i * 0.07, 0.22);
     if (k <= 0 || k >= 1) return;
     ctx.fillStyle = input.accent;
-    ctx.fillRect(edge - 4, -190 + 380 * ease.in(k) - 190 * (1 - k), 8, 190 * (1 - k) + 40);
+    ctx.fillRect(edge - 5, -280 + 560 * ease.in(k), 10, 560 * (ease.out(k) - ease.in(k)));
   });
 
   // What it brought
   const pop = spring(t - 4);
   if (pop > 0) {
     ctx.save();
-    ctx.translate(0, 330);
+    ctx.translate(0, 420);
     ctx.scale(pop, pop);
-    ctx.font = "800 76px sans-serif";
-    const text = "-" + Math.round(input.from * paused / total) + " s  " + input.saved;
+    ctx.font = "800 88px sans-serif";
+    const text = "−" + Math.round(input.from * paused / total) + " s  " + input.saved;
     const wide = ctx.measureText(text).width + 90;
     ctx.fillStyle = input.accent;
     ctx.beginPath();
-    ctx.roundRect(-wide / 2, -70, wide, 140, 30);
+    ctx.roundRect(-wide / 2, -85, wide, 170, 34);
     ctx.fill();
     ctx.fillStyle = input.bg;
     ctx.textBaseline = "middle";
@@ -177,7 +175,8 @@ function draw(ctx, t, w, h, input) {
 ## Example 2: "Your recording is far too big to send, so it gets squeezed" (5 s, 9:16)
 
 Events: 0.0 the heavy file drops onto the scale plate, the plate gives way · 0.8 the chat refuses it (red cross) · 1.5 the press comes down in
-three strokes, each makes the file smaller and the number lower · 3.4 the small file flies into the chat · 4.1 sent, two ticks.
+three strokes, each makes the file smaller and the number lower · 3.4 the small file flies into the chat · 4.0 sent, two ticks; chat and
+weight take the middle.
 
 ```js
 // File squeezed until it fits
@@ -209,9 +208,11 @@ function draw(ctx, t, w, h, input) {
 
   // The chat at the top: refuses first, takes it in the end
   const sent = progress(t, 4.05, 0.2);
+  const settle = ease.inOut(progress(t, 3.95, 0.45)), chat = lerp(-590, -80, settle); // the result takes the middle
   const no = t > 0.8 && t < 1.5 ? Math.sin((t - 0.8) * 45) * 16 * (1 - progress(t, 0.8, 0.45)) : 0;
   ctx.save();
-  ctx.translate(no, -590);
+  ctx.translate(no, chat);
+  ctx.scale(1 + 0.12 * settle, 1 + 0.12 * settle);
   ctx.fillStyle = "#ffffff";
   ctx.beginPath();
   ctx.roundRect(-430, -130, 860, 260, [60, 60, 60, 12]);
@@ -255,7 +256,7 @@ function draw(ctx, t, w, h, input) {
   // The plate gives way when the file lands
   const landed = t - 0.35;
   const sag = landed > 0 ? 34 * Math.exp(-5 * landed) * Math.cos(20 * landed) : 0;
-  const floor = 470;
+  const floor = 470 + 900 * settle; // plate and weight leave
   ctx.fillStyle = input.ink;
   ctx.beginPath();
   ctx.roundRect(-440, floor + sag, 880, 34, 17);
@@ -268,9 +269,10 @@ function draw(ctx, t, w, h, input) {
   // The file: wider while it is hit, then on its way into the chat
   const fly = ease.inOut(progress(t, 3.4, 0.6));
   const side = 620 * size, hit = down * 0.12 * (t > 1.5 ? 1 : 0);
-  const fw = lerp(side * (1 + hit), 150, fly), fh = lerp(side * 1.12 * (1 - hit), 150, fly);
+  const goal = 150 * (1 + 0.12 * settle);
+  const fw = lerp(side * (1 + hit), goal, fly), fh = lerp(side * 1.12 * (1 - hit), goal, fly);
   const drop = ease.in(progress(t, 0, 0.35));
-  const x = lerp(0, -270, fly), y = lerp(floor + sag - (1 - drop) * 1100, -515, fly) - Math.sin(Math.PI * fly) * 60;
+  const x = lerp(0, -270 * (1 + 0.12 * settle), fly), y = lerp(floor + sag - (1 - drop) * 1100, chat + goal / 2, fly) - Math.sin(Math.PI * fly) * 60;
   const fold = Math.min(fw, fh) * 0.24;
   ctx.fillStyle = input.file;
   ctx.beginPath();
@@ -314,6 +316,6 @@ function draw(ctx, t, w, h, input) {
   ink(120 + 26 * down);
   const shown = mb >= 1000 ? (mb / 1000).toFixed(1) + " GB" : Math.round(mb) + " MB";
   ctx.globalAlpha = progress(t, 0.35, 0.15);
-  ctx.fillText(shown, 0, floor + 285);
+  ctx.fillText(shown, 0, lerp(floor + 285, 260, settle)); // the weight stays with the file
 }
 ```

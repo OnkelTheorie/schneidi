@@ -179,7 +179,8 @@ int main(int argc, char** argv)
 
     // The answer of an edit does not repeat the whole script
     const QString longScript = kScript + "\n//" + QString(3000, 'x');
-    CHECK(QJsonDocument(edit({{"op", "code"}, {"clip", id}, {"code", longScript}})).toJson().size() < 2500);
+    const QByteArray answer = QJsonDocument(edit({{"op", "code"}, {"clip", id}, {"code", longScript}})).toJson();
+    if (!CHECK(!answer.contains("xxxx"))) std::printf("%s\n", answer.left(6000).constData());
     edit({{"op", "code"}, {"clip", id}, {"code", kScript}});
 
     // Rendered into a file: the script's picture

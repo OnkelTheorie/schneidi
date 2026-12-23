@@ -1,9 +1,9 @@
 // Before and after
 const params = {
-  title: "Before / after",
+  title: "Views per week",
   before: {type: "number", label: "Before", default: 38},
   after: {type: "number", label: "After", default: 96},
-  unit: "%",
+  unit: "k",
   tint: "#f2b84b",
 };
 
@@ -25,7 +25,7 @@ function draw(ctx, t, w, h, input) {
   const line = 30 * u * ease.out(progress(t, 0.2, 0.5));
   ctx.fillRect(-line / 2, -28 * u, line, 0.8 * u);
 
-  // 0.6 s: the first bar grows; 1.6 s: the second one passes it
+  // 0.6 s: the first bar grows; 1.8 s: the second one passes it
   const most = Math.max(1, Math.abs(input.before), Math.abs(input.after));
   const bar = (x, value, start, color) => {
     const k = ease.inOut(progress(t, start, 0.8));
@@ -41,12 +41,12 @@ function draw(ctx, t, w, h, input) {
     ctx.globalAlpha = 1;
   };
   bar(-16 * u, input.before, 0.6, "#5b6672");
-  bar(16 * u, input.after, 1.6, input.tint);
+  bar(16 * u, input.after, 1.8, input.tint);
   ctx.fillStyle = "#3a434d";
   ctx.fillRect(-36 * u, 34 * u, 72 * u, 0.6 * u);
 
-  // 2.7 s: what it comes to
-  const s = spring(t - 2.7);
+  // 3.1 s: what it comes to
+  const s = spring(t - 3.1);
   if (s > 0) {
     const gain = input.after - input.before;
     ctx.translate(0, 43 * u);
