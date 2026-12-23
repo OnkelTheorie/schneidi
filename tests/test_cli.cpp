@@ -2421,6 +2421,61 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
             CHECK(groups[0]["to_s"].toDouble() < 3.2);
             CHECK(groups[0]["hits"].toInt() >= 2);
         }
+        // peaks time range (from / to): seconds, MM:SS, timecode, frames, open-ended, clamped, file-relative times,
+        // bad ranges, help and MCP
+        {
+            const QJsonObject second =
+                run("peaks", {{"file", clip}, {"from", "4s"}, {"to", "9s"}, {"threshold_db", -20}, {"min", "2s"}});
+            CHECK_EQ(second.value("range")["from"].toInt(), 100);
+            CHECK_EQ(second.value("range")["to"].toInt(), 225);
+            const QJsonArray sp = second["peaks"].toArray();
+            if (CHECK_EQ(sp.size(), 1)) {
+                CHECK(std::abs(sp[0]["s"].toDouble() - 6.5) < 0.6); // file time, not relative to from
+                CHECK(sp[0]["frame"].toInt() >= 150 && sp[0]["frame"].toInt() <= 175);
+            }
+            const QJsonObject first =
+                run("peaks", {{"file", clip}, {"to", "0:04"}, {"threshold_db", -20}, {"min", "2s"}});
+            CHECK_EQ(first.value("range")["from"].toInt(), 0);
+            CHECK_EQ(first.value("range")["to"].toInt(), 100);
+            const QJsonArray fp = first["peaks"].toArray();
+            if (CHECK_EQ(fp.size(), 1)) CHECK(std::abs(fp[0]["s"].toDouble() - 2.5) < 0.6);
+
+            const QJsonObject tcRange =
+                run("peaks", {{"file", clip}, {"from", "00:00:05:00"}, {"threshold_db", -20}, {"group", "1s"}});
+            CHECK_EQ(tcRange.value("range")["from"].toInt(), 125);
+            CHECK_EQ(tcRange.value("range")["to"].toInt(), 250);
+            const QJsonArray tg = tcRange["groups"].toArray();
+            if (CHECK_EQ(tg.size(), 1)) {
+                CHECK(tg[0]["from_s"].toDouble() > 5.9 && tg[0]["from_s"].toDouble() < 6.6);
+                CHECK(tg[0]["to_s"].toDouble() < 7.2);
+            }
+
+            const QJsonObject clamped =
+                run("peaks", {{"file", clip}, {"from", 100}, {"to", 999}, {"threshold_db", -20}, {"min", "2s"}});
+            CHECK_EQ(clamped.value("range")["from"].toInt(), 100);
+            CHECK_EQ(clamped.value("range")["to"].toInt(), 250);
+            CHECK_EQ(clamped["peaks"].toArray().size(), 1);
+
+            CHECK_EQ(errorOf("peaks", {{"file", clip}, {"from", "5s"}, {"to", "3s"}}), QString("BAD_ARGUMENT"));
+            CHECK_EQ(errorOf("peaks", {{"file", clip}, {"from", "15s"}}), QString("BAD_ARGUMENT"));
+
+            const QJsonObject h = run("help", {{"command", "peaks"}});
+            const QJsonObject props = h["commands"].toArray()[0].toObject()["params"].toObject()["properties"].toObject();
+            CHECK(props.contains("from"));
+            CHECK(props.contains("to"));
+
+            const QJsonObject mcpReply = Cli::Mcp::callTool(
+                {{"name", "peaks"},
+                 {"arguments", QJsonObject{{"file", clip}, {"from", "4s"}, {"to", "9s"}, {"threshold_db", -20}, {"min", "2s"}}}},
+                {}, {});
+            CHECK(!mcpReply["isError"].toBool());
+            const QJsonObject mcpBody =
+                QJsonDocument::fromJson(mcpReply["content"].toArray()[0].toObject()["text"].toString().toUtf8()).object();
+            CHECK_EQ(mcpBody.value("range")["from"].toInt(), 100);
+            CHECK_EQ(mcpBody.value("range")["to"].toInt(), 225);
+            if (CHECK_EQ(mcpBody["peaks"].toArray().size(), 1))
+                CHECK(std::abs(mcpBody["peaks"].toArray()[0].toObject()["s"].toDouble() - 6.5) < 0.6);
+        }
         // Colour events (0.10): a yellow mark that appears at 3 s and stays counts, a yellow flash at 6 s and a
         // white box do not
         const QString marks = Check::makeMedia(

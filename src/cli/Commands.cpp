@@ -1715,6 +1715,8 @@ const QVector<Command>& commands()
                   "highlights.",
          {{"file", T::Path, "media file", false, true},
           {"files", T::Paths, "several media files (one result each)"},
+          {"from", T::Time, "start of the range (in the file's own time)"},
+          {"to", T::Time, "end of the range"},
           {"threshold_db", T::Number, "sample peak in dBFS that counts (default: 12 dB above the file's median level)"},
           {"min", T::Time, "shortest distance between two peaks (default 0.5s)"},
           {"top", T::Integer, "only the loudest N peaks (in time order)"},

@@ -71,6 +71,15 @@ MediaSource openMedia(const QJsonObject& a)
     return m;
 }
 
+QPair<int, int> analysisRange(const QJsonObject& a, int length, const ProjectFormat& f, const char* what)
+{
+    const int from = a.contains("from") ? parseTime(a["from"], f, "from") : 0;
+    const int to = a.contains("to") ? std::min(length, parseTime(a["to"], f, "to")) : length;
+    if (to <= from)
+        fail("BAD_ARGUMENT", QString("'to' must be after 'from' (and 'from' before the end of the %1)").arg(what));
+    return {from, to};
+}
+
 ProjectFormat pictureFormat(const MediaSource& m)
 {
     ProjectFormat f = m.format;
