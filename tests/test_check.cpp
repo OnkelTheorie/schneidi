@@ -565,6 +565,17 @@ int main(int argc, char** argv)
             CHECK_EQ(gap->to, 51);
             CHECK(gap->severity == ExportCheck::Severity::Warning);
         }
+        // A short black beat between two clips may be meant (a hint); one or two frames and long gaps stay warnings
+        for (const auto& [frames, info] : {std::pair{2, false}, {3, true}, {12, true}, {13, false}}) {
+            Timeline beat;
+            beat.video.resize(1);
+            beat.video[0].clips << clip(1, 0, 40) << clip(2, 40 + frames, 60 - frames);
+            const auto found = ExportCheck::timeline(beat, 0, 100, f);
+            if (const auto* g = find(found, "black"); CHECK(g)) {
+                CHECK(g->severity == (info ? ExportCheck::Severity::Info : ExportCheck::Severity::Warning));
+                CHECK_EQ(g->message.contains("gewollt"), info);
+            }
+        }
         tl.video[1].hidden = false;
         CHECK(ExportCheck::timeline(tl, 0, 100, f).isEmpty());
         tl.video[1].clips[0].enabled = false;

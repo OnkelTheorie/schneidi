@@ -439,6 +439,7 @@ QVector<Issue> timeline(const Timeline& tl, int from, int to, const ProjectForma
             Issue i = issue(Severity::Warning, "black",
                             n == 1 ? T("Lücke: 1 Bild schwarz") : T("Lücke: %1 Bilder schwarz (%2 s)").arg(n).arg(num(n / fps)),
                             a, b);
+            const bool between = a > from && b < to;
             // A switched-off picture there (disable on the clip or its linked sound): say which, it is the cause
             for (const Track& t : tl.video) {
                 if (t.hidden) continue;
@@ -455,6 +456,10 @@ QVector<Issue> timeline(const Timeline& tl, int from, int to, const ProjectForma
                 QStringList ids;
                 for (int id : i.clips) ids << QString::number(id);
                 i.message += QStringLiteral(" – ") + T("Clips %1 sind ausgeschaltet (enable schaltet sie ein)").arg(ids.join(", "));
+            } else if (between && n / fps >= 0.1 - 1e-6 && n / fps <= 0.5 + 1e-6) {
+                // A short black beat may be meant; a frame or two is a slip
+                i.severity = Severity::Info;
+                i.message += QStringLiteral(" – ") + T("in Ordnung, falls als schwarzer Takt gewollt");
             }
             out << i;
         };
