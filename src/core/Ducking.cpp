@@ -45,6 +45,19 @@ double gameThreshold(const std::vector<float>& peaks)
     return std::clamp(std::round((p90 - 2) * 10) / 10, -35.0, -6.0);
 }
 
+bool isConstantSound(const std::vector<float>& peaks, double thresholdDb, double* aboveShare)
+{
+    if (aboveShare) *aboveShare = 0.0;
+    if (peaks.empty()) return false;
+    const float limit = float(std::pow(10.0, thresholdDb / 20.0));
+    size_t above = 0;
+    for (float v : peaks)
+        if (v >= limit) ++above;
+    const double share = double(above) / double(peaks.size());
+    if (aboveShare) *aboveShare = share;
+    return share >= 0.85;
+}
+
 Ranges unite(const Ranges& a, const Ranges& b, int bridge)
 {
     Ranges all = a + b;

@@ -170,7 +170,7 @@ const QHash<QString, Tool>& tools()
              "Loud moments (shots, shouts, applause); events:true says what is heard (speech, music, laughter, "
              "cheering …).",
              {{"file"}, {"files"}, {"top"}, {"events"}, {"project", "frames in its rate"}},
-             {"threshold_db", "min", "group", "audio_stream", "event_kinds", "min_conf"}},
+             {"from", "to", "threshold_db", "min", "group", "audio_stream", "event_kinds", "min_conf"}},
             {"beats",
              "A song's bpm, beats, bar ones, phrases, breaks and drops: cut on beats, strong moments on drops.",
              {{"file", "song or project"}, {"beats", "list every beat"}},

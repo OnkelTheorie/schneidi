@@ -49,6 +49,9 @@ struct MediaSource {
 // `file` (+ optional `project` for its frame rate); throws if it cannot be read
 MediaSource openMedia(const QJsonObject& a);
 
+// Requested [from, to) clamped to [0, length), matching `overview`/`peaks`/`beats`/`silence`/`loudness`
+QPair<int, int> analysisRange(const QJsonObject& a, int length, const ProjectFormat& f, const char* what);
+
 // The format to look at the file's picture in: its own size, the frame rate frames count in. A project only gives
 // the rate - a 16:9 recording looked at with a 9:16 project is not letterboxed into the project's frame, so crops
 // and regions are parts of the recording's picture
@@ -81,8 +84,10 @@ struct LoudPeaks {
     std::vector<double> db; // the loudest sample of each frame, dBFS
 };
 // Loud moments: the loudest frame of each burst above the threshold (`threshold_db`, default 12 dB above the
-// median), at least `min` apart (default 0.5 s); `audio_stream`. Throws without sound
-LoudPeaks loudPeaks(const MediaSource& m, const QJsonObject& a, const std::function<void(double)>& progress);
+// median), at least `min` apart (default 0.5 s); `audio_stream`. With [from, to) (to < 0 = whole file) only that
+// range is measured, while Peak::frame stays a frame in the file. Throws without sound
+LoudPeaks loudPeaks(const MediaSource& m, const QJsonObject& a, const std::function<void(double)>& progress,
+                    int from = 0, int to = -1);
 
 // Peaks less than `gap` frames apart as one burst (a fight, a rally); `to` = the last peak + 1 frame
 struct PeakGroup {
