@@ -844,6 +844,8 @@ std::atomic<bool>& v3Chosen()
 }
 bool useV3() { return v3Chosen().load(std::memory_order_relaxed); }
 
+constexpr int64_t kMaxFs62 = 139264;
+
 // A picture size the stream can carry: 4:2:0 crops in steps of two samples, so an odd side would come out one
 // sample larger (and its chroma short of a column); level 6.2 allows 1055 macroblocks on a side.
 void checkSize(int width, int height)
@@ -852,6 +854,8 @@ void checkSize(int width, int height)
     if (width < 2 || height < 2 || width > kMaxSide || height > kMaxSide || width % 2 || height % 2)
         throw std::invalid_argument("s264: picture size " + std::to_string(width) + "x" + std::to_string(height) +
                                     " not supported (even sides from 2 to " + std::to_string(kMaxSide) + ")");
+    if (((width + 15) / 16) * ((height + 15) / 16) > kMaxFs62)
+        throw std::invalid_argument("s264: picture size exceeds level 6.2");
 }
 
 // Settings the encoder cannot code and would otherwise turn into an invalid stream or an out-of-bounds read.
@@ -980,6 +984,13 @@ int maxDecFrameBuffering(const EncoderConfig& cfg)
     return int(spsRefFrames(c)) + (spsPyramid(c) ? 1 : 0);
 }
 
+// Use the HRD field values for both the level limits and the encoder's buffer model.
+static double hrdRate(const EncoderConfig& c) { return std::ceil(c.vbvMaxrateKbps * 1000.0 / 64.0) * 64.0; }
+static double hrdSize(const EncoderConfig& c) { return std::floor(c.vbvBufsizeKbits * 1000.0 / 16.0) * 16.0; }
+
+double Encoder::vbvRate() const { return hrdRate(cfg_); }
+double Encoder::vbvSize() const { return hrdSize(cfg_); }
+
 int levelIdcFor(const EncoderConfig& cfg)
 {
     struct Level {
@@ -992,10 +1003,10 @@ int levelIdcFor(const EncoderConfig& cfg)
         {22, 20250, 1620, 8100, 4000},    {30, 40500, 1620, 8100, 10000},   {31, 108000, 3600, 18000, 14000},
         {32, 216000, 5120, 20480, 20000}, {40, 245760, 8192, 32768, 20000}, {41, 245760, 8192, 32768, 50000},
         {42, 522240, 8704, 34816, 50000}, {50, 589824, 22080, 110400, 135000}, {51, 983040, 36864, 184320, 240000},
-        {52, 2073600, 36864, 184320, 240000}, {60, 4177920, 139264, 696320, 240000}, {61, 8355840, 139264, 696320, 480000},
-        {62, 16711680, 139264, 696320, 800000},
+        {52, 2073600, 36864, 184320, 240000}, {60, 4177920, kMaxFs62, 696320, 240000}, {61, 8355840, kMaxFs62, 696320, 480000},
+        {62, 16711680, kMaxFs62, 696320, 800000},
     };
-    const int64_t mbW = (cfg.width + 15) / 16, mbH = (cfg.height + 15) / 16, fs = mbW * mbH;
+    const int64_t mbW = (int64_t(cfg.width) + 15) / 16, mbH = (int64_t(cfg.height) + 15) / 16, fs = mbW * mbH;
     const double fps = cfg.fps > 0 ? cfg.fps : 60.0;
     const bool high = cfg.cabac && cfg.transform8x8 && cfg.mode != IntraMode::Pcm;
     const double brFactor = high ? 1250.0 : 1000.0;
@@ -1015,12 +1026,12 @@ int levelIdcFor(const EncoderConfig& cfg)
             static constexpr int64_t kMaxCpb[] = {175,   500,   1000,  2000,   2000,   4000,   4000,   10000,  14000, 20000,
                                                   25000, 62500, 62500, 135000, 240000, 240000, 240000, 480000, 800000};
             const double nal = high ? 1500.0 : 1200.0;
-            if (cfg.vbvMaxrateKbps * 1000.0 > double(l.maxBr) * nal || cfg.vbvBufsizeKbits * 1000.0 > double(kMaxCpb[&l - kLevels]) * nal)
+            if (hrdRate(cfg) > double(l.maxBr) * nal || hrdSize(cfg) > double(kMaxCpb[&l - kLevels]) * nal)
                 continue;
         }
         return l.idc;
     }
-    return 62;
+    throw std::invalid_argument("s264: configuration exceeds level 6.2");
 }
 
 std::vector<uint8_t> Encoder::headers() const

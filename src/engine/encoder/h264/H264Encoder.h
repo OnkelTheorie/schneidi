@@ -242,6 +242,7 @@ struct EncoderConfig {
 
 // level_idc (Table A-1) for this configuration: the lowest level whose macroblock rate, frame
 // size, decoded picture buffer and (bitrate mode, 1.5x the target as peak) bitrate fit.
+// Throws std::invalid_argument if no level fits.
 int levelIdcFor(const EncoderConfig& cfg);
 // max_dec_frame_buffering the SPS's VUI names for this configuration (E.2.1: at most 16).
 int maxDecFrameBuffering(const EncoderConfig& cfg);
@@ -702,8 +703,8 @@ private:
     bool vbvOn() const { return cfg_.vbvMaxrateKbps > 0 && cfg_.vbvBufsizeKbits > 0; }
     // As signalled (hrd_parameters: the rate in steps of 64 bit/s rounded up, the size in steps of 16 bits
     // rounded down), so the model is the decoder's.
-    double vbvRate() const { return std::ceil(cfg_.vbvMaxrateKbps * 1000.0 / 64.0) * 64.0; }
-    double vbvSize() const { return std::floor(cfg_.vbvBufsizeKbits * 1000.0 / 16.0) * 16.0; }
+    double vbvRate() const;
+    double vbvSize() const;
     double vbvTick() const { return vbvRate() / (cfg_.fps > 0 ? cfg_.fps : 60.0); }
     struct VbvRecord {
         int frameNo;
