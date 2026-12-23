@@ -57,6 +57,18 @@ QVector<Back> backs(const Track& track, double minBack, int teaserEnd,
     };
     const auto sameStart = [&](int i) { return touching(i) && std::abs(played[i].from - played[i + 1].from) <= kSame; };
 
+    // A loop's cut: from the same start in the same framing, after the same range or a file played to its end
+    const auto loopCut = [&](int i) {
+        if (!sameStart(i) || !sameFraming(clips[i], clips[i + 1], false)) return false;
+        const int length = fileLength(clips[i].mediaPath);
+        return std::abs(played[i].to - played[i + 1].to) <= kSame || (length > 0 && played[i].to >= length - kSame);
+    };
+    // The last play of a loop may be cut short
+    const auto loopEnd = [&](int i) {
+        return loopCut(i - 1) && sameStart(i) && sameFraming(clips[i], clips[i + 1], false)
+               && played[i + 1].to < played[i].to;
+    };
+
     QVector<Back> out;
     for (int i = 0; i + 1 < clips.size(); ++i) {
         if (!touching(i)) continue;
@@ -66,7 +78,7 @@ QVector<Back> backs(const Track& track, double minBack, int teaserEnd,
         if (back < minBack || std::min(a.length(), b.length()) < minBack) continue;
         const double va = ra.span() / a.length(), vb = rb.span() / b.length();
         if (std::min(va, vb) < 0.7 * std::max(va, vb) - 0.01) continue; // storyboard slows down to 0.7x by itself
-        if (sameStart(i) && (sameStart(i - 1) || sameStart(i + 1))) continue;
+        if ((loopCut(i) && (loopCut(i - 1) || loopCut(i + 1) || loopEnd(i + 1))) || loopEnd(i)) continue;
         if (a.end() <= teaserEnd && rb.from < ra.from - kSame) {
             bool again = false;
             for (int k = i + 1; k < clips.size() && !again; ++k)
@@ -83,9 +95,7 @@ QVector<Back> backs(const Track& track, double minBack, int teaserEnd,
             r.twice = to - from;
             r.from = b.start + std::clamp(int(std::lround(map.materialAt(from))) - b.in, 0, b.length() - 1);
             r.to = b.start + std::clamp(int(std::lround(map.materialAt(to))) - b.in, r.from - b.start + 1, b.length());
-            const int length = fileLength(a.mediaPath);
-            r.loop = sameStart(i) && sameFraming(a, b, false)
-                     && (std::abs(ra.to - rb.to) <= kSame || (length > 0 && ra.to >= length - kSame));
+            r.loop = loopCut(i);
         }
         out << r;
     }

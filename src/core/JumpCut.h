@@ -38,7 +38,7 @@ struct Back {
 
 // Those on `track` by at least minBack source frames, in time order; also between clips of different speed. Left out is
 // what is a style of its own: backwards, a frozen frame, a replay (one at less than 0.7 x the other's speed), pieces
-// shorter than minBack (a stutter), three or more plays from the same start (a loop), and a teaser: a clip that ends
+// shorter than minBack (a stutter), three or more plays of a loop (the last may be cut short), and a teaser: a clip that ends
 // before `teaserEnd` whose whole range comes again in a later clip. fileLength: frames of a file, 0 = unknown, < 0 = a
 // still picture (left out).
 QVector<Back> backs(const Track& track, double minBack, int teaserEnd,

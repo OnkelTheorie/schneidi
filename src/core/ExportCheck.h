@@ -94,6 +94,11 @@ QVector<Issue> timeline(const Timeline& tl, int from, int to, const ProjectForma
 // (default: MediaAspect::ofClip, cached per file).
 QVector<Issue> bars(const Timeline& tl, int from, int to, const ProjectFormat& f,
                     const std::function<double(const Clip&)>& aspectOf = {});
+// The parts of [lo, hi) in which nothing of video track `track` is seen: an opaque clip on a track above fills the
+// frame (sorted, joined). A small, cropped, see-through or turned one hides nothing, nor does a file that may carry
+// alpha (anything but the usual opaque containers). aspectOf as in bars().
+QVector<QPair<int, int>> hiddenAbove(const Timeline& tl, int track, int lo, int hi, const ProjectFormat& f,
+                                     const std::function<double(const Clip&)>& aspectOf = {});
 // Only the length: [from, to) longer than Options::maxLengthS ("too_long"); part of timeline(), for rendered files alone
 QVector<Issue> length(int from, int to, const ProjectFormat& f, const Options& o = {});
 // Chapters of [from, to) from the named markers (core/Chapters.h) that YouTube would not show ("chapters_youtube",
@@ -316,6 +321,7 @@ QVector<Issue> story(const Timeline& tl, int from, int to, const ProjectFormat& 
 // with the same framing on a visible video track - jump_cut (info), one per cut; at most 20, then one summary.
 // The second one going back in the file (JumpCut::backs): shot_repeat when it plays at least 0.4 s of the first again
 // (warning, whatever the zoom; info when it may be a loop), else jump_cut (info; far back only with the same framing).
+// Only what is seen counts (hiddenAbove): a jump whose cut shows, seconds that show both times.
 // A zoom in and back out on one shot that runs on is not reported: on the beat or on a word it is a normal style, and
 // nothing in the timeline tells that from a pointless one.
 QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectFormat& f, const QVector<MediaInfo>& media = {});

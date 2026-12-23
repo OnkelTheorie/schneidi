@@ -141,6 +141,14 @@ void testRepeat()
     CHECK(said({media(1, 480, 0, 48), media(2, 528, 0, 48), media(3, 576, 0, 20)}).isEmpty());
     CHECK(isRepeat(said({media(1, 480, 0, 48), media(2, 528, 0, 48)}), Severity::Info));
     CHECK(isRepeat(said({media(1, 480, 0, 240), media(2, 720, 0, 100)}), Severity::Info)); // the whole file, then again
+    // Three from the same start are no loop when framing or length differ: one file on three storyboard lines
+    {
+        const auto differ = said({media(1, 480, 0, 72), media(2, 552, 0, 48), media(3, 600, 0, 60)});
+        CHECK(differ.size() == 2 && differ[0].severity == Severity::Warning && differ[1].severity == Severity::Warning);
+        const auto zooms = said({media(1, 480, 0, 48), zoomed(media(2, 528, 0, 48), 1.3), zoomed(media(3, 576, 0, 48), 1.6)});
+        CHECK(zooms.size() == 2 && zooms[0].severity == Severity::Warning && zooms[1].severity == Severity::Warning);
+    }
+    CHECK(said({media(1, 480, 0, 48), media(2, 528, 0, 48), media(3, 576, 0, 48)}).isEmpty());
     // The teaser in front of the video: its moment comes again, in the next clip or later
     CHECK(said({media(1, 0, 100, 48), media(2, 48, 0, 200)}).isEmpty());
     CHECK(said({media(1, 0, 100, 48), media(2, 48, 0, 90), media(3, 138, 90, 100)}).isEmpty());
@@ -157,7 +165,34 @@ void testRepeat()
     Clip kept1 = first, kept2 = second;
     kept1.id = 11, kept2.id = 12;
     kept1.keepRegion = kept2.keepRegion = "killfeed";
+    kept1.transform.cropBottom = kept2.transform.cropBottom = 900; // as a reframe cuts it out
     CHECK(isRepeat(said({first, second}, {kept1, kept2}), Severity::Warning));
+    // What does not hide the picture covers nothing: small, cropped, see-through, a file that may carry alpha
+    const Clip over = media(9, 480, 0, 120, "/x/b.mp4");
+    CHECK(said({first, second}, {over}).isEmpty());
+    CHECK(isRepeat(said({first, second}, {zoomed(over, 0.3)}), Severity::Warning));
+    Clip cropped = over, faint = over, logo = over;
+    cropped.transform.cropLeft = 900;
+    faint.transform.opacity = 50;
+    logo.mediaPath = "/x/logo.png";
+    for (const Clip& c : {cropped, faint, logo}) CHECK(isRepeat(said({first, second}, {c}), Severity::Warning));
+    // Source 48-71 plays at 528-552 and again at 552-576: only what is seen both times counts
+    CHECK(said({first, second}, {media(9, 520, 0, 32, "/x/b.mp4")}).isEmpty()); // the first time is hidden
+    CHECK(isRepeat(said({first, second}, {media(9, 550, 0, 4, "/x/b.mp4")}), Severity::Warning)); // only the cut is
+    const QVector<ExportCheck::Issue> part = said({first, second}, {media(9, 552, 0, 12, "/x/b.mp4")});
+    if (CHECK(isRepeat(part, Severity::Warning))) {
+        CHECK(part[0].from == 564 && part[0].to == 576);
+        CHECK(part[0].message.contains(secondsText(0, 5)));
+    }
+
+    // Many jumps do not push a repeat out of the list
+    QVector<Clip> talk;
+    for (int i = 0; i < 26; ++i) talk << media(100 + i, i * 48, i * 60, 48);
+    talk << media(200, 26 * 48, 5000, 72) << media(201, 26 * 48 + 72, 5048, 48);
+    int repeats = 0, jumps = 0;
+    for (const ExportCheck::Issue& i : said(talk)) (i.check == "shot_repeat" ? repeats : jumps)++;
+    CHECK_EQ(repeats, 1);
+    CHECK_EQ(jumps, 21); // 20 and the summary
 }
 
 // ---------- schneidi-cli ----------

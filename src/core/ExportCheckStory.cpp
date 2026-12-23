@@ -6,6 +6,8 @@
 #include "core/I18n.h"
 #include "core/JumpCut.h"
 #include "core/Keyframes.h"
+#include "core/MediaAspect.h"
+#include "core/Retime.h"
 #include "core/SfxSynth.h"
 #include "core/TimelineOps.h"
 
@@ -492,7 +494,11 @@ QVector<Issue> story(const Timeline& tl, int from, int to, const ProjectFormat& 
 QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectFormat& f, const QVector<MediaInfo>& media)
 {
     QVector<Issue> out;
-    int count = 0;
+    int count = 0, repeats = 0; // infos and warnings, each with its own limit: many jumps push no repeat out
+    const auto shapeOf = [&f](const Clip& c) { // a file that cannot be read: taken as shaped like the frame
+        const double aspect = MediaAspect::ofClip(c);
+        return aspect > 0 ? aspect : double(f.width) / std::max(1, f.height);
+    };
     const auto fileLength = [&media](const QString& path) {
         for (const MediaInfo& m : media)
             if (m.path == path) return m.isImage ? -1 : m.length;
@@ -501,21 +507,19 @@ QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectForma
     for (int v = 0; v < tl.video.size(); ++v) {
         const Track& t = tl.video[v];
         if (t.hidden) continue;
-        // Covered at the cut by a picture on a track above (B-roll): nobody sees it. The part of the picture a reframe
-        // keeps readable above its own clip covers nothing.
-        const auto seen = [&](int at) {
-            if (at <= from || at >= to) return false;
-            for (int u = v + 1; u < tl.video.size(); ++u)
-                if (!tl.video[u].hidden)
-                    for (const Clip& c : tl.video[u].clips)
-                        if (c.enabled && !c.isGenerated() && c.keepRegion.isEmpty() && c.start <= at && c.end() > at)
-                            return false;
-            return true;
+        // Covered by a picture above that hides this one (B-roll): nobody sees it
+        const auto hidden = [&](int lo, int hi) { return hiddenAbove(tl, v, lo, hi, f, shapeOf); };
+        const auto shows = [](const QVector<QPair<int, int>>& spans, int at) {
+            return std::none_of(spans.begin(), spans.end(), [at](const auto& r) { return r.first <= at && at < r.second; });
         };
+        // Both sides of the cut show
+        const auto seen = [&](int at) { return at > from && at < to && hidden(at - 1, at + 1).isEmpty(); };
         const auto add = [&](const Issue& i) {
-            if (++count <= 20) out << i;
+            const bool repeat = i.severity == Severity::Warning;
+            if (++(repeat ? repeats : count) <= 20) out << i;
         };
         const auto s = [&f](double frames) { return num(frames / f.rate.fps()); };
+        const double least = 0.4 * f.rate.fps(); // of a repeat
 
         for (const JumpCut::Jump& j : JumpCut::find(t, framesOf(0.3, f))) {
             if (j.skipped < 0 || !seen(j.at)) continue; // back in the file: below
@@ -528,25 +532,41 @@ QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectForma
                           .arg(s(j.at - from), s(j.skipped)),
                       j.at, j.at + 1, j.right));
         }
-        for (const JumpCut::Back& r : JumpCut::backs(t, 0.4 * f.rate.fps(), from + framesOf(10, f), fileLength)) {
-            if (!seen(r.at)) continue;
+        for (const JumpCut::Back& r : JumpCut::backs(t, least, from + framesOf(10, f), fileLength)) {
+            const Clip* a = TimelineOps::findClip(tl, r.left);
+            const Clip* b = TimelineOps::findClip(tl, r.right);
+            if (!a || !b || r.at <= from || r.at >= to) continue;
+            // The source frames seen both times, and where they show again
+            double twice = 0;
+            int again = -1, againTo = -1;
             if (r.twice > 0) {
-                const int length = fileLength(TimelineOps::findClip(tl, r.right)->mediaPath);
+                const RetimeMap first(*a, 0), second(*b, 0);
+                const QVector<QPair<int, int>> above = hidden(a->start, b->end());
+                for (int t = r.from; t < std::min(r.to, to); ++t) {
+                    const double m = t - b->start + b->in, source = second.sourceAt(m);
+                    const int before = a->start + int(std::floor(first.materialAt(source) + 1e-6)) - a->in;
+                    if (before < from || !shows(above, t) || !shows(above, before)) continue;
+                    twice += second.sourceAt(m + 1) - source;
+                    if (again < 0) again = t;
+                    againTo = t + 1;
+                }
+            }
+            if (twice >= least - 1e-6) {
+                const int length = fileLength(b->mediaPath);
                 const bool goesOn = length <= 0 || r.next + r.need <= length + 1;
-                const QString what = T("Bei %1 s laufen %2 s derselben Aufnahme noch einmal, direkt hintereinander.")
-                                         .arg(s(r.at - from), s(r.twice));
+                const QString what = T("Bei %1 s laufen %2 s derselben Aufnahme noch einmal.")
+                                         .arg(s(again - from), s(twice));
                 const QString fix = goesOn ? T("Den zweiten Clip im Material ab %1 s weiterlaufen lassen oder eine "
                                                "andere Aufnahme nehmen.")
                                                  .arg(s(r.next))
                                            : T("Eine andere Aufnahme nehmen: Nach dem ersten Clip ist von dieser nicht "
                                                "mehr genug übrig.");
-                add(issue(r.loop ? Severity::Info : Severity::Warning, "shot_repeat", what + ' ' + fix, r.from, r.to,
+                add(issue(r.loop ? Severity::Info : Severity::Warning, "shot_repeat", what + ' ' + fix, again, againTo,
                           r.right));
                 continue;
             }
             // Far back in a long recording it is most likely another scene, unless the picture looks the same
-            const Clip* a = TimelineOps::findClip(tl, r.left);
-            const Clip* b = TimelineOps::findClip(tl, r.right);
+            if (!seen(r.at)) continue;
             if (r.back > 10 * f.rate.fps() && !JumpCut::sameFraming(*a, *b)) continue;
             add(issue(Severity::Info, "jump_cut",
                       T("Sprung im Bild bei %1 s: dieselbe Aufnahme springt %2 s zurück – der Reihe nach zeigen oder "
@@ -557,6 +577,8 @@ QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectForma
     }
     if (count > 20)
         out << issue(Severity::Info, "jump_cut", T("%1 weitere Sprünge im Bild").arg(count - 20));
+    if (repeats > 20)
+        out << issue(Severity::Warning, "shot_repeat", T("%1 weitere doppelt gezeigte Stellen").arg(repeats - 20));
     return out;
 }
 
