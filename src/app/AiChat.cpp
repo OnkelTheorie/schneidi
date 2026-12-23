@@ -5,6 +5,7 @@
 #include "app/AiLog.h"
 #include "app/McpClient.h"
 #include "core/AiMemory.h"
+#include "core/RulePacks.h"
 #include "core/I18n.h"
 
 #include <QBuffer>
@@ -435,6 +436,7 @@ QString AiChat::systemPrompt(bool adaptOn, bool offered) const
     // The user's rules and notes (core/AiMemory.h), built from the exact adapt/offered values the caller cached
     if (const QString memory = AiMemory::prompt(m_compact ? kCompactMemory : 0, {}, adaptOn, offered); !memory.isEmpty())
         parts << memory;
+    if (const QString packs = RulePacks::prompt(m_compact ? kCompactMemory : 0); !packs.isEmpty()) parts << packs;
     return parts.join("\n\n");
 }
 

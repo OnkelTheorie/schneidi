@@ -1374,7 +1374,8 @@ const QVector<Command>& commands()
                    "= notes are off; ADAPT_OFF = 'Adapt the AI to me' is off (offer the switch once, never turn it on "
                    "yourself). suggest: propose rules (text, at most 2000 characters, e.g. the style sheet of guide topic "
                    "style) that the user takes over or discards in the app; they do not hold before (show: "
-                   "suggested_rules), a new suggestion replaces the old one. `guide` hands both on as user_rules and "
+                   "suggested_rules), a new suggestion replaces the old one. rule_packs = packs of preferences the user "
+                   "switched on in the app (only they can). `guide` hands all on as user_rules, rule_packs and "
                    "user_notes (up to 5 fitting preferences, max 600 chars). In a work folder (serve, --root) there are none.",
          {{"action", T::String, "show (default), add, change, remove, suggest", false, true},
           {"text", T::String, "add/change: the note; suggest: the rules"},
