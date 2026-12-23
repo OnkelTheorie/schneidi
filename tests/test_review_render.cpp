@@ -491,6 +491,36 @@ int main(int argc, char** argv)
         }
     }
 
+    // ---- "no kill feed known": never for non-game footage unless asked, and at most once per answer
+    {
+        const auto countKillFeedMsg = [](const QJsonObject& o) {
+            return QString::fromUtf8(QJsonDocument(o).toJson()).count(QStringLiteral("no kill feed known"));
+        };
+        // 1. Plain non-game project with 3 clips, review_hits omitted -> never printed
+        const QJsonObject nonGame = run("render", {{"project", project}, {"out", dir.filePath("nongame.png")},
+                                                   {"review", "sheet"}, {"beats_track", "off"}});
+        CHECK_EQ(countKillFeedMsg(nonGame), 0);
+        CHECK(!nonGame.contains("hits_from"));
+
+        // 2. Kill feed explicitly asked for on 3 clips with unknown feed -> printed once, not per clip
+        const QJsonObject asked = run("render", {{"project", project}, {"out", dir.filePath("asked.png")},
+                                                 {"review", "sheet"}, {"beats_track", "off"}, {"review_hits", true}});
+        CHECK_EQ(countKillFeedMsg(asked), 1);
+
+        // 3. Project known to be game footage (e.g. a "Game" audio track) with 3 unknown-feed clips -> printed once
+        const QString gameProj = dir.filePath("review_game.schneidi");
+        QFile::copy(project, gameProj);
+        ProjectData gd;
+        QString err;
+        if (CHECK(ProjectFile::load(gameProj, &gd, &err))) {
+            if (!gd.timeline.audio.isEmpty()) gd.timeline.audio[0].name = QStringLiteral("Game");
+            CHECK(ProjectFile::save(gd, gameProj, &err));
+        }
+        const QJsonObject gameRes = run("render", {{"project", gameProj}, {"out", dir.filePath("game_unknown.png")},
+                                                   {"review", "sheet"}, {"beats_track", "off"}});
+        CHECK_EQ(countKillFeedMsg(gameRes), 1);
+    }
+
     // ---- Documented in the schema
     {
         const Cli::Command* cmd = Cli::find("render");
