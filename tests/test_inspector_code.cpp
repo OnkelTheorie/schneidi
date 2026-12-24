@@ -21,6 +21,7 @@
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QTest>
 #include <QTimer>
 #include <QToolButton>
 #include <QUndoStack>
@@ -80,6 +81,36 @@ int main(int argc, char** argv)
         settle(50);
         CHECK(!code().values.contains("small"));
         CHECK_EQ(w.findChild<QDoubleSpinBox*>("codeParam_small")->value(), 48.0);
+        // The same while the field has the focus (its arrows, then Undo in the menu): it follows too
+        w.activateWindow();
+        small->setFocus();
+        settle(50);
+        if (CHECK(small->hasFocus())) {
+            small->stepUp(); // as its arrow does
+            settle(50);
+            CHECK_EQ(small->value(), 49.0);
+            CHECK_EQ(code().values.value("small").toDouble(), 49.0);
+            project->undoStack()->undo();
+            settle(50);
+            CHECK(!code().values.contains("small"));
+            CHECK_EQ(small->value(), 48.0);
+            // A number half typed is not taken away by a refresh that does not concern it
+            small->selectAll();
+            QTest::keyClicks(small, "7");
+            const QString typed = small->text();
+            CHECK(typed.startsWith("7"));
+            project->edit(QStringLiteral("setup"), [&](Timeline& tl) { TimelineOps::findClip(tl, id)->title.code.seed = 9; });
+            settle(50);
+            CHECK_EQ(small->text(), typed);
+            QTest::keyClick(small, Qt::Key_Return);
+            settle(50);
+            CHECK_EQ(code().values.value("small").toDouble(), 7.0);
+            project->undoStack()->undo();
+            project->undoStack()->undo();
+            settle(50);
+            CHECK_EQ(small->value(), 48.0);
+        }
+        small->clearFocus();
     }
     const QString dump = qEnvironmentVariable("SCHNEIDI_PICTURE_DUMP");
     if (!dump.isEmpty()) {

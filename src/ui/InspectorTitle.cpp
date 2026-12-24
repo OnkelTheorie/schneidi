@@ -58,6 +58,7 @@
 #include <QVBoxLayout>
 #include <cmath>
 #include <functional>
+#include <optional>
 #include "ui/InspectorDetail.h"
 
 using namespace InspectorDetail;
@@ -1307,9 +1308,13 @@ void Inspector::buildCodeSection(QVBoxLayout* page,
                 w->setRange(p.max > p.min ? p.min : -1e6, p.max > p.min ? p.max : 1e6);
                 w->setKeyboardTracking(false);
                 connect(w, &QDoubleSpinBox::valueChanged, this, [set](double v) { set(v, true); });
-                shown->sync << [w, p](const CodeStyle& c) {
+                // With the focus: only when the clip's value is another one (undo, an AI), else a number half typed goes
+                shown->sync << [w, p, last = std::optional<double>()](const CodeStyle& c) mutable {
+                    const double v = c.values.value(p.name, p.value).toDouble();
+                    if (w->hasFocus() && last == v) return;
+                    last = v;
                     const QSignalBlocker b(w);
-                    if (!w->hasFocus()) w->setValue(c.values.value(p.name, p.value).toDouble());
+                    w->setValue(v);
                 };
                 field = w;
             } else if (p.type == QLatin1String("bool")) {
