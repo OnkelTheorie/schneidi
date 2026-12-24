@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <vector>
 
 namespace {
@@ -45,6 +46,10 @@ std::vector<double> coarseSpots(double seconds)
     return at;
 }
 constexpr int kThumbCacheKB = 160 * 1024;
+
+// A stored filmstrip: at most this many pictures are put into memory at once (~30 MB), spread over the file; the ones
+// between come from the disk when a tile asks for them
+constexpr int kStripPreload = 512;
 
 QVector<QVector<quint8>> buildLevels(QVector<quint8> base)
 {
@@ -292,9 +297,19 @@ QImage MediaCache::thumbnail(const QString& path, int frame, int tolerance, int 
     bool enough = false;
     if (next != ki.frames.cbegin() && *(next - 1) >= earliest) {
         const int key = *(next - 1);
+        const bool close = frame - key < tolerance; // error smaller than the tile spacing -> not visible
         if (const QImage* img = m_thumbs.object(thumbKey(path, key))) {
             approx = *img;
-            enough = frame - key < tolerance; // error smaller than the tile spacing -> not visible
+            enough = close;
+        } else if (ki.stored && ki.stored->has(key)) {
+            if (close) {
+                queueThumb(path, key, false); // its picture is on disk: the film is not read
+                enough = true;
+            }
+            // Until then an earlier one near it
+            auto before = next - 1;
+            for (int n = 0; n < 32 && approx.isNull() && before != ki.frames.cbegin() && *(before - 1) >= earliest; ++n)
+                if (const QImage* img = m_thumbs.object(thumbKey(path, *--before))) approx = *img;
         }
     }
     // Exact frame only if the keyframe pass in file order has already passed this spot (or failed): ahead of it a
@@ -304,12 +319,12 @@ QImage MediaCache::thumbnail(const QString& path, int frame, int tolerance, int 
     return approx;
 }
 
-void MediaCache::queueThumb(const QString& path, int frame)
+void MediaCache::queueThumb(const QString& path, int frame, bool exact)
 {
     const QString key = thumbKey(path, frame);
     if (m_thumbPending.contains(key)) return;
     m_thumbPending.insert(key);
-    ++m_exactRequests;
+    if (exact) ++m_exactRequests;
     m_thumbJobs.push_front({path, frame});
     // Discard old requests (e.g. from spots one has long scrolled past)
     while (m_thumbJobs.size() > kMaxThumbJobs) {
@@ -406,6 +421,7 @@ void MediaCache::thumbLoop()
         ThumbJob job;
         ProjectFormat format;
         int gen = 0, fileGen = 0;
+        std::shared_ptr<const FilmstripStore::Strip> stored;
         {
             QMutexLocker lock(&m_mutex);
             while (!m_quit && m_thumbJobs.empty()) m_thumbCond.wait(&m_mutex);
@@ -415,6 +431,7 @@ void MediaCache::thumbLoop()
             format = m_format;
             gen = m_generation;
             fileGen = m_fileGeneration.value(job.path);
+            if (const auto it = m_keys.constFind(job.path); it != m_keys.cend()) stored = it->stored;
         }
         Background::yieldToForeground();
         if (gen != generation) { // new project format
@@ -422,7 +439,9 @@ void MediaCache::thumbLoop()
             generation = gen;
         }
 
-        QImage img = own->frame(job.path, job.frame, thumbSize(format));
+        QImage img;
+        if (stored) img = stored->picture(job.frame); // a key frame the memory cache dropped
+        if (img.isNull()) img = own->frame(job.path, job.frame, thumbSize(format));
         if (!img.isNull()) img = img.convertToFormat(QImage::Format_RGB32); // faster to draw
 
         {
@@ -451,8 +470,48 @@ bool MediaCache::keepKeyFrame(const QString& path, int gen, int fileGen, int fra
     return true;
 }
 
+bool MediaCache::loadStrip(const QString& path, const QString& file, int gen, int fileGen)
+{
+    const auto strip = FilmstripStore::Strip::load(file);
+    if (!strip) return false;
+    const auto frames = strip->frames();
+    QElapsedTimer sinceUpdate;
+    sinceUpdate.start();
+    bool first = true;
+    const bool sound = strip->pictures(int(frames.size() / kStripPreload) + 1, [&](int frame, const QImage& img) {
+        {
+            QMutexLocker lock(&m_mutex);
+            if (!keepKeyFrame(path, gen, fileGen, frame, 0, img, false)) return false;
+        }
+        if (first || sinceUpdate.elapsed() >= 100) {
+            emit updated();
+            sinceUpdate.restart();
+            first = false;
+        }
+        return true;
+    });
+    if (!sound) return false; // damaged: the film is read again, the new strip replaces this one
+    {
+        QMutexLocker lock(&m_mutex);
+        if (m_quit || stale(gen, path, fileGen)) return true; // nothing more to do for this job
+        KeyIndex& ki = m_keys[path];
+        ki.frames = frames;
+        ki.stored = strip;
+        ki.done = true;
+        ki.failed = frames.isEmpty();
+    }
+    emit updated();
+    return true;
+}
+
 void MediaCache::stripLoop()
 {
+    // The strips being written, by file: a paused pass goes on with its own
+    struct Writing {
+        int gen = 0, fileGen = 0;
+        std::unique_ptr<FilmstripStore::Writer> writer;
+    };
+    std::map<QString, Writing> writing;
     // Decoder threads: independent key frames decode in parallel; more would only hold more pictures in memory
     const int threads = std::clamp(QThread::idealThreadCount() / 2, 1, 4);
     for (;;) {
@@ -473,6 +532,7 @@ void MediaCache::stripLoop()
             gen = m_generation;
             fileGen = m_fileGeneration.value(path);
             if (!fresh) from = m_keys.value(path).passedSeconds;
+            std::erase_if(writing, [&](const auto& w) { return stale(w.second.gen, w.first, w.second.fileGen); });
         }
         Background::yieldToForeground();
         const double fps = format.rate.fps();
@@ -493,7 +553,9 @@ void MediaCache::stripLoop()
         };
         bool aborted = false;
 
+        const QString stripFile = FilmstripStore::file(path, format.rate, box); // of the film as it is now
         if (fresh) {
+            if (loadStrip(path, stripFile, gen, fileGen)) continue;
             // A long file: key frames spread over it first (a short one: nothing read, its whole pass right away)
             Video::keyFramesAt(source, coarseSpots, {box, threads}, [&](double seconds, const QImage& img) {
                 {
@@ -516,8 +578,11 @@ void MediaCache::stripLoop()
             }
         }
 
-        bool paused = false;
-        Video::keyFrames(source, {box, threads, from}, [&](double seconds, const QImage& img) {
+        if (from <= 0) writing[path] = {gen, fileGen, std::make_unique<FilmstripStore::Writer>(stripFile)};
+        const auto strip = writing.find(path);
+        bool paused = false, complete = false;
+        const int found = Video::keyFrames(source, {.box = box, .threads = threads, .from = from, .complete = &complete},
+                                           [&](double seconds, const QImage& img) {
             {
                 QMutexLocker lock(&m_mutex);
                 if (!keepKeyFrame(path, gen, fileGen, frameOf(seconds), seconds, img, true)) {
@@ -534,19 +599,30 @@ void MediaCache::stripLoop()
                     return false;
                 }
             }
+            if (strip != writing.end()) strip->second.writer->add(frameOf(seconds), seconds, img);
             shown();
             return true;
         });
-        if (aborted) continue;
         if (paused) {
             emit updated();
             continue;
         }
+        std::shared_ptr<const FilmstripStore::Strip> stored;
+        if (strip != writing.end()) {
+            // Only a whole pass over a film that is still the one it began with and that nobody is writing to
+            if (!aborted && complete && found >= 0 && !FileStamp::changing(path)
+                && FilmstripStore::file(path, format.rate, box) == stripFile && strip->second.writer->file() == stripFile
+                && strip->second.writer->commit())
+                stored = FilmstripStore::Strip::load(stripFile);
+            writing.erase(strip);
+        }
+        if (aborted) continue;
         {
             QMutexLocker lock(&m_mutex);
             if (stale(gen, path, fileGen)) continue;
             KeyIndex& ki = m_keys[path];
             ki.done = true;
+            ki.stored = stored;
             ki.failed = ki.frames.isEmpty(); // no video / unreadable -> exact frames through the decoder
         }
         emit updated();

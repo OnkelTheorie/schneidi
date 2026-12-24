@@ -11,8 +11,11 @@
 // a seek each), so a film zoomed out shows a picture on every tile at once instead of filling in from the left over its
 // whole pass. Every newly asked file gets that (or, when short, its whole pass) before the long passes run; a long pass
 // pauses for a file asked for meanwhile and goes on where it stopped.
+// A finished pass is kept on disk (engine/FilmstripStore): the next opening takes the pictures from there and does not
+// read the film again, nor does a picture the memory cache has dropped.
 
 #include "core/ProjectFormat.h"
+#include "engine/FilmstripStore.h"
 
 #include <QCache>
 #include <QHash>
@@ -99,12 +102,15 @@ private:
         int passedFrame = -1;
         double passedSeconds = 0; // the time of that key frame: where a paused pass goes on
         bool done = false;
+        std::shared_ptr<const FilmstripStore::Strip> stored; // its pictures on disk (once the pass is done)
         bool failed = false; // no key frame pictures (no video, unreadable) -> exact frames only
     };
     static QString thumbKey(const QString& path, int frame);
-    void queueThumb(const QString& path, int frame);
+    void queueThumb(const QString& path, int frame, bool exact = true); // exact: from the film, not its stored strip
     void thumbLoop();
     void stripLoop();
+    // The filmstrip of `path` from the disk into the index and the cache; false: none there
+    bool loadStrip(const QString& path, const QString& file, int gen, int fileGen);
     // A key frame picture into the index and the cache (m_mutex held); inOrder: from the pass in file order. false: the
     // result is stale (quit, new format or file)
     bool keepKeyFrame(const QString& path, int gen, int fileGen, int frame, double seconds, const QImage& img, bool inOrder);
