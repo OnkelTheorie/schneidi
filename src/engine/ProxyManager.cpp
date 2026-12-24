@@ -6,6 +6,8 @@
 
 #include "core/I18n.h"
 #include "engine/Background.h"
+#include "engine/NetworkDrive.h"
+#include "engine/ReadPace.h"
 #include "engine/HardwareEncoders.h"
 #include "engine/MediaProbe.h"
 #include "engine/OpenMedia.h"
@@ -35,6 +37,7 @@ extern "C" {
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -71,6 +74,7 @@ struct ProxyJob {
     QString hardwareCodec;    // non-empty when `args` use a hardware encoder
     QStringList softwareArgs; // fallback software ffmpeg arguments when `hardwareCodec` is non-empty
     double durationUs = 0;
+    bool network = false; // the original lies on a network drive
 };
 
 // Hardware H.264 codec actually used for `spec`, empty = software (alpha stays VP9)
@@ -220,6 +224,7 @@ QString deinterlaceFilter(const QString& program, const QString& parity)
 ProxyJob prepareJob(const QString& original, const QString& part, int maxSize)
 {
     ProxyJob job;
+    job.network = NetworkDrive::holds(original);
     const SourceInfo info = probeSource(original);
     if (!info.ok || !info.hasVideo) {
         job.error = T("Für diese Datei lässt sich kein Proxy erzeugen (kein Video).");
@@ -397,6 +402,9 @@ QStringList ProxyManager::programFilters(const QString& program) { return listFi
 ProxyManager::ProxyManager(QObject* parent) : QObject(parent)
 {
     m_enabled = QSettings().value(kSettingKey, true).toBool();
+    m_paceTimer = new QTimer(this);
+    m_paceTimer->setInterval(50);
+    connect(m_paceTimer, &QTimer::timeout, this, &ProxyManager::pace);
 }
 
 ProxyManager::~ProxyManager()
@@ -720,15 +728,15 @@ void ProxyManager::setPlaybackActive(bool playing)
     m_playbackActive = playing;
     if (playing) {
         if (m_process && m_process->state() == QProcess::Running && !m_suspended) {
-            Background::suspendProcess(*m_process);
             m_suspended = true;
+            applyStop();
             emit queueChanged();
         }
         return;
     }
     if (m_process && m_suspended) {
-        Background::resumeProcess(*m_process);
         m_suspended = false;
+        applyStop();
         emit queueChanged();
     } else if (m_pendingLaunch) {
         PendingLaunch pending = std::move(*m_pendingLaunch);
@@ -736,6 +744,40 @@ void ProxyManager::setPlaybackActive(bool playing)
         launch(pending.original, pending.args, pending.hardwareCodec, pending.softwareArgs, pending.durationUs, {});
         emit queueChanged();
     }
+}
+
+void ProxyManager::applyStop()
+{
+    const bool stop = m_process && (m_suspended || m_paced);
+    if (stop == m_stopped) return;
+    m_stopped = stop;
+    if (!m_process) return;
+    if (stop) Background::suspendProcess(*m_process);
+    else Background::resumeProcess(*m_process);
+}
+
+void ProxyManager::pace()
+{
+    if (!m_process || m_process->state() != QProcess::Running) return;
+    if (m_paced) {
+        if (m_paceClock.elapsed() < m_paceUntil && m_paceChanges == ReadPace::changes()) return;
+        m_paced = false; // paid, or the limit was changed meanwhile
+        applyStop();
+    }
+    if (!ReadPace::covers(m_currentNetwork)) {
+        m_pacedBytes = -1; // a limit set later counts from then on
+        return;
+    }
+    const qint64 bytes = Background::bytesReadBy(*m_process);
+    const qint64 before = std::exchange(m_pacedBytes, bytes);
+    if (bytes < 0 || before < 0 || bytes <= before) return;
+    m_paceChanges = ReadPace::changes();
+    const qint64 wait = ReadPace::charge(bytes - before, m_currentNetwork);
+    if (wait <= 0) return;
+    m_paceClock.start();
+    m_paceUntil = wait;
+    m_paced = true;
+    applyStop();
 }
 
 bool ProxyManager::isPaused() const
@@ -750,16 +792,15 @@ void ProxyManager::stopCurrent()
     if (m_process) {
         m_process->disconnect(this);
         // Resume before killing so no platform or future clean-exit path can stall on a suspended child
-        if (m_suspended) {
-            Background::resumeProcess(*m_process);
-            m_suspended = false;
-        }
+        m_suspended = m_paced = false;
+        applyStop();
         m_process->kill();
         m_process->waitForFinished(3000);
         m_process->deleteLater();
         m_process = nullptr;
     }
-    m_suspended = false;
+    m_suspended = m_paced = m_stopped = false;
+    m_paceTimer->stop();
     if (!m_currentPart.isEmpty()) QFile::remove(m_currentPart); // half-finished file gone
     m_current.clear();
     m_currentPart.clear();
@@ -811,8 +852,9 @@ void ProxyManager::startNext()
     connect(m_probeThread, &QThread::finished, this, [this, result, original, job, thread = m_probeThread] {
         thread->deleteLater();
         if (m_probeThread == thread) m_probeThread = nullptr;
-        if (job == m_job)
-            launch(original, result->args, result->hardwareCodec, result->softwareArgs, result->durationUs, result->error);
+        if (job != m_job) return;
+        m_currentNetwork = result->network;
+        launch(original, result->args, result->hardwareCodec, result->softwareArgs, result->durationUs, result->error);
     });
     m_probeThread->start();
 }
@@ -849,10 +891,13 @@ void ProxyManager::launch(const QString& original, const QStringList& args, cons
     m_currentSoftwareArgs = softwareArgs;
     m_durationUs = durationUs;
     m_process = new QProcess(this);
+    m_paced = m_stopped = false;
+    m_pacedBytes = 0; // from its first byte
+    m_paceTimer->start();
     connect(m_process, &QProcess::started, this, [this] {
         if (m_playbackActive && m_process && !m_suspended) {
-            Background::suspendProcess(*m_process);
             m_suspended = true;
+            applyStop();
             emit queueChanged();
         }
     });
@@ -895,7 +940,8 @@ void ProxyManager::onFinished(int exitCode, bool crashed)
     const QString tail = m_errorTail.trimmed();
     const QString hwCodec = m_currentHardwareCodec;
     const QStringList swArgs = m_currentSoftwareArgs;
-    m_suspended = false;
+    m_suspended = m_paced = m_stopped = false;
+    m_paceTimer->stop();
     m_pendingLaunch.reset();
     if (m_process) {
         m_process->disconnect(this);

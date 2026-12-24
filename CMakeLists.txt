@@ -330,6 +330,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/engine/MediaCache.h       src/engine/MediaCache.cpp
     src/engine/FilmstripStore.h   src/engine/FilmstripStore.cpp
     src/engine/NetworkDrive.h     src/engine/NetworkDrive.cpp
+    src/engine/ReadPace.h         src/engine/ReadPace.cpp
     src/engine/StorageThumbCache.h src/engine/StorageThumbCache.cpp
     src/engine/StillFetcher.h     src/engine/StillFetcher.cpp
     src/engine/ScrubFrames.h      src/engine/ScrubFrames.cpp

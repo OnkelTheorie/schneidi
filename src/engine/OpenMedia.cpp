@@ -2,6 +2,7 @@
 #include "engine/OpenMedia.h"
 
 #include "engine/ContentUri.h"
+#include "engine/ReadPace.h"
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -89,6 +90,7 @@ int input(AVFormatContext** fmt, const char* path, const AVDictionary* extra)
 #ifdef Q_OS_UNIX
         ::close(fd);
 #endif
+        if (r >= 0) ReadPace::attach(*fmt);
         return r;
     }
     // Folders, named pipes (FIFOs), devices and sockets are no media files: opening a pipe nobody writes into blocks
@@ -100,6 +102,7 @@ int input(AVFormatContext** fmt, const char* path, const AVDictionary* extra)
     av_dict_set(&options, "format_whitelist", allowed().constData(), 0);
     const int r = avformat_open_input(fmt, path, nullptr, &options);
     av_dict_free(&options);
+    if (r >= 0) ReadPace::attach(*fmt);
     return r;
 }
 

@@ -11,6 +11,7 @@
 #include "engine/FileStamp.h"
 #include "engine/GradedThumbs.h"
 #include "engine/NetworkDrive.h"
+#include "engine/ReadPace.h"
 #include "engine/video/Thumbnails.h"
 
 #include <QCryptographicHash>
@@ -266,6 +267,7 @@ MediaCache::~MediaCache()
     m_thumbCond.wakeAll();
     m_stripCond.wakeAll();
     m_waveCond.wakeAll();
+    ReadPace::wake(); // a reader waiting for the speed limit ends
     m_thumbThread->wait();
     m_stripThread->wait();
     m_waveThread->wait();
@@ -383,6 +385,7 @@ void MediaCache::setFormat(const ProjectFormat& format)
         m_waveJobs.clear();
         m_waveRequested.clear();
     }
+    ReadPace::wake(); // the reads for the old format end
     m_graded->clear();
     emit updated();
 }
@@ -408,6 +411,7 @@ void MediaCache::invalidateFile(const QString& path)
         for (auto it = m_waveRequested.begin(); it != m_waveRequested.end();)
             it = ofFile(*it) ? m_waveRequested.erase(it) : std::next(it);
     }
+    ReadPace::wake();
     emit updated(); // the timeline asks again
 }
 
@@ -487,6 +491,12 @@ bool MediaCache::keepKeyFrame(const QString& path, int gen, int fileGen, int fra
         ki.passedSeconds = seconds;
     }
     return true;
+}
+
+bool MediaCache::dropped(const QString& path, int gen, int fileGen)
+{
+    QMutexLocker lock(&m_mutex);
+    return m_quit || stale(gen, path, fileGen);
 }
 
 bool MediaCache::loadStrip(const QString& path, const QString& file, int gen, int fileGen)
@@ -573,9 +583,11 @@ void MediaCache::stripLoop()
         bool aborted = false;
 
         const QString stripFile = FilmstripStore::file(path, format.rate, box); // of the film as it is now
+        const bool network = NetworkDrive::holds(source);
+        const ReadPace::Scope pace(network, [&] { return dropped(path, gen, fileGen); });
         if (fresh) {
             if (loadStrip(path, stripFile, gen, fileGen)) continue;
-            const bool coarseOnly = NetworkDrive::holds(source);
+            const bool coarseOnly = network;
             const QString coarseFile = coarseOnly ? FilmstripStore::file(path, format.rate, box, true) : QString();
             if (coarseOnly && loadStrip(path, coarseFile, gen, fileGen)) continue;
             std::unique_ptr<FilmstripStore::Writer> coarse;
@@ -700,6 +712,7 @@ void MediaCache::waveLoop()
             gen = m_generation;
             fileGen = m_fileGeneration.value(path);
         }
+        const ReadPace::Scope pace(NetworkDrive::holds(path), [&] { return dropped(path, gen, fileGen); });
         if (!channels.isEmpty()) {
             QVector<int> pick;
             for (const QString& c : channels.split(',', Qt::SkipEmptyParts)) pick << c.toInt();
@@ -806,6 +819,8 @@ void MediaCache::waveLoop()
             continue; // format change: result no longer applies
         }
 
+        // Not wanted any more: the last reads may have ended early, silence in the peaks
+        if (dropped(path, gen, fileGen)) continue;
         auto w = std::make_shared<Waveform>();
         w->levels = buildLevels(base);
         w->frames = length;
@@ -920,6 +935,7 @@ void MediaCache::routedWave(const QString& key, const QString& path, int stream,
             sincePublish.restart();
         }
     }
+    if (dropped(path, gen, fileGen)) return; // the last reads may have ended early, silence in the peaks
     // Saved for the other routings of the stream (and later sessions); the decoded channels are freed on return.
     // Without a writable cache another routing decodes again.
     if (publish(base, length, true)) saveChannelPeaks(cacheFile, length, base);

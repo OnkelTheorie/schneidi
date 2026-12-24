@@ -118,6 +118,8 @@ private:
     // result is stale (quit, new format or file)
     bool keepKeyFrame(const QString& path, int gen, int fileGen, int frame, double seconds, const QImage& img, bool inOrder);
     void waveLoop();
+    // Is the job of `path` begun at these generations no longer wanted? Takes m_mutex (ReadPace::Scope's question)
+    bool dropped(const QString& path, int gen, int fileGen);
 
     QMutex m_mutex;
     QWaitCondition m_thumbCond;

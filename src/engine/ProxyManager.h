@@ -8,6 +8,7 @@
 
 #include "engine/HdrTone.h"
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QSet>
@@ -188,6 +189,18 @@ private:
         double durationUs = 0;
     };
     bool m_playbackActive = false;
-    bool m_suspended = false;
+    bool m_suspended = false; // for playback
+    // The speed limit for reading in (engine/ReadPace): what the running ffmpeg has read is taken from the shared budget,
+    // and it is suspended until that is paid
+    void pace();
+    void applyStop(); // suspends or resumes the process as m_suspended and m_paced say
+    bool m_paced = false;
+    bool m_stopped = false;         // the process is suspended now (Windows counts suspends: strictly in pairs)
+    bool m_currentNetwork = false;  // the current original lies on a network drive
+    qint64 m_pacedBytes = -1;       // what the process had read when last looked at (-1: not looked yet)
+    int m_paceChanges = 0;          // ReadPace::changes() when the wait began
+    QElapsedTimer m_paceClock;
+    qint64 m_paceUntil = 0;         // on m_paceClock
+    class QTimer* m_paceTimer = nullptr;
     std::optional<PendingLaunch> m_pendingLaunch; // probed while playing: waits until playback ends
 };
