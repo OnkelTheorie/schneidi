@@ -966,6 +966,11 @@ struct Renderer::Impl {
         };
         if (!c.mediaPath.isEmpty()) file(options.proxy ? options.proxy(c.mediaPath) : c.mediaPath);
         file(ColorGrade::lutPath(c));
+        if (c.isTitle() && c.title.isCode()) { // its words and beats (not in the project file), its pictures, the trust
+            mix(qHash(c.title.code.times.key()));
+            mix(CodeTrust::epoch());
+            for (const QString& path : c.title.code.images) file(path);
+        }
         CompGraph g;
         if (::Comp::graphOf(comp, &g))
             for (const CompNode& n : g.nodes)
