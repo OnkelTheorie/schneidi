@@ -104,8 +104,9 @@ int recordTrack(const Timeline& tl, int armed, int selected, int from, int end, 
         return !t.locked && !t.muted && (t.name.isEmpty() || isVoiceoverTrack(t));
     };
     const auto freeFrom = [&](int i) {
+        const int at = buttStart(tl, i, from, tolerance); // where the take would really start
         for (const Clip& c : tl.audio[i].clips)
-            if (c.start < end && c.end() > from && !(c.start < from && c.end() - from <= tolerance)) return false;
+            if (c.start < end && c.end() > at) return false;
         return true;
     };
     if (selected >= 0 && selected < count && open(selected) && freeFrom(selected)) return selected;

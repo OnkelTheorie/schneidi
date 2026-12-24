@@ -341,6 +341,16 @@ int main(int argc, char** argv)
         CHECK_EQ(Voiceover::recordTrack(tl, -1, 0, 96, INT_MAX, {}, 3), 1);
         CHECK_EQ(Voiceover::recordTrack(tl, -1, 0, 98), 1); // no tolerance (CLI: exactly at its place)
         CHECK_EQ(Voiceover::recordTrack(tl, -1, 0, 49, INT_MAX, {}, 60), 1); // the clip starts after the playhead
+        {   // A tiny clip after the nearest end: the take would start at 99 and replace [99, 102) - not free
+            Timeline tiny;
+            tiny.audio.resize(2);
+            Clip x = a, y = a;
+            x.start = 0, x.out = 98;
+            y.id = 9, y.start = 99, y.out = 2;
+            tiny.audio[0].clips << x << y;
+            CHECK_EQ(Voiceover::recordTrack(tiny, -1, 0, 100, INT_MAX, {}, 3), 1);
+            CHECK_EQ(Voiceover::recordTrack(tiny, -1, 0, 101, INT_MAX, {}, 3), 0); // starts at 102
+        }
         CHECK_EQ(Voiceover::recordTrack(tl, -1, -1, 10), 1);
         // Empty tracks the user named (Discord, Mikrofon …) and muted or locked ones get no take unless armed
         tl.audio[1].name = "Discord";

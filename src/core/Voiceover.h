@@ -63,8 +63,8 @@ std::optional<Placement> place(double fileStart, int from, int fileFrames);
 // - else one new track (= tl.audio.size(); placing creates it, named Voiceover)
 // "May take a take": not locked, not muted, no name or the name Voiceover - a track the user named (Discord, Mix,
 // Mikrofon …) only gets a take when it is armed. `end`: the take's end when known (CLI), else open. `takes`: the
-// project's take folder (folder()). `tolerance`: a clip that ends up to so many frames after `from` leaves the track free
-// (a take right after another: the caller lets it start at that end, buttStart).
+// project's take folder (folder()). `tolerance`: free is judged from where the take
+// really starts with it (buttStart: at the end of a clip that ends so near), 0 = exactly from `from`.
 int recordTrack(const Timeline& tl, int armed, int selected, int from, int end = INT_MAX, const QString& takes = {},
                 int tolerance = 0);
 // A clip of an earlier take: its file lies in `takes` or in the folder of takes made before saving (folder(""))
