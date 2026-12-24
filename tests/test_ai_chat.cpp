@@ -1750,7 +1750,7 @@ void testMemory()
     const QString appName = QCoreApplication::applicationName(), orgName = QCoreApplication::organizationName();
     QCoreApplication::setOrganizationName({});
     AppPaths::setProgramNames();
-    if (!CHECK(AiMemory::rulesPath().startsWith(qEnvironmentVariable("XDG_DATA_HOME")))) return;
+    if (!CHECK(AiMemory::rulesPath().startsWith(QDir::fromNativeSeparators(qEnvironmentVariable("XDG_DATA_HOME"))))) return;
     CHECK(AiMemory::setRules("REGEL-EINS nie zoomen"));
     const int old = AiMemory::addNote("NOTIZ-ALT Untertitel gelb");
     {

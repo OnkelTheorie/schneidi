@@ -248,6 +248,7 @@ void dialog()
 
 int main(int argc, char** argv)
 {
+    Check::initEnv(); // (on Windows the settings are the registry without it)
     QApplication app(argc, argv);
     Theme::apply(app);
     I18n::install(qEnvironmentVariable("RULE_PACKS_LANG", "de")); // with RULE_PACKS_SHOT: do the texts fit?

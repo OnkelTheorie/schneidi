@@ -539,7 +539,8 @@ void testCliProcess(const QString& root, const QString& clip, const QString& lon
         f.open(QIODevice::WriteOnly | QIODevice::Append);
         f.write(bytes.mid(i * bytes.size() / chunks, (i + 1) * bytes.size() / chunks - i * bytes.size() / chunks));
         f.close();
-        if (p.waitForReadyRead(400)) early = true; // a line while it is still being written: imported too early
+        p.waitForReadyRead(400);
+        if (p.bytesAvailable() > 0) early = true; // a line while it is still being written: imported too early
     }
     CHECK(!early);
     QByteArray out = p.readAllStandardOutput();

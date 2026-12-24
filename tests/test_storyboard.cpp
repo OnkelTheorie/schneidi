@@ -23,6 +23,8 @@
 #include "engine/Extensions.h"
 
 #include <QDir>
+#include <QRegularExpression>
+#include <QSet>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -1357,8 +1359,17 @@ void testCliStoryboardOp(const QString& dir, const QString& voice, const QString
         QFile lf(log);
         CHECK(lf.open(QIODevice::ReadOnly));
         const QString logText = QString::fromUtf8(lf.readAll());
+        lf.close(); // Windows removes no open file
+#ifdef Q_OS_WIN
+        // piper gets short (8.3) names there: two different ones
+        QSet<QString> models;
+        static const QRegularExpression model("--model\\W+(.+?)\\W+--");
+        for (auto it = model.globalMatch(logText); it.hasNext();) models << it.next().captured(1);
+        if (!CHECK_EQ(models.size(), 2)) std::printf("       %s\n", qPrintable(logText.left(600)));
+#else
         CHECK(logText.contains(voice));
         CHECK(logText.contains(voiceB));
+#endif
 
         ProjectData back;
         CHECK(ProjectFile::load(projV, &back, nullptr));
