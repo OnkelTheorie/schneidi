@@ -74,6 +74,13 @@ public:
     // Disk cache file of the per-channel peaks of a stream (tests: an old or damaged file there is rebuilt)
     static QString channelPeaksFile(const QString& path, int stream, const FrameRate& rate);
 
+    // Files whose sound or pictures are being read in right now (not what comes from the disk cache); readingChanged tells
+    struct Reading {
+        QString path;
+        bool waveform = false, filmstrip = false;
+    };
+    QVector<Reading> reading();
+
     // Project settings changed: frames count in the new frame rate, images in the new aspect ratio
     // -> discard everything computed (waveforms on disk are separated by frame rate)
     void setFormat(const ProjectFormat& format);
@@ -92,6 +99,7 @@ public:
 
 signals:
     void updated(); // queued from the worker threads
+    void readingChanged(); // likewise
 
 private:
     struct ThumbJob {
@@ -151,6 +159,9 @@ private:
     // The routed waveform's thread part: per-channel peaks from disk (only the routed channels) or a decode, then combined
     void routedWave(const QString& key, const QString& path, int stream, const QVector<int>& pick,
                     const ProjectFormat& format, int gen, int fileGen);
+
+    QString m_waveReading, m_stripReading; // the files the threads read now (empty: none)
+    void setReading(QString& which, const QString& path);
 
     QHash<QString, std::shared_ptr<const Waveform>> m_waves;
     std::deque<QString> m_waveJobs;

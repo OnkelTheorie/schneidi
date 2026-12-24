@@ -19,12 +19,15 @@
 #include "core/I18n.h"
 #include "core/Project.h"
 #include "engine/Engine.h"
+#include "engine/FilmstripStore.h"
+#include "engine/MediaCache.h"
 #include "engine/ProxyManager.h"
 #include "engine/RenderCache.h"
 #include "ui/BackgroundJobs.h"
 #include "ui/ElidedLabel.h"
 #include "ui/MediaPool.h"
 #include "ui/ProxyProgress.h"
+#include "ui/ReadingStatus.h"
 #include "ui/timeline/TimelineView.h"
 
 #include <QApplication>
@@ -173,6 +176,57 @@ QStringList makeClips(const QString& dir, const QString& prefix, int n)
         if (!f.isEmpty()) out << f;
     }
     return out;
+}
+
+// Reading files in (ui/ReadingStatus): nothing for a short job, the file and what for once it takes a while, behind other
+// jobs, gone afterwards
+void testReading(const QString& dir)
+{
+    const QString film = Check::makeMedia(dir + "/reading film.mkv",
+                                          {"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25,noise=alls=20:allf=t", "-t", "20",
+                                           "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-pix_fmt", "yuv420p"});
+    if (!CHECK(!film.isEmpty())) return;
+    const QSize size = QSize(480, 24);
+    { // read in a moment: never shown
+        BackgroundJobs jobs;
+        MediaCache cache;
+        new ReadingStatus(&cache, &jobs, 1000, 50);
+        cache.thumbnail(film, 0);
+        QElapsedTimer t;
+        t.start();
+        bool seen = false;
+        while (t.elapsed() < 1400) {
+            QTest::qWait(10);
+            seen = seen || !jobs.jobIds().isEmpty();
+        }
+        CHECK(!seen);
+        CHECK(!cache.cachedThumbnail(film, 0).isNull() && cache.reading().isEmpty());
+    }
+    QDir(FilmstripStore::folder()).removeRecursively();
+    BackgroundJobs jobs;
+    jobs.resize(size);
+    MediaCache cache;
+    new ReadingStatus(&cache, &jobs, 200, 50);
+    cache.holdFinePassForTest(film, 3); // the pass stops in the middle
+    cache.thumbnail(film, 0);
+    QTest::qWait(60);
+    CHECK(jobs.jobIds().isEmpty());
+    CHECK(QTest::qWaitFor([&] { return jobs.hasJob("reading"); }, 5000));
+    CHECK(jobs.text() == T("Liest %1 ein (Filmstreifen)").arg("reading film.mkv"));
+    CHECK(jobs.findChild<QProgressBar*>()->isHidden());
+    dump(&jobs, "reading");
+    BackgroundJobs::Job other;
+    other.text = "Proxy 1/1";
+    other.fraction = 0.5;
+    jobs.setJob("proxies", other);
+    CHECK_EQ(jobs.text(), QString("Proxy 1/1")); // work with an amount goes first, no "+1" for the reading
+    jobs.finishJob("proxies", "done");
+    CHECK_EQ(jobs.text(), QString("done"));
+    jobs.removeJob("proxies");
+    CHECK(jobs.text().contains("reading film.mkv"));
+    cache.holdFinePassForTest({}, 0);
+    CHECK(QTest::qWaitFor([&] { return jobs.jobIds().isEmpty(); }, 5000));
+    CHECK(jobs.isHidden());
 }
 
 void testApp(MainWindow& w, Engine& engine, const QString& dir)
@@ -452,6 +506,7 @@ int main(int argc, char** argv)
     testIndicator();
     if (!Check::haveFfmpeg()) return Check::result();
     QTemporaryDir dir;
+    testReading(dir.path());
     Engine engine;
     QString err;
     if (!CHECK(engine.init(&err))) return Check::result();

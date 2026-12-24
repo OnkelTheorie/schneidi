@@ -21,6 +21,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QThread>
 #include <algorithm>
@@ -493,6 +494,25 @@ bool MediaCache::keepKeyFrame(const QString& path, int gen, int fileGen, int fra
     return true;
 }
 
+void MediaCache::setReading(QString& which, const QString& path)
+{
+    {
+        QMutexLocker lock(&m_mutex);
+        if (which == path) return;
+        which = path;
+    }
+    emit readingChanged();
+}
+
+QVector<MediaCache::Reading> MediaCache::reading()
+{
+    QMutexLocker lock(&m_mutex);
+    QVector<Reading> out;
+    if (!m_stripReading.isEmpty()) out << Reading{m_stripReading, m_waveReading == m_stripReading, true};
+    if (!m_waveReading.isEmpty() && m_waveReading != m_stripReading) out << Reading{m_waveReading, true, false};
+    return out;
+}
+
 bool MediaCache::dropped(const QString& path, int gen, int fileGen)
 {
     QMutexLocker lock(&m_mutex);
@@ -585,11 +605,13 @@ void MediaCache::stripLoop()
         const QString stripFile = FilmstripStore::file(path, format.rate, box); // of the film as it is now
         const bool network = NetworkDrive::holds(source);
         const ReadPace::Scope pace(network, [&] { return dropped(path, gen, fileGen); });
+        const auto readingEnds = qScopeGuard([this] { setReading(m_stripReading, {}); });
         if (fresh) {
             if (loadStrip(path, stripFile, gen, fileGen)) continue;
             const bool coarseOnly = network;
             const QString coarseFile = coarseOnly ? FilmstripStore::file(path, format.rate, box, true) : QString();
             if (coarseOnly && loadStrip(path, coarseFile, gen, fileGen)) continue;
+            setReading(m_stripReading, path);
             std::unique_ptr<FilmstripStore::Writer> coarse;
             if (coarseOnly) coarse = std::make_unique<FilmstripStore::Writer>(coarseFile);
             bool complete = false;
@@ -632,6 +654,7 @@ void MediaCache::stripLoop()
             }
         }
 
+        setReading(m_stripReading, path);
         if (from <= 0) writing[path] = {gen, fileGen, std::make_unique<FilmstripStore::Writer>(stripFile)};
         const auto strip = writing.find(path);
         bool paused = false, complete = false;
@@ -713,6 +736,7 @@ void MediaCache::waveLoop()
             fileGen = m_fileGeneration.value(path);
         }
         const ReadPace::Scope pace(NetworkDrive::holds(path), [&] { return dropped(path, gen, fileGen); });
+        const auto readingEnds = qScopeGuard([this] { setReading(m_waveReading, {}); });
         if (!channels.isEmpty()) {
             QVector<int> pick;
             for (const QString& c : channels.split(',', Qt::SkipEmptyParts)) pick << c.toInt();
@@ -742,6 +766,7 @@ void MediaCache::waveLoop()
             }
         }
 
+        setReading(m_waveReading, path);
         // Peaks of frame i: fills peaks[0..N) with 0..255; false = no sound for it
         int length = 0;
         std::function<bool(int, quint8*)> framePeaks;
@@ -868,6 +893,7 @@ void MediaCache::routedWave(const QString& key, const QString& path, int stream,
         }
     }
 
+    setReading(m_waveReading, path);
     // Every channel of the stream as it comes (48 kHz), frame i = samples of timeline frame i (as the stereo path)
     constexpr int kRate = 48000;
     const std::unique_ptr<Audio::Reader> reader = Audio::Reader::open(path, stream, Audio::Reader::Options{kRate, 0});

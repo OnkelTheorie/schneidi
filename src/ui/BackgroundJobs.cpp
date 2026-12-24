@@ -168,15 +168,12 @@ int BackgroundJobs::percent() const
 
 const BackgroundJobs::Entry* BackgroundJobs::shownEntry() const
 {
-    // A running job before a notice before a done one: a done text is only news while nothing else runs
-    const Entry* notice = nullptr;
-    for (const Entry& e : m_jobs) {
-        if (e.done) continue;
-        if (!e.job.notice) return &e;
-        if (!notice) notice = &e;
-    }
-    if (notice) return notice;
-    return m_jobs.isEmpty() ? nullptr : &m_jobs.front();
+    // A running job before a notice before a done one (a done text is only news while nothing else runs) before a quiet one
+    const auto rank = [](const Entry& e) { return e.done ? 2 : e.job.notice ? 1 : e.job.quiet ? 3 : 0; };
+    const Entry* best = nullptr;
+    for (const Entry& e : m_jobs)
+        if (!best || rank(e) < rank(*best)) best = &e;
+    return best;
 }
 
 void BackgroundJobs::refresh()
@@ -188,7 +185,7 @@ void BackgroundJobs::refresh()
     const Entry* shown = shownEntry();
     QString line = shown->job.text;
     int running = 0;
-    for (const Entry& e : m_jobs) running += e.done || e.job.notice ? 0 : 1;
+    for (const Entry& e : m_jobs) running += e.done || e.job.notice || e.job.quiet ? 0 : 1;
     QString more = running > 1 ? T("(+%1)").arg(running - 1) : QString();
     // Compact (phone): a running job with an amount shows only its percent, the rest is a tap away
     if (m_compact && !shown->done && !shown->job.notice && shown->job.fraction >= 0)
@@ -203,13 +200,13 @@ void BackgroundJobs::refresh()
     }
     setToolTip(tips.join("\n\n"));
     m_text->setToolTip(toolTip());
-    if (shown->job.fraction < 0) {
+    if (shown->job.fraction < 0 && !shown->job.quiet) {
         m_bar->setRange(0, 0); // busy
     } else {
         m_bar->setRange(0, 1000);
         m_bar->setValue(int(std::lround(std::clamp(shown->job.fraction, 0.0, 1.0) * 1000)));
     }
-    m_bar->setVisible(!shown->done && !shown->job.notice);
+    m_bar->setVisible(!shown->done && !shown->job.notice && !shown->job.quiet);
     m_cancel->setVisible(!shown->done && bool(shown->job.cancel));
     m_cancel->setToolTip(shown->done                          ? QString()
                          : !shown->job.cancelToolTip.isEmpty() ? shown->job.cancelToolTip

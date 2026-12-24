@@ -61,6 +61,7 @@
 #include "ui/RenderQueuePanel.h"
 #include "ui/BackgroundJobs.h"
 #include "ui/ProxyProgress.h"
+#include "ui/ReadingStatus.h"
 #include "engine/Exporter.h"
 #include "engine/RenderQueue.h"
 #include "ui/EffectsLibrary.h"
@@ -1650,6 +1651,7 @@ void MainWindow::setupBackgroundJobs()
         m_backgroundJobs->adoptJobs(*m_oldJobs);
         delete m_oldJobs;
     }
+    new ReadingStatus(m_mediaCache, m_backgroundJobs); // which file is being read in, when it takes a while
     if (m_phone) phoneAdoptBackgroundJobs();     // the page bar is hidden there: the phone's top bar
     ProxyManager* proxies = m_engine->proxies();
     ProxyProgress* progress = ProxyProgress::of(proxies);
