@@ -4,6 +4,7 @@
 #include "engine/picture/ParallelRows.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -357,8 +358,7 @@ void movePicture(uint8_t* out, const uint8_t* in, int w, int h, const Transition
         for (double spacing = std::numbers::sqrt2; spacing * n < last; spacing *= 2) ring(spacing * n, n);
         ring(last, n);
     }
-    parallelRows(h, int64_t(w) * h * 8, [&](int y0, int y1) {
-        std::vector<uint64_t> sums(static_cast<size_t>(w));
+    const auto rows = [&](int y0, int y1, std::vector<uint64_t>& sums) {
         for (int y = y0; y < y1; ++y) {
             uint8_t* row = out + size_t(y) * w * 4;
             const float dy = float(y) + 0.5f - float(h) / 2;
@@ -402,6 +402,14 @@ void movePicture(uint8_t* out, const uint8_t* in, int w, int h, const Transition
                 x += count;
             }
         }
+    };
+    // In small portions, whoever is free takes the next: rows cost unequal time, and in the preview several frames are
+    // made at once, so a fixed share waits for the thread that got no core
+    constexpr int kPortion = 16;
+    std::atomic<int> next{0};
+    parallelRows((h + kPortion - 1) / kPortion, int64_t(w) * h * 8, [&](int, int) {
+        std::vector<uint64_t> sums(static_cast<size_t>(w));
+        for (int y = kPortion * next++; y < h; y = kPortion * next++) rows(y, std::min(h, y + kPortion), sums);
     });
 }
 
