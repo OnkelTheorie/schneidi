@@ -4540,5 +4540,6 @@
  "… und %1 weitere": "… ほか %1 件",
  "◀ Verfolgen": "◀ トラック",
  "♪ Audio": "♪ オーディオ",
- "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ 次の変更まで一時停止します。オフにする: 再生 › レンダーキャッシュ › なし"
+ "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ 次の変更まで一時停止します。オフにする: 再生 › レンダーキャッシュ › なし",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "「%1」は別のファイルになりました: 以前のビートは削除されました"
 }

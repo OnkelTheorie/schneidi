@@ -17,7 +17,9 @@
 #include "engine/picture/CodeScene.h"
 
 #include <QApplication>
+#include <QDateTime>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -414,6 +416,66 @@ void testChanges()
     CHECK_EQ(beatsOf(shown()), QString("10 35"));
 }
 
+// The grid in the project file belongs to the song's content: copied, moved and touched files keep it, another song under
+// the name does not, and the user is told
+void testReplacedSong()
+{
+    QTemporaryDir dir, elsewhere;
+    const auto write = [](const QString& path, const QByteArray& bytes) {
+        QFile f(path);
+        return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+    };
+    const QByteArray sound(700000, 'a');
+    QByteArray other = sound;
+    std::fill(other.begin() + 300000, other.begin() + 400000, 'b'); // same size, same start and end
+    const QString song = dir.filePath("song.wav"), path = dir.filePath("p.schneidi");
+    CHECK(write(song, sound));
+    Project p;
+    MediaInfo m = media()[1];
+    m.path = song;
+    m.beats.clear();
+    p.addMedia(m);
+    p.setBeats(song, MediaBeats{0, 0.5, 0.2, 18, 1});
+    QString error, warning;
+    CHECK(ProjectFile::save(p.data(), path, &error));
+    const auto beats = [&](const QString& file) {
+        ProjectData d;
+        warning.clear();
+        CHECK(ProjectFile::load(file, &d, &error, &warning) && d.media.size() == 1);
+        return d.media.isEmpty() ? 0 : int(d.media[0].beats.size());
+    };
+    CHECK_EQ(beats(path), 1);
+    CHECK(warning.isEmpty());
+    // On another computer: project and song copied, new times
+    CHECK(QFile::copy(path, elsewhere.filePath("p.schneidi")) && write(elsewhere.filePath("song.wav"), sound));
+    QFile touched(song);
+    CHECK(touched.open(QIODevice::ReadWrite) && touched.setFileTime(QDateTime::fromSecsSinceEpoch(1700000000), QFileDevice::FileModificationTime));
+    touched.close();
+    CHECK_EQ(beats(path), 1);
+    // Offline: kept
+    CHECK(QFile::rename(song, dir.filePath("away.wav")));
+    CHECK_EQ(beats(path), 1);
+    CHECK_EQ(beats(elsewhere.filePath("p.schneidi")), 1);
+    // Replaced
+    CHECK(write(song, other));
+    CHECK_EQ(beats(path), 0);
+    CHECK(warning.contains("song.wav"));
+    // A project from before (no mark of the file): as it was
+    QFile f(path);
+    CHECK(f.open(QIODevice::ReadOnly));
+    QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    f.close();
+    QJsonArray list = root["media"].toArray();
+    QJsonObject entry = list[0].toObject(), grid = entry["beats"][0].toObject();
+    grid.remove("file");
+    entry["beats"] = QJsonArray{grid};
+    list[0] = entry;
+    root["media"] = list;
+    CHECK(write(path, QJsonDocument(root).toJson()));
+    CHECK_EQ(beats(path), 1);
+    CHECK(warning.isEmpty());
+}
+
 void testFile()
 {
     QTemporaryDir dir;
@@ -540,6 +602,7 @@ int main(int argc, char** argv)
     testWords();
     testSubtitles();
     testBeats();
+    testReplacedSong();
     testFile();
     if (!CodeScene::available()) return Check::fails() ? 1 : Check::kSkip;
     testNeighbours();

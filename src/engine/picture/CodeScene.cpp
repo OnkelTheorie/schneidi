@@ -509,9 +509,12 @@ QVector<Param> params(const QString&, Outcome* outcome)
 
 #endif
 
-Report check(const CodeStyle& code, const ProjectFormat& format, double from, double duration, const Images& images)
+Report check(const CodeStyle& code, const ProjectFormat& format, double from, double duration, const Images& images, int budgetMs)
 {
     Report r;
+    QElapsedTimer spent;
+    spent.start();
+    const auto over = [&](int ms) { return budgetMs > 0 && spent.elapsed() >= ms; };
     r.params = params(code.source, &r.outcome);
     if (!r.outcome.ok) return r;
     Moment m;
@@ -547,11 +550,17 @@ Report check(const CodeStyle& code, const ProjectFormat& format, double from, do
     const auto endStill = [&](double until) {
         if (until - since > 1.0 + 1e-6) r.still << qMakePair(since, until);
     };
-    QElapsedTimer spent;
-    spent.start();
-    for (int i = 0; i <= n && spent.elapsed() < 4000; ++i) {
+    QElapsedTimer clock;
+    r.tried = duration;
+    for (int i = 0; i <= n; ++i) {
+        if (i > 0 && (spent.elapsed() >= 4000 || over(budgetMs * 7 / 10))) { // the rest is for the time at full size
+            r.tried = t - from;
+            break;
+        }
         t = from + last * i / n;
+        clock.start();
         const QImage img = picture(t, scale);
+        r.msPerFrame = clock.nsecsElapsed() / 1e6; // should no picture at full size follow
         if (!r.outcome.ok) {
             r.at = t;
             return r;
@@ -570,7 +579,7 @@ Report check(const CodeStyle& code, const ProjectFormat& format, double from, do
     // The time at full size
     std::vector<double> ms;
     for (double k : {0.3, 0.5, 0.7}) {
-        QElapsedTimer clock;
+        if (over(budgetMs)) break;
         clock.start();
         picture(from + last * k, 1);
         ms.push_back(clock.nsecsElapsed() / 1e6);
@@ -580,7 +589,7 @@ Report check(const CodeStyle& code, const ProjectFormat& format, double from, do
         }
     }
     std::sort(ms.begin(), ms.end());
-    r.msPerFrame = ms[1];
+    if (!ms.empty()) r.msPerFrame = ms[ms.size() / 2];
     return r;
 }
 

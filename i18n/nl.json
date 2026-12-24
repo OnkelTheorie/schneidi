@@ -4540,5 +4540,6 @@
  "… und %1 weitere": "… en %1 meer",
  "◀ Verfolgen": "◀ Tracken",
  "♪ Audio": "♪ Audio",
- "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ pauzeert hem tot de volgende wijziging. Uitzetten: Afspelen › Rendercache › Geen"
+ "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ pauzeert hem tot de volgende wijziging. Uitzetten: Afspelen › Rendercache › Geen",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1” is nu een ander bestand: de oude beat is verwijderd"
 }

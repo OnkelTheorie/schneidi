@@ -83,11 +83,15 @@ struct Report {
     Outcome outcome;
     double at = 0;                      // seconds of the picture that failed
     QVector<Param> params;
-    double msPerFrame = 0;              // at the size tried
+    double msPerFrame = 0;              // at the project's size (a small picture's when the time was up before one)
+    double tried = 0;                   // seconds of the clip looked at: less than its length when that took too long
     bool empty = false;                 // no picture has anything on it
     QVector<QPair<double, double>> still; // seconds from/to in which nothing changes for longer than a second
 };
-Report check(const CodeStyle& code, const ProjectFormat& format, double from, double duration, const Images& images);
+// On the app's own thread budgetMs keeps the window from standing still: once it is spent no further picture is begun (one
+// that is running has its time limit), Report::tried says how far it came. 0 = the whole clip
+constexpr int kAppBudget = 1000;
+Report check(const CodeStyle& code, const ProjectFormat& format, double from, double duration, const Images& images, int budgetMs = 0);
 
 // The renderer's way: draws (or the placeholder with the reason) onto rgba (straight alpha, w x h) whose pixel (0, 0)
 // is output pixel `origin` of a picture `output` large

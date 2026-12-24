@@ -5,6 +5,7 @@
 #include "check.h"
 
 #include "app/MainWindow.h"
+#include "cli/Live.h"
 #include "core/CodeClip.h"
 #include "core/CodeTrust.h"
 #include "core/Editor.h"
@@ -17,14 +18,21 @@
 
 #include <QApplication>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
 #include <QEventLoop>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QTest>
 #include <QTimer>
 #include <QToolButton>
 #include <QUndoStack>
 
+#include <algorithm>
 #include <clocale>
 
 namespace {
@@ -80,6 +88,36 @@ int main(int argc, char** argv)
         settle(50);
         CHECK(!code().values.contains("small"));
         CHECK_EQ(w.findChild<QDoubleSpinBox*>("codeParam_small")->value(), 48.0);
+        // The same while the field has the focus (its arrows, then Undo in the menu): it follows too
+        w.activateWindow();
+        small->setFocus();
+        settle(50);
+        if (CHECK(small->hasFocus())) {
+            small->stepUp(); // as its arrow does
+            settle(50);
+            CHECK_EQ(small->value(), 49.0);
+            CHECK_EQ(code().values.value("small").toDouble(), 49.0);
+            project->undoStack()->undo();
+            settle(50);
+            CHECK(!code().values.contains("small"));
+            CHECK_EQ(small->value(), 48.0);
+            // A number half typed is not taken away by a refresh that does not concern it
+            small->selectAll();
+            QTest::keyClicks(small, "7");
+            const QString typed = small->text();
+            CHECK(typed.startsWith("7"));
+            project->edit(QStringLiteral("setup"), [&](Timeline& tl) { TimelineOps::findClip(tl, id)->title.code.seed = 9; });
+            settle(50);
+            CHECK_EQ(small->text(), typed);
+            QTest::keyClick(small, Qt::Key_Return);
+            settle(50);
+            CHECK_EQ(code().values.value("small").toDouble(), 7.0);
+            project->undoStack()->undo();
+            project->undoStack()->undo();
+            settle(50);
+            CHECK_EQ(small->value(), 48.0);
+        }
+        small->clearFocus();
     }
     const QString dump = qEnvironmentVariable("SCHNEIDI_PICTURE_DUMP");
     if (!dump.isEmpty()) {
@@ -113,6 +151,46 @@ int main(int argc, char** argv)
     project->undoStack()->undo();
     settle(50);
     CHECK_EQ(text->toPlainText(), CodeClip::starter());
+
+    // A slow script (a picture takes about 0.3 s) does not hold the window for long: neither here nor as an AI's edit
+    {
+        using namespace Picture;
+        const auto slow = [](int rounds) {
+            return QString("function draw(ctx, t, w, h) {\n  let x = 0;\n  for (let i = 0; i < %1; i++) x += i % 7;\n  ctx.fillRect(x % 3, t * 9, 99, 99);\n}").arg(rounds);
+        };
+        const auto pictureMs = [&](int rounds) {
+            CodeStyle c;
+            c.source = slow(rounds);
+            QImage img(64, 36, QImage::Format_ARGB32_Premultiplied);
+            QPainter p(&img);
+            QElapsedTimer clock;
+            clock.start();
+            CHECK(CodeScene::draw(p, c, {0, 5, 25, QSizeF(1920, 1080)}, {}).ok);
+            return std::max<qint64>(1, clock.elapsed());
+        };
+        for (int i = 0; i < 4; ++i) pictureMs(1000000); // compiled by now
+        const int rounds = int(std::min<qint64>(200000000, 1000000 * 300 / pictureMs(1000000)));
+        const qint64 one = pictureMs(rounds);
+        const qint64 allowed = CodeScene::kAppBudget + 2 * one + 700;
+        text->setPlainText(slow(rounds));
+        QElapsedTimer clock;
+        clock.start();
+        take->click();
+        if (!CHECK(clock.elapsed() < allowed)) std::printf("       Inspector: %lld ms, a picture %lld ms\n", clock.elapsed(), one);
+        CHECK_EQ(code().source, slow(rounds));
+        project->undoStack()->undo();
+        settle(50);
+        clock.start();
+        const QJsonObject r = Cli::Live::runForUser(&w, "edit", {{"project", "@app"}, {"ops", QJsonArray{QJsonObject{{"op", "code"}, {"clip", id}, {"code", slow(rounds)}}}}}, "x");
+        if (!CHECK(clock.elapsed() < allowed)) std::printf("       edit: %lld ms, a picture %lld ms\n", clock.elapsed(), one);
+        const QJsonObject note = r["result"].toObject()["notes"].toArray().first().toObject();
+        if (!CHECK(r["ok"].toBool() && note.contains("tried_s") && note["tried_s"].toDouble() < 5 && note["ms_per_frame"].toDouble() > 20))
+            std::printf("       %s\n", QJsonDocument(note).toJson(QJsonDocument::Compact).constData());
+        CHECK_EQ(code().source, slow(rounds));
+        project->undoStack()->undo();
+        settle(50);
+        CHECK_EQ(code().source, CodeClip::starter());
+    }
 
     // A picture that is gone is said when the draft is taken, not hidden behind a gray stand-in
     project->edit(QStringLiteral("setup"), [&](Timeline& tl) {

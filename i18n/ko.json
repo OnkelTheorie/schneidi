@@ -4540,5 +4540,6 @@
  "… und %1 weitere": "… 외 %1개",
  "◀ Verfolgen": "◀ 트랙",
  "♪ Audio": "♪ 오디오",
- "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ 다음 변경까지 일시 정지해요. 끄기: 재생 › 렌더 캐시 › 없음"
+ "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ 다음 변경까지 일시 정지해요. 끄기: 재생 › 렌더 캐시 › 없음",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1”은(는) 이제 다른 파일입니다: 이전 비트를 제거했습니다"
 }

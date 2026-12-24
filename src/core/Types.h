@@ -1215,6 +1215,9 @@ struct MediaBeats {
     int count = 0;
     int downbeat = 0;
     QVector<BeatSection> sections = {};
+    // The file it was found in (core/MediaMark.h): a song replaced under its name has another one, and the grid goes.
+    // Empty = not known (an older project): it stays
+    QString file = {};
     bool operator==(const MediaBeats&) const = default;
 };
 

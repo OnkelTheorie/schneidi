@@ -4540,5 +4540,6 @@
  "… und %1 weitere": "… e altri %1",
  "◀ Verfolgen": "◀ Traccia",
  "♪ Audio": "♪ Audio",
- "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ in pausa fino alla prossima modifica. Disattivare: Riproduzione › Cache di render › Nessuno"
+ "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ in pausa fino alla prossima modifica. Disattivare: Riproduzione › Cache di render › Nessuno",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1” ora è un altro file: il suo vecchio ritmo è stato rimosso"
 }

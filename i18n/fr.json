@@ -4540,5 +4540,6 @@
  "… und %1 weitere": "… et %1 de plus",
  "◀ Verfolgen": "◀ Suivre",
  "♪ Audio": "♪ Audio",
- "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ en pause jusqu’à la prochaine modification. Désactiver : Lecture › Cache de rendu › Aucun"
+ "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ en pause jusqu’à la prochaine modification. Désactiver : Lecture › Cache de rendu › Aucun",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "« %1 » est maintenant un autre fichier : son ancien rythme a été retiré"
 }

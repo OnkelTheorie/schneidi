@@ -4540,5 +4540,6 @@
  "… und %1 weitere": "… и ещё %1",
  "◀ Verfolgen": "◀ Отслеж.",
  "♪ Audio": "♪ Аудио",
- "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ приостанавливает до следующего изменения. Отключить: Воспроизведение › Кэш рендера › Нет"
+ "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ приостанавливает до следующего изменения. Отключить: Воспроизведение › Кэш рендера › Нет",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "«%1» теперь другой файл: его старый ритм удалён"
 }

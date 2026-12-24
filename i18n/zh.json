@@ -4540,5 +4540,6 @@
  "… und %1 weitere": "… 另有 %1 个",
  "◀ Verfolgen": "◀ 轨道",
  "♪ Audio": "♪ 音频",
- "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ 暂停到下次更改。关闭:播放 › 渲染缓存 › 无"
+ "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ 暂停到下次更改。关闭:播放 › 渲染缓存 › 无",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1”现在是另一个文件:其旧节拍已移除"
 }

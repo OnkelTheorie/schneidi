@@ -4540,5 +4540,6 @@
  "… und %1 weitere": "… और %1 और",
  "◀ Verfolgen": "◀ ट्रैक करें",
  "♪ Audio": "♪ ऑडियो",
- "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ अगले बदलाव तक रोकता है। बंद करें: प्लेबैक › रेंडर कैश › कोई नहीं"
+ "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ अगले बदलाव तक रोकता है। बंद करें: प्लेबैक › रेंडर कैश › कोई नहीं",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1” अब दूसरी फ़ाइल है: उसकी पुरानी बीट हटा दी गई"
 }

@@ -4540,5 +4540,6 @@
  "… und %1 weitere": "… i %1 więcej",
  "◀ Verfolgen": "◀ Śledź",
  "♪ Audio": "♪ Dźwięk",
- "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ wstrzymuje do następnej zmiany. Wyłącz: Odtwarzanie › Pamięć podręczna renderowania › Brak"
+ "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ wstrzymuje do następnej zmiany. Wyłącz: Odtwarzanie › Pamięć podręczna renderowania › Brak",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "„%1” to teraz inny plik: jego stary rytm został usunięty"
 }

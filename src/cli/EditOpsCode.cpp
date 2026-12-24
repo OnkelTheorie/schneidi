@@ -3,6 +3,7 @@
 // (engine/picture/CodeScene.h) or changes one: script, parameter values, pictures, seed. The script is tried before the
 // edit is done: an error comes back with its line. What `info` shows of a code clip is codeJson.
 #include "cli/CommandsDetail.h"
+#include "cli/Live.h"
 
 #include "core/CodeTiming.h"
 #include "core/CodeTrust.h"
@@ -185,10 +186,16 @@ void opCode(Session& s, const QJsonObject& op)
     tried.times = timesAt(s, code, old, at >= 0 ? at : old ? old->start : 0, frames);
     if (trusted) {
         const double fps = f.rate.fps(), from = old ? old->in / fps : 0;
-        const CodeScene::Report r = CodeScene::check(tried, f, from, frames / fps, CodeScene::readImages(code, true));
+        const CodeScene::Report r = CodeScene::check(tried, f, from, frames / fps, CodeScene::readImages(code, true),
+                                                       Live::host() ? CodeScene::kAppBudget : 0); // in the app its window waits
         if (!r.outcome.ok) fail("BAD_ARGUMENT", QString("the script fails at %1 s: %2").arg(r.at, 0, 'f', 2).arg(r.outcome.text()));
         note["ms_per_frame"] = std::round(r.msPerFrame * 10) / 10;
         if (!params.isEmpty()) note["params"] = paramsJson(params, code.values);
+        if (r.tried < frames / fps) {
+            note["tried_s"] = std::round(r.tried * 10) / 10;
+            note["tried_hint"] = "the script is slow: only the clip's start up to there was tried, look at the rest with `frames` "
+                                 "(ms_per_frame may be that of the first pictures, later ones can be faster)";
+        }
         if (r.empty) note["warning"] = "nothing is drawn in any picture tried";
         QJsonArray still;
         for (const auto& [a, b] : r.still) still << QString("%1-%2s").arg(a, 0, 'f', 1).arg(b, 0, 'f', 1);
@@ -313,7 +320,8 @@ void addCodeOps(QVector<OpDef>& ops)
                  "\"/path/logo.png\"} = picture files for ctx.drawImage(\"logo\", x, y, w, h), ctx.imageSize(\"logo\") = {width, height} (null removes one); no other file and no network "
                  "is reachable. seed: another row of random()/noise(). The script is tried over the whole clip before "
                  "the edit is done: an error comes back with its line and nothing changes. The answer's note has "
-                 "ms_per_frame, params, and still = times in which nothing changes for over a second. Scale, move, "
+                 "ms_per_frame, params, still = times in which nothing changes for over a second, and tried_s when a slow "
+                 "script was tried only that far. Scale, move, "
                  "fade it like any title (transform, transition, fade). Look at it with `frames` (several times!). "
                  "`info` lists it under clip.code in the same form.",
                  opCode};

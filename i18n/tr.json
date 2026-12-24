@@ -4540,5 +4540,6 @@
  "… und %1 weitere": "… ve %1 daha",
  "◀ Verfolgen": "◀ İzle",
  "♪ Audio": "♪ Ses",
- "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ bir sonraki değişikliğe kadar duraklatır. Kapatmak için: Oynatma › Render önbelleği › Hiçbiri"
+ "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ bir sonraki değişikliğe kadar duraklatır. Kapatmak için: Oynatma › Render önbelleği › Hiçbiri",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1” artık başka bir dosya: eski ritmi kaldırıldı"
 }

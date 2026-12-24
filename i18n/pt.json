@@ -4540,5 +4540,6 @@
  "… und %1 weitere": "… e mais %1",
  "◀ Verfolgen": "◀ Rastrear",
  "♪ Audio": "♪ Áudio",
- "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ pausado até a próxima alteração. Desligar: Reprodução › Cache de renderização › Nenhum"
+ "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ pausado até a próxima alteração. Desligar: Reprodução › Cache de renderização › Nenhum",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1” agora é outro arquivo: a batida antiga foi removida"
 }

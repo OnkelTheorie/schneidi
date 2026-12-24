@@ -7,6 +7,7 @@
 #include "core/CompGraph.h"
 #include "core/I18n.h"
 #include "core/MainTrack.h"
+#include "core/MediaMark.h"
 #include "core/Shapes.h"
 #include "core/TimelineOps.h"
 
@@ -945,8 +946,10 @@ Timeline Project::renderTimeline(int sequenceId) const
     return tl;
 }
 
-void Project::setBeats(const QString& path, const MediaBeats& beats)
+void Project::setBeats(const QString& path, const MediaBeats& found)
 {
+    MediaBeats beats = found;
+    if (beats.file.isEmpty()) beats.file = MediaMark::of(path);
     for (MediaInfo& m : m_media) {
         if (m.path != path) continue;
         const MediaBeats* old = m.beatsOf(beats.audioStream);
@@ -1179,16 +1182,18 @@ bool Project::refreshMedia(const MediaInfo& probed)
         next.hasAudio = probed.hasAudio;
         next.isImage = probed.isImage;
         next.audioStreams = probed.audioStreams;
+        const bool otherSong = MediaMark::dropStaleBeats(next);
         const int last = std::max(0, next.length - 1);
         if (next.markIn > last) next.markIn = -1;
         if (next.markOut > last) next.markOut = next.markIn >= 0 ? last : -1;
         next.markers.removeIf([last](int f) { return f > last; });
         if (next.length == m.length && next.hasVideo == m.hasVideo && next.hasAudio == m.hasAudio
             && next.isImage == m.isImage && next.audioStreams == m.audioStreams && next.markIn == m.markIn
-            && next.markOut == m.markOut && next.markers == m.markers)
+            && next.markOut == m.markOut && next.markers == m.markers && !otherSong)
             return false;
         m = next;
         emit mediaChanged();
+        if (otherSong) emit beatsChanged(probed.path);
         return true;
     }
     return false;
