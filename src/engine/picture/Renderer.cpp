@@ -289,6 +289,18 @@ void mix(Image& a, const Image& b, double t)
     }
 }
 
+// Lays a straight-alpha picture on black: opaque everywhere
+void onBlack(Image& img)
+{
+    uint8_t* p = img.data();
+    for (size_t i = 0, n = size_t(img.w) * img.h; i < n; ++i, p += 4) {
+        const int a = p[3];
+        if (a == 255) continue;
+        for (int c = 0; c < 3; ++c) p[c] = uint8_t((p[c] * a + 127) / 255);
+        p[3] = 255;
+    }
+}
+
 void fill(Image& img, const QColor& c)
 {
     const uint8_t px[4] = {uint8_t(c.red()), uint8_t(c.green()), uint8_t(c.blue()), uint8_t(c.alpha())};
@@ -2139,6 +2151,8 @@ struct Renderer::Impl {
             const Tilt tilt = transform ? tiltOf(c, t, (ctx.PW / 2 + x) * sx, (ctx.PH / 2 - y) * sy) : Tilt{};
             drawTilted(placed.data(), W, H, src.data(), W, H, m, tilt, 1.0);
             src = std::move(placed);
+        } else if (black) { // an effect may have cut something out (key, clip shape, graph): the canvas stays opaque
+            onBlack(src);
         }
         if (k >= 1.0) canvas.px.swap(src.px);
         else mix(canvas, src, k);
