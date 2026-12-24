@@ -744,7 +744,8 @@ if(SCHNEIDI_RHI)
                          FILES src/engine/picture/shaders/quad.vert.qsb src/engine/picture/shaders/layer.frag.qsb
                                src/engine/picture/shaders/mix.frag.qsb src/engine/picture/shaders/toyuv.frag.qsb
                                src/engine/picture/shaders/merge.frag.qsb src/engine/picture/shaders/mask.frag.qsb
-                               src/engine/picture/shaders/key.frag.qsb src/engine/picture/shaders/blur.frag.qsb)
+                               src/engine/picture/shaders/key.frag.qsb src/engine/picture/shaders/blur.frag.qsb
+                               src/engine/picture/shaders/smear.frag.qsb)
         message(STATUS "GPU viewer: Qt RHI")
     else()
         message(STATUS "GPU viewer: off (no Qt RHI headers - install qt6-base-private-dev); QPainter only")

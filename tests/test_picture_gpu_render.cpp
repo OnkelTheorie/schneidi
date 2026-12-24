@@ -393,10 +393,11 @@ int main(int argc, char** argv)
         Timeline whip = tl;
         transition(whip, TransitionType::WhipRight, [](TransitionStyle& s) { s.ease = MotionEase::InOut; });
         same("whip (CPU layer)", whip, {29}, 1.5, 30);
-        for (TransitionType t : {TransitionType::Impact, TransitionType::ZoomIn, TransitionType::SpinLeft, TransitionType::Glitch}) {
+        for (TransitionType t : {TransitionType::Impact, TransitionType::ZoomIn, TransitionType::ZoomOut, TransitionType::SpinLeft,
+                                 TransitionType::SpinRight, TransitionType::Glitch}) {
             Timeline hit = tl;
             transition(hit, t);
-            same(transitionTypeInfo(t).id, hit, {27, 31}, 1.5, 30);
+            same(transitionTypeInfo(t).id, hit, {27, 29, 30, 31}, 1.5, 30); // (29, 30: next to the cut, the longest smear)
             // The preview shows what the export writes
             Picture::Renderer preview(hit, options(Picture::Mode::Preview, false)), written(hit, options(Picture::Mode::Export, false));
             for (int f : {28, 30}) {

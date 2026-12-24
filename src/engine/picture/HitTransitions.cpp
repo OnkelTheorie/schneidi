@@ -306,41 +306,35 @@ Pose poseAt(const TransitionStyle& st, bool old, double away)
     return p;
 }
 
+constexpr int kSamples = 16, kSteps = 240;
+
+int levelFor(double spacing)
+{
+    int level = 0;
+    for (; spacing > std::numbers::sqrt2; spacing /= 2) ++level;
+    return level;
+}
+
+// The scale and turn at step k of the shutter's time
+Pose stepPose(const Smear& s, int k)
+{
+    const double t = (k + 0.5) / kSteps;
+    return {s.zoom + s.dZoom * t, s.turn + s.dTurn * t};
+}
+
 void movePicture(uint8_t* out, const uint8_t* in, int w, int h, const TransitionStyle& st, const Moment& m)
 {
-    const bool old = m.beforeCut();
-    // Speed: the first half of an in/in_out curve before the cut, the second half of an out/in_out one after it.
-    // Gentler than Generators::ease: of its cube the first two of five frames stand still
-    const bool eased = st.ease == MotionEase::InOut || st.ease == (old ? MotionEase::In : MotionEase::Out);
-    const auto away = [&](double frame) {
-        const double x = std::clamp(old ? frame / m.cut : (m.len - frame) / (m.len - m.cut), 0.0, 1.5);
-        return eased ? std::pow(x, 2.2) : x;
-    };
-    // The shutter is open around the middle of the frame: at 50 % for 1.4 frames, at 100 % for twice that. Longer for
-    // the picture that is far away: it moves less, and the smear hides that its surroundings are mirrored
-    const bool far = st.isZoom() && (st.type == TransitionType::ZoomIn) != old;
-    const double open = (far ? 2.4 : 1.4) * std::clamp(st.blur, 0.0, 100.0) / 100;
-    const Pose p0 = poseAt(st, old, away(m.i + 0.5 - open)), p1 = poseAt(st, old, away(m.i + 0.5 + open));
-
-    constexpr int kSamples = 16, kSteps = 240;
+    const Smear way = smearAt(st, m, w, h);
+    const double smear = way.perPixel, widest = way.widest;
+    const double longest = smear * std::hypot(w, h) / 2 / kSamples;
     struct Step { float c, s; }; // output -> picture around the middle
     std::vector<Step> steps(kSteps);
-    double widest = 0;
     for (int k = 0; k < kSteps; ++k) {
-        const double t = (k + 0.5) / kSteps;
-        const double scale = std::exp(-(p0.zoom + (p1.zoom - p0.zoom) * t)), turn = p0.turn + (p1.turn - p0.turn) * t;
-        steps[size_t(k)] = {float(scale * std::cos(turn)), float(scale * std::sin(turn))};
-        widest = std::max(widest, scale);
+        const Pose p = stepPose(way, k);
+        const double scale = std::exp(-p.zoom);
+        steps[size_t(k)] = {float(scale * std::cos(p.turn)), float(scale * std::sin(p.turn))};
     }
-    // How far a point moves in the picture, per pixel of distance from the middle
-    const double smear = std::hypot(p1.zoom - p0.zoom, p1.turn - p0.turn) * widest;
-    const double longest = smear * std::hypot(w, h) / 2 / kSamples;
-    const auto levelFor = [](double spacing) {
-        int level = 0;
-        for (; spacing > std::numbers::sqrt2; spacing /= 2) ++level;
-        return level;
-    };
-    const Pyramid pyramid(in, w, h, levelFor(std::max(longest, widest)) + 1);
+    const Pyramid pyramid(in, w, h, way.levels);
     const int top = int(pyramid.levels.size()) - 1;
     // How a pixel is smeared depends only on the length of its path: rings around the middle with the same number of
     // samples and the same level, so a row is a few stretches and each of them a plain loop
@@ -480,6 +474,29 @@ void glitch(uint8_t* out, const uint8_t* a, const uint8_t* b, int w, int h, cons
 }
 
 } // namespace
+
+Smear smearAt(const TransitionStyle& st, const Moment& m, int w, int h)
+{
+    const bool old = m.beforeCut();
+    // Speed: the first half of an in/in_out curve before the cut, the second half of an out/in_out one after it.
+    // Gentler than Generators::ease: of its cube the first two of five frames stand still
+    const bool eased = st.ease == MotionEase::InOut || st.ease == (old ? MotionEase::In : MotionEase::Out);
+    const auto away = [&](double frame) {
+        const double x = std::clamp(old ? frame / m.cut : (m.len - frame) / (m.len - m.cut), 0.0, 1.5);
+        return eased ? std::pow(x, 2.2) : x;
+    };
+    // The shutter is open around the middle of the frame: at 50 % for 1.4 frames, at 100 % for twice that. Longer for
+    // the picture that is far away: it moves less, and the smear hides that its surroundings are mirrored
+    const bool far = st.isZoom() && (st.type == TransitionType::ZoomIn) != old;
+    const double open = (far ? 2.4 : 1.4) * std::clamp(st.blur, 0.0, 100.0) / 100;
+    const Pose p0 = poseAt(st, old, away(m.i + 0.5 - open)), p1 = poseAt(st, old, away(m.i + 0.5 + open));
+    Smear s{p0.zoom, p0.turn, p1.zoom - p0.zoom, p1.turn - p0.turn};
+    s.widest = std::max(std::exp(-stepPose(s, 0).zoom), std::exp(-stepPose(s, kSteps - 1).zoom));
+    s.perPixel = std::hypot(s.dZoom, s.dTurn) * s.widest;
+    const int needed = levelFor(std::max(s.perPixel * std::hypot(w, h) / 2 / kSamples, s.widest)) + 1;
+    for (; s.levels < needed && std::min(w, h) >= 8; ++s.levels) w = (w + 1) / 2, h = (h + 1) / 2;
+    return s;
+}
 
 bool showsOld(const TransitionStyle&, const Moment& m) { return m.beforeCut(); }
 
