@@ -137,6 +137,7 @@ void core()
         QFile rf(AiMemory::notesPath());
         CHECK(rf.open(QIODevice::ReadOnly));
         const QJsonArray arr = QJsonDocument::fromJson(rf.readAll()).object()["notes"].toArray();
+        rf.close(); // Windows removes no open file
         if (CHECK_EQ(arr.size(), 3)) {
             CHECK(!arr[0].toObject().contains("kind") && !arr[0].toObject().contains("scope"));
             CHECK_EQ(arr[1].toObject()["date"].toString(), QString("2025-11-10"));
@@ -584,6 +585,7 @@ void testReviewCoreAndCli()
         QFile rf(AiMemory::notesPath());
         CHECK(rf.open(QIODevice::ReadOnly));
         const QJsonObject root = QJsonDocument::fromJson(rf.readAll()).object();
+        rf.close();
         CHECK_EQ(root["version"].toInt(), 2);
         const QJsonArray arr = root["notes"].toArray();
         if (CHECK_EQ(arr.size(), 4)) {
