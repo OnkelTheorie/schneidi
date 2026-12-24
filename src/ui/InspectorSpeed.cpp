@@ -5,6 +5,7 @@
 #include "core/Editor.h"
 #include "core/I18n.h"
 #include "core/Project.h"
+#include "core/TimelineOps.h"
 #include "ui/InspectorDetail.h"
 #include "ui/ScrubField.h"
 
@@ -14,6 +15,7 @@
 #include <QSignalBlocker>
 #include <QToolButton>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <utility>
@@ -35,24 +37,30 @@ void Inspector::buildSpeedSection(QVBoxLayout* page, TrackKind kind)
     field->setToolTip(T("100 % = wie aufgenommen, weniger = langsamer. Nachfolgende Clips rücken mit. Rückwärts, Standbild "
                         "und ohne Nachrücken: Rechtsklick auf den Clip › Clip-Geschwindigkeit ändern…"));
     const auto setSpeed = [this, kind](double percent) {
-        const Clip* c = primary(kind);
-        if (!c || (c->ramp.isEmpty() && shownAs(c->speed, percent))) return;
         Editor::Retime r;
         r.speed = percent / 100;
         r.speedOnly = true;
         m_editor->setClipSpeed(selectedIds(kind), r, true);
+        refresh(); // nothing changed (a locked track): the field shows the clip's speed again
     };
     // The clip's length and the clips after it change with the speed: applied once, when the drag or the typing ends.
     // Until then no refresh (playback, an analysis) puts the old number back
     const auto changing = std::make_shared<bool>(false);
     field->onChange = [changing](double) { *changing = true; };
-    field->onFinish = [field, changing, setSpeed] {
+    field->onFinish = [this, kind, field, changing, setSpeed] {
         if (!std::exchange(*changing, false)) return;
-        setSpeed(field->value());
+        if (const Clip* c = primary(kind); c && !shownAs(c->speed, field->value())) setSpeed(field->value());
     };
     s.grid->addWidget(rowLabel(T("Geschwindigkeit")), s.rows, 0);
     s.grid->addWidget(field, s.rows, 1, Qt::AlignRight);
-    s.grid->addWidget(resetButton([setSpeed] { setSpeed(100); }), s.rows, 2);
+    s.grid->addWidget(resetButton([this, kind, setSpeed] {
+        const QVector<int> ids = selectedIds(kind); // each clip, not only the one shown
+        if (std::any_of(ids.begin(), ids.end(), [this](int id) {
+                const Clip* c = TimelineOps::findClip(m_editor->project()->timeline(), id);
+                return c && !c->freeze && c->ramp.isEmpty() && c->speed != 1.0;
+            }))
+            setSpeed(100);
+    }), s.rows, 2);
     ++s.rows;
 
     QCheckBox* pitch = nullptr;
@@ -77,6 +85,6 @@ void Inspector::buildSpeedSection(QVBoxLayout* page, TrackKind kind)
         if (!pitch) return;
         const QSignalBlocker b(pitch);
         pitch->setChecked(c->keepPitch);
-        pitch->setVisible(c->isRetimed()); // at 100 % there is nothing to keep
+        pitch->setVisible(c->speed != 1.0); // at 100 % there is nothing to keep
     };
 }

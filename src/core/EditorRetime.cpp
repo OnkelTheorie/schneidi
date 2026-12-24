@@ -228,7 +228,18 @@ void Editor::setClipSpeed(const QVector<int>& ids, const Retime& r, bool ripple)
 {
     // A freeze frame keeps the clip's length: exactly the given clips (a picture without its sound freezes while the
     // sound plays on in sync; a selection with the sound makes it silent); any other speed takes the partners along
-    const QVector<int> all = r.freeze ? withCopies(editable(ids)) : withFollowers(ids);
+    QVector<int> all = r.freeze ? withCopies(editable(ids)) : withFollowers(ids);
+    if (r.speedOnly) {
+        // Freeze frames and speed ramps stay as they are; a ramp's linked partners too (else out of sync with it)
+        const Timeline& now = m_project->timeline();
+        QSet<int> rampLinks;
+        for (const int id : std::as_const(all))
+            if (const Clip* c = TimelineOps::findClip(now, id); c && c->linkId && !c->ramp.isEmpty()) rampLinks << c->linkId;
+        all.removeIf([&](int id) {
+            const Clip* c = TimelineOps::findClip(now, id);
+            return !c || c->freeze || !c->ramp.isEmpty() || (c->linkId && rampLinks.contains(c->linkId));
+        });
+    }
     if (all.isEmpty() || r.speed <= 0) return;
     std::optional<Project::GroupFollow> follow; // the following clips move: a group they move part of follows
     if (ripple) follow.emplace(m_project, all);
@@ -258,7 +269,7 @@ void Editor::setClipSpeed(const QVector<int>& ids, const Retime& r, bool ripple)
             return std::clamp(newMap.materialForPicture(startFile), 0, *avail - 1);
         };
         const auto retimable = [&](const Clip& c) -> const MediaInfo* {
-            if (!all.contains(c.id) || c.isTitle() || (r.speedOnly && c.freeze)) return nullptr;
+            if (!all.contains(c.id) || c.isTitle()) return nullptr;
             const MediaInfo* m = m_project->mediaInfo(c.mediaPath);
             return m && !m->isImage && m->length > 0 ? m : nullptr;
         };
