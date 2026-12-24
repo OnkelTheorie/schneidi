@@ -332,6 +332,12 @@ void testReadLimit()
         CHECK((dlg.readLimit() == ReadPace::Limit{40, false}));
         drives->setCurrentIndex(drives->findData(true));
         CHECK((dlg.readLimit() == ReadPace::Limit{40, true}));
+        if (const QString dump = qEnvironmentVariable("SETTINGS_DUMP"); !dump.isEmpty()) {
+            dlg.resize(560, 560);
+            dlg.show();
+            QApplication::processEvents();
+            on->parentWidget()->grab().save(dump + "/settings-performance.png");
+        }
     }
     ReadPace::saveLimit({40, true});
     CHECK((SettingsDialog(AiSettings{}).readLimit() == ReadPace::Limit{40, true})); // shown again

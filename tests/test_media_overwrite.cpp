@@ -426,6 +426,8 @@ void testObservers(const QString& file)
         f.close();
     }
     settle(file);
+    QTest::qWait(kSettle); // grew again right after its last change: it must hold still twice as long
+    FileStamp::now(file);
     CHECK_EQ(first, 1); // removed itself
     CHECK_EQ(second, 1);
     FileStamp::removeObserver(secondId);

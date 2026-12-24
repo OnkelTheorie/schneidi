@@ -262,19 +262,21 @@ void Engine::lookAtFiles()
     // On the disk in the background (a slow share must not stall the window); a settled change calls the observers
     // there (they hand their work to the UI thread)
     QThreadPool::globalInstance()->start([files, self = QPointer<Engine>(this)] {
-        bool changing = false;
+        int wait = 0; // until the first of the changing files may have settled
         for (const QString& f : files) {
             FileStamp::now(f);
-            changing |= FileStamp::changing(f);
+            if (!FileStamp::changing(f)) continue;
+            const int ms = std::max(FileStamp::settleMs(f), FileStamp::kSettleMs);
+            wait = wait > 0 ? std::min(wait, ms) : ms;
         }
-        if (!changing) return;
-        QMetaObject::invokeMethod(qApp, [self] {
+        if (wait <= 0) return;
+        QMetaObject::invokeMethod(qApp, [self, wait] {
             // A file still being written (or just overwritten): look again once it may have settled - a few rounds;
             // one that keeps growing (a recorder's output) waits for the next activation
             if (!self || self->m_recheckQueued || self->m_recheckRounds >= kRecheckRounds) return;
             ++self->m_recheckRounds;
             self->m_recheckQueued = true;
-            QTimer::singleShot(FileStamp::kSettleMs + 200, self, [self] {
+            QTimer::singleShot(wait + 200, self, [self] {
                 self->m_recheckQueued = false;
                 self->lookAtFiles();
             });

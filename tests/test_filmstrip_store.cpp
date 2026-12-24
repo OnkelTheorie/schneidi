@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Filmstrips kept on disk (engine/FilmstripStore): a project opened again shows its key frames without reading the
 // film again (bytes really read are counted), a changed film is read anew, a damaged or cut off strip file and an
-// interrupted pass count as nothing stored, the folder stays under its size limit (oldest first).
+// interrupted pass count as nothing stored, the folder stays under its size limit (oldest first). On a network drive
+// only spread key frames are read; a film still being copied in is read again with growing pauses.
 #include "check.h"
 
 #include "engine/FileStamp.h"
@@ -337,6 +338,51 @@ void whichDrive()
     CHECK(!NetworkDrive::holds(dir.filePath("a.mkv")));
 }
 
+// A film copied in for ten minutes, stalling for 4 s every 10 s (a slow server): how often it counts as changed, and is
+// therefore read again
+void copiedIn()
+{
+    FileStamp::forget();
+    const QString film = "/copied/film.mkv";
+    qint64 size = 1000, at = 0;
+    const auto look = [&] { return FileStamp::lookForTest(film, {size, size}, at); };
+    look();
+    int counted = 0;
+    for (int s = 1; s <= 600; ++s) {
+        at = s * 1000;
+        if (s % 14 < 10) size += 1000;
+        counted += look();
+    }
+    std::printf("copied in over 10 minutes: counted as changed %d times\n", counted);
+    CHECK(counted >= 1 && counted <= 4);
+    // Done copying: counted once more, within a minute at most
+    const qint64 end = at;
+    int after = 0;
+    while (at < end + 70000) {
+        at += 1000;
+        after += look();
+    }
+    CHECK_EQ(after, 1);
+
+    // Rendered anew under its name, smaller or later: after two seconds as ever
+    const auto countsAfter = [&](qint64 newSize) {
+        size = newSize;
+        const qint64 from = at += 1000;
+        look();
+        while (at < from + 90000) {
+            at += 500;
+            if (look()) return at - from;
+        }
+        return qint64(-1);
+    };
+    CHECK_EQ(countsAfter(500), 2000);
+    CHECK_EQ(countsAfter(400), 2000);
+    at += 10 * 60000;
+    CHECK_EQ(countsAfter(900), 2000);
+    CHECK_EQ(countsAfter(1900), 4000); // grew right after: perhaps still being written
+    FileStamp::forget();
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -353,6 +399,7 @@ int main(int argc, char** argv)
                                            "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-sc_threshold", "0",
                                            "-pix_fmt", "yuv420p"});
     if (!CHECK(!film.isEmpty())) return Check::result();
+    copiedIn();
     whichDrive();
     storeAlone();
     sizeLimit();

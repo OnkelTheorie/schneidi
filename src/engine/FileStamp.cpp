@@ -7,6 +7,7 @@
 #include <QSet>
 #include <QThreadPool>
 #include <QMap>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -19,12 +20,16 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+constexpr int kGoesOnMs = 30000; // growing again within this time after a change counted: the same copying
+
 struct Entry {
     Stamp stamp; // confirmed: what readers compare with
     Clock::time_point checked;
     bool changing = false;       // the disk shows another stamp that has not settled yet
     Stamp next;                  // that stamp
     Clock::time_point nextSince; // first seen then
+    int settleMs = 0;            // how long that change must hold still (0: no change counted yet)
+    Clock::time_point counted;   // when the last change counted
 };
 
 struct Observer {
@@ -88,13 +93,20 @@ bool store(const QString& path, const Stamp& stamp, Clock::time_point at)
         return false;
     }
     if (!it->changing || !(it->next == stamp)) { // a new change, or still growing: wait until it holds still
+        if (!it->changing) { // the first look at this change: copied on after a stall, or something else?
+            const int base = state().settleMs.load();
+            const bool goesOn = it->settleMs > 0 && stamp.size > it->stamp.size
+                                && at - it->counted < std::chrono::milliseconds(std::max(kGoesOnMs, 2 * it->settleMs));
+            it->settleMs = goesOn ? std::max(base, std::min(2 * it->settleMs, kMaxSettleMs)) : base;
+        }
         it->changing = true;
         it->next = stamp;
         it->nextSince = at;
         return false;
     }
-    if (at - it->nextSince < std::chrono::milliseconds(state().settleMs.load())) return false;
+    if (at - it->nextSince < std::chrono::milliseconds(it->settleMs)) return false;
     it->stamp = stamp;
+    it->counted = at;
     it->changing = false;
     return true;
 }
@@ -141,6 +153,12 @@ bool changing(const QString& path)
     return state().entries.value(path).changing;
 }
 
+int settleMs(const QString& path)
+{
+    std::lock_guard lock(state().mutex);
+    return std::max(state().settleMs.load(), state().entries.value(path).settleMs);
+}
+
 bool known(const QString& path)
 {
     std::lock_guard lock(state().mutex);
@@ -173,6 +191,11 @@ void forget()
 {
     std::lock_guard lock(state().mutex);
     state().entries.clear();
+}
+
+bool lookForTest(const QString& path, const Stamp& stamp, qint64 atMs)
+{
+    return store(path, stamp, Clock::time_point(std::chrono::milliseconds(atMs)));
 }
 
 void setSettleMsForTest(int ms) { state().settleMs = ms; }
