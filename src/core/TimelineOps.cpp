@@ -1695,6 +1695,20 @@ void keepFadesApart(const Timeline& before, Timeline& after)
     }
 }
 
+bool onlyDisabledAt(const Timeline& tl, int frame)
+{
+    bool off = false;
+    for (const Track& t : tl.video) {
+        if (t.hidden) continue;
+        for (const Clip& c : t.clips) {
+            if (frame < c.start || frame >= c.end() || c.isAdjustment()) continue;
+            if (c.enabled) return false;
+            off = true;
+        }
+    }
+    return off;
+}
+
 int endFrame(const Timeline& tl)
 {
     int end = 0;

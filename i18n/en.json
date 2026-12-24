@@ -1010,6 +1010,7 @@
  "Der Clip liegt gerade außerhalb des sichtbaren Teils der Timeline: Scroll hin, dann siehst du den Abspielkopf in seiner Mitte.": "The clip is outside the visible part of the timeline right now: scroll to it to see the playhead in its middle.",
  "Der Clip läuft mit anderer Geschwindigkeit – erst auf 100 % zurücksetzen.": "The clip plays at another speed – reset it to 100 % first.",
  "Der Clip passt nicht zur Art des Platzhalters": "The clip does not fit the placeholder’s kind",
+ "Der Clip unter dem Abspielkopf ist ausgeschaltet": "The clip under the playhead is disabled",
  "Der Code stammt aus einem fremden Projekt und wurde noch nicht erlaubt (Inspektor › Code).": "The code comes from someone else's project and has not been allowed yet (Inspector › Code).",
  "Der Eingang antwortet nicht – ein anderes Eingabegerät wählen oder das Gerät neu anschließen.": "The input is not responding – choose another input device or reconnect the device.",
  "Der Eingang antwortet nicht.": "The input is not responding.",
@@ -4526,6 +4527,7 @@
  "„%1“ hinzugefügt": "“%1” added",
  "„%1“ importiert: %2 übernommen, %3 unbekannt (die fehlen in schneidi und bleiben weg).": "“%1” imported: %2 taken over, %3 unknown (schneidi lacks those, they are left out).",
  "„%1“ ist der Name eines eingebauten Smart Bins – bitte einen anderen wählen": "“%1” is the name of a built-in smart bin – please choose another one",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1” is another file now: its old beat was removed",
  "„%1“ ist keine lesbare ZIP-Datei.": "“%1” is not a readable ZIP file.",
  "„%1“ konnte nicht gespeichert werden (eingebaute Vorlagen lassen sich nicht ersetzen).": "“%1” could not be saved (built-in presets cannot be replaced).",
  "„%1“ wird noch benutzt:": "“%1” is still in use:",
@@ -4541,6 +4543,5 @@
  "… und %1 weitere": "… and %1 more",
  "◀ Verfolgen": "◀ Track",
  "♪ Audio": "♪ Audio",
- "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ pauses it until the next change. Switch off: Playback › Render Cache › None",
- "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1” is another file now: its old beat was removed"
+ "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ pauses it until the next change. Switch off: Playback › Render Cache › None"
 }

@@ -695,6 +695,7 @@ void MainWindow::buildUi()
     connect(m_engine, &Engine::positionChanged, m_ui, [this](int f) {
         if (sourceActive()) m_sourcePos[m_engine->sourcePath()] = f;
     });
+    connect(m_engine, &Engine::positionChanged, m_ui, [this] { updateViewerOffNote(); });
     updateViewer();
     setupMulticam();
     setupWatchFolders();
@@ -1064,8 +1065,15 @@ void MainWindow::sourceEditPath(Editor::SourceEditMode mode, const QString& path
     }
 }
 
+void MainWindow::updateViewerOffNote()
+{
+    const bool off = !sourceActive() && TimelineOps::onlyDisabledAt(m_project->timeline(), m_engine->position());
+    m_viewer->setOffNote(off ? T("Der Clip unter dem Abspielkopf ist ausgeschaltet") : QString());
+}
+
 void MainWindow::updateViewer()
 {
+    updateViewerOffNote();
     if (sourceActive()) {
         const MediaInfo* m = m_editor->sourceMedia(m_engine->sourcePath());
         m_viewer->setSource(m->path, m_project->mediaInfo(m->path) ? m->name : T("%1 (nicht importiert)").arg(m->name));
