@@ -3637,7 +3637,7 @@ struct Renderer::Impl {
         const bool sameFile = a && b && a->mediaPath == b->mediaPath;
         const QString laneA = a ? clipLane(track, *a, lane) : lane;
         QString laneB = b ? clipLane(track, *b, lane) : lane;
-        if (sameFile && laneB == laneA) laneB += 'x'; // the right side would share the left side's decoder
+        if (a && b) laneB = rightLane(*a, laneA, *b, laneB);
         const int len = s.length(), i = f - s.start;
         const TransitionStyle& st = s.style;
         const TransitionType type = st.type;
@@ -4327,6 +4327,20 @@ void Renderer::prepare(int64_t frame)
                     return o.id != c.id && o.mediaPath == c.mediaPath && o.end() > frame && o.start < c.start
                            && d->trackClipLane(*tl, j, o, QString()) == lane;
                 });
+            // (a dissolve reads both sides to its end: the left one past its out point, the right one possibly from a
+            // second decoder)
+            for (const auto& s : spans) {
+                if (shared || !s.isDissolve() || s.end <= frame || s.start >= c.start + first) continue;
+                const Clip *left = nullptr, *right = nullptr;
+                for (const Clip& o : clips) {
+                    if (o.id == s.leftId) left = &o;
+                    if (o.id == s.rightId) right = &o;
+                }
+                const QString leftLane = left ? d->trackClipLane(*tl, i, *left, QString()) : QString();
+                shared = left && left->mediaPath == c.mediaPath && leftLane == lane;
+                if (!shared && left && right && right->id != c.id && right->mediaPath == c.mediaPath)
+                    shared = Impl::rightLane(*left, leftLane, *right, d->trackClipLane(*tl, i, *right, QString())) == lane;
+            }
             if (shared) continue;
             QSize native;
             d->mediaPicture(c, first, lane, 0, 0, ctx, &native); // decodes, converts nothing
@@ -4493,7 +4507,11 @@ Renderer::Stats Renderer::stats() const
     std::lock_guard lock(d->sourceMutex);
     s.sourcesOpen = int(d->sources.size());
     for (const auto& [key, source] : d->sources)
-        if (source.video && source.video->reader) s.seeks += source.video->reader->stats().seeks;
+        if (source.video && source.video->reader) {
+            const auto reader = source.video->reader->stats();
+            s.seeks += reader.seeks;
+            s.decoded += reader.decoded;
+        }
     return s;
 }
 

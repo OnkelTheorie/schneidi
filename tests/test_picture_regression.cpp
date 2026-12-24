@@ -235,6 +235,24 @@ void testTransitions()
         CHECK_EQ(r.stats().seeks, before.seeks);
         CHECK_EQ(r.stats().sourcesOpen, before.sourcesOpen);
     }
+    // Two dissolves close together in one file (splits without a jump): while the first one plays, B is read by the second
+    // decoder - prepare() must not send that one ahead to C
+    {
+        Clip x = media(1, g_pattern, 0, 0, 5), y = media(2, g_pattern, 6, 6, 41), z = media(3, g_pattern, 42, 42, 49);
+        x.transOut = y.transIn = y.transOut = z.transIn = 6;
+        Picture::Options o;
+        o.format = kFormat;
+        o.mode = Picture::Mode::Preview;
+        Picture::Renderer r(oneTrack({x, y, z}), o);
+        r.setDirection(1);
+        r.prepare(0);
+        for (int f = 0; f < 4; ++f) r.render(f);
+        for (int f = 4; f < 9; ++f) {
+            r.prepare(f);
+            r.render(f);
+        }
+        CHECK(r.stats().decoded < 45); // 30; 65 when it went ahead to C (this small file jumps back without a seek)
+    }
     // Wipe to the right, half way: left half B, right half A
     b.transOutStyle.type = c.transInStyle.type = TransitionType::WipeRight;
     const QImage w = render(oneTrack({b, c}), 25);
