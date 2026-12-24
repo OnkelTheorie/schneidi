@@ -3,7 +3,8 @@
 // playback pump asks for them (forward, `workers` frames in flight, Renderer::prepare now and then). Reports ms per
 // frame before, inside and after the transition (mean / worst) and the frames that took longer than one frame time.
 // Run: SCHNEIDI_GPU=0|1 QT_QPA_PLATFORM=offscreen build/tests/bench_transition <project.schneidi> [preview edge]
-//      [workers] [--verbose]
+//      [workers] [--verbose] [--pace]
+// --pace: at the project's speed as when playing (else as fast as it goes, which gives prepare() less time ahead)
 #include "check.h"
 
 #include "core/Project.h"
@@ -16,6 +17,7 @@
 #include <QElapsedTimer>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <string>
 #include <thread>
@@ -26,14 +28,15 @@ int main(int argc, char** argv)
     Check::initEnv();
     QApplication app(argc, argv);
     Check::initApp("bench-transition");
-    bool verbose = false;
+    bool verbose = false, pace = false;
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--verbose") verbose = true;
+        else if (std::string(argv[i]) == "--pace") pace = true;
         else args.push_back(argv[i]);
     }
     if (args.empty()) {
-        std::printf("usage: bench_transition <project.schneidi> [preview edge] [workers] [--verbose]\n");
+        std::printf("usage: bench_transition <project.schneidi> [preview edge] [workers] [--verbose] [--pace]\n");
         return 2;
     }
     ProjectData data;
@@ -86,6 +89,9 @@ int main(int argc, char** argv)
         pool.emplace_back([&, w] {
             for (int f = nextFrame++; f <= to; f = nextFrame++) {
                 if (w == 0 && f % 15 == 0) r.prepare(f); // the pump's idle workers call it every 250 ms
+                if (pace) // `workers` frames ahead of the playhead
+                    if (const double wait = (f - from - workers) * 1000.0 / fps - total.elapsed(); wait > 0)
+                        std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(wait));
                 QElapsedTimer t;
                 t.start();
                 const Picture::Frame fr = r.render(f);

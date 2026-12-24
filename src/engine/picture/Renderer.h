@@ -206,6 +206,8 @@ public:
         int framesGpu = 0;         // frames composited on the graphics card
         int layersCpu = 0;         // layers of GPU frames rendered on the CPU (what the card cannot draw yet)
         int layersCompGpu = 0;     // clips whose compositing graph the card evaluated (only its sources on the CPU)
+        int seeks = 0;             // jumps of the open decoders (video/Reader.h)
+        int decoded = 0;           // pictures the open decoders decoded
         int gradients = 0;         // gradients of luma transitions/wipes built (once per style and size)
         size_t echoHistoryBytes = 0; // earlier pictures kept for echo nodes (trim drops them under memory pressure and
                                      // those of clips no longer there or without an echo)

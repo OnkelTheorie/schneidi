@@ -2573,7 +2573,7 @@ struct Renderer::Impl {
         // second one
         auto laneOf = [&](const Clip& c, const Clip* left) {
             const QString l = clipLane(track, c, lane);
-            return left && left->mediaPath == c.mediaPath && clipLane(track, *left, lane) == l ? l + 'x' : l;
+            return left ? rightLane(*left, clipLane(track, *left, lane), c, l) : l;
         };
         for (const auto& s : spans) {
             if (f < s.start || f >= s.end) continue;
@@ -2603,6 +2603,12 @@ struct Renderer::Impl {
             return std::move(one);
         }
         return {};
+    }
+
+    // Lane of a transition's right side c (its own one: `own`): a second decoder where it would share the left side's
+    static QString rightLane(const Clip& left, const QString& leftLane, const Clip& c, const QString& own)
+    {
+        return left.mediaPath == c.mediaPath && leftLane == own ? own + 'x' : own;
     }
 
     // A hit (HitTransitions) at frame f: only the pictures it shows, none beyond the cut (before it the new clip's
@@ -3631,7 +3637,7 @@ struct Renderer::Impl {
         const bool sameFile = a && b && a->mediaPath == b->mediaPath;
         const QString laneA = a ? clipLane(track, *a, lane) : lane;
         QString laneB = b ? clipLane(track, *b, lane) : lane;
-        if (sameFile && laneB == laneA) laneB += 'x'; // the right side would share the left side's decoder
+        if (a && b) laneB = rightLane(*a, laneA, *b, laneB);
         const int len = s.length(), i = f - s.start;
         const TransitionStyle& st = s.style;
         const TransitionType type = st.type;
@@ -4288,7 +4294,8 @@ void Renderer::prepare(int64_t frame)
     for (int i = 0; i < tl->video.size(); ++i) {
         const Track& track = tl->video[i];
         // The gradient of a luma transition or wipe starting soon (built once, before its first frame is due)
-        for (const auto& s : d->spansOf(track, *tl)) {
+        const QVector<TimelineOps::TransitionSpan> spans = d->spansOf(track, *tl);
+        for (const auto& s : spans) {
             const TransitionType type = s.style.type;
             const bool wipe = type == TransitionType::WipeRight || type == TransitionType::WipeLeft
                               || type == TransitionType::WipeDown || type == TransitionType::WipeUp;
@@ -4298,12 +4305,21 @@ void Renderer::prepare(int64_t frame)
         const QVector<Clip>& clips = track.clips;
         for (const Clip& c : clips) {
             if (!c.enabled || c.mediaPath.isEmpty() || c.isTitle() || c.isNested()) continue;
-            const QString lane = d->trackClipLane(*tl, i, c, QString());
+            QString lane = d->trackClipLane(*tl, i, c, QString());
+            // A dissolve shows the clip before its start, from a picture before its in point (a hit does not); where
+            // the clip on the left reads the same decoder, from a second one (as the transition does)
+            int first = 0;
+            for (const auto& s : spans)
+                if (s.rightId == c.id && s.isDissolve() && !s.style.isHit() && s.start < c.start) {
+                    first = s.start - c.start;
+                    for (const Clip& left : clips)
+                        if (left.id == s.leftId && s.start > frame) lane = Impl::rightLane(left, d->trackClipLane(*tl, i, left, QString()), c, lane);
+                }
             if (frame >= c.start - 50 && frame < c.end()) d->source(c, lane);
             // A clip starting soon: decode its first picture now (long-GOP material decodes up to seconds from the
             // keyframe before its in point; in the middle of playback the picture stood that long). Only when the
             // clip's decoder is not in use until then (a split without a jump continues on it, see clipLane).
-            if (c.start <= frame || c.start > soon) continue;
+            if (c.start + first <= frame || c.start + first > soon) continue;
             // (on any track: a kept copy reads the decoder of the clip below it, see trackClipLane)
             bool shared = false;
             for (int j = 0; j < tl->video.size() && !shared; ++j)
@@ -4311,9 +4327,23 @@ void Renderer::prepare(int64_t frame)
                     return o.id != c.id && o.mediaPath == c.mediaPath && o.end() > frame && o.start < c.start
                            && d->trackClipLane(*tl, j, o, QString()) == lane;
                 });
+            // (a dissolve reads both sides to its end: the left one past its out point, the right one possibly from a
+            // second decoder)
+            for (const auto& s : spans) {
+                if (shared || !s.isDissolve() || s.end <= frame || s.start >= c.start + first) continue;
+                const Clip *left = nullptr, *right = nullptr;
+                for (const Clip& o : clips) {
+                    if (o.id == s.leftId) left = &o;
+                    if (o.id == s.rightId) right = &o;
+                }
+                const QString leftLane = left ? d->trackClipLane(*tl, i, *left, QString()) : QString();
+                shared = left && left->mediaPath == c.mediaPath && leftLane == lane;
+                if (!shared && left && right && right->id != c.id && right->mediaPath == c.mediaPath)
+                    shared = Impl::rightLane(*left, leftLane, *right, d->trackClipLane(*tl, i, *right, QString())) == lane;
+            }
             if (shared) continue;
             QSize native;
-            d->mediaPicture(c, 0, lane, 0, 0, ctx, &native); // decodes, converts nothing
+            d->mediaPicture(c, first, lane, 0, 0, ctx, &native); // decodes, converts nothing
         }
     }
 }
@@ -4476,6 +4506,12 @@ Renderer::Stats Renderer::stats() const
     s.echoHistoryBytes = d->echoHistory.bytes();
     std::lock_guard lock(d->sourceMutex);
     s.sourcesOpen = int(d->sources.size());
+    for (const auto& [key, source] : d->sources)
+        if (source.video && source.video->reader) {
+            const auto reader = source.video->reader->stats();
+            s.seeks += reader.seeks;
+            s.decoded += reader.decoded;
+        }
     return s;
 }
 
