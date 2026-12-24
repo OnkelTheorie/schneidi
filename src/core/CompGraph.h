@@ -174,6 +174,10 @@ int layerCameraOf(const EffectInstance& e, const CompGraph& g, int node, const C
 // trackers those cameras follow, for the nodes in `nodes` (check and info count them as used)
 QSet<int> valueReads(const EffectInstance& e, const CompGraph& g, const QVector<int>& nodes, const Clip* clip = nullptr);
 
+// The clip's graph has an echo of the clip's own picture, but the clip has no pictures of other times to make copies of
+// (an adjustment clip: the frame below it; a compound clip): the echo lays no copies there (op comp/node, check, UI)
+bool echoWithoutCopies(const Clip& c);
+
 // Every file the graph reads (fileKeys of its nodes: media, LUTs, textures), in node order, without duplicates
 QStringList mediaPaths(const EffectInstance& e);
 // Calls fn for every non-empty file value (fileKeys) with its full key "n<id>.<key>"; a changed path is stored

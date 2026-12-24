@@ -504,6 +504,41 @@ void testTransparent()
     CHECK(same(b, 0.5, "transparent"));
 }
 
+// ---- an effect that cuts the picture out (key, clip shape): what goes is the background, black on an opaque output,
+// with and without a transform; a faint title above stays faint there ----
+void testCutOut()
+{
+    std::printf("cut out by an effect\n");
+    Clip faint = redSquare(3, 0, 40); // over the green and the blue band
+    faint.title.color = QColor(255, 255, 255);
+    faint.transform.opacity = 20;
+    Clip key = adjustment(2, 10, 10);
+    EffectRegistry::add(key, "chromakey");
+    EffectRegistry::instance(key, "chromakey")->params["color"] = QColor(0, 255, 0);
+    Clip zoomed = key;
+    zoomed.transform.zoomX = zoomed.transform.zoomY = 1.001;
+    for (const Clip& a : {key, zoomed}) {
+        const QImage img = render(scene(a, {faint}), 12);
+        if (!CHECK(!img.isNull())) return;
+        CHECK(is(img, 100, 20, qRgb(0, 0, 0)));     // keyed
+        CHECK(is(img, 145, 90, qRgb(51, 51, 51)));  // the title at 20 % over it
+        CHECK(is(img, 175, 90, qRgb(51, 51, 255))); // and over what stayed
+        CHECK_EQ(qAlpha(img.pixel(100, 20)), 255);
+    }
+    // A cut-out clip half on: half the picture below, half black
+    Clip half = key;
+    half.transform.opacity = 50;
+    CHECK(is(render(scene(half), 12), 100, 20, qRgb(0, 128, 0)));
+    Clip shape = adjustment(2, 10, 10);
+    EffectRegistry::add(shape, "clip_shape");
+    EffectRegistry::instance(shape, "clip_shape")->params["shape"] = "ellipse";
+    const QImage cut = render(scene(shape), 12);
+    CHECK(is(cut, 3, 3, qRgb(0, 0, 0)) && is(cut, 145, 90, qRgb(0, 255, 0)));
+    // A transparent output stays transparent there
+    const Both b = renderBoth(scene(key), 12, true);
+    CHECK_EQ(qAlpha(b.cpu.pixel(100, 20)), 0);
+}
+
 // ---- project file: round trip, the file's form ----
 void testProjectFile(const QString& dir)
 {
@@ -723,6 +758,7 @@ int main(int argc, char** argv)
     testCompound();
     testStacked();
     testTransparent();
+    testCutOut();
     testProjectFile(tmp.path());
     testEditor();
     testEditorBelowTitles();

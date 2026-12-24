@@ -18,6 +18,8 @@
 #include "core/TimelineOps.h"
 #include "engine/RenderCache.h"
 #include "engine/picture/CodeScene.h"
+#include "core/CompGraph.h"
+#include "core/EffectRegistry.h"
 
 #include <QApplication>
 #include <QCryptographicHash>
@@ -607,6 +609,45 @@ void testCacheKey()
     CHECK(RenderCache::key(c, kFormat) != before);
 }
 
+// An echo on a code clip: its copies are of the words and the trust of now, not of when the frames were first made
+void testEchoHistory()
+{
+    CodeTrust::resetForTests();
+    const QString source = body("ctx.fillStyle = input.words.length > 1 ? '#0000ff' : '#ff0000'; ctx.fillRect(t * 250, 0, 10, h); // echo");
+    Clip c = codeClip(1, source);
+    EffectRegistry::add(c, ::Comp::kEffectId);
+    CompGraph g;
+    g.nodes << CompNode{1, "clip", QPointF()} << CompNode{2, "echo", QPointF()};
+    g.links << CompLink{1, 2, "src"};
+    g.out = 2;
+    EffectInstance& e = *EffectRegistry::instance(c, ::Comp::kEffectId);
+    ::Comp::setGraph(e, g);
+    e.params["n2.delay"] = 0.12;
+    e.params["n2.opacity"] = 1.0;
+    const auto timesOf = [](int words) {
+        auto t = std::make_shared<CodeTimes>();
+        for (int i = 0; i < words; ++i) t->words << CodeTimes::Word{i, i + 1, "a"};
+        t->key = QByteArray::number(words);
+        return CodeTimesRef{t};
+    };
+    c.title.code.times = timesOf(1);
+    Options o;
+    o.format = kFormat;
+    o.mode = Mode::Preview;
+    o.gpu = false;
+    Renderer r(timelineOf({c}), o);
+    for (int f = 5; f <= 14; ++f) r.render(f); // not trusted yet: the panel
+    CodeTrust::trustScript(source);
+    r.update(timelineOf({c}));
+    CHECK(r.render(15).toImage() == Renderer(timelineOf({c}), o).render(15).toImage());
+    for (int f = 5; f <= 14; ++f) r.render(f);
+    c.title.code.times = timesOf(2);
+    r.update(timelineOf({c}));
+    const QImage after = r.render(15).toImage();
+    CHECK(after == Renderer(timelineOf({c}), o).render(15).toImage());
+    CHECK(at(after, 125, 90, kBlue)); // the copy of frame 12
+}
+
 // The pace check counts a code clip as moving (else every one was "5 s without a cut, zoom or text")
 void testPace()
 {
@@ -735,7 +776,7 @@ int main(int argc, char** argv)
     const std::pair<const char*, void (*)()> parts[] = {
         {"commands", testCommands}, {"determinism", testDeterminism}, {"facade", testFacade}, {"limits", testLimits}, {"output", testOutputLimits},
         {"watchdog", testWatchdog}, {"errors", testErrors}, {"trust", testTrustLanguage}, {"neighbours", testNeighbours}, {"nested", testNestedSize},
-        {"cache", testCacheKey}, {"render", testRender}, {"pace", testPace}, {"file", testFile}, {"editor", testEditor},
+        {"cache", testCacheKey}, {"echo", testEchoHistory}, {"render", testRender}, {"pace", testPace}, {"file", testFile}, {"editor", testEditor},
         {"scenes", testScenes}};
     for (const auto& [name, run] : parts) // one alone: test_code_clip <name>
         if (argc < 2 || QByteArray(argv[1]) == name) run();
