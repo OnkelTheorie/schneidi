@@ -6,6 +6,7 @@
 // of the original -> the project file does not need to know anything about proxies. Export always uses the originals.
 // A note next to each proxy (<hash>.json) names its original; cleaning up the folder: engine/ProxyCleanup.
 
+#include "engine/FileStamp.h"
 #include "engine/HdrTone.h"
 
 #include <QElapsedTimer>
@@ -160,12 +161,18 @@ private:
                 const QStringList& softwareArgs, double durationUs, const QString& error);
     void onOutput();
     void onFinished(int exitCode, bool crashed);
+    void lookAtChanged();
     void stopCurrent();
 
     bool m_enabled = true;
     QStringList m_queue;
     QString m_current;               // original whose proxy is currently being created
     QSet<QString> m_removing;        // originals whose proxy is deleted after a retry (file still open): not used meanwhile
+    FileStamp::Stamp m_currentSource; // the original when its proxy was begun
+    // Originals replaced while their proxy was made: ffmpeg may have read the old file to its end, so that one is thrown
+    // away and made anew once the file holds still (looked at every FileStamp::kSettleMs)
+    QHash<QString, FileStamp::Stamp> m_changed;
+    class QTimer* m_changedTimer = nullptr;
     QString m_currentPart;           // half-finished file (only renamed at the end)
     QString m_currentHardwareCodec;  // non-empty when the running ffmpeg uses a hardware encoder
     QStringList m_currentSoftwareArgs; // fallback ffmpeg arguments if the hardware run fails

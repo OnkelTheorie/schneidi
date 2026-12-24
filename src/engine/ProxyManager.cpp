@@ -402,6 +402,10 @@ QStringList ProxyManager::programFilters(const QString& program) { return listFi
 ProxyManager::ProxyManager(QObject* parent) : QObject(parent)
 {
     m_enabled = QSettings().value(kSettingKey, true).toBool();
+    m_changedTimer = new QTimer(this);
+    m_changedTimer->setSingleShot(true);
+    m_changedTimer->setInterval(FileStamp::kSettleMs);
+    connect(m_changedTimer, &QTimer::timeout, this, &ProxyManager::lookAtChanged);
     m_paceTimer = new QTimer(this);
     m_paceTimer->setInterval(50);
     connect(m_paceTimer, &QTimer::timeout, this, &ProxyManager::pace);
@@ -515,6 +519,13 @@ QString proxyPathOf(const QString& original, int maxSize, bool hdr)
     return ProxyManager::cacheDir() + "/" + hash + ".mp4";
 }
 
+FileStamp::Stamp stampOf(const QString& path) // the disk's now, whether it has settled or not
+{
+    const QFileInfo fi(path);
+    if (!fi.exists()) return {};
+    return {fi.size(), fi.lastModified().toMSecsSinceEpoch()};
+}
+
 } // namespace
 
 QString ProxyManager::proxyPath(const QString& original, int maxSize)
@@ -556,13 +567,13 @@ void ProxyManager::setEnabled(bool on)
 
 bool ProxyManager::isPending(const QString& original) const
 {
-    return original == m_current || m_queue.contains(original);
+    return original == m_current || m_queue.contains(original) || m_changed.contains(original);
 }
 
 int ProxyManager::progressOf(const QString& original) const
 {
     if (original == m_current) return m_progress;
-    return m_queue.contains(original) ? 0 : -1;
+    return isPending(original) ? 0 : -1;
 }
 
 void ProxyManager::generate(const QStringList& originals)
@@ -699,7 +710,7 @@ void ProxyManager::cancel(const QStringList& originals)
 {
     bool changed = false;
     for (const QString& p : originals) {
-        if (m_queue.removeAll(p) > 0) {
+        if (m_queue.removeAll(p) + qsizetype(m_changed.remove(p)) > 0) {
             changed = true;
             emit proxyChanged(p);
         }
@@ -717,7 +728,7 @@ void ProxyManager::cancel(const QStringList& originals)
 void ProxyManager::cancelAll()
 {
     ++m_importRun; // files of an import still being read are not queued afterwards
-    QStringList all = m_queue;
+    QStringList all = m_queue + m_changed.keys();
     if (!m_current.isEmpty()) all << m_current;
     cancel(all);
 }
@@ -812,6 +823,21 @@ void ProxyManager::stopCurrent()
     m_progress = 0;
 }
 
+void ProxyManager::lookAtChanged()
+{
+    QStringList again;
+    for (const QString& p : m_changed.keys()) {
+        const FileStamp::Stamp stamp = stampOf(p);
+        if (stamp == m_changed.value(p) || stamp.size < 0) again << p;
+        else m_changed.insert(p, stamp);
+    }
+    for (const QString& p : std::as_const(again)) m_changed.remove(p);
+    if (!m_changed.isEmpty()) m_changedTimer->start();
+    if (again.isEmpty()) return;
+    generate(again);
+    for (const QString& p : std::as_const(again)) emit proxyChanged(p); // (gone, or already there: no longer waiting)
+}
+
 void ProxyManager::startNext()
 {
     if (!m_current.isEmpty()) return;
@@ -831,6 +857,7 @@ void ProxyManager::startNext()
     }
     const QString original = m_queue.takeFirst();
     m_current = original;
+    m_currentSource = stampOf(original);
     // A name of its own: another schneidi on the same cache (a second window, the app and a CLI) making the proxy of
     // the same file at once writes its own part file - two ffmpegs in one file would give a broken proxy
     m_currentSize = maxSize();
@@ -949,8 +976,17 @@ void ProxyManager::onFinished(int exitCode, bool crashed)
         m_process = nullptr;
     }
 
+    const FileStamp::Stamp source = stampOf(original);
+    if (source.size >= 0 && !(source == m_currentSource)) {
+        stopCurrent(); // throws the part file away
+        m_changed.insert(original, source);
+        m_changedTimer->start();
+        emit progress(original, 0);
+        startNext();
+        return;
+    }
     const QString target = proxyPath(original, m_currentSize); // the size it was made at
-    if (!crashed && exitCode == 0 && QFileInfo(part).size() > 0) {
+    if (!crashed && exitCode == 0 && source.size >= 0 && QFileInfo(part).size() > 0) {
         m_current.clear();
         m_currentPart.clear();
         m_currentHardwareCodec.clear();

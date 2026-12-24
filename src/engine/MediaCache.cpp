@@ -875,7 +875,8 @@ void MediaCache::waveLoop()
         w->frames = length;
         w->complete = true;
         publish(w);
-        saveWave(cacheFile, base, length);
+        // A read failed (a network share gone): there may be silence where there is sound. Shown, but read anew next time
+        if (reader->stats().readErrors == 0) saveWave(cacheFile, base, length);
     }
 }
 
@@ -988,5 +989,6 @@ void MediaCache::routedWave(const QString& key, const QString& path, int stream,
     if (dropped(path, gen, fileGen)) return; // the last reads may have ended early, silence in the peaks
     // Saved for the other routings of the stream (and later sessions); the decoded channels are freed on return.
     // Without a writable cache another routing decodes again.
-    if (publish(base, length, true)) saveChannelPeaks(cacheFile, length, base);
+    // After a failed read there may be silence where there is sound: not saved.
+    if (publish(base, length, true) && reader->stats().readErrors == 0) saveChannelPeaks(cacheFile, length, base);
 }

@@ -223,6 +223,8 @@ Engine::Engine(QObject* parent)
     });
     connect(m_proxies, &ProxyManager::qualityChanged, this, reshowSource);
     connect(m_proxies, &ProxyManager::enabledChanged, this, reshowSource);
+    m_recheckTimer.setSingleShot(true);
+    connect(&m_recheckTimer, &QTimer::timeout, this, &Engine::lookAtFiles);
     m_stampObserver = FileStamp::addObserver([this, resolved = m_resolved](const QString& path) {
         {
             std::lock_guard lock(resolved->mutex);
@@ -273,13 +275,12 @@ void Engine::lookAtFiles()
         QMetaObject::invokeMethod(qApp, [self, wait] {
             // A file still being written (or just overwritten): look again once it may have settled - a few rounds;
             // one that keeps growing (a recorder's output) waits for the next activation
-            if (!self || self->m_recheckQueued || self->m_recheckRounds >= kRecheckRounds) return;
-            ++self->m_recheckRounds;
-            self->m_recheckQueued = true;
-            QTimer::singleShot(wait + 200, self, [self] {
-                self->m_recheckQueued = false;
-                self->lookAtFiles();
-            });
+            if (!self) return;
+            QTimer& timer = self->m_recheckTimer;
+            // One waiting for a file that settles slowly does not hold up another that changed since
+            if (timer.isActive() ? timer.remainingTime() <= wait + 200 : self->m_recheckRounds >= kRecheckRounds) return;
+            if (!timer.isActive()) ++self->m_recheckRounds;
+            timer.start(wait + 200);
         }, Qt::QueuedConnection);
     });
 }

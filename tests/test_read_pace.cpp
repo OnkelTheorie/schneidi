@@ -8,6 +8,7 @@
 #include "engine/FilmstripStore.h"
 #include "engine/MediaCache.h"
 #include "engine/NetworkDrive.h"
+#include "engine/OpenMedia.h"
 #include "engine/ProxyManager.h"
 #include "engine/ReadPace.h"
 #include "engine/video/Thumbnails.h"
@@ -20,9 +21,20 @@
 #include <QThread>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <functional>
+#include <optional>
 
 namespace {
+
+std::optional<double> secondsOf(const QString& file)
+{
+    QProcess p;
+    p.start("ffprobe", {"-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file});
+    if (!p.waitForFinished(20000) || p.exitCode() != 0) return {};
+    return p.readAllStandardOutput().trimmed().toDouble();
+}
 
 bool waitFor(const std::function<bool()>& done, int ms = 20000)
 {
@@ -337,6 +349,48 @@ void proxy(const QString& film)
     NetworkDrive::pretendForTest({});
 }
 
+#if defined(Q_OS_LINUX) // (Windows does not let a file be replaced while ffmpeg reads it)
+// The original is replaced while ffmpeg still reads the old one: its proxy never shows the old film
+void replaced(const QString& film, const QString& other)
+{
+    ProxyManager::setEncoder(ProxyManager::Encoder::Software);
+    NetworkDrive::pretendForTest(QFileInfo(film).absolutePath());
+    ReadPace::setLimit({8, false});
+    ProxyManager pm;
+    pm.generate({film});
+    QProcess* ffmpeg = nullptr;
+    // (Well into the film: what it reads of its libraries counts too)
+    CHECK(waitFor([&] { return (ffmpeg = pm.findChild<QProcess*>()) && Background::bytesReadBy(*ffmpeg) > 1000000; }));
+    CHECK(std::rename(QFile::encodeName(other).constData(), QFile::encodeName(film).constData()) == 0);
+    ReadPace::setLimit({});
+    CHECK(waitFor([&] { return pm.hasProxy(film); }, 60000));
+    const std::optional<double> seconds = secondsOf(ProxyManager::proxyPath(film));
+    CHECK(seconds && std::abs(*seconds - 3) < 0.5);
+    CHECK(!pm.isPending(film));
+    NetworkDrive::pretendForTest({});
+}
+#endif
+
+// A network share gone in the middle of reading a waveform: what was read is shown, but the silence after it is not kept
+// for the next time
+void readFails(const QString& sound)
+{
+    for (const QVector<int>& channels : {QVector<int>{}, QVector<int>{0}}) {
+        const auto lastPeak = [&](int decodes) {
+            MediaCache cache;
+            std::shared_ptr<const Waveform> w;
+            CHECK(waitFor([&] { return (w = cache.waveform(sound, 0, channels)) && w->complete; }));
+            CHECK_EQ(cache.waveDecodes(), decodes);
+            return w && !w->levels.isEmpty() && w->frames > 100 ? int(w->levels[0][(w->frames - 50) * Waveform::kBucketsPerFrame]) : -1;
+        };
+        OpenMedia::failReadsForTest(QFileInfo(sound).size() / 2);
+        CHECK_EQ(lastPeak(1), 0);
+        OpenMedia::failReadsForTest(-1);
+        CHECK(lastPeak(1) > 0); // read anew
+        CHECK(lastPeak(0) > 0); // and kept
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -362,5 +416,15 @@ int main(int argc, char** argv)
     CHECK(QFile::copy(film, other));
     switching(film, other);
     proxy(film);
+    const auto tone = [&](const char* name, const char* seconds, const QStringList& more = {}) {
+        return Check::makeMedia(dir.filePath(name), QStringList{"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25", "-f", "lavfi", "-i",
+                                                                "sine=frequency=440", "-t", seconds, "-c:v", "libx264", "-preset",
+                                                                "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"} + more);
+    };
+#if defined(Q_OS_LINUX)
+    replaced(other, tone("short.mkv", "3"));
+#endif
+    const QString sound = tone("sound.mp4", "20", {"-movflags", "+faststart"});
+    readFails(sound);
     return Check::result();
 }
