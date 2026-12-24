@@ -719,6 +719,31 @@ void testAdjustment()
     CHECK(!::Comp::echoWithoutCopies(adj));
 }
 
+// ---- an export keeps the pictures as far back as the echo reaches (where there is memory), the preview 256 MB ----
+void testHistorySize()
+{
+    std::printf("history: size in an export\n");
+    Clip c = movingShape(1, 0, 60);
+    withEcho(c, {{"count", 1}, {"delay", 1.6}}); // 40 frames of 8.3 MB
+    Timeline tl = emptyTimeline();
+    TimelineOps::ensureTracks(tl, TrackKind::Video, 1);
+    tl.video[0].clips << c;
+    Picture::Options o;
+    o.format = ProjectFormat{1920, 1080, {25, 1}};
+    o.gpu = false;
+    const auto kept = [&](bool file, const char* availableMb) {
+        qputenv("SCHNEIDI_AVAILABLE_MB", availableMb);
+        o.file = file;
+        Picture::Renderer r(tl, o);
+        for (int f = 0; f < 45; ++f) r.render(f);
+        qunsetenv("SCHNEIDI_AVAILABLE_MB");
+        return double(r.stats().echoHistoryBytes) / (1 << 20);
+    };
+    CHECK(kept(true, "4000") > 40 * 7.9);
+    CHECK(kept(true, "600") <= 256);
+    CHECK(kept(false, "4000") <= 256);
+}
+
 int main(int argc, char** argv)
 {
     Check::initEnv();
@@ -740,6 +765,7 @@ int main(int argc, char** argv)
     testParallel(tmp.path());
     testHistoryTrim();
     testAdjustment();
+    testHistorySize();
     testTiming();
     return Check::result();
 }

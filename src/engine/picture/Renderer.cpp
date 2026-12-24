@@ -14,6 +14,7 @@
 #include "core/ProjectFile.h"
 #include "core/Retime.h"
 #include "core/ScrollTitle.h"
+#include "core/SystemMemory.h"
 #include "core/TimelineOps.h"
 #include "engine/BlurFill.h"
 #include "engine/ColorGrade.h"
@@ -989,6 +990,37 @@ struct Renderer::Impl {
         for (const CompNode& n : g.nodes)
             if (const Comp::NodeType* k = Comp::find(n.type); k && !k->pastInput.isEmpty()) return true;
         return false;
+    }
+    // Bytes of history an export wants: as far back as its longest echo reaches. Copies that have left it are decoded
+    // again, each with a seek back: at 1080p60 with 3 copies 0.5 s apart that took 10x the time (and more memory, in
+    // decoders). 256 MB to 1 GB, never above a quarter of the free memory
+    size_t historyWanted(const Timeline& tl) const
+    {
+        constexpr double kLeast = 256.0 * (1 << 20), kMost = 1024.0 * (1 << 20);
+        double frames = 0;
+        const auto scan = [&](const Timeline& t) {
+            for (const Track& track : t.video)
+                for (const Clip& c : track.clips) {
+                    if (!c.enabled || c.isNested() || c.isAdjustment() || !readsPast(c)) continue;
+                    const EffectInstance* comp = EffectRegistry::instance(c, ::Comp::kEffectId);
+                    CompGraph g;
+                    if (!::Comp::graphOf(*comp, &g)) continue;
+                    double sum = 0;
+                    for (const CompNode& n : g.nodes)
+                        if (n.type == QLatin1String("echo"))
+                            sum += comp->params.value(CompGraph::paramKey(n.id, "count"), 3.0).toDouble()
+                                       * comp->params.value(CompGraph::paramKey(n.id, "delay"), 0.1).toDouble() * options.format.rate.fps()
+                                   + 2.0 * options.parallelFrames;
+                    frames = std::max(frames, sum);
+                }
+        };
+        scan(tl);
+        if (tl.nested)
+            for (const Timeline& t : *tl.nested) scan(t);
+        const QSize size = options.outputSize();
+        const double want = frames * size.width() * size.height() * 4;
+        if (want <= kLeast) return size_t(kLeast);
+        return size_t(std::clamp(std::min(want, SystemMemory::read().available / 4.0), kLeast, kMost));
     }
     // The decoder lane of this thread's earlier pictures (an echo's copies): one per rendering thread, so parallel
     // export workers each go forwards on their own instead of seeking one reader back and forth
@@ -4047,6 +4079,7 @@ Renderer::Renderer(const Timeline& tl, const Options& options) : d(std::make_uni
     d->options = options;
     d->snapshot = std::make_shared<const Timeline>(tl);
     d->output = options.outputSize();
+    if (options.file) d->echoHistory.setMaxBytes(d->historyWanted(tl));
     if (options.gpu) Gpu::Service::prepare(); // the surface on the GUI thread; the context comes with the first frame
 }
 
