@@ -1161,7 +1161,8 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
                 formatId = i.id;
                 break;
             }
-        if (ext.isEmpty() && TimelineOps::soundOnly(s.project.timeline()) && HardwareEncoders::formatAvailable("mp3")) {
+        const bool asksVideo = a.contains("max_mb") || a.contains("output_color") || a.contains("height");
+        if (ext.isEmpty() && !asksVideo && TimelineOps::soundOnly(s.project.timeline()) && HardwareEncoders::formatAvailable("mp3")) {
             formatId = "mp3";
             s.notes << QStringLiteral("only sound on the timeline: format mp3");
         }

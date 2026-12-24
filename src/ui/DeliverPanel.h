@@ -7,6 +7,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <optional>
 #include <utility>
 
 class Project;
@@ -75,9 +76,13 @@ public:
     // Presets (index in presets(), -1 = custom settings): select, save/delete custom ones
     int currentPreset() const;
     void selectPreset(int index);
-    // Did the user choose the format or another setting by hand? Then a timeline with only sound no longer offers MP3
-    bool chosenByHand() const { return m_chosenByHand; }
-    void setChosenByHand(bool on) { m_chosenByHand = on; }
+    // How the format came about (kept with settings() when the window is rebuilt)
+    struct FormatChoice {
+        bool byHand = false; // the user chose a setting: a timeline with only sound no longer offers MP3
+        std::optional<RenderSettings> beforeSound; // MP3 was offered: the settings to go back to with a picture
+    };
+    FormatChoice formatChoice() const { return m_choice; }
+    void setFormatChoice(const FormatChoice& c) { m_choice = c; }
     bool savePreset(const QString& name); // same name = overwrite; built-in ones not
     bool deletePreset(int index);         // only custom ones
     const QVector<RenderPreset>& presets() const { return m_presets; }
@@ -179,8 +184,7 @@ private:
     QComboBox* m_subtitles; // Subtitles: none / burn in / SRT file (data: RenderSettings::Subtitles)
     bool m_hadRange = false;
     bool m_applying = false;
-    bool m_chosenByHand = false;
-    std::optional<RenderSettings> m_beforeSound; // MP3 was offered (suggestFormat): the video settings of before
+    FormatChoice m_choice;
     void suggestFormat(); // only sound on the timeline: MP3; a picture there again: the settings of before
     int m_wantedBits = 24; // last chosen bit depth (stays on format change, if possible)
     QPushButton* m_addBtn;

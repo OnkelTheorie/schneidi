@@ -103,5 +103,23 @@ int main(int argc, char** argv)
     ed.addTitle(0);
     show();
     CHECK_EQ(format(), QString("h265"));
+
+    // A click on a box about the timeline while MP3 is offered survives the way back; so does the way back itself when
+    // the window is rebuilt (language, theme): the new panel gets the settings and how they came about
+    project.undoStack()->undo();
+    panel.setProjectFile("/x/third.schneidi", true);
+    show();
+    CHECK_EQ(format(), QString("mp3"));
+    RenderSettings kept = panel.settings();
+    kept.keepEmptyStart = true;
+    panel.setSettings(kept);
+    DeliverPanel rebuilt(&project);
+    rebuilt.setSettings(panel.settings());
+    rebuilt.setFormatChoice(panel.formatChoice());
+    ed.addTitle(0);
+    rebuilt.show();
+    QApplication::processEvents();
+    CHECK_EQ(rebuilt.settings().format, QString("h265"));
+    CHECK(rebuilt.settings().keepEmptyStart);
     return Check::result();
 }
