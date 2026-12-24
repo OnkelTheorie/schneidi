@@ -964,6 +964,7 @@ if(MINGW)
     # every target that compiles these files (h264-proto, schneidi_lib, tests).
     set_property(SOURCE src/engine/encoder/h264/H264Encoder.cpp src/engine/encoder/h264/Lookahead.cpp
                         src/engine/encoder/h264/H264Cabac.cpp src/engine/encoder/h264/Cavlc.cpp
+                        src/engine/picture/HitTransitions.cpp # (its AVX2 rows likewise)
                  APPEND PROPERTY COMPILE_OPTIONS "-Wa,-muse-unaligned-vector-move")
 endif()
 
