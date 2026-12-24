@@ -494,7 +494,8 @@ bool VoiceoverRecorder::start(QString* error)
     const QSet<int> selected = m_editor->selection()->ids();
     const Timeline& tl = m_project->timeline();
     m_track = Voiceover::recordTrack(tl, m_armed, Voiceover::selectedTrack(tl, QVector<int>(selected.begin(), selected.end())),
-                                     m_engine->position(), INT_MAX, Voiceover::folder(m_projectPath()));
+                                     m_engine->position(), INT_MAX, Voiceover::folder(m_projectPath()),
+                                     Voiceover::buttTolerance(m_project->frameRate()));
     if (m_track < 0) {
         if (error) *error = T("Die Spur ist gesperrt.");
         return false;
@@ -541,7 +542,7 @@ void VoiceoverRecorder::begin()
     m_starting = true;
     m_engine->pause();
     // Right after the take before: start at its end (the playhead stops a frame or two off it)
-    const int tolerance = std::max(3, int(std::lround(m_project->frameRate() / 10)));
+    const int tolerance = Voiceover::buttTolerance(m_project->frameRate());
     m_from = Voiceover::buttStart(m_project->timeline(), m_track, m_pressedAt, tolerance);
     const int preroll = int(std::lround(m_settings.prerollSeconds * m_project->frameRate()));
     m_playFrom = std::max(0, m_from - preroll);

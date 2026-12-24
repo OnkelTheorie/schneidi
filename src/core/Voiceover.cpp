@@ -93,7 +93,8 @@ bool isTake(const QString& mediaPath, const QString& takes)
     return in(takes) || in(folder(QString()));
 }
 
-int recordTrack(const Timeline& tl, int armed, int selected, int from, int end, const QString& takes)
+int recordTrack(const Timeline& tl, int armed, int selected, int from, int end, const QString& takes,
+                int tolerance)
 {
     const int count = int(tl.audio.size());
     if (armed >= 0 && armed < count) return tl.audio[armed].locked ? -1 : armed;
@@ -104,7 +105,7 @@ int recordTrack(const Timeline& tl, int armed, int selected, int from, int end, 
     };
     const auto freeFrom = [&](int i) {
         for (const Clip& c : tl.audio[i].clips)
-            if (c.start < end && c.end() > from) return false;
+            if (c.start < end && c.end() > from && !(c.start < from && c.end() - from <= tolerance)) return false;
         return true;
     };
     if (selected >= 0 && selected < count && open(selected) && freeFrom(selected)) return selected;
@@ -173,6 +174,8 @@ int headLimit(const Timeline& tl, int track, int from)
             if (c.start < from) limit = std::max(limit, std::min(c.end(), from));
     return std::min(limit, std::max(0, from));
 }
+
+int buttTolerance(double fps) { return std::max(3, int(std::lround(fps / 10))); }
 
 int buttStart(const Timeline& tl, int track, int from, int tolerance)
 {

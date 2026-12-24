@@ -334,6 +334,13 @@ int main(int argc, char** argv)
         CHECK_EQ(Voiceover::recordTrack(tl, -1, 2, 60), 2);
         CHECK_EQ(Voiceover::recordTrack(tl, -1, 0, 60), 1);
         CHECK_EQ(Voiceover::recordTrack(tl, -1, 0, 100), 0); // after its clip
+        // Takes in a row: the playhead stops a frame or two before the end of the take before - still its track (the
+        // take then starts at that end, buttStart). Not further away, and not over a clip that follows.
+        CHECK_EQ(Voiceover::recordTrack(tl, -1, 0, 98, INT_MAX, {}, 3), 0);
+        CHECK_EQ(Voiceover::buttStart(tl, 0, 98, 3), 100);
+        CHECK_EQ(Voiceover::recordTrack(tl, -1, 0, 96, INT_MAX, {}, 3), 1);
+        CHECK_EQ(Voiceover::recordTrack(tl, -1, 0, 98), 1); // no tolerance (CLI: exactly at its place)
+        CHECK_EQ(Voiceover::recordTrack(tl, -1, 0, 49, INT_MAX, {}, 60), 1); // the clip starts after the playhead
         CHECK_EQ(Voiceover::recordTrack(tl, -1, -1, 10), 1);
         // Empty tracks the user named (Discord, Mikrofon …) and muted or locked ones get no take unless armed
         tl.audio[1].name = "Discord";
