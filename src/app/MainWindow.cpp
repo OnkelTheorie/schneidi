@@ -315,7 +315,15 @@ void MainWindow::buildUi()
             QMetaObject::invokeMethod(qApp, [guard, format, probed] {
                 if (!guard || guard->m_project->format() != format) return; // counted in another frame rate now
                 for (const MediaInfo& m : probed) {
+                    const auto grids = [&] {
+                        const MediaInfo* pooled = guard->m_project->mediaInfo(m.path);
+                        return pooled ? pooled->beats.size() : 0;
+                    };
+                    const auto before = grids();
                     if (!guard->m_project->refreshMedia(m)) continue;
+                    if (grids() < before)
+                        guard->statusBar()->showMessage(T("„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt")
+                                                            .arg(QFileInfo(m.path).fileName()), 15000);
                     if (const int past = guard->m_project->clipsPastEnd(m.path); past > 0)
                         guard->statusBar()->showMessage(
                             past == 1 ? T("%1 ist jetzt kürzer: 1 Clip reicht über sein Ende hinaus").arg(QFileInfo(m.path).fileName())

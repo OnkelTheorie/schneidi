@@ -202,7 +202,7 @@ Beats::Result songBeats(const ProjectFormat& f, const MediaInfo& m, int stream, 
         failIfCanceled(); // nothing cached
         if (!decoded || !features) fail("NO_AUDIO", "could not decode the audio of " + m.path);
         r = Beats::analyze(features->take());
-        storeSongBeats(m.path, stream, *r);
+        if (beatsKey(m.path, stream) == key) storeSongBeats(m.path, stream, *r); // not when it was overwritten meanwhile
     }
     if (!r->found || r->period <= 0)
         fail("NO_BEAT", QString("no beat found in %1 (silence, or shorter than four beats)").arg(QFileInfo(m.path).fileName()));
