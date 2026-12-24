@@ -326,7 +326,6 @@ int main(int argc, char* argv[])
     // No window, no sound: titles still need Qt's painting (fonts), hence a GUI application on the offscreen platform
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
     GpuAdapter::applyToQt(); // Windows: the high performance card for the picture engine and the decoder
-    GpuAdapter::logChoice();
     const QStringList given = commandLine(argc, argv);
     int qtArgc = argc > 0 ? 1 : 0; // Qt sees no options of ours (see commandLine)
     QGuiApplication app(qtArgc, argv);
@@ -347,6 +346,7 @@ int main(int argc, char* argv[])
     // Progress notes ("Export: libx264, 12 threads ...") only with --verbose; warnings and errors always go to stderr
     if (verbose) qputenv("SCHNEIDI_VERBOSE", "1");
     else QLoggingCategory::setFilterRules(QStringLiteral("*.debug=false\n*.info=false"));
+    GpuAdapter::logChoice(); // (after the filter: a note, not for every call's stderr)
     if (args.isEmpty() || args.first() == "--help" || args.first() == "-h") args = {"help"};
     if (args.first() == "--version") {
         print({{"ok", true}, {"version", QCoreApplication::applicationVersion()}, {"api_version", Cli::ApiVersion}}, pretty);
