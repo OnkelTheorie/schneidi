@@ -211,6 +211,9 @@ public:
     // s264's speed stage the finished render used (-1 = another encoder)
     int ownSpeed() const { return m_ownSpeed; }
     QString note() const { return m_note; }
+    // After finished(): code clips whose script failed in this export, one line each (the file shows the error's panel
+    // there; the CLI names them in code_errors); empty = none
+    QString codeNote() const { return m_codeNote; }
     // The chapters of the last start() (ExportSettings::chapters/chaptersPath; empty = none: no named marker in the
     // range, or not asked for)
     const QVector<Chapters::Chapter>& chapters() const { return m_chapters; }
@@ -338,7 +341,8 @@ private:
     bool m_shortLookahead = false; // lowMemoryOptions (shortLookahead or lowMemoryLookahead)
     qint64 m_availableBytes = 0; // free RAM when the export started (0 = unknown): s264's first pass budget
     int m_targetBitrateK = 0;      // quality "like source" (ExportSettings::sourceQuality), 0 = crf
-    QString m_usedCodec, m_note;
+    QString m_usedCodec, m_note, m_codeNote;
+    QMap<int, QString> m_codeClips; // of the last start(): id -> where it is, for codeNote()
     QVector<Picture::SkippedEffect> m_skipped;
     QTimer m_timer;
     int m_length = 0;

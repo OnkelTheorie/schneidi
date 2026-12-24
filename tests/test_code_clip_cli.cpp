@@ -9,10 +9,12 @@
 #include "cli/Guide.h"
 #include "core/CodeTrust.h"
 #include "core/ProjectFile.h"
+#include "engine/Exporter.h"
 #include "engine/picture/CodeScene.h"
 
 #include "check.h"
 
+#include <QEventLoop>
 #include <QDir>
 #include <QGuiApplication>
 #include <QImage>
@@ -303,6 +305,35 @@ int main(int argc, char** argv)
         return QImage(r["frames"].toArray().first().toObject()["file"].toString()).pixelColor(80, 45);
     };
     CHECK(near(fileColor(out), Qt::red));
+
+    // A script that fails in one frame `op code` did not try: the answer says so, the app's exporter too
+    const int late = noteOf(edit({{"op", "code"}, {"at", 0}, {"duration", "4s"}, {"code", "function draw(ctx, t) {\n  if (Math.round(t * 25) === 7) late();\n}"}}))["code"].toInt();
+    const QJsonObject bad = run("render", {{"project", g_project}, {"out", dir.filePath("late.mp4")}, {"to", "1s"}});
+    CHECK(bad["code_errors"].toArray().size() == 1 && bad["code_errors"].toArray()[0].toObject()["clip"].toInt() == late);
+    CHECK(bad["code_errors_hint"].toString().contains("NOT right"));
+    {
+        ProjectData d;
+        QString error;
+        CHECK(ProjectFile::load(g_project, &d, &error));
+        ExportSettings es;
+        es.format = d.format;
+        es.path = dir.filePath("app.mp4");
+        es.videoCodec = "libx264";
+        es.to = 24;
+        Exporter ex;
+        QEventLoop loop;
+        bool done = false, ok = false;
+        QObject::connect(&ex, &Exporter::finished, &loop, [&](bool good, const QString&) {
+            ok = good;
+            done = true;
+            loop.quit();
+        });
+        CHECK(ex.start(d.timeline, es, &error));
+        if (!done) loop.exec();
+        CHECK(ok && ex.codeNote().contains("line 2"));
+        std::printf("       %s\n", qPrintable(ex.codeNote()));
+    }
+    edit({{"op", "delete"}, {"clips", QJsonArray{late}}});
 
     // A picture gone since: check names the clip, render its error (the op itself refuses such a script)
     CHECK(!QJsonDocument(run("check", {{"source", g_project}})).toJson().contains("code_error"));

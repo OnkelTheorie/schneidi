@@ -516,6 +516,8 @@ void RenderQueue::onExportFinished(bool ok, const QString& message)
     // Done: the encoder note (e.g. hardware encoder fell back to software) stays with the job, and a size limit still
     // missed after the retry
     QString note = m_canceling ? QString() : ok ? m_exporter->note() : message;
+    if (ok && !m_canceling && !m_exporter->codeNote().isEmpty()) // the file shows an error's panel: first of all
+        note = note.isEmpty() ? m_exporter->codeNote() : m_exporter->codeNote() + "\n" + note;
     if (ok && !m_canceling)
         if (const auto it = std::find_if(m_project->renderQueue().cbegin(), m_project->renderQueue().cend(),
                                          [id](const RenderJob& j) { return j.id == id; });

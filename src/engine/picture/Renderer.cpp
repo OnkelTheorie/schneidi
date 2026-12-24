@@ -2017,6 +2017,8 @@ struct Renderer::Impl {
         at.duration = (c.in + c.length()) / fps;
         at.fps = fps;
         at.clip = c.id;
+        at.file = options.file;
+        at.cancel = t_hints ? t_hints->cancel : nullptr;
         at.size = QSizeF(ctx.PW, ctx.PH);
         // An export in another size scaled the timeline (positions, title sizes): the script keeps the project's
         // pixels, in another frame shape as many as its short side has (like scaleTimeline sizes titles)

@@ -47,7 +47,7 @@ beats of the music under it (strong = first of a bar). Seconds of `t`, to the fr
 **Language**: ES2016 plus `??`, `?.`, `at`, `flat`, `replaceAll`, `Object.fromEntries`. Not there: `{...object}` and
 `{a, ...rest}` (lists `[...a]` work), `catch {` without `(e)`, class fields, `??=`, async.
 
-**Limits**: 2 s per picture (then it is stopped), lists and texts up to 1,000,000 entries each, no files, no network. Memory as a whole is not limited: keep what a picture builds small.
+**Limits**: 2 s per picture (then it is stopped; `render` waits up to 30 s), lists and texts up to 1,000,000 entries each, no files, no network. Memory as a whole is not limited: keep what a picture builds small.
 `frames` and `render` name failing clips in `code_errors`, `check` as `code_error`. Aim for under 15 ms per
 picture (`ms_per_frame` in the answer); large `shadowBlur` on many shapes is what costs.
 

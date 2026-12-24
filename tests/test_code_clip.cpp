@@ -32,6 +32,8 @@
 #include <QTemporaryDir>
 #include <QUndoStack>
 
+#include <atomic>
+#include <chrono>
 #include <thread>
 
 using namespace Picture;
@@ -609,6 +611,64 @@ void testCacheKey()
     CHECK(RenderCache::key(c, kFormat) != before);
 }
 
+// An export waits for a slow script (the preview does not), stops an endless one and a canceled one, and says what failed
+void testExport()
+{
+    CodeTrust::resetForTests();
+    const auto busy = [](int n, const QString& more) {
+        return body(QString("let x = 0; for (let i = 0; i < %1; i++) x += Math.sqrt(i); ctx.fillStyle = x < 0 ? '#000000' : '#00ff00'; ctx.fillRect(0, 0, w, h); %2").arg(n).arg(more));
+    };
+    // About 160 ms of work on this computer, whatever it is
+    QElapsedTimer clock;
+    clock.start();
+    CHECK(drawn(style(busy(200000, "// pace"))).outcome.ok);
+    const QString slow = busy(int(200000 * 160.0 / std::max(1.0, clock.nsecsElapsed() / 1e6)), "// slow");
+    CodeTrust::trustScript(slow);
+    CodeScene::setTimeLimit(40);
+    Options o;
+    o.format = kFormat;
+    o.gpu = false;
+    const Timeline tl = timelineOf({codeClip(1, slow, 6)});
+    {
+        Renderer r(tl, o); // a preview's limit
+        for (int f = 0; f < 3; ++f) CHECK(!at(r.render(f).toImage(), 160, 20, kLime, 40));
+        CHECK(CodeScene::lastError(1, tl.video[0].clips[0].title.code).timeout);
+    }
+    o.file = true;
+    o.parallelFrames = 3;
+    {
+        Renderer r(tl, o); // the preview's strikes do not count here
+        std::vector<QImage> out(3);
+        std::vector<std::thread> pool;
+        for (int f = 0; f < 3; ++f) pool.emplace_back([&, f] { out[size_t(f)] = r.render(f).toImage(); });
+        for (std::thread& t : pool) t.join();
+        for (const QImage& img : out) CHECK(!img.isNull() && at(img, 160, 20, kLime));
+        CHECK(CodeScene::lastFileError(1).ok);
+    }
+    const QString endless = body("while (true) {} // file");
+    CodeTrust::trustScript(endless);
+    const Timeline stuck = timelineOf({codeClip(2, endless, 6)});
+    clock.restart();
+    Renderer r(stuck, o);
+    for (int f = 0; f < 5; ++f) CHECK(!r.render(f).isNull());
+    CHECK(clock.elapsed() >= 2 * 40 * CodeScene::kFilePatience - 50 && clock.elapsed() < 4 * 40 * CodeScene::kFilePatience);
+    CHECK(CodeScene::lastFileError(2).timeout);
+    // Canceled: soon, and no error of the script
+    CodeScene::setTimeLimit(2000);
+    CodeScene::forgetFileError(2);
+    std::atomic<bool> cancel{false};
+    RenderHints hints;
+    hints.cancel = &cancel;
+    clock.restart();
+    std::thread later([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        cancel = true;
+    });
+    CHECK(r.render(0, hints).isNull());
+    later.join();
+    CHECK(clock.elapsed() < 2000 && CodeScene::lastFileError(2).ok);
+}
+
 // An echo on a code clip: its copies are of the words and the trust of now, not of when the frames were first made
 void testEchoHistory()
 {
@@ -776,7 +836,7 @@ int main(int argc, char** argv)
     const std::pair<const char*, void (*)()> parts[] = {
         {"commands", testCommands}, {"determinism", testDeterminism}, {"facade", testFacade}, {"limits", testLimits}, {"output", testOutputLimits},
         {"watchdog", testWatchdog}, {"errors", testErrors}, {"trust", testTrustLanguage}, {"neighbours", testNeighbours}, {"nested", testNestedSize},
-        {"cache", testCacheKey}, {"echo", testEchoHistory}, {"render", testRender}, {"pace", testPace}, {"file", testFile}, {"editor", testEditor},
+        {"cache", testCacheKey}, {"echo", testEchoHistory}, {"export", testExport}, {"render", testRender}, {"pace", testPace}, {"file", testFile}, {"editor", testEditor},
         {"scenes", testScenes}};
     for (const auto& [name, run] : parts) // one alone: test_code_clip <name>
         if (argc < 2 || QByteArray(argv[1]) == name) run();

@@ -72,10 +72,11 @@ struct Record {
 };
 bool sameShape(const Moment& a, const Moment& b) { return a.size == b.size && a.fps == b.fps && a.duration == b.duration; }
 std::mutex g_recordMutex;
-QHash<int, Record>& records()
+// file = of an export's pictures: two timeouts in the preview do not decide what an export (more time) shows
+QHash<int, Record>& records(bool file)
 {
-    static QHash<int, Record> r;
-    return r;
+    static QHash<int, Record> preview, exported;
+    return file ? exported : preview;
 }
 QString keyOf(const CodeStyle& c)
 {
@@ -87,16 +88,17 @@ QString keyOf(const CodeStyle& c)
     return QString::number(c.seed) + QLatin1Char('|') + QString::fromLatin1(c.times.key()) + QLatin1Char('|') + files
            + QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(c.values)).toJson(QJsonDocument::Compact)) + c.source;
 }
-Record recordOf(int clip, const CodeStyle& c) // g_recordMutex held
+Record recordOf(int clip, const CodeStyle& c, bool file) // g_recordMutex held
 {
-    const auto it = records().constFind(clip);
-    return it != records().cend() && it->key == keyOf(c) ? *it : Record{};
+    const auto it = records(file).constFind(clip);
+    return it != records(file).cend() && it->key == keyOf(c) ? *it : Record{};
 }
 void noteError(const CodeStyle& c, const Moment& at, const Outcome& o)
 {
     std::lock_guard lock(g_recordMutex);
-    if (records().size() > 200) records().clear();
-    Record& r = records()[at.clip];
+    auto& all = records(at.file);
+    if (!at.file && all.size() > 200) all.clear(); // (an export's are cleared as the next one starts)
+    Record& r = all[at.clip];
     if (const QString key = keyOf(c); r.key != key || !sameShape(r.at, at)) r = Record{key, at, {}, 0};
     const bool first = r.last.ok;
     r.last = o;
@@ -117,12 +119,24 @@ int timeLimit() { return g_limit; }
 Outcome lastError(int clip, const CodeStyle& code)
 {
     std::lock_guard lock(g_recordMutex);
-    return recordOf(clip, code).last;
+    const Outcome o = recordOf(clip, code, false).last;
+    return o.ok ? recordOf(clip, code, true).last : o;
 }
 void retry(int clip)
 {
     std::lock_guard lock(g_recordMutex);
-    records().remove(clip);
+    records(false).remove(clip);
+    records(true).remove(clip);
+}
+Outcome lastFileError(int clip)
+{
+    std::lock_guard lock(g_recordMutex);
+    return records(true).value(clip).last;
+}
+void forgetFileError(int clip)
+{
+    std::lock_guard lock(g_recordMutex);
+    records(true).remove(clip);
 }
 
 Images readImages(const CodeStyle& code, bool standIn)
@@ -160,7 +174,8 @@ public:
         static Watchdog* w = new Watchdog;
         return *w;
     }
-    quint64 arm(QJSEngine* js, int ms)
+    // cancel (may be null, valid until disarm): stops it too
+    quint64 arm(QJSEngine* js, int ms, const std::atomic<bool>* cancel)
     {
         std::lock_guard lock(m_mutex);
         if (!m_started) {
@@ -168,7 +183,7 @@ public:
             m_started = true;
         }
         const quint64 id = ++m_last;
-        m_entries[id] = {js, Clock::now() + std::chrono::milliseconds(ms), false};
+        m_entries[id] = {js, Clock::now() + std::chrono::milliseconds(ms), cancel, false};
         m_wake.notify_one();
         return id;
     }
@@ -187,6 +202,7 @@ private:
     struct Entry {
         QJSEngine* js;
         Clock::time_point until;
+        const std::atomic<bool>* cancel;
         bool fired;
     };
     void run()
@@ -197,10 +213,10 @@ private:
             const auto now = Clock::now();
             for (auto& [id, e] : m_entries) {
                 if (e.fired) continue;
-                if (e.until <= now) {
+                if (e.until <= now || (e.cancel && e.cancel->load())) {
                     e.fired = true;
                     e.js->setInterrupted(true); // may be called from any thread
-                } else next = std::min(next, e.until);
+                } else next = std::min(next, e.cancel ? std::min(e.until, now + std::chrono::milliseconds(50)) : e.until);
             }
             if (next == Clock::time_point::max()) m_wake.wait(lock);
             else m_wake.wait_until(lock, next);
@@ -292,10 +308,21 @@ Outcome outcomeOf(const QJSValue& e, int lines)
     return failed(text.left(300), line);
 }
 
-Outcome timedOut()
+// How long one picture may take and what stops it earlier
+struct Patience {
+    int ms = g_limit;
+    const std::atomic<bool>* cancel = nullptr;
+};
+
+Outcome stopped(const Patience& p)
 {
+    if (p.cancel && p.cancel->load()) {
+        Outcome o = failed(QStringLiteral("canceled"));
+        o.timeout = o.canceled = true;
+        return o;
+    }
     Outcome o = failed(QStringLiteral("stopped after %1 s for one picture (an endless loop, or far too much to draw)")
-                           .arg(g_limit / 1000.0));
+                           .arg(p.ms / 1000.0));
     o.timeout = true;
     return o;
 }
@@ -303,10 +330,10 @@ Outcome timedOut()
 // Runs `call` with the time limit. A stopped engine is thrown away (stopped = the caller must not use it again)
 // `read` looks at the result within the limit too: getters and toString() of a script are script as well, and so is the
 // text of an error
-Outcome limited(Host& h, int lines, const std::function<QJSValue()>& call, QJSValue* result = nullptr,
+Outcome limited(Host& h, int lines, const Patience& patience, const std::function<QJSValue()>& call, QJSValue* result = nullptr,
                 const std::function<Outcome(const QJSValue&)>& read = {})
 {
-    const quint64 id = Watchdog::instance().arm(&h.js, g_limit);
+    const quint64 id = Watchdog::instance().arm(&h.js, patience.ms, patience.cancel);
     const QJSValue r = call();
     Outcome o;
     if (!h.js.isInterrupted()) {
@@ -314,7 +341,7 @@ Outcome limited(Host& h, int lines, const std::function<QJSValue()>& call, QJSVa
         else if (read) o = read(r);
         h.js.catchError(); // one thrown while reading
     }
-    if (Watchdog::instance().disarm(id)) return timedOut();
+    if (Watchdog::instance().disarm(id)) return stopped(patience);
     if (o.ok && result) *result = r;
     return o;
 }
@@ -356,7 +383,7 @@ Outcome readParams(const QJSValue& declared, QVector<Param>& out)
 }
 
 // The script compiled in this thread's engine (kept for the next pictures)
-Host::Script script(const QString& source)
+Host::Script script(const QString& source, const Patience& patience = {})
 {
     Host& h = host();
     Host::Script s;
@@ -376,10 +403,10 @@ Host::Script script(const QString& source)
     const QString wrapped = QLatin1String("(function(){\"use strict\";") + source
                             + QLatin1String("\n;return {draw: typeof draw === \"undefined\" ? undefined : draw, "
                                             "params: typeof params === \"undefined\" ? {} : params}})");
-    s.outcome = limited(h, lines, [&] { return h.js.evaluate(wrapped, QStringLiteral("scene")); }, &s.factory);
+    s.outcome = limited(h, lines, patience, [&] { return h.js.evaluate(wrapped, QStringLiteral("scene")); }, &s.factory);
     if (s.outcome.ok && !s.factory.isCallable()) s.outcome = failed(QStringLiteral("the script closes more brackets than it opens"));
     if (s.outcome.ok) {
-        s.outcome = limited(h, lines, [&] {
+        s.outcome = limited(h, lines, patience, [&] {
             h.seed.call({1});
             return h.params.call({s.factory});
         }, nullptr,
@@ -417,13 +444,15 @@ QString why() { return {}; }
 
 Outcome draw(QPainter& painter, const CodeStyle& code, const Moment& at, const Images& images)
 {
-    Host::Script s = script(code.source);
+    Patience patience;
+    if (at.file) patience = {patience.ms * kFilePatience, at.cancel};
+    Host::Script s = script(code.source, patience);
     if (!s.outcome.ok) return s.outcome;
     Host& h = host();
     painter.save();
     painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
     // Everything that touches the engine is within the limit, the preparation too
-    Outcome o = limited(h, lineCount(code.source), [&] {
+    Outcome o = limited(h, lineCount(code.source), patience, [&] {
         QJSValue input = h.js.newObject();
         for (const Param& p : s.params) input.setProperty(p.name, h.js.toScriptValue(valueOf(p, code.values)));
         input.setProperty(QStringLiteral("duration"), at.duration);
@@ -579,7 +608,7 @@ void paint(uint8_t* rgba, int w, int h, QPoint origin, QSize output, const CodeS
         Record known;
         {
             std::lock_guard lock(g_recordMutex);
-            known = recordOf(at.clip, code);
+            known = recordOf(at.clip, code, at.file);
             if (!sameShape(known.at, at)) known = {};
         }
         Outcome o = known.last;
@@ -588,7 +617,7 @@ void paint(uint8_t* rgba, int w, int h, QPoint origin, QSize output, const CodeS
             QPainter p(&img);
             place(p, true);
             o = draw(p, code, at, images);
-            if (!o.ok) noteError(code, at, o);
+            if (!o.ok && !o.canceled) noteError(code, at, o);
         }
         if (!o.ok) {
             title = o.line > 0 ? T("Fehler im Code, Zeile %1").arg(o.line) : T("Fehler im Code");
