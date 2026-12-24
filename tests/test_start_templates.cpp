@@ -437,6 +437,8 @@ void testCli(const QString& dir)
     StartTemplates::setDefaultId("podcast");
     r = run("new", {{"project", path}, {"overwrite", true}});
     CHECK_EQ(std::as_const(r)["template"]["id"].toString(), QString("podcast"));
+    // Not chosen: the answer says that the user's default was taken
+    CHECK(QString(QJsonDocument(r["notes"].toArray()).toJson()).contains("no template given: the user's default start template"));
     StartTemplates::setDefaultId("neutral");
 
     // Unknown template: the error names the ones there are

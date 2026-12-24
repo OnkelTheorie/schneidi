@@ -77,7 +77,7 @@ struct Options {
     // Pace: a stretch longer than this without a change (cut, zoom/position keyframe, accent, text, overlay) = slow
     double maxStillS = 3;
     // Story: the first strong moment (a loud hit, the first word, a text) later than this = late hook (vertical
-    // videos and videos for a platform: hookLateShortS, others hookLateS)
+    // videos and videos for a platform: hookLateShortS, others with story sections hookLateS)
     double hookLateShortS = 2, hookLateS = 5;
     // The range is the whole video (the Deliver page's In/Out export, an export that leaves out the empty start): the
     // opening checks (story_hook_late, story_no_hook, the hook) start at its `from`, not only at frame 0
@@ -314,7 +314,7 @@ QVector<int> strongMoments(const Timeline& tl, int from, int to, const ProjectFo
 // again, harmless). strongKnown = the caller could look for them (the sound was measured or there are
 // transcripts): without, a missing strong moment is not reported. words = timeline frames of spoken words (for the
 // call to action without sections). With sections: story_no_hook, story_resolution_late, story_open_question,
-// story_no_cta (info), story_gap (info); always (range from the start): story_hook_late; without sections and with
+// story_no_cta (info), story_gap (info); vertical, for a platform or with sections (range from the start): story_hook_late; without sections and with
 // a platform: story_no_cta (info) when no text or word comes near the end.
 QVector<Issue> story(const Timeline& tl, int from, int to, const ProjectFormat& f, QVector<int> strong,
                      bool strongKnown, const QVector<int>& words, const Options& o = {});

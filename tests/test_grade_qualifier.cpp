@@ -837,6 +837,21 @@ void testCli(const QString& dir, const QString& still)
     CHECK_EQ(p.qualifier.correction.saturation, 0.0);
     CHECK_EQ(p.qualifier.range.hueSoft, 12.0);
     CHECK(std::abs(p.qualifier.range.hue - GradeQualifier::around(QColor("#d0302a")).hue) < 1e-6);
+    // A new qualifier with a hue of its own keeps the rest of the default range (skin tones, chroma up to 60 %, so a
+    // saturated blue lies outside): the note names the limits that were not given
+    {
+        QJsonObject x = op(R"({"op":"qualifier","remove":true})");
+        x["clips"] = QJsonArray{id};
+        QJsonObject y = op(R"({"op":"qualifier","hue":240,"hue_width":40,"sat_low":20})");
+        y["clips"] = QJsonArray{id};
+        const QString project2 = QFileInfo(project).absolutePath() + "/hue.schneidi";
+        QFile::remove(project2);
+        CHECK(QFile::copy(project, project2));
+        const QJsonObject r = run("edit", {{"project", project2}, {"ops", QJsonArray{x, y}}});
+        const QString notes = QJsonDocument(r["notes"].toArray()).toJson();
+        CHECK(notes.contains("sat_high 60") && notes.contains("lum_low 15") && notes.contains("lum_high 90"));
+        CHECK(!notes.contains("sat_low 8") && !notes.contains("hue_width"));
+    }
     // info shows the qualifier apart
     const QJsonObject info = run("info", {{"project", project}});
     CHECK(QJsonDocument(info).toJson().contains("\"qualifier\""));

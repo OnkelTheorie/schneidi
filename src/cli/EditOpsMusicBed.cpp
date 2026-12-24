@@ -276,6 +276,14 @@ void opMusicBed(Session& s, const QJsonObject& op)
     }
     if (!level.isEmpty()) n["level"] = level;
     if (!ducked.isEmpty()) n["ducking"] = ducked;
+    // Nobody would hear it (a start template's muted music track, another track on solo)
+    const QVector<Track>& audio = s.project.timeline().audio;
+    const QString name = trackName({TrackKind::Audio, track});
+    if (std::any_of(audio.begin(), audio.end(), [](const Track& t) { return t.solo; })) {
+        if (!audio[track].solo) n["not_heard"] = QString("another track is on solo, %1 is not").arg(name);
+    } else if (audio[track].muted) {
+        n["not_heard"] = QString("%1 is muted: {op:'track', track:'%1', mute:false}").arg(name);
+    }
     s.notes << QJsonObject{{"music_bed", n}};
 }
 

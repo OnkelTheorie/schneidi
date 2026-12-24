@@ -327,8 +327,20 @@ void opQualifier(Session& s, const QJsonObject& op)
     }
     const bool any = std::any_of(ids.begin(), ids.end(), [&](int id) { return GradeQualifier::exists(*clip(id)); });
     if (op.value("add").toBool() || op.contains("color") || !any) {
-        if (!op.value("add").toBool() && !op.contains("color") && !any)
-            s.notes << "qualifier added (default range: skin tones; pick one with color)";
+        if (!op.contains("color") && !any) {
+            // With values of its own (hue: 240) the others still are those of skin tones: the limits not given
+            const GradeQualifier::Range r;
+            QStringList kept;
+            for (const auto& [key, value] : {std::pair{"hue", r.hue}, std::pair{"hue_width", r.hueWidth},
+                                             std::pair{"sat_low", r.satLow}, std::pair{"sat_high", r.satHigh},
+                                             std::pair{"lum_low", r.lumLow}, std::pair{"lum_high", r.lumHigh}})
+                if (!op.contains(key)) kept << QString("%1 %2").arg(key).arg(value);
+            if (kept.size() == 6) {
+                if (!op.value("add").toBool()) s.notes << "qualifier added (default range: skin tones; pick one with color)";
+            } else if (!kept.isEmpty()) {
+                s.notes << "qualifier added; not given, so from the default range (skin tones): " + kept.join(", ");
+            }
+        }
         ed.addGradeQualifier(ids);
     }
     for (const auto& [lo, hi] : {std::pair{"sat_low", "sat_high"}, std::pair{"lum_low", "lum_high"}})

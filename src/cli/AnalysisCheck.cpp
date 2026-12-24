@@ -1054,8 +1054,15 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
             story["first_strong_s"] = seconds(strong.first() - from, f);
             story["first_strong_by"] = strongBy;
         }
+        // Where the sound starts: sound from the first frame on is no strong moment, only a hit after quiet is
+        for (size_t i = 0; withSound && i < measured.peaks.size(); ++i)
+            if (measured.peaks[i] >= 0.0178f) { // -35 dBFS, as `silence`
+                story["sound_from_s"] = seconds(int(i), f);
+                break;
+            }
         if (tl.sections.isEmpty())
-            story["note"] = "no story sections: only the strong moments are checked (story_hook_late); sections "
+            story["note"] = "no story sections: only the strong moments are checked (story_hook_late, in vertical "
+                            "videos and with 'for'); sections "
                             "(hook, build, question, turn, resolution, cta) add story_no_hook, story_open_question, "
                             "story_resolution_late, story_no_cta, story_gap";
         result["story"] = story;

@@ -380,7 +380,8 @@ QVector<Issue> story(const Timeline& tl, int from, int to, const ProjectFormat& 
 
     // The first strong moment: a loud hit, the first word, a text
     if (const int text = firstText(tl, from, to); text >= 0) strong << text;
-    if (from == 0 || o.rangeIsVideo) {
+    // Not for a plain video: 16:9, for no platform and without story sections nothing says that it wants a hook
+    if ((from == 0 || o.rangeIsVideo) && (isShort || !sections.isEmpty())) {
         const double limit = isShort ? o.hookLateShortS : o.hookLateS;
         const Severity sev = isShort && length <= o.hookMaxS ? Severity::Warning : Severity::Info;
         int first = -1;

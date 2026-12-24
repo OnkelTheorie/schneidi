@@ -678,7 +678,7 @@ void addPauseOps(QVector<OpDef>& ops)
                  "ripple over all tracks so they stay in sync (one undo step)",
                  "tracks = the audio tracks to listen to (\"A1,A2\" or names; default: the voice tracks when there is "
                  "music or game sound too, else every audible track with clips). A pause counts only where EVERY one "
-                 "of them is quiet at least min_pause long; pad of quiet stays at both ends of it. Each track is "
+                 "of them is quiet at least min_pause long; pad of quiet stays at both ends of it (min_pause and pad of `silence`: 0.5s and 0.1s). Each track is "
                  "measured alone against its own threshold (threshold 'auto': its noise floor - 10th percentile of "
                  "its frames' peaks - plus 8 dB, between -60 and -35 dBFS, so a noisy microphone does not hold up "
                  "every cut; a microphone with a floor above -43 dBFS that would be quiet in under 2 % of its frames "

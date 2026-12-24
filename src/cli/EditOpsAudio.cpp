@@ -1170,12 +1170,16 @@ void opDuck(Session& s, const QJsonObject& op)
                        .arg(covered / fps, 0, 'f', 1)
                        .arg(length / fps, 0, 'f', 1)
                        .arg(threshold);
-    if (length > 0 && restCovered > 0.6 * length)
-        note += game.isEmpty() ? QString(" - the sound is above it most of the time; a higher threshold_db (e.g. -20) "
-                                         "ducks only the loud moments (shots, words)")
-                               : QString(" - %1 is above -35 dBFS most of the time; a higher threshold_db (e.g. -20) "
-                                         "ducks only its loud moments (it then applies to the game sound too)")
-                                     .arg(names(rest));
+    // Nearly all the time (room noise, a track without pauses): the music never comes back up. Ordinary speech covers
+    // two thirds and needs no hint
+    if (length > 0 && restCovered > 0.9 * length)
+        note += QString(" - %1 is above %2 dBFS for %3% of the timeline (pauses up to 'hold' included); a higher "
+                        "threshold_db%5 ducks only its loud moments%4")
+                    .arg(names(rest))
+                    .arg(params.thresholdDb, 0, 'f', 0)
+                    .arg(std::min(100, int(std::lround(100.0 * restCovered / length))))
+                    .arg(game.isEmpty() ? QString() : QString(" (it then applies to the game sound too)"),
+                         params.thresholdDb < -25 ? QString(" (e.g. -20)") : QString());
     s.notes << note;
 }
 

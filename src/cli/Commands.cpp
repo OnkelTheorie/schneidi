@@ -1672,8 +1672,8 @@ const QVector<Command>& commands()
           {"from", T::Time, "for a project: start of the range"},
           {"to", T::Time, "for a project: end of the range"},
           {"threshold_db", T::Number, "quieter than this counts as silence (default -35)"},
-          {"min", T::Time, "shortest pause (default 0.5s)"},
-          {"pad", T::Time, "sound kept around each pause (default 0.1s)"}},
+          {"min", T::Time, "shortest pause (default 0.5s; op cut_pauses: 0.6s)"},
+          {"pad", T::Time, "quiet kept at both ends of each pause (default 0.1s; op cut_pauses: 0.15s)"}},
          cmdSilence},
         {"overview", "A first look at material in one call, a few lines of text: per stretch of time (window, about 20 "
                      "of them) how loud the sound is and how much of it is silent, how much the picture moves (0 = "
@@ -1949,14 +1949,16 @@ const QVector<Command>& commands()
                   "spoken there as titles instead; each op has a 'why'; creative, never applied by check or short "
                   "(unlike 'fix') - apply with `edit` (one undo step) if it suits the video. "
                   "Story (project): story_hook_late = the first strong moment (a loud hit, an accent, a built-in "
-                  "sfx, the first word of a transcript, a text) after 2 s (vertical or for a platform; warning in videos up to 3 min) or 5 s "
-                  "(info). With story sections of the timeline also story_no_hook (no hook section at the start), "
+                  "sfx, the first word of a transcript, a text) after 2 s (vertical or for a platform; warning in videos up to 3 min) or, in "
+                  "other videos with story sections, 5 s (info). With story sections of the timeline also story_no_hook (no hook section at the start), "
                   "story_open_question (a question section without a later turn or resolution), "
                   "story_resolution_late (resolution after 90 % of the length; info: it runs to the end with no "
                   "room for the cta), story_no_cta (info, no cta section in a story with build, question, turn or "
                   "resolution sections), story_gap (info, time without a section); without sections (or only hook "
                   "and free ones, as `short` marks its moments) and with 'for' story_no_cta (info) when no text or "
-                  "word comes near the end. 'story': {sections, first_strong_s, first_strong_by: loud|word|text, note?}. "
+                  "word comes near the end. 'story': {sections, first_strong_s, first_strong_by: loud|accent|sfx|word|text, sound_from_s, note?}; "
+                  "a loud hit = 12 dB above the half second before, so sound that plays from the first frame on is none; "
+                  "sound_from_s = the first frame above -35 dBFS. "
                   "retention (a CSV of the published video's audience retention: time in seconds or M:SS, or a "
                   "position in % when its header says so, and the retention in %) adds retention_drop (info): a fall "
                   "of at least 5 points (and 3 x the usual) within 2 s after the first second, 'at'/'at_s' and "
@@ -2533,6 +2535,26 @@ QString soundHint(const QString& word)
     return {};
 }
 
+// Ops that share a long text (append, place, keep: the source range, import presets) tell it once per answer: an op whose
+// details start with all of an earlier one's names that op instead (2 KB each in `help edit --op append,keep`)
+static QJsonArray sharedDetailsOnce(const QJsonArray& ops)
+{
+    QJsonArray out;
+    for (int i = 0; i < ops.size(); ++i) {
+        QJsonObject o = ops[i].toObject();
+        const QString details = o["details"].toString();
+        for (int k = 0; k < i; ++k) {
+            const QString earlier = ops[k]["details"].toString();
+            if (earlier.size() < 200 || !details.startsWith(earlier)) continue;
+            const QString rest = details.mid(earlier.size()).trimmed();
+            o["details"] = QString("As the details of '%1' above.").arg(ops[k]["op"].toString()) + (rest.isEmpty() ? rest : " " + rest);
+            break;
+        }
+        out << o;
+    }
+    return out;
+}
+
 QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
 {
     // An op without a command is an edit op (a local model asked help {op:'effect'} and got the list of commands)
@@ -2688,7 +2710,7 @@ QJsonObject cmdHelp(const QJsonObject& a, Context& ctx)
                                "(CLI: schneidi-cli help edit)";
                 if (!hints.isEmpty()) o["hint"] = hints.join("; ");
             }
-            o["ops"] = ops;
+            o["ops"] = sharedDetailsOnce(ops);
         }
         list << o;
     }

@@ -584,6 +584,18 @@ int main(int argc, char* argv[])
         const Clip* c = clipById(*p, n["clip"].toInt());
         CHECK(c && c->volumeDb == -6 && !Keys::animated(*c, AnimParam::Volume));
     }
+    // Onto a track nobody hears (muted, or another one is on solo): placed there, and the note says so
+    {
+        const QString pj = tmp.path() + "/muted.schneidi";
+        run("new", {{"project", pj}, {"fps", 25}});
+        QJsonObject b = bedNote(edit(pj, R"([{"op":"track","track":"A2","mute":true},{"op":"music_bed","mood":"lofi","length":"6s","track":"A2"}])"));
+        CHECK_EQ(b["track"].toString(), QString("A2"));
+        CHECK(b["not_heard"].toString().contains("A2 is muted"));
+        b = bedNote(edit(pj, R"([{"op":"track","track":"A2","mute":false},{"op":"music_bed","mood":"lofi","length":"6s","track":"A2"}])"));
+        CHECK(!b.isEmpty() && !b.contains("not_heard"));
+        b = bedNote(edit(pj, R"([{"op":"mixer","track":"A1","solo":true},{"op":"music_bed","mood":"lofi","length":"6s","track":"A2"}])"));
+        CHECK(b["not_heard"].toString().contains("solo"));
+    }
     // Its grid gone from the cache (cleared, evicted): the grid is made again, the file stays as it is (written again,
     // Windows refused to replace it while the app plays it: FAILED "cannot write")
     {

@@ -40,9 +40,10 @@ It also finds:
   still stretch, `text_ops` = the words spoken there as titles instead) - a suggestion, not a fix: apply it with
   `edit` only if it suits the video (a calm interview may want calm), or cut, zoom or add text yourself.
 - Story: `story_hook_late` = the first strong moment (a loud hit, the first word, a text) comes after 2 s (9:16 or
-  `for` a platform) or 5 s. With story sections on the timeline also
+  `for` a platform) or, in other videos with story sections, 5 s. With story sections on the timeline also
   `story_no_hook`, `story_open_question` (a question with no turn or resolution after it), `story_resolution_late`,
-  `story_no_cta` and `story_gap` (info). `story` in the answer says what the first strong moment is. No sections yet:
+  `story_no_cta` and `story_gap` (info). `story` in the answer says what the first strong moment is and
+  where the sound starts (`sound_from_s`; sound from the first frame on is no strong moment). No sections yet:
   `{"op":"sections","auto":true}` suggests them from the cuts.
 - `sound_check_limited`: the range is longer than a day (usually a clip far out on the timeline by mistake - look
   at `info`'s length); the sound was measured only in the first 24 hours. Stretches without any clip are skipped

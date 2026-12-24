@@ -598,10 +598,27 @@ void testDuckGameSound(const QString& dir)
     };
     const QString noisyTalk = mixed(talk, "Mikrofon"); // voice track with room noise above -35 all the time
     CHECK(noisyTalk.contains("A1: voice (by name") && noisyTalk.contains("A3: game sound (by name"));
-    CHECK(noisyTalk.contains("A1 is above -35 dBFS most of the time"));
+    CHECK(noisyTalk.contains("A1 is above -35 dBFS for 100% of the timeline"));
     const QString words = mixed(g_voice, ""); // two words (voice.wav): no hint
     CHECK(words.contains("A1: voice (by name") && words.contains("A3: game sound (by name")
           && !words.contains("higher threshold_db"));
+
+    // Ordinary speech (6.6 of 10 s, pauses between): the numbers, nothing that reads like something is wrong or asks for
+    // another threshold (a fresh AI took it for a warning, 23.12.)
+    const QString speech = Check::makeMedia(
+        dir + "/speech.wav", {"-f", "lavfi", "-i",
+                              "aevalsrc=(between(t\\,0\\,3.3)+between(t\\,5\\,8.3))*0.4*sin(2*PI*300*t):s=48000:d=10", "-ac", "2"});
+    if (CHECK(!speech.isEmpty())) {
+        const auto [speechS, speechNote] = covered(speech, R"([{"op":"duck","track":"A2","under":"A1"}])", 0, {}, "Mikrofon");
+        CHECK(speechS > 6 && speechS < 8.5);
+        CHECK(!speechNote.contains("most of the time") && !speechNote.contains("higher threshold_db"));
+    }
+    // Loud all the time above a threshold given as -15: "a higher one (e.g. -20)" would be a lower one
+    const QString tone = Check::makeMedia(dir + "/tone.wav", {"-f", "lavfi", "-i", "aevalsrc=0.4*sin(2*PI*300*t):s=48000:d=10", "-ac", "2"});
+    if (CHECK(!tone.isEmpty())) {
+        const auto [toneS, toneNote] = covered(tone, R"([{"op":"duck","track":"A2","under":"A1","threshold_db":-15}])", 0, {}, "Mikrofon");
+        CHECK(toneS > 9 && toneNote.contains("higher threshold_db") && !toneNote.contains("-20"));
+    }
 }
 
 int main(int argc, char** argv)

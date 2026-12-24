@@ -227,8 +227,19 @@ void testStory()
     CHECK(ExportCheck::story(late, 0, 500, f, {}, false, {}).isEmpty()); // 16:9: 4 s is fine
     issues = ExportCheck::story(late, 0, 500, f, {150}, false, {});       // ... a hit at 6 s is after the text
     CHECK(issues.isEmpty());
-    issues = ExportCheck::story(plain, 0, 500, f, {150}, true, {});
-    if (CHECK_EQ(checks(issues), QStringList({"story_hook_late"}))) CHECK(issues[0].severity == Severity::Info);
+    // 16:9 and for no platform: a plain video needs no hook, neither a late one nor none is reported ...
+    CHECK(ExportCheck::story(plain, 0, 500, f, {150}, true, {}).isEmpty());
+    CHECK(ExportCheck::story(plain, 0, 500, f, {}, true, {}).isEmpty());
+    {
+        // ... unless its timeline has story sections (someone plans a story): an info after 5 s
+        Timeline planned = plain;
+        planned.sections = {{StoryKind::Hook, {}, 0, 500}};
+        issues = ExportCheck::story(planned, 0, 500, f, {150}, true, {});
+        if (CHECK(checks(issues).contains("story_hook_late"))) CHECK(issues[0].severity == Severity::Info);
+        ExportCheck::Options youtube; // ... or it is for a platform
+        youtube.platform = "youtube";
+        CHECK(checks(ExportCheck::story(plain, 0, 500, f, {150}, true, {}, youtube)).contains("story_hook_late"));
+    }
     CHECK(ExportCheck::story(plain, 0, 500, v, {40}, true, {}).isEmpty()); // a hit at 1.6 s
     CHECK(ExportCheck::story(plain, 0, 500, v, {}, false, {}).isEmpty());  // nothing known: nothing said
     CHECK_EQ(checks(ExportCheck::story(plain, 0, 500, v, {}, true, {})), QStringList({"story_hook_late"}));
@@ -520,6 +531,32 @@ void testCommand(const QString& dir)
     CHECK_EQ(r.value("pace")["sections"].toArray().size(), 2);
     CHECK_EQ(r.value("pace")["sections"][1]["kind"].toString(), QString("question"));
     CHECK_EQ(r.value("pace")["sections"][1]["name"].toString(), QString("Why?"));
+
+    // Sound from the first frame on is no strong moment (the first hit is the one after the pause): the answer says
+    // where the sound starts, so first_strong_s is not read as the start of the sound
+    {
+        const QString talk = Check::makeMedia(
+            dir + "/talk.wav", {"-f", "lavfi", "-i", "aevalsrc=(lt(t\\,2)+gte(t\\,4))*0.4*sin(2*PI*300*t):s=48000:d=6", "-ac", "2"});
+        const QString late = Check::makeMedia(
+            dir + "/late.wav", {"-f", "lavfi", "-i", "aevalsrc=gte(t\\,3)*0.4*sin(2*PI*300*t):s=48000:d=6", "-ac", "2"});
+        const auto storyOf = [&](const QString& sound) {
+            const QString path = dir + "/sound.schneidi";
+            run("new", {{"project", path}, {"width", 320}, {"height", 180}, {"fps", 25}, {"overwrite", true}});
+            run("edit", {{"project", path},
+                         {"ops", QString(R"([{"op":"place","media":"%1","at":0,"in":0,"out":"6s"},{"op":"place","media":"%2","at":0}])")
+                                     .arg(gray, sound)}});
+            return run("check", {{"source", path}})["story"].toObject();
+        };
+        if (CHECK(!talk.isEmpty() && !late.isEmpty())) {
+            const QJsonObject a = storyOf(talk), b = storyOf(late);
+            CHECK_EQ(a["first_strong_s"].toDouble(), 4.0);
+            CHECK_EQ(a["sound_from_s"].toDouble(-1), 0.0);
+            CHECK_EQ(b["first_strong_s"].toDouble(), 3.0);
+            CHECK_EQ(b["sound_from_s"].toDouble(-1), 3.0);
+        }
+        CHECK(!run("check", {{"source", project}, {"sound", false}})["story"].toObject().contains("sound_from_s"));
+        CHECK(Cli::find("check")->summary.contains("sound_from_s"));
+    }
 
     // Retention: cuts at 3 s and 6.8 s, a drop at 7 s -> found at the cut 6.8 s
     const QString wide = dir + "/wide.schneidi";

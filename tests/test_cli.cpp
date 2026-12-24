@@ -1380,6 +1380,19 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         // ... and that cropping leaves the rest in place, with the formula to center it (test_crop renders it)
         CHECK(text.contains("Cropping never moves what is left"));
         CHECK(text.contains("x = -zoom * (crop_left - crop_right) / 2"));
+        // Ops that share a text (append, place, keep: the source range, presets) tell it once per answer
+        {
+            const QJsonArray two = run("help", {{"op", "append,keep"}})["commands"][0]["ops"].toArray();
+            const QString shared = "Files with several audio streams (OBS)";
+            if (CHECK_EQ(two.size(), 2)) {
+                CHECK(two[0]["details"].toString().contains(shared));
+                CHECK(!two[1]["details"].toString().contains(shared));
+                CHECK(two[1]["details"].toString().startsWith("As the details of 'append'"));
+                CHECK(two[1]["details"].toString().contains("shorthand for ranges"));
+            }
+            CHECK(run("help", {{"op", "keep"}})["commands"][0]["ops"][0]["details"].toString().contains(shared));
+            CHECK_EQ(QJsonDocument(run("help", {{"op", "all"}})).toJson().count(shared.toUtf8()), qsizetype(1));
+        }
         // An op asked without a command is an edit op (a local model asked help {op:'effect'}, 30.11.)
         CHECK_EQ(run("help", {{"op", "transform"}})["commands"][0]["ops"][0]["op"].toString(), QString("transform"));
         // A value of an op asked as an op: its op, and a hint that says so
@@ -3157,12 +3170,29 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
         const QString text = QJsonDocument(run("help", {{"command", "silence"}})).toJson();
         CHECK(text.contains("'silence' fits 'delete_range'"));
         CHECK(!text.contains("for a project they are timeline frames and 'sound' fits the 'keep'"));
+        // Its defaults are not those of op cut_pauses: both say so
+        CHECK(text.contains("default 0.1s; op cut_pauses: 0.15s") && text.contains("default 0.5s; op cut_pauses: 0.6s"));
+        CHECK(QString(QJsonDocument(run("help", {{"op", "cut_pauses"}})).toJson()).contains("`silence`: 0.5s and 0.1s"));
     }
     // review_hits false from the command line (--review_hits false) is the switch, not invalid JSON
     {
         const Cli::Command* render = Cli::find("render");
         const QJsonObject n = Cli::normalize(*render, {{"project", g_path}, {"out", "x.mp4"}, {"review_hits", "false"}});
         CHECK(n["review_hits"].isBool() && !n["review_hits"].toBool());
+    }
+    // A clip made earlier in the same call: its id is the one a dry run of the same ops lists (editRules says so)
+    {
+        const QString pj = QFileInfo(g_path).absolutePath() + "/ids.schneidi";
+        run("new", {{"project", pj}, {"fps", 25}, {"overwrite", true}});
+        const QJsonObject first{{"op", "title"}, {"text", "one"}, {"at", 0}, {"duration", "2s"}};
+        const QJsonObject dry = run("edit", {{"project", pj}, {"ops", QJsonArray{first}}, {"dry_run", true}});
+        const int id = dry["changes"]["added"][0]["id"].toInt();
+        CHECK(id > 0);
+        const QJsonObject r = run("edit", {{"project", pj},
+                                           {"ops", QJsonArray{first, QJsonObject{{"op", "move"}, {"clips", QJsonArray{id}}, {"to", "3s"}}}}});
+        CHECK_EQ(r["changes"]["added"][0]["id"].toInt(), id);
+        CHECK_EQ(r["changes"]["added"][0]["start"].toInt(), 75);
+        CHECK(Cli::detail::editRules().contains("a dry_run of the same ops lists"));
     }
     // A plan names its steps by n (from 1) in notes and errors, as plan.steps and run do (were 0-based op indexes)
     {
