@@ -3,6 +3,7 @@
 
 #include "core/CompTrack.h"
 #include "core/EffectRegistry.h"
+#include "core/I18n.h"
 #include "core/Keyframes.h"
 #include "core/Types.h"
 
@@ -438,6 +439,11 @@ bool echoWithoutCopies(const Clip& c)
         }
     }
     return false;
+}
+
+QString echoWithoutCopiesText()
+{
+    return T("Auf einer Einstellungsebene oder einem Verbundclip hat ein Echo keine Kopien. Es gehört auf die Clips darunter.");
 }
 
 QSet<int> valueReads(const EffectInstance& e, const CompGraph& g, const QVector<int>& nodes, const Clip* clip)

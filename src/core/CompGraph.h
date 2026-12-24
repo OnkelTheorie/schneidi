@@ -177,6 +177,7 @@ QSet<int> valueReads(const EffectInstance& e, const CompGraph& g, const QVector<
 // The clip's graph has an echo of the clip's own picture, but the clip has no pictures of other times to make copies of
 // (an adjustment clip: the frame below it; a compound clip): the echo lays no copies there (op comp/node, check, UI)
 bool echoWithoutCopies(const Clip& c);
+QString echoWithoutCopiesText(); // the reason for people
 
 // Every file the graph reads (fileKeys of its nodes: media, LUTs, textures), in node order, without duplicates
 QStringList mediaPaths(const EffectInstance& e);

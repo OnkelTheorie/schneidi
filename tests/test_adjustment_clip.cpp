@@ -651,7 +651,13 @@ QJsonObject run(const QString& name, QJsonObject raw)
     if (name == "edit") raw["full"] = true;
     const Cli::Command* cmd = Cli::find(name);
     Cli::Context ctx;
-    return cmd->run(Cli::normalize(*cmd, raw), ctx);
+    try {
+        return cmd->run(Cli::normalize(*cmd, raw), ctx);
+    } catch (const Cli::Error& e) {
+        std::printf("       %s: %s\n", qPrintable(name), qPrintable(e.message));
+        std::fflush(stdout);
+        throw;
+    }
 }
 QJsonObject edit(const QString& ops) { return run("edit", {{"project", g_path}, {"ops", ops}}); }
 ProjectData saved()
@@ -704,6 +710,10 @@ void testCli(const QString& dir)
         for (const QJsonValue& c : t.toObject().value("clips").toArray())
             if (c.toObject().value("id").toInt() == id) kind = c.toObject().value("kind").toString();
     CHECK_EQ(kind, QString("adjustment"));
+    // An echo on it has no copies: the op says so, check too
+    const QJsonObject echo = edit(QString(R"([{"op":"comp","clips":[%1],"graph":{"nodes":[{"id":1,"type":"clip"},{"id":2,"type":"echo"}],"links":[[1,2,"src"]],"out":2}}])").arg(id));
+    CHECK(QJsonDocument(echo.value("notes").toArray()).toJson().contains("has no copies"));
+    CHECK(QJsonDocument(run("check", {{"source", g_path}})).toJson().contains("comp_echo_no_copies"));
     // On a given track: there, overwriting only its range
     edit(R"([{"op":"adjustment","at":"1s","duration":"0.2s","track":"V3"}])");
     d = saved();

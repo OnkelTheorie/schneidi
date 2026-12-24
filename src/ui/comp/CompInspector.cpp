@@ -235,6 +235,8 @@ void CompInspector::refresh()
     const PC::NodeType* k = PC::find(n->type);
     m_title->setText(CompUi::nodeName(*n));
     m_about->setText(k ? k->description : T("Diese Knotenart kennt diese Version nicht; sie reicht ihr Bild durch."));
+    if (n->type == QLatin1String("echo") && ::Comp::echoWithoutCopies(*c))
+        m_about->setText(::Comp::echoWithoutCopiesText() + QStringLiteral("\n\n") + m_about->text());
     m_outButton->setVisible(n->id != g.out);
     const QStringList keys = shownKeys(*c);
     // Another node (even of the same kind) gets new rows: their update and edit lambdas capture the node

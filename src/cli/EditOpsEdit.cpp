@@ -1588,7 +1588,8 @@ void addEditOps(QVector<OpDef>& ops)
                  "the clip ops: color (grade the whole edit), effect (blur, glitch, ffmpeg_filter, shader …), "
                  "transform / keyframe (zoom, position, rotation: a zoom punch over everything), accent with "
                  "clips:[id] (punch / flash on beats), fade (in/out), keyframe param opacity (opacity 50 = half the "
-                 "effect). What its transform leaves free is black. A transition on it (or between two of them: a dissolve "
+                 "effect). What its transform leaves free or an effect cuts out (key, clip shape) is black; an echo (comp) has no "
+                 "copies on it. A transition on it (or between two of them: a dissolve "
                  "from one look to the next) fades its strength; wipes, luma wipes and dips work as that plain fade. Trim, move, split and delete it like any clip; "
                  "`info` lists it with kind 'adjustment'. Example: {op:'adjustment', at:'0s', duration:'1:30'} then "
                  "{op:'color', clips:[<id>], saturation:65, contrast:1.1}.",

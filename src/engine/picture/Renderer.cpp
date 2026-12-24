@@ -1085,7 +1085,9 @@ struct Renderer::Impl {
             out->px.swap(pic.px);
             return true;
         };
-        if (!c.isNested()) {
+        // (not for an adjustment clip: its picture is the frame below it, which clipPictureAt cannot make for another
+        // time and the key says nothing about. Copies would be there only where another frame happened to be made before)
+        if (!c.isNested() && !c.isAdjustment()) {
             env.history = &echoHistory;
             std::optional<uint64_t> key;
             env.historyKey = [&c, &comp, &ctx, key, this]() mutable {
