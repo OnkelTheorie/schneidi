@@ -7,7 +7,7 @@ nothing runs by itself.
 When you have a script and clips (not a recorded talking head), use `storyboard` instead of `speak` + `broll`:
 `{"op":"storyboard","lines":[{"text":"First line.","media":"/p/a.mp4","action":"3s","on":"line"},{"hold":"1.5s","media":"/p/b.png"}],"captions":"karaoke"}`.
 - Every line is spoken with Piper (cached per line; a stand-in, see "A good voice") and gets a gapless picture until
-  the next line starts (last line: speech + `tail`, default 0.5 s). Use `pause` (seconds, default 0.2) for beats like a 0.8 s punch line, and `hold`
+  the next line starts (last line: speech + `tail`, default 0.5 s). Use `pause` (seconds, default 0.2) for beats like a 0.8 s punch line, and `hold` (a time: "1.5s"; a bare number = frames)
   without `text` for a silent beat.
 - `action` (source time, e.g. `action_s` or `motion_peak_s` from `index`) lands on `on` (word text or 1-based number,
   default last word); too little footage before/after clamps as little as needed, reports `off_ms`, and for

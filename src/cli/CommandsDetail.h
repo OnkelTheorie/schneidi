@@ -4,6 +4,7 @@
 // operations; Analysis*.cpp: looking at media). Not part of the public interface in Commands.h.
 
 #include "cli/Commands.h"
+#include "core/Speech.h"
 #include "core/Editor.h"
 #include "core/MusicBed.h"
 #include "core/Project.h"
@@ -317,8 +318,7 @@ struct MusicBedFile {
 MusicBedFile ensureMusicBed(const QString& projectPath, const MusicBed::Options& o);
 QJsonObject prepareMusicBed(const QJsonObject& editArgs, Context& ctx);
 void addMusicBedOps(QVector<OpDef>& ops);
-// The track op 'sfx' puts its sounds on (by name); music lookups leave it out
-inline const QString kSfxTrackName = QStringLiteral("SFX");
+using Speech::kSfxTrackName;
 // Shared SFX resolution & placement helpers from EditOpsSfx.cpp (reused by EditOpsStoryboard.cpp)
 struct SfxSource {
     std::optional<SfxSynth::Kind> kind;

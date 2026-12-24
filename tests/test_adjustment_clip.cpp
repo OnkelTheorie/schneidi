@@ -529,8 +529,23 @@ void testProjectFile(const QString& dir)
     const Clip* c = TimelineOps::findClip(back.timeline, 2);
     CHECK(c && c->isAdjustment() && c->mediaPath.isEmpty() && c->transform.opacity == 70);
     CHECK(c && EffectRegistry::has(*c, "grade"));
-    // In the file: "adjustment": true and no media reference (an older version reads a clip without a source, which
-    // draws nothing: the tracks below show as they are)
+    // Version 10: 0.29 would read a clip without a source and drop the look at its next save. Also when only another
+    // timeline has one; without one the version stays low
+    const auto versionOf = [](const ProjectData& data) {
+        return QJsonDocument::fromJson(ProjectFile::toJson(data, "/x/p.schneidi")).object().value("version").toInt();
+    };
+    ProjectData plain = p.data();
+    CHECK_EQ(versionOf(plain), 10);
+    Sequence other;
+    other.id = 77;
+    other.name = "B";
+    other.timeline = plain.timeline;
+    plain.timeline.video[1].clips.clear();
+    plain.sequences.clear(); // (holds the open timeline too)
+    CHECK(versionOf(plain) < 10);
+    plain.sequences << other;
+    CHECK_EQ(versionOf(plain), 10);
+    // In the file: "adjustment": true and no media reference
     const QJsonObject j = ProjectFile::clipJson(*c);
     CHECK(j.value("adjustment").toBool());
     CHECK(!j.contains("media") && !j.contains("title") && !j.contains("sequence"));

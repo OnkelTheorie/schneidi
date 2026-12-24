@@ -151,6 +151,13 @@ void opCode(Session& s, const QJsonObject& op)
         if (length <= 0) fail("BAD_ARGUMENT", "until must lie after from/at");
     }
     if ((op.contains("duration") || op.contains("until")) && length <= 0) fail("BAD_ARGUMENT", "duration must be at least one frame");
+    TrackRef ref;
+    if (!created) {
+        if (op.contains("track")) fail("BAD_ARGUMENT", "track is for a new code clip; op 'move' puts clip on another track");
+        const Timeline& tl = s.project.timeline();
+        TimelineOps::findClip(tl, clipOf(s, op).id, &ref);
+        if (tl.tracks(ref.kind)[ref.index].locked) fail("FAILED", trackName(ref) + " is locked");
+    }
     keepBeats(s.project, true);
     const Clip* old = created ? nullptr : &clipOf(s, op);
     const int frames = length > 0 ? length : old ? old->length() : 5 * s.project.fps();
@@ -206,12 +213,14 @@ void opCode(Session& s, const QJsonObject& op)
         noteOverwritten(s, id, before);
     } else {
         id = old->id;
+        const QHash<int, Clip> before = clipsIn(s, ref.index, at >= 0 ? at : old->start, (at >= 0 ? at : old->start) + frames);
         // Each step overwrites what it covers: shorter first, longer once it is at its place
         const int start = old->start, was = old->length(); // (`old` is gone after the first edit)
         if (length > 0 && length < was) s.editor.setTitleLength(id, length);
         if (at >= 0 && at != start) s.editor.moveClips({id}, at - start, TrackKind::Video, 0);
         if (length > was) s.editor.setTitleLength(id, length);
         s.editor.modifyClips({id}, "Code clip", [&](Clip& c) { c.title.code = code; });
+        noteOverwritten(s, id, before);
     }
     note["code"] = id;
     s.notes << note;
@@ -287,7 +296,7 @@ void addCodeOps(QVector<OpDef>& ops)
                  "{op:'code', code?|file?, clip?, at?|from?, duration?|until?, track?, values?, images?, seed?}",
                  "new clip whose picture a script draws (JavaScript, Canvas-2D commands: animated diagrams, cards, "
                  "counters, timelines, icons; 5s on a free track above) or with clip: change one. Read guide topic "
-                 "'code' first: commands, helpers, two example scenes",
+                 "'code' first: commands, helpers, four example scenes",
                  "code: the script as text (or file: a .js file) with function draw(ctx, t, w, h, input). It draws the "
                  "picture of the moment t (seconds since the clip's start) into w x h pixels of the timeline format; "
                  "every picture starts empty (transparent) and must depend on t alone: nothing is kept between "

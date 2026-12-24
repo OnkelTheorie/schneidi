@@ -103,6 +103,7 @@ bool readNotes(Notes* out, QString* err)
     out->raw = o;
     out->enabled = o.value("enabled").toBool(true);
     out->lastId = o.value("lastId").toInt();
+    for (const QJsonValue& v : o.value("notes").toArray()) out->lastId = std::max(out->lastId, v.toObject().value("id").toInt());
     for (const QJsonValue& v : o.value("notes").toArray()) {
         // (longer or more than we write, by hand: kept, prompt() and selectPreferences() bound what is handed on)
         const QJsonObject obj = v.toObject();
@@ -130,7 +131,7 @@ bool readNotes(Notes* out, QString* err)
             updated = QDateTime::fromString(us, Qt::ISODateWithMs);
             if (!updated.isValid()) updated = QDateTime::fromString(us, Qt::ISODate);
         }
-        const Note n{obj["id"].toInt(),
+        Note n{obj["id"].toInt(),
                      obj["text"].toString().simplified(),
                      QDate::fromString(obj["date"].toString(), Qt::ISODate),
                      kind,
@@ -139,8 +140,8 @@ bool readNotes(Notes* out, QString* err)
                      rawKind,
                      obj};
         const bool twice = std::any_of(out->list.begin(), out->list.end(), [&n](const Note& m) { return m.id == n.id; });
-        if (n.id <= 0 || twice || n.text.isEmpty()) continue;
-        out->lastId = std::max(out->lastId, n.id);
+        if (n.text.isEmpty()) continue;
+        if (n.id <= 0 || twice) n.id = ++out->lastId; // written by hand, or a copied line: its own id, or the next save drops it
         out->list << n;
     }
     return true;

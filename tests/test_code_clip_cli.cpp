@@ -294,6 +294,27 @@ int main(int argc, char** argv)
     if (!CHECK(!answer.contains("xxxx"))) std::printf("%s\n", answer.left(6000).constData());
     edit({{"op", "code"}, {"clip", id}, {"code", kScript}});
 
+    // Changing a clip: refused on a locked track and with 'track' (it stayed where it was without a word), and the
+    // clip it now covers is named
+    {
+        const QString other = dir.filePath("change.schneidi");
+        run("new", {{"project", other}});
+        const auto on = [&](const QJsonArray& ops, QString* error = nullptr) {
+            return run("edit", {{"project", other}, {"ops", ops}}, error);
+        };
+        const int first = noteOf(on({QJsonObject{{"op", "code"}, {"code", kScript}, {"at", 0}, {"duration", "2s"}, {"track", "V1"}}}))["code"].toInt();
+        on({QJsonObject{{"op", "code"}, {"code", kScript}, {"at", "2s"}, {"duration", "4s"}, {"track", "V1"}}});
+        const QJsonObject longer = on({QJsonObject{{"op", "code"}, {"clip", first}, {"duration", "3s"}}});
+        CHECK(QJsonDocument(longer["notes"].toArray()).toJson().contains("overwrote"));
+        QString error;
+        on({QJsonObject{{"op", "code"}, {"clip", first}, {"track", "V2"}, {"seed", 4}}}, &error);
+        CHECK(error.startsWith("BAD_ARGUMENT") && error.contains("move"));
+        on({QJsonObject{{"op", "track"}, {"track", "V1"}, {"lock", true}}});
+        error.clear();
+        on({QJsonObject{{"op", "code"}, {"clip", first}, {"seed", 77}}}, &error);
+        CHECK(error.startsWith("FAILED") && error.contains("locked"));
+    }
+
     // Rendered into a file: the script's picture
     const QString out = dir.filePath("o.mp4");
     const QJsonObject rendered = run("render", {{"project", g_project}, {"out", out}});
@@ -393,6 +414,7 @@ int main(int argc, char** argv)
     CHECK_EQ(held["skipped_effects"].toArray().first().toObject()["reason"].toString(), QString("untrusted"));
     CHECK(QJsonDocument(run("check", {{"source", g_project}})).toJson().contains("custom_code_untrusted"));
     CHECK(noteOf(edit({{"op", "code"}, {"clip", id}, {"code", kScript}}))["untrusted"].toBool());
+    CHECK(noteOf(edit({{"op", "code"}, {"clip", id}, {"code", kScript + " \n"}}))["untrusted"].toBool()); // only spaces differ
     CHECK(pixel(60).red() < 100);
     // The user said yes
     run("render", {{"project", g_project}, {"out", dir.filePath("yes.mp4")}, {"trust_custom_code", true}});

@@ -31,6 +31,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTabWidget>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QUndoStack>
@@ -186,6 +187,19 @@ void core()
     CHECK(AiMemory::notes().list[1].kind == AiMemory::Kind::Likes && AiMemory::notes().list[1].scope.isEmpty());
     // Clean up and reset adapt to default OFF
     AiMemory::setAdaptEnabled(false);
+    QFile::remove(AiMemory::notesPath());
+
+    // Entries added by hand without an id, or copied with the id of another one: kept at the next change, with ids of
+    // their own
+    write(AiMemory::notesPath(), R"({"enabled":true,"lastId":1,"notes":[{"id":1,"text":"one"},{"text":"two"},)"
+                                 R"({"id":1,"text":"three"},{"id":7,"text":"seven"}]})");
+    CHECK(AiMemory::addNote("four", &err, &code) > 0);
+    const AiMemory::Notes byHand = AiMemory::notes();
+    CHECK_EQ(byHand.list.size(), 5);
+    QSet<int> ids;
+    for (const AiMemory::Note& n : byHand.list) ids.insert(n.id);
+    CHECK_EQ(ids.size(), 5);
+    CHECK(ids.contains(1) && ids.contains(7));
     QFile::remove(AiMemory::notesPath());
 }
 

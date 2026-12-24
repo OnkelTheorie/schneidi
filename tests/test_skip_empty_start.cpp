@@ -200,6 +200,17 @@ int main(int argc, char** argv)
         off.video[0].clips[0].enabled = true;
         off.video[0].hidden = true;
         CHECK_EQ(TimelineOps::leadGap(off, true) > 0, true);
+        // An adjustment clip alone shows nothing
+        Timeline look = d.timeline;
+        Clip layer;
+        layer.id = 901;
+        layer.kind = ClipKind::Adjustment;
+        layer.out = kStart + 20;
+        Track above;
+        above.clips = {layer};
+        look.video.append(above);
+        CHECK_EQ(TimelineOps::leadGap(look), 0);
+        CHECK_EQ(TimelineOps::leadGap(look, true), kStart);
         Timeline subs = d.timeline;
         subs.subtitles[0].cues[0].start = 0;
         subs.subtitles[0].enabled = false;

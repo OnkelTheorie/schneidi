@@ -188,13 +188,15 @@ TrackDynamics dynamicsFromJson(const QJsonObject& o)
 //     the next save there drops the script. Written only when a timeline has one (writtenVersion).
 //     Also hits as transitions (impact, zoom, spin, glitch: TransitionStyle::isHit; same 0.30 cycle, version 10 was not
 //     released without them): older versions would show a dissolve, or nothing where the cut has no spare material.
+//     And adjustment clips (clip "adjustment", same cycle): older versions read a clip without a source, show the
+//     pictures below plain, and the next save there turns the clip into an ordinary one: the look is lost.
 constexpr int kFormatVersion = 10;
 
 bool usesVersion10(const Timeline& t)
 {
     for (const Track& track : t.video)
         for (const Clip& c : track.clips)
-            if ((c.isTitle() && c.title.isCode()) || (c.transIn > 0 && c.transInStyle.isHit())
+            if (c.isAdjustment() || (c.isTitle() && c.title.isCode()) || (c.transIn > 0 && c.transInStyle.isHit())
                 || (c.transOut > 0 && c.transOutStyle.isHit()))
                 return true;
     return false;
@@ -1038,8 +1040,7 @@ QJsonObject clipToJson(const Clip& c, int mediaIndex, const QDir& projectDir)
         }
         o["title"] = title;
     }
-    else if (c.isAdjustment()) o["adjustment"] = true; // adjustment clip: no media (an older version reads a clip
-                                                         // without a source: it draws nothing, the tracks below show plain)
+    else if (c.isAdjustment()) o["adjustment"] = true; // adjustment clip: no media
     else if (c.isCompound()) o["sequence"] = c.sequenceId; // compound clip: reference to the sequence
     else if (c.isMulticam()) { // multicam segment: sequence + angle shown
         o["multicam"] = c.sequenceId;

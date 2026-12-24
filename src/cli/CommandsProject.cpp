@@ -1437,16 +1437,24 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         if (files.isEmpty()) fail("EMPTY", "the timeline has no subtitles");
         if (const QString source = Exporter::overwrittenSource(tl, {}, out); !source.isEmpty())
             fail("BAD_ARGUMENT", "the output would overwrite a source file of the project: " + source);
+        const int until = job.inOut ? job.to + 1 : -1;
+        const auto written = [&](const Subtitles::SrtFile& srt) {
+            const QVector<SubtitleCue> cues = Subtitles::cuesOf(tl, srt);
+            return int(std::count_if(cues.begin(), cues.end(), [&](const SubtitleCue& c) {
+                return !c.text.trimmed().isEmpty() && std::max(c.start, rangeFrom) < (until >= 0 ? std::min(c.end, until) : c.end);
+            }));
+        };
+        if (std::none_of(files.begin(), files.end(), written)) fail("EMPTY", "no subtitles between from and to");
         QDir().mkpath(QFileInfo(out).absolutePath());
         QJsonArray more;
         for (const Subtitles::SrtFile& srt : files) {
             QFile f(srt.path);
             if (!f.open(QIODevice::WriteOnly)
-                || f.write(Subtitles::toFile(srt.path, Subtitles::cuesOf(tl, srt), s.project.frameRate(), rangeFrom, job.inOut ? job.to + 1 : -1)) < 0)
+                || f.write(Subtitles::toFile(srt.path, Subtitles::cuesOf(tl, srt), s.project.frameRate(), rangeFrom, until)) < 0)
                 fail("WRITE_FAILED", "cannot write " + srt.path);
             if (srt.path != out) more << srt.path;
         }
-        QJsonObject o{{"out", out}, {"format", formatId}, {"cues", int(Subtitles::cuesOf(tl, files[0]).size())}};
+        QJsonObject o{{"out", out}, {"format", formatId}, {"cues", written(files[0])}};
         if (skipped > 0) o["skipped_start_s"] = std::round(skipped / s.project.frameRate() * 1000) / 1000;
         if (!more.isEmpty()) o["srt_more"] = more; // the other subtitle tracks, next to out
         return o;

@@ -1732,7 +1732,7 @@ int leadGap(const Timeline& tl, bool playingOnly)
         for (const Track& t : tl.tracks(k)) {
             if (playingOnly && (k == TrackKind::Video ? t.hidden : t.muted)) continue;
             for (const Clip& c : t.clips) // (sorted by start)
-                if (!playingOnly || c.enabled) {
+                if (!playingOnly || (c.enabled && !c.isAdjustment())) { // (an adjustment clip alone shows nothing)
                     take(c.start);
                     break;
                 }

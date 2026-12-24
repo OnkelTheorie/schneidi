@@ -80,7 +80,11 @@ QPair<qint64, qint64> speechSpan(const QVector<double>& levelsDb, int blockMs, q
 int countSyllables(const QString& text);
 
 // Audio track for a clip in [from, to): `preferred` if it is free there (>= 0), else the first free one, else a new
-// one (= audio.size()). Locked tracks are never free.
-int freeAudioTrack(const Timeline& timeline, int from, int to, int preferred = -1);
+// one (= audio.size()). Locked tracks are never free. Not chosen by itself: a muted track (nothing would be heard), the
+// sound effects' and, unless the clip is `music`, the music's (a music bed does not go down under what lies there).
+int freeAudioTrack(const Timeline& timeline, int from, int to, int preferred = -1, bool music = false);
+// The track op 'sfx' puts its sounds on (by name); music lookups leave it out
+inline const QString kSfxTrackName = QStringLiteral("SFX");
+bool isMusicTrackName(const QString& name); // "Musik" / "Music" / the app's language
 
 } // namespace Speech

@@ -315,7 +315,7 @@ void opFitMusic(Session& s, const QJsonObject& op)
     like.audioStream = g.stream;
     const QVector<Clip> parts = MusicFit::clips(plan, like, fps, at, g.media.length);
     if (parts.isEmpty()) fail("FAILED", "could not cut the song");
-    if (track < 0) track = Speech::freeAudioTrack(s.project.timeline(), at, parts.last().end(), -1);
+    if (track < 0) track = Speech::freeAudioTrack(s.project.timeline(), at, parts.last().end(), -1, true);
     // The cut song must not cover other clips of its track (placing overwrites: the next song was cut away unasked)
     if (track < s.project.timeline().audio.size())
         for (const Clip& c : s.project.timeline().audio[track].clips)

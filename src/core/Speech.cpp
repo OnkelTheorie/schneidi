@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/Speech.h"
 #include "core/AppPaths.h"
+#include "core/I18n.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -270,7 +271,15 @@ int countSyllables(const QString& text)
     return total;
 }
 
-int freeAudioTrack(const Timeline& tl, int from, int to, int preferred)
+bool isMusicTrackName(const QString& name)
+{
+    const QString t = name.trimmed();
+    return !t.isEmpty()
+           && (t.compare(T("Musik"), Qt::CaseInsensitive) == 0 || t.compare("Musik", Qt::CaseInsensitive) == 0
+               || t.compare("Music", Qt::CaseInsensitive) == 0);
+}
+
+int freeAudioTrack(const Timeline& tl, int from, int to, int preferred, bool music)
 {
     const auto isFree = [&](int i) {
         if (i < 0 || i >= tl.audio.size()) return false;
@@ -279,8 +288,11 @@ int freeAudioTrack(const Timeline& tl, int from, int to, int preferred)
         return std::none_of(t.clips.begin(), t.clips.end(), [&](const Clip& c) { return c.start < to && c.end() > from; });
     };
     if (preferred >= 0 && (isFree(preferred) || preferred >= tl.audio.size())) return preferred;
-    for (int i = 0; i < tl.audio.size(); ++i)
+    for (int i = 0; i < tl.audio.size(); ++i) {
+        const Track& t = tl.audio[i];
+        if (t.muted || t.name == kSfxTrackName || (!music && isMusicTrackName(t.name))) continue;
         if (isFree(i)) return i;
+    }
     return int(tl.audio.size());
 }
 
