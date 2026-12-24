@@ -14,10 +14,12 @@
 
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QProcess>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QThread>
 
+#include <algorithm>
 #include <functional>
 
 namespace {
@@ -166,6 +168,82 @@ void atOnce(const QString& film)
     std::printf("closing at 1 Mbit/s: %lld ms, limit taken away: done after %lld ms\n", closing, t.elapsed());
 }
 
+// Another project, another format or an overwritten file while both passes wait for a very low limit: the old reads end
+void switching(const QString& film, const QString& other)
+{
+    const auto readingOf = [](MediaCache& cache, const QString& path) {
+        const auto list = cache.reading();
+        return std::any_of(list.begin(), list.end(), [&](const MediaCache::Reading& r) { return r.path == path; });
+    };
+    const auto begin = [&](MediaCache& cache) {
+        ReadPace::setLimit({1, true});
+        QDir(FilmstripStore::folder()).removeRecursively();
+        QDir(FilmstripStore::folder() + "/../peaks").removeRecursively();
+        cache.setFormat(kFormat);
+        cache.thumbnail(film, 0);
+        cache.waveform(film);
+        CHECK(waitFor([&] {
+            const auto list = cache.reading();
+            return list.size() == 1 && list[0].path == film && list[0].waveform && list[0].filmstrip;
+        }));
+        waitFor([] { return false; }, 200); // into the wait for the limit
+    };
+    // The first key frame's picture (frame 0 or 1: the sound's lead-in moves the video by half a frame)
+    const auto firstPicture = [&](MediaCache& cache) {
+        for (int f = 0; f < 3; ++f)
+            if (!cache.cachedThumbnail(film, f).isNull()) return f;
+        return -1;
+    };
+    {
+        MediaCache cache; // another project without this film
+        begin(cache);
+        cache.keepOnly({other});
+        CHECK(waitFor([&] { return !readingOf(cache, film); }, 500));
+        cache.thumbnail(other, 0); // its own film is read next, not after the old one
+        CHECK(waitFor([&] { return readingOf(cache, other); }, 500));
+        // Back to the first one: it is asked for and read again, whole
+        cache.keepOnly({film});
+        ReadPace::setLimit({});
+        cache.thumbnail(film, 0);
+        CHECK(waitFor([&] {
+            const auto w = cache.waveform(film);
+            return w && w->complete && QFile::exists(FilmstripStore::file(film, kFormat.rate, QSize(160, 90)));
+        }));
+        CHECK(!QFile::exists(FilmstripStore::file(other, kFormat.rate, QSize(160, 90))));
+    }
+    {
+        MediaCache cache; // a project with the same film (or the same project read again): the passes go on
+        begin(cache);
+        cache.keepOnly({film, other});
+        waitFor([] { return false; }, 200);
+        CHECK(readingOf(cache, film));
+        ReadPace::setLimit({});
+        CHECK(waitFor([&] {
+            const auto w = cache.waveform(film);
+            return w && w->complete && firstPicture(cache) >= 0;
+        }));
+        CHECK_EQ(cache.waveDecodes(), 1);
+        cache.keepOnly({film});
+        CHECK(firstPicture(cache) >= 0); // finished ones stay as well
+        cache.keepOnly({other});
+        CHECK_EQ(firstPicture(cache), -1);
+    }
+    {
+        MediaCache cache; // another frame rate
+        begin(cache);
+        cache.setFormat({640, 360, {50, 1}});
+        CHECK(waitFor([&] { return cache.reading().isEmpty(); }, 500));
+    }
+    {
+        MediaCache cache; // overwritten
+        begin(cache);
+        cache.invalidateFile(film);
+        CHECK(waitFor([&] { return cache.reading().isEmpty(); }, 500));
+        CHECK(!QFile::exists(FilmstripStore::file(film, kFormat.rate, QSize(160, 90))));
+    }
+    ReadPace::setLimit({});
+}
+
 // The proxy's ffmpeg: a real one, reading a film on a "network drive"
 void proxy(const QString& film)
 {
@@ -214,6 +292,45 @@ void proxy(const QString& film)
         pm.cancelAll();
         CHECK(t.elapsed() < 500);
     }
+    // Stopped for playback and for the limit at once: it goes on only when both are over
+    ReadPace::setLimit({1, false});
+    {
+        QFile::remove(ProxyManager::proxyPath(film));
+        ProxyManager pm;
+        pm.generate({film});
+        QProcess* ffmpeg = nullptr;
+        CHECK(waitFor([&] { return (ffmpeg = pm.findChild<QProcess*>()) && Background::bytesReadBy(*ffmpeg) > 0; }));
+        waitFor([] { return false; }, 300); // stopped for the limit
+        pm.setPlaybackActive(true);
+        ReadPace::setLimit({}); // the limit is gone, the playback is not
+        waitFor([] { return false; }, 200);
+        const qint64 before = ffmpeg ? Background::bytesReadBy(*ffmpeg) : 0;
+        waitFor([] { return false; }, open + 1000);
+        CHECK(pm.isPaused() && pm.isPending(film) && !pm.hasProxy(film));
+        CHECK(ffmpeg && Background::bytesReadBy(*ffmpeg) == before);
+        pm.setPlaybackActive(false);
+        CHECK(waitFor([&] { return pm.hasProxy(film); }, int(3 * open + 3000)));
+    }
+    // The other way round: the playback ends, the limit still holds; then canceled
+    ReadPace::setLimit({1, false});
+    {
+        QFile::remove(ProxyManager::proxyPath(film));
+        ProxyManager pm;
+        pm.generate({film});
+        QProcess* ffmpeg = nullptr;
+        CHECK(waitFor([&] { return (ffmpeg = pm.findChild<QProcess*>()) && Background::bytesReadBy(*ffmpeg) > 0; }));
+        waitFor([] { return false; }, 300);
+        pm.setPlaybackActive(true);
+        waitFor([] { return false; }, 200);
+        const qint64 before = ffmpeg ? Background::bytesReadBy(*ffmpeg) : 0;
+        pm.setPlaybackActive(false);
+        waitFor([] { return false; }, 500);
+        CHECK(!pm.isPaused() && ffmpeg && Background::bytesReadBy(*ffmpeg) == before);
+        QElapsedTimer t;
+        t.start();
+        pm.cancelAll();
+        CHECK(t.elapsed() < 500);
+    }
 #endif
     ReadPace::setLimit({});
     NetworkDrive::pretendForTest({});
@@ -240,6 +357,9 @@ int main(int argc, char** argv)
     if (!CHECK(!film.isEmpty())) return Check::result();
     sharedLimit(film);
     atOnce(film);
+    const QString other = dir.filePath("other.mkv");
+    CHECK(QFile::copy(film, other));
+    switching(film, other);
     proxy(film);
     return Check::result();
 }

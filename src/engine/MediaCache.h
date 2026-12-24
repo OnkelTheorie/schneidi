@@ -30,6 +30,7 @@
 #include <QWaitCondition>
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <memory>
 
 class GradedThumbs;
@@ -88,6 +89,10 @@ public:
     // Drops what was computed of `path` (overwritten under its name: FileStamp tells); its pictures come again
     void invalidateFile(const QString& path);
 
+    // Another project was opened, it uses these files: reading the others in ends at once and what was computed of them
+    // is dropped (finished ones come back from the disk). Files both projects use stay, a pass under way goes on
+    void keepOnly(const QSet<QString>& paths);
+
     // Tests: the key frame pass of `path` waits after `after` pictures until released (empty path = none, release);
     // how many exact frames (read from the film, not from its stored strip) were requested so far
     void holdFinePassForTest(const QString& path, int after);
@@ -117,6 +122,7 @@ private:
         bool failed = false; // no key frame pictures (no video, unreadable) -> exact frames only
     };
     static QString thumbKey(const QString& path, int frame);
+    void forget(const std::function<bool(const QString& path)>& which); // everything of these files (m_mutex held)
     void queueThumb(const QString& path, int frame, bool exact = true); // exact: from the film, not its stored strip
     void thumbLoop();
     void stripLoop();

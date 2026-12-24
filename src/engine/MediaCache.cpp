@@ -391,29 +391,50 @@ void MediaCache::setFormat(const ProjectFormat& format)
     emit updated();
 }
 
+void MediaCache::forget(const std::function<bool(const QString& path)>& which)
+{
+    // The path in a key: before "#<frame>" of a picture, before the \0 of a waveform
+    const auto ofThumb = [&](const QString& k) { return which(k.left(k.lastIndexOf('#'))); };
+    const auto ofWave = [&](const QString& k) { return which(k.section(QChar(0), 0, 0)); };
+    const QList<QString> thumbs = m_thumbs.keys();
+    for (const QString& k : thumbs)
+        if (ofThumb(k)) m_thumbs.remove(k);
+    std::erase_if(m_thumbJobs, [&](const ThumbJob& j) { return which(j.path); });
+    m_thumbPending.removeIf([&](const QString& k) { return ofThumb(k); });
+    m_keys.removeIf([&](const auto& it) { return which(it.key()); });
+    std::erase_if(m_stripJobs, which);
+    std::erase_if(m_fineJobs, which);
+    m_waves.removeIf([&](const auto& it) { return ofWave(it.key()); });
+    std::erase_if(m_waveJobs, ofWave);
+    m_waveRequested.removeIf([&](const QString& k) { return ofWave(k); });
+}
+
 void MediaCache::invalidateFile(const QString& path)
 {
     {
         QMutexLocker lock(&m_mutex);
         ++m_fileGeneration[path]; // results of it under way are dropped
-        const QString thumbPrefix = path + '#';
-        const QList<QString> thumbs = m_thumbs.keys();
-        for (const QString& k : thumbs)
-            if (k.startsWith(thumbPrefix)) m_thumbs.remove(k);
-        std::erase_if(m_thumbJobs, [&](const ThumbJob& j) { return j.path == path; });
-        for (auto it = m_thumbPending.begin(); it != m_thumbPending.end();)
-            it = it->startsWith(thumbPrefix) ? m_thumbPending.erase(it) : std::next(it);
-        m_keys.remove(path);
-        std::erase(m_stripJobs, path);
-        std::erase(m_fineJobs, path);
-        const auto ofFile = [&](const QString& k) { return k == path || k.startsWith(path + QChar(0)); };
-        for (auto it = m_waves.begin(); it != m_waves.end();) it = ofFile(it.key()) ? m_waves.erase(it) : std::next(it);
-        std::erase_if(m_waveJobs, ofFile);
-        for (auto it = m_waveRequested.begin(); it != m_waveRequested.end();)
-            it = ofFile(*it) ? m_waveRequested.erase(it) : std::next(it);
+        forget([&](const QString& p) { return p == path; });
     }
     ReadPace::wake();
     emit updated(); // the timeline asks again
+}
+
+void MediaCache::keepOnly(const QSet<QString>& paths)
+{
+    const auto gone = [&](const QString& p) { return !paths.contains(p); };
+    {
+        QMutexLocker lock(&m_mutex);
+        // Whatever is under way was asked for first: it stands in one of these
+        QSet<QString> known;
+        for (auto it = m_keys.cbegin(); it != m_keys.cend(); ++it) known << it.key();
+        for (const QString& k : std::as_const(m_waveRequested)) known << k.section(QChar(0), 0, 0);
+        for (const QString& k : std::as_const(m_thumbPending)) known << k.left(k.lastIndexOf('#'));
+        for (const QString& p : std::as_const(known))
+            if (gone(p)) ++m_fileGeneration[p];
+        forget(gone);
+    }
+    ReadPace::wake();
 }
 
 std::shared_ptr<const Waveform> MediaCache::waveform(const QString& path, int stream, const QVector<int>& channels)

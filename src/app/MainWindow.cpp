@@ -1774,6 +1774,10 @@ void MainWindow::setupProxyHint()
         m_importedMedia.clear();
         proxies->dropImports();
         ProxyProgress::of(proxies)->clearFailures(); // the old project's files
+        // Its films are not read in any further (at a low speed limit that would hold up the new ones for long)
+        QSet<QString> files = m_project->usedMedia();
+        for (const MediaInfo& m : m_project->media()) files << m.path;
+        m_mediaCache->keepOnly(files);
     });
 }
 
