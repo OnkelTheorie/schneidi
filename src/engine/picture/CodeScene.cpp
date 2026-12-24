@@ -559,7 +559,10 @@ Report check(const CodeStyle& code, const ProjectFormat& format, double from, do
         }
         t = from + last * i / n;
         clock.start();
-        const QImage img = picture(t, scale);
+        QImage img = picture(t, scale);
+        // The first picture pays for everything a program does once (fonts, the engine's start). On a busy machine that
+        // alone can reach the limit (seen on Windows): a second try, like paint(); an endless loop is stopped again
+        if (i == 0 && r.outcome.timeout && !over(budgetMs / 2)) img = picture(t, scale);
         r.msPerFrame = clock.nsecsElapsed() / 1e6; // should no picture at full size follow
         if (!r.outcome.ok) {
             r.at = t;

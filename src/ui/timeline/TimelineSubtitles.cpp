@@ -294,7 +294,7 @@ void TimelineView::subtitleTrackMenu(const QPoint& pos, const QPoint& globalPos)
         paste->setEnabled(m_editor->hasCopiedCues() && !m_editor->isSubtitleTrackLocked(row->index));
         connect(paste, &QAction::triggered, this, [this, frame, index = row->index] {
             m_editor->selection()->setSubtitleTrack(index);
-            m_editor->paste(frame);
+            m_editor->paste(frame, true);
         });
     }
     menu.exec(globalPos);

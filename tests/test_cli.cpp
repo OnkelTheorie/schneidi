@@ -2182,7 +2182,10 @@ World","at":0,"duration":20,"track":"V2","color":"#ff0000","bold":true,"box":tru
             const QString webm = messageOf("render", {{"project", proj}, {"out", dir.filePath("x.webm")}});
             CHECK(webm.contains("'.webm' does not fit format h264") && webm.contains(".mp4") && webm.contains(".mov")
                   && webm.contains("format vp9"));
-            CHECK(messageOf("render", {{"project", proj}, {"out", dir.filePath("x.wav")}}).contains("format wav"));
+            // A sound file's extension names the format by itself
+            const QJsonObject wav = run("render", {{"project", proj}, {"out", dir.filePath("x.wav")}, {"to", "1s"}});
+            CHECK_EQ(wav["format"].toString(), QString("wav"));
+            CHECK(QFileInfo(dir.filePath("x.wav")).size() > 1000);
             CHECK_EQ(errorOf("render", {{"project", proj}, {"out", dir.filePath("x.txt")}}), QString("BAD_ARGUMENT"));
             const QString mp4 = messageOf("render", {{"project", proj}, {"out", dir.filePath("x.mp4")}, {"format", "wav"}});
             CHECK(mp4.contains("does not fit format wav: use .wav"));

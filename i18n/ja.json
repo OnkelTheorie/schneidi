@@ -252,6 +252,7 @@
  "1 verschobene Datei automatisch wiedergefunden": "移動されたファイル1件を自動で再リンクしました",
  "1 weiterer Hinweis (Maus darüber)": "ほか 1 件のヒント(マウスを重ねて表示)",
  "100 %": "100%",
+ "100 % = wie aufgenommen, weniger = langsamer. Nachfolgende Clips rücken mit. Rückwärts, Standbild und ohne Nachrücken: Rechtsklick auf den Clip › Clip-Geschwindigkeit ändern…": "100 % = 録画時の速度、小さいほど遅くなります。後ろのクリップも一緒に動きます。逆再生、静止画、後続を動かさない場合：クリップを右クリック › クリップの速度を変更…",
  "1080 × 1920 für Shorts, Reels und TikTok. Die Auflösung bleibt beim ersten Clip, die Framerate übernimmt schneidi von ihm.": "ショート、リール、TikTok 用の 1080 × 1920。解像度は最初のクリップに合わせ、フレームレートも schneidi がそこから取得します。",
  "1080 × 1920, H.264, bis 60 fps, AAC 48 kHz; bis %1 min lang, Lautheit etwa %2 LUFS (vorher prüfen)": "1080 × 1920、H.264、最大 60 fps、AAC 48 kHz。長さは最大 %1 分、ラウドネスは約 %2 LUFS(先に確認してください)",
  "16:9-Highlight auf Musik: Titel, fünf kurze Clips mit Edit-Look, Song auf Länge geschnitten.": "音楽に合わせた16:9のハイライト: タイトル、Editルックの短いクリップ5本、曲を長さに合わせてカット。",

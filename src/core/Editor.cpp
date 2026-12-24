@@ -25,6 +25,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHash>
+#include <QMap>
 #include <QSet>
 #include <climits>
 #include <cmath>
@@ -1532,7 +1533,55 @@ void Editor::cutSelection()
     m_selection->clear();
 }
 
-void Editor::paste(int frame)
+namespace {
+
+// Where the clips of each copied track go when nothing may be overwritten: their own track with room, else the next
+// free one (sound: below, picture: above, layers keep their order), at last a new one. Never onto a locked track or
+// one that is muted/hidden or not soloed beside a solo (the copy would be silent/invisible). `stay`: a track that makes room itself.
+QHash<int, int> freeTracks(const Timeline& tl, TrackKind kind, const QMap<int, QVector<const Clip*>>& bySource, int frame,
+                           int stay)
+{
+    const QVector<Track>& tracks = tl.tracks(kind);
+    const auto hasRoom = [&](int track, const QVector<const Clip*>& clips) {
+        if (track >= tracks.size()) return true; // a new one
+        for (const Clip& there : tracks[track].clips)
+            for (const Clip* c : clips)
+                if (there.start < c->end() + frame && c->start + frame < there.end()) return false;
+        return true;
+    };
+    QHash<int, int> target;
+    QSet<int> used;
+    // Sound has no layers: what has room on its own track stays there, whatever the others do
+    if (kind == TrackKind::Audio)
+        for (auto it = bySource.cbegin(); it != bySource.cend(); ++it)
+            if (hasRoom(it.key(), it.value())) {
+                target[it.key()] = it.key();
+                used.insert(it.key());
+            }
+    const bool anySolo = std::any_of(tracks.cbegin(), tracks.cend(), [](const Track& t) { return t.solo; });
+    int above = -1; // picture: the layer below went here
+    for (auto it = bySource.cbegin(); it != bySource.cend(); ++it) {
+        if (target.contains(it.key())) continue;
+        int t = it.key();
+        if (kind != TrackKind::Video || t != stay) {
+            t = std::max(t, above + 1);
+            const auto fits = [&](int i) {
+                if (used.contains(i) || !hasRoom(i, it.value())) return false;
+                return i >= tracks.size() || i == it.key()
+                       || (!tracks[i].locked && !tracks[i].muted && !tracks[i].hidden && (!anySolo || tracks[i].solo));
+            };
+            while (!fits(t)) ++t;
+        }
+        target[it.key()] = t;
+        used.insert(t);
+        if (kind == TrackKind::Video) above = t;
+    }
+    return target;
+}
+
+} // namespace
+
+void Editor::paste(int frame, bool freeTrack)
 {
     if (m_clipboard.isEmpty() && m_subtitleClipboard.isEmpty()) return;
     frame = std::max(0, frame);
@@ -1646,11 +1695,20 @@ void Editor::paste(int frame)
         QHash<int, int> groupMap; // and its own group (copies of one group form a new one)
         int nextGroup = TimelineOps::newGroupId(tl);
         QHash<int, int> idMap;   // old -> new (a shape following a clip pasted with it follows the copy)
+        QHash<int, int> videoTo, audioTo; // copied track -> track (empty: the same one)
+        if (freeTrack) {
+            QMap<int, QVector<const Clip*>> video, audio; // copied track -> its clips
+            for (const auto& it : items) (it.ref.kind == TrackKind::Video ? video : audio)[it.ref.index] << &it.clip;
+            videoTo = freeTracks(tl, TrackKind::Video, video, frame, magnetActive() ? MainTrack::kMain.index : -1);
+            audioTo = freeTracks(tl, TrackKind::Audio, audio, frame, -1);
+        }
         for (const auto& it : items) {
             Clip c = it.clip;
             c.id = p->newClipId();
             idMap.insert(it.clip.id, c.id);
             c.start += frame;
+            const TrackRef to{it.ref.kind, (it.ref.kind == TrackKind::Video ? videoTo : audioTo)
+                                               .value(it.ref.index, it.ref.index)};
             if (c.linkId) {
                 if (!linkMap.contains(c.linkId)) linkMap[c.linkId] = p->newLinkId();
                 c.linkId = linkMap[c.linkId];
@@ -1659,8 +1717,11 @@ void Editor::paste(int frame)
                 if (!groupMap.contains(c.groupId)) groupMap[c.groupId] = nextGroup++;
                 c.groupId = groupMap[c.groupId];
             }
-            TimelineOps::ensureTracks(tl, it.ref.kind, it.ref.index + 1);
-            TimelineOps::placeClip(tl.track(it.ref), c, [p] { return p->newClipId(); }, tl.frameRate);
+            const bool newTrack = to.index >= tl.tracks(to.kind).size();
+            TimelineOps::ensureTracks(tl, to.kind, to.index + 1);
+            if (newTrack && to != it.ref && it.ref.index < tl.tracks(to.kind).size() && tl.track(it.ref).solo)
+                tl.track(to).solo = true; // heard like the original
+            TimelineOps::placeClip(tl.track(to), c, [p] { return p->newClipId(); }, tl.frameRate);
             pasted.insert(c.id);
         }
         Shapes::remapFollow(tl, idMap);

@@ -4550,5 +4550,6 @@
  "◀ Verfolgen": "◀ Track",
  "♪ Audio": "♪ Audio",
  "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ pauses it until the next change. Switch off: Playback › Render Cache › None",
- "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1” is another file now: its old beat was removed"
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1” is another file now: its old beat was removed",
+ "100 % = wie aufgenommen, weniger = langsamer. Nachfolgende Clips rücken mit. Rückwärts, Standbild und ohne Nachrücken: Rechtsklick auf den Clip › Clip-Geschwindigkeit ändern…": "100 % = as recorded, less = slower. Clips after it move along. Reverse, freeze frame and without moving: right-click the clip › Change Clip Speed…"
 }

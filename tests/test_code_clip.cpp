@@ -300,6 +300,11 @@ void testLimits()
         CHECK(!d.outcome.ok && d.outcome.timeout);
         if (!CHECK(clock.elapsed() < 2000)) std::printf("       %s took %lld ms\n", loop, clock.elapsed());
     }
+    // The op's trial run gives the first picture a second try (a busy machine at the program's start), then says so
+    QElapsedTimer trial;
+    trial.start();
+    CHECK(CodeScene::check(style(body("while (true) {}")), kFormat, 0, 1, {}).outcome.timeout);
+    CHECK(trial.elapsed() >= 390 && trial.elapsed() < 2000);
     const Drawn top = drawn(style("while (true) {}\n" + body("")));
     CHECK(!top.outcome.ok && top.outcome.timeout);
     CHECK(drawn(style(body("ctx.fillRect(0,0,9,9)"))).outcome.ok); // the thread draws on

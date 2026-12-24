@@ -201,6 +201,7 @@ bool MainWindow::rebuildUi(bool retry)
         directChecked = m_directPage->suggestions()->checkedOrder();
     }
     const RenderSettings deliver = m_deliver->settings();
+    const DeliverPanel::FormatChoice deliverChoice = m_deliver->formatChoice();
     const QString chatDraft = m_chatPanel ? m_chatPanel->input()->toPlainText() : QString();
     const bool updateBar = m_updateBar && !m_updateBar->isHidden() && m_updateNews.size() == 2;
     const bool scaleBar = m_scaleBar && !m_scaleBar->isHidden();
@@ -259,6 +260,7 @@ bool MainWindow::rebuildUi(bool retry)
         m_directPage->updateResult();
     }
     m_deliver->setSettings(deliver);
+    m_deliver->setFormatChoice(deliverChoice);
     if (m_chatPanel && !chatDraft.isEmpty()) m_chatPanel->input()->setPlainText(chatDraft);
     if (m_chatPanel && m_review.pending) // the AI's changes still wait for "accept or discard"
         m_chatPanel->showApproval(T("Die KI hat das Projekt geändert – zu sehen in Timeline und Vorschau. Übernehmen oder "

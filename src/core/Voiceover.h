@@ -63,8 +63,10 @@ std::optional<Placement> place(double fileStart, int from, int fileFrames);
 // - else one new track (= tl.audio.size(); placing creates it, named Voiceover)
 // "May take a take": not locked, not muted, no name or the name Voiceover - a track the user named (Discord, Mix,
 // Mikrofon …) only gets a take when it is armed. `end`: the take's end when known (CLI), else open. `takes`: the
-// project's take folder (folder()).
-int recordTrack(const Timeline& tl, int armed, int selected, int from, int end = INT_MAX, const QString& takes = {});
+// project's take folder (folder()). `tolerance`: free is judged from where the take
+// really starts with it (buttStart: at the end of a clip that ends so near), 0 = exactly from `from`.
+int recordTrack(const Timeline& tl, int armed, int selected, int from, int end = INT_MAX, const QString& takes = {},
+                int tolerance = 0);
 // A clip of an earlier take: its file lies in `takes` or in the folder of takes made before saving (folder(""))
 bool isTake(const QString& mediaPath, const QString& takes);
 // The one audio track the selected clips (ids) lie on; clips on several audio tracks or none: -1
@@ -96,6 +98,8 @@ int headLimit(const Timeline& tl, int track, int from);
 // the playhead stops a frame or two off the previous take's end) -> right at its end, so takes in a row butt against
 // each other without overlap or gap; else `from`
 int buttStart(const Timeline& tl, int track, int from, int tolerance);
+// That tolerance: a tenth of a second, at least 3 frames
+int buttTolerance(double fps);
 
 // The take while it is being recorded (the growing clip in the timeline): how far it reaches and its waveform, from
 // the blocks the input delivers. File sample 0 lies at timeline frame `fileStart` (the live estimate; the final place

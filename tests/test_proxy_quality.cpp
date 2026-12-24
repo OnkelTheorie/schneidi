@@ -336,6 +336,11 @@ void testMainWindow(const QString& dir)
             CHECK(engine.showsProxy());
             proxies->remove({b});
             QApplication::processEvents();
+            // Windows removes no file a decoder has open: ProxyManager lets go of it and tries again after 0.3 s
+            QElapsedTimer waited;
+            waited.start();
+            while (QFileInfo::exists(ProxyManager::proxyPath(b)) && waited.elapsed() < 3000)
+                QApplication::processEvents(QEventLoop::AllEvents, 50);
             CHECK(!QFileInfo::exists(ProxyManager::proxyPath(b)));
             CHECK(!engine.showsProxy());
             CHECK(!modeText(viewer).contains("Proxy"));

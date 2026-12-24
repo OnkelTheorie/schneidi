@@ -292,6 +292,8 @@ void keepFadesApart(const Timeline& before, Timeline& after);
 void forgetSlotLengths(const Timeline& before, Timeline& after);
 
 int endFrame(const Timeline& tl);
+// Sound on the timeline and nothing for the picture (no clip on a video track, no subtitle): a mix, a podcast
+bool soundOnly(const Timeline& tl);
 // Empty frames before the first clip or subtitle (0 = something starts at 0, or the timeline is empty): black at the
 // start of the video, hatched in the timeline. An export of the whole timeline leaves them out by default
 // (RenderSettings::keepEmptyStart, RenderQueue::skippedStart)

@@ -157,6 +157,8 @@ private:
     void buildTitlePage(QVBoxLayout* page);
     // Section "Placeholder" of a template clip of `kind` (InspectorSlot.cpp): only shown for a placeholder
     void buildSlotSection(QVBoxLayout* page, TrackKind kind);
+    // Section "Speed" (InspectorSpeed.cpp): one speed for the selected clips of `kind`; only shown for media that plays
+    void buildSpeedSection(QVBoxLayout* page, TrackKind kind);
     void buildGeneratorSections(QVBoxLayout* page, const Section& outline);
     // Shape title (0.22): kind, size, fill, spotlight, stroke reveal, tracker; showFor = shown for shapes only
     void buildShapeSection(QVBoxLayout* page,

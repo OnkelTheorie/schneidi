@@ -1708,6 +1708,7 @@ void MainWindow::setupProxyHint()
     RenderCache* cache = m_engine->renderCache();
     connect(m_engine, &Engine::positionChanged, m_ui, [this, proxies] {
         if (!m_playMeter.frame(m_playClock.elapsed()) || m_proxyHintClosed || m_slow) return;
+        if (!pictureAtPlayhead()) return; // only sound plays (busy computer): no picture to make smoother
         m_slow = true;
         m_slowFiles = playingVideoFiles();
         m_slowEffects = expensiveAtPlayhead();
@@ -1850,6 +1851,23 @@ void MainWindow::updateProxyHint()
 void MainWindow::restartPlayMeter()
 {
     if (m_playMeter.running()) m_playMeter.start(m_playMeter.fps(), m_playClock.elapsed());
+}
+
+bool MainWindow::pictureAtPlayhead() const
+{
+    if (m_engine->mode() == Engine::Mode::Source) {
+        const MediaInfo* m = m_project->mediaInfo(m_engine->sourcePath());
+        return !m || m->hasVideo;
+    }
+    const int at = m_engine->position();
+    const Timeline& tl = m_project->timeline();
+    for (const Track& track : tl.video)
+        for (const Clip& c : track.clips)
+            if (!track.hidden && c.enabled && c.start <= at && at < c.end()) return true;
+    for (const SubtitleTrack& track : tl.subtitles)
+        for (const SubtitleCue& c : track.cues)
+            if (track.enabled && c.start <= at && at < c.end) return true;
+    return false;
 }
 
 bool MainWindow::expensiveAtPlayhead() const

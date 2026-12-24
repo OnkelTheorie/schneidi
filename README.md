@@ -124,7 +124,8 @@ The short version, one line per item. **Every detail is in [FEATURES.md](FEATURE
 - Multi-track timeline with ripple, roll, slip and slide trims, compound clips and several timelines per project
 - Multicam with up to 16 angles at once, synced by sound
 - Text-based editing: delete words in the transcript to cut them
-- Speed ramps and smooth slow motion with own optical flow
+- Clip speed in the Inspector, speed ramps and smooth slow motion with own optical flow
+- Paste overwrites nothing: without room, the copy goes to the next free track
 - Adjustment clips: one grade, blur or zoom over every track below; transitions that hit on the cut (impact, zoom, spin, glitch)
 - A two-up/four-up trim view while dragging an edit; the timeline never zooms or scrolls unless you do it
 - Video stabilization; the preview on a second monitor
@@ -181,7 +182,7 @@ The short version, one line per item. **Every detail is in [FEATURES.md](FEATURE
 - A searchable index of your footage, highlights, beats, sync by sound, a finished short in one call
 - Your own rules and notes for every AI; rule packs with editing preferences to switch on, import and pass on
 - A voiced picture story from a script, the pictures timed to the words
-- A compact MCP tool list (about 3,500 tokens), details on demand
+- A compact MCP tool list (about 4,000 tokens), details on demand
 
 ## How mature is it?
 
@@ -228,7 +229,7 @@ edges; never a default.
 | Windows build | 0.5 | young | No download yet, build it yourself; tested less than Linux and not in CI |
 | Translations | 0.6 – 0.21 | young | Most languages beyond English and German are translated by AI |
 
-**Tests:** about 370 test programs (editing, file formats, sound, picture on CPU and GPU, CLI, widgets) on synthetic
+**Tests:** about 390 tests (editing, file formats, sound, picture on CPU and GPU, CLI, widgets) on synthetic
 footage, run by [CI](.github/workflows/ci.yml) on every push to main on Debian 13 – once with and once without the
 GPU picture path. Fuzzers for project files, subtitles, timeline exchange and the MCP/HTTP server run by hand
 (`tests/fuzz`). Before each release the whole suite runs and an AI review reads the changes; speed is tracked in

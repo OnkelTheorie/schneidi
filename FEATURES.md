@@ -9,7 +9,8 @@ the overview. Everything listed here is also reachable from the command line and
 - Timeline zoom and scroll change **only on user input** – nothing jumps when clips get shorter
 - Slip and slide tools; ripple and roll trims; a two-up/four-up trim view while dragging an edit
 - Compound clips and several timelines per project
-- Clip speed / retime and speed ramps; **smooth slow motion** with in-between frames (blended, or computed from the motion with an own optical flow; never across a scene cut) – chosen in the speed dialog (Ctrl+R)
+- Clip speed / retime and speed ramps; **smooth slow motion** with in-between frames (blended, or computed from the motion with an own optical flow; never across a scene cut) – chosen in the Inspector or the speed dialog (Ctrl+R)
+- Copy and paste overwrites nothing: without room at the playhead, clips go to the next free track (sound below, picture above)
 - **Multicam:** a multicam clip from several recordings of one event, synced by sound, markers, In points or start; the viewer shows up to 16 angles at once (more on pages) – click or press 1–9 to cut, change angles later, flatten to normal clips
 - Text-based editing: the Transcript panel shows what is said – delete words to cut them, remove pauses
 - **Overview strip** (Timeline › Timeline View Options › Overview Timeline): the whole timeline at a glance above the detail view – clips in track colors, markers, sections, the playhead and the visible part as a rectangle; click to jump, drag to scroll, drag an edge to zoom
@@ -126,7 +127,7 @@ the overview. Everything listed here is also reachable from the command line and
 
 ## Export
 
-- Export and render queue: H.264, H.265, AV1, VP9 (WebM), ProRes and DNxHR, animated GIF, PNG/TIFF/JPEG image sequences and audio only (AAC, MP3, Opus, WAV, AIFF, FLAC, Apple Lossless)
+- Export and render queue: H.264, H.265, AV1, VP9 (WebM), ProRes and DNxHR, animated GIF, PNG/TIFF/JPEG image sequences and audio only (AAC, MP3, Opus, WAV, AIFF, FLAC, Apple Lossless); a timeline with only sound is offered as MP3
 - Hardware encoders (NVENC, VAAPI, Quick Sync) when available, else x264/x265 (included in the downloads; a GPL-free build uses OpenH264/kvazaar)
 - **10-bit export** for H.265 and AV1 (software encoders and NVENC; VAAPI and Quick Sync 10-bit are not yet checked on real hardware)
 - **s264** (experimental): schneidi's own H.264 encoder as an extra choice on the Deliver page – in two-pass faster than x264 medium on game, calm and animation footage, slower on camera footage and in CRF mode; a second build for CPUs with AVX2 picked at run time (same streams); constant-quality (CRF) export and a size prediction that keeps capped exports (the "Web" preset) near their bit-rate cap; with a buffer limit (VBV) the same stream on any thread count; a fast speed stage (`render` `speed: "fast"`); never the default, x264 stays the encoder to use
@@ -147,7 +148,7 @@ the overview. Everything listed here is also reachable from the command line and
 - **Rule packs:** editing preferences as a text file, to switch on, import and pass on. Eight come with schneidi, all off; a pack from someone else is shown in full (hidden characters too) before you take it, and no AI can switch one on
 - **Picture story from a script:** each line gets its voice (offline text to speech or your recording) and its picture, sounds and action land on words, music sections with stops
 - **Command line and MCP server** (`schneidi-cli`, locally or over HTTP on a server): scripts or an AI assistant can edit almost everything the app can – find pauses, scene changes, loud moments and events in a part of the picture (kill feed, score), pick highlights (your own kills, loud fights), make a finished short of game recordings in one call, build compositing graphs (recipes, keys, masks, trackers, cutouts), fill templates (also one video per row of a table) and apply a brand kit, sync recordings by their sound, build multicam clips, transcribe, cut and trim, grade, animate, mix, duck music and normalize, measure loudness, look at frames (or a detail of them) and scopes, render ([details](README.md#command-line-and-ai-editing-mcp))
-- **A small tool list for AI clients:** the MCP tools describe themselves in about 3,500 tokens (one or two sentences, the common parameters); the details come through `help` when needed, and a wrong parameter, op or tool name is answered with the nearest valid one
+- **A small tool list for AI clients:** the MCP tools describe themselves in about 4,000 tokens (one or two sentences, the common parameters); the details come through `help` when needed, and a wrong parameter, op or tool name is answered with the nearest valid one
 
 ## Interface
 
