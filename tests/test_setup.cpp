@@ -324,6 +324,7 @@ int main(int argc, char** argv)
     }
 
 #ifdef Q_OS_WIN
+    if (Check::fails()) return Check::result(); // the checks above count
     return Check::skip("the fake `claude` below is a shell script");
 #endif
 

@@ -133,10 +133,11 @@ QByteArray skillHash(const QString& dir)
 {
     const QDir root(dir);
     QStringList files;
-    // Hidden files (.DS_Store, the record) do not count: a file manager's leftovers must not stop the refresh
+    // Hidden files (.DS_Store, the record) do not count: a file manager's leftovers must not stop the refresh. By name:
+    // for Windows a leading dot hides nothing
     QDirIterator it(dir, QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext())
-        if (const QString rel = root.relativeFilePath(it.next()); rel != kRecord) files << rel;
+        if (const QString rel = root.relativeFilePath(it.next()); !rel.startsWith('.') && !rel.contains(QLatin1String("/."))) files << rel;
     files.sort();
     QCryptographicHash hash(QCryptographicHash::Sha1);
     for (const QString& rel : files) {
@@ -161,6 +162,7 @@ SkillState refreshSkill(const QString& dir)
     if (now == skillHash(kRoot)) return SkillState::Current;
     QFile recordFile(target.filePath(kRecord));
     const QByteArray record = recordFile.open(QIODevice::ReadOnly) ? recordFile.readAll().trimmed() : QByteArray();
+    recordFile.close(); // Windows renames no folder with an open file in it (installUnlocked)
     if (!record.isEmpty()) {
         if (record != now) return SkillState::UserEdited; // changed since we wrote it: the user's now
     } else {
