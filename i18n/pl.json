@@ -785,6 +785,7 @@
  "Clip %1": "Klip %1",
  "Clip %1 begann vor dem Anfang (%2): auf 0 gesetzt": "klip %1 zaczynał się przed początkiem (%2): ustawiono na 0",
  "Clip %1 endete vor seinem Anfang in der Quelle (in %2, out %3): 1 Bild lang": "klip %1 kończył się przed swoim początkiem w źródle (in %2, out %3): długość 1 klatka",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "„%1” to teraz inny plik: jego stary rytm został usunięty",
  "Clip %1 hatte Tempo %2: auf 1 gesetzt (rückwärts: \"reverse\")": "klip %1 miał tempo %2: ustawiono na 1 (do tyłu: „reverse”)",
  "Clip %1 ist ausgeschaltet (enable schaltet ihn ein)": "klip %1 jest wyłączony (enable go włącza)",
  "Clip %1 reichte über das Ende seiner Datei hinaus (out %2, die Datei hat %3 Bilder): gekürzt": "klip %1 wychodził poza koniec swojego pliku (out %2, plik ma %3 klatek): skrócono",

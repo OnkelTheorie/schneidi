@@ -785,6 +785,7 @@
  "Clip %1": "片段 %1",
  "Clip %1 begann vor dem Anfang (%2): auf 0 gesetzt": "片段 %1 在开头之前开始(%2):已设为 0",
  "Clip %1 endete vor seinem Anfang in der Quelle (in %2, out %3): 1 Bild lang": "片段 %1 在源文件起点之前结束(in %2,out %3):已设为 1 帧长",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1”现在是另一个文件:其旧节拍已移除",
  "Clip %1 hatte Tempo %2: auf 1 gesetzt (rückwärts: \"reverse\")": "片段 %1 的速度为 %2:已设为 1(倒放请用 \"reverse\")",
  "Clip %1 ist ausgeschaltet (enable schaltet ihn ein)": "片段 %1 已关闭(用 enable 开启)",
  "Clip %1 reichte über das Ende seiner Datei hinaus (out %2, die Datei hat %3 Bilder): gekürzt": "片段 %1 超出了其文件的末尾(out %2,文件共 %3 帧):已缩短",

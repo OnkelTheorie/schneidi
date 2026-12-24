@@ -75,6 +75,27 @@ int main(int argc, char** argv)
         CHECK(!p.refreshMedia(MediaInfo{"/x/b.wav", "b.wav", 10, false, true, false})); // not in the pool
     }
 
+    // ---- Core: the beat grid belongs to the file's content. Another song of the same length: gone; only a new time: kept
+    {
+        const QString song = dir.filePath("song.wav"), other = tone("other.wav", 4);
+        QFile noise(other); // as long as the first, another sound
+        if (CHECK(noise.open(QIODevice::ReadWrite) && noise.seek(noise.size() / 2))) noise.write(QByteArray(60000, 'x'));
+        noise.close();
+        if (!CHECK(overwrite(longer, song, 2) && QFileInfo(other).size() == QFileInfo(longer).size())) return Check::result();
+        Project p;
+        const MediaInfo probed{song, "song.wav", 100, false, true, false};
+        p.addMedia(probed);
+        p.setBeats(song, MediaBeats{0, 0.5, 0.2, 8, 1});
+        int told = 0;
+        QObject::connect(&p, &Project::beatsChanged, [&] { ++told; });
+        CHECK(overwrite(longer, song, 3));
+        CHECK(!p.refreshMedia(probed));
+        CHECK(p.mediaInfo(song)->beatsOf(0) && told == 0);
+        CHECK(overwrite(other, song, 4));
+        CHECK(p.refreshMedia(probed));
+        CHECK(!p.mediaInfo(song)->beatsOf(0) && told == 1);
+    }
+
     // ---- The app: the file in the timeline overwritten with a shorter one
     const QString file = dir.filePath("voice.wav");
     if (!CHECK(overwrite(longer, file, 1))) return Check::result();

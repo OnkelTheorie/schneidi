@@ -19,6 +19,7 @@
 #include "core/GradeCurves.h"
 #include "core/GradeWindows.h"
 #include "core/Keyframes.h"
+#include "core/MediaMark.h"
 #include "core/Shapes.h"
 #include "core/Drawing.h"
 #include "core/MediaAspect.h"
@@ -1298,6 +1299,7 @@ QByteArray toJson(const ProjectData& data, const QString& projectPath)
                     for (const BeatSection& s : b.sections) sections << QJsonArray{s.first, s.period, s.phase, s.downbeat};
                     grid["sections"] = sections;
                 }
+                if (!b.file.isEmpty()) grid["file"] = b.file;
                 list << grid;
             }
             o["beats"] = list;
@@ -1661,6 +1663,7 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
                 b.sections << s;
             }
             if (b.sections.size() == 1) b.sections.clear(); // one grid: the fields before
+            b.file = bo.value("file").toString();
             if (sane(b.period, b.phase) && b.count > 0 && b.count <= 1000000 && !m.beatsOf(b.audioStream))
                 m.beats << b;
         }
@@ -1990,6 +1993,9 @@ bool fromJson(const QByteArray& json, const QString& projectPath, ProjectData* d
         missingAt = keyed;
     }
     d.missingAt = missingAt;
+    for (MediaInfo& m : d.media)
+        if (MediaMark::dropStaleBeats(m))
+            repaired(T("„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt").arg(fileNameAnyOs(m.path)));
     *data = d;
     // Told, not silent: media paths with such characters point nowhere, and the next save keeps the replacement
     if (replaced && warning)

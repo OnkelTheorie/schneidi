@@ -785,6 +785,7 @@
  "Clip %1": "क्लिप %1",
  "Clip %1 begann vor dem Anfang (%2): auf 0 gesetzt": "क्लिप %1 शुरुआत से पहले शुरू हुई (%2): 0 पर सेट किया गया",
  "Clip %1 endete vor seinem Anfang in der Quelle (in %2, out %3): 1 Bild lang": "क्लिप %1 स्रोत में अपनी शुरुआत से पहले ख़त्म हुई (in %2, out %3): 1 फ़्रेम लंबी की गई",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1” अब दूसरी फ़ाइल है: उसकी पुरानी बीट हटा दी गई",
  "Clip %1 hatte Tempo %2: auf 1 gesetzt (rückwärts: \"reverse\")": "क्लिप %1 की गति %2 थी: 1 पर सेट की गई (उल्टा चलाने के लिए \"reverse\")",
  "Clip %1 ist ausgeschaltet (enable schaltet ihn ein)": "क्लिप %1 बंद है (enable से चालू होती है)",
  "Clip %1 reichte über das Ende seiner Datei hinaus (out %2, die Datei hat %3 Bilder): gekürzt": "क्लिप %1 अपनी फ़ाइल के अंत से आगे निकल गई (out %2, फ़ाइल में %3 फ़्रेम हैं): छोटी की गई",

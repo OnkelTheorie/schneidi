@@ -184,12 +184,13 @@ public:
     // words remove it. Not in the undo history (like source marks), but counts as a change.
     void setTranscript(const QString& path, const MediaTranscript& transcript);
     // Beat grid of one audio stream of a media file (replaces the old one of that stream); like setTranscript
-    void setBeats(const QString& path, const MediaBeats& beats);
+    // It gets the mark of the file as it is now (core/MediaMark.h)
+    void setBeats(const QString& path, const MediaBeats& found);
     // Replace media info (e.g. lengths after a new frame rate), does not count as a change
     void replaceMedia(const QVector<MediaInfo>& media);
     // A file overwritten under its name, probed again (`probed`, Engine::probe): its pool entry takes the file's
     // length, picture/sound and streams; what the user set (marks within the new length, bin, color, flags, markers,
-    // transcripts, picture shape) stays. Not in the undo history and no change of the project (as replaceMedia).
+    // transcripts, picture shape) stays; beat grids of another content go. Not in the undo history and no change of the project (as replaceMedia).
     // false = not in the pool, unreadable (an empty probe: the file being written) or nothing different.
     bool refreshMedia(const MediaInfo& probed);
     // The HDR transfer found for a pool file (MediaInfo::hdr: "HLG", "PQ", empty = SDR; engine/HdrScan). Not in the

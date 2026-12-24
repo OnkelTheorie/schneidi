@@ -785,6 +785,7 @@
  "Clip %1": "クリップ %1",
  "Clip %1 begann vor dem Anfang (%2): auf 0 gesetzt": "クリップ %1 が先頭より前から始まっていました(%2): 0 に設定しました",
  "Clip %1 endete vor seinem Anfang in der Quelle (in %2, out %3): 1 Bild lang": "クリップ %1 がソースの開始位置より前で終わっていました(in %2、out %3): 1 フレームの長さにしました",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "「%1」は別のファイルになりました: 以前のビートは削除されました",
  "Clip %1 hatte Tempo %2: auf 1 gesetzt (rückwärts: \"reverse\")": "クリップ %1 の速度が %2 でした: 1 に設定しました(逆再生は「reverse」)",
  "Clip %1 ist ausgeschaltet (enable schaltet ihn ein)": "クリップ %1 は無効です(enable で有効にできます)",
  "Clip %1 reichte über das Ende seiner Datei hinaus (out %2, die Datei hat %3 Bilder): gekürzt": "クリップ %1 がファイルの終わりを超えていました(out %2、ファイルは %3 フレーム): 短くしました",

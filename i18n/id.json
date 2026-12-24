@@ -785,6 +785,7 @@
  "Clip %1": "Klip %1",
  "Clip %1 begann vor dem Anfang (%2): auf 0 gesetzt": "Klip %1 dimulai sebelum awal (%2): diatur ke 0",
  "Clip %1 endete vor seinem Anfang in der Quelle (in %2, out %3): 1 Bild lang": "Klip %1 berakhir sebelum awalnya di sumber (in %2, out %3): dibuat sepanjang 1 frame",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1” kini berkas lain: ketukan lamanya dihapus",
  "Clip %1 hatte Tempo %2: auf 1 gesetzt (rückwärts: \"reverse\")": "Klip %1 berkecepatan %2: diatur ke 1 (mundur: \"reverse\")",
  "Clip %1 ist ausgeschaltet (enable schaltet ihn ein)": "Klip %1 dinonaktifkan (enable mengaktifkannya)",
  "Clip %1 reichte über das Ende seiner Datei hinaus (out %2, die Datei hat %3 Bilder): gekürzt": "Klip %1 melewati akhir berkasnya (out %2, berkas memiliki %3 frame): dipotong",

@@ -785,6 +785,7 @@
  "Clip %1": "Кліп %1",
  "Clip %1 begann vor dem Anfang (%2): auf 0 gesetzt": "кліп %1 починався до початку (%2): встановлено 0",
  "Clip %1 endete vor seinem Anfang in der Quelle (in %2, out %3): 1 Bild lang": "кліп %1 закінчувався раніше за свій початок у джерелі (in %2, out %3): довжина 1 кадр",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "«%1» тепер інший файл: його старий ритм видалено",
  "Clip %1 hatte Tempo %2: auf 1 gesetzt (rückwärts: \"reverse\")": "кліп %1 мав темп %2: встановлено 1 (назад: «reverse»)",
  "Clip %1 ist ausgeschaltet (enable schaltet ihn ein)": "кліп %1 вимкнено (enable вмикає його)",
  "Clip %1 reichte über das Ende seiner Datei hinaus (out %2, die Datei hat %3 Bilder): gekürzt": "кліп %1 виходив за кінець свого файлу (out %2, у файлі кадрів: %3): скорочено",

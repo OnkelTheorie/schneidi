@@ -785,6 +785,7 @@
  "Clip %1": "Klip %1",
  "Clip %1 begann vor dem Anfang (%2): auf 0 gesetzt": "%1 klibi başlangıçtan önce başlıyordu (%2): 0 olarak ayarlandı",
  "Clip %1 endete vor seinem Anfang in der Quelle (in %2, out %3): 1 Bild lang": "%1 klibi kaynaktaki başlangıcından önce bitiyordu (in %2, out %3): 1 kare uzunluğunda",
+ "„%1“ ist jetzt eine andere Datei: ihr alter Takt wurde entfernt": "“%1” artık başka bir dosya: eski ritmi kaldırıldı",
  "Clip %1 hatte Tempo %2: auf 1 gesetzt (rückwärts: \"reverse\")": "%1 klibinin hızı %2 idi: 1 olarak ayarlandı (geriye: “reverse”)",
  "Clip %1 ist ausgeschaltet (enable schaltet ihn ein)": "%1 klibi kapalı (enable onu açar)",
  "Clip %1 reichte über das Ende seiner Datei hinaus (out %2, die Datei hat %3 Bilder): gekürzt": "%1 klibi dosyasının sonunu aşıyordu (out %2, dosyada %3 kare var): kısaltıldı",
