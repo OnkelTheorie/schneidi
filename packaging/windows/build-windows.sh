@@ -83,6 +83,12 @@ printf '%s' "$FFMPEG_PREFIX" >"$STAMP"
 # --- Release build ---
 cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCHNEIDI_CODE_CLIPS=REQUIRED "${CMAKE_EXTRA[@]}"
 cmake --build "$BUILD"
+# On a first build a freshly linked exe is sometimes gone again although the linker reported success (seen in several
+# releases, no virus scanner entry): the second run only links it again
+if [ ! -f "$BUILD/schneidi.exe" ] || [ ! -f "$BUILD/schneidi-cli.exe" ]; then
+    echo ">> a program is missing right after linking: linking it again"
+    cmake --build "$BUILD"
+fi
 
 # --- Programmordner ---
 rm -rf "$OUT"
