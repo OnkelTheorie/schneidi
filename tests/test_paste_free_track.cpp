@@ -86,6 +86,18 @@ void skipsLockedAndMuted()
     CHECK(f.tl().audio[1].clips.isEmpty() && f.tl().audio[2].clips.isEmpty() && f.tl().audio[3].clips.size() == 1);
 }
 
+// While a track is soloed only soloed tracks are heard: a copy from it goes to such a one, a new track gets the solo too
+void solo()
+{
+    Fixture f(1, 2);
+    const int song = f.put(TrackKind::Audio, 0, 0, 100);
+    f.project.edit("solo", [](Timeline& tl) { tl.audio[0].solo = true; });
+    f.copy({song});
+    f.ed.paste(50, true);
+    CHECK(f.tl().audio[1].clips.isEmpty());
+    if (CHECK(f.tl().audio.size() == 3)) CHECK(f.tl().audio[2].clips.size() == 1 && f.tl().audio[2].solo);
+}
+
 // Two tracks at once: both keep a track of their own, the one with room stays
 void severalTracks()
 {
@@ -133,6 +145,7 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
     sound();
     skipsLockedAndMuted();
+    solo();
     severalTracks();
     picture();
     magnetic();

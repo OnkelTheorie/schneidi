@@ -1153,6 +1153,19 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
     // Format ids are lower case ("H264" from an AI is h264)
     QString formatId =
         canonicalFormatId((a.contains("format") ? a["format"].toString() : job.settings.format).trimmed().toLower());
+    // Nothing said: a sound file's extension names the format, and a timeline with only sound is no video
+    if (!a.contains("format") && !a.contains("preset") && review.isEmpty()) {
+        const QString ext = QFileInfo(a["out"].toString()).suffix().toLower();
+        for (const RenderFormatInfo& i : renderFormats())
+            if (i.kind == RenderKind::Audio && ext == QLatin1String(i.extension) && HardwareEncoders::formatAvailable(i.id)) {
+                formatId = i.id;
+                break;
+            }
+        if (ext.isEmpty() && TimelineOps::soundOnly(s.project.timeline()) && HardwareEncoders::formatAvailable("mp3")) {
+            formatId = "mp3";
+            s.notes << QStringLiteral("only sound on the timeline: format mp3");
+        }
+    }
     // Containers named as the format (an AI asked for "mp4"): their usual codec
     QString formatNote;
     if (const QString c = formatId; c == "mp4" || c == "webm") {

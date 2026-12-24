@@ -1537,7 +1537,7 @@ namespace {
 
 // Where the clips of each copied track go when nothing may be overwritten: their own track with room, else the next
 // free one (sound: below, picture: above, layers keep their order), at last a new one. Never onto a locked track or
-// one that is muted/hidden (the copy would be silent/invisible). `stay`: a track that makes room itself.
+// one that is muted/hidden or not soloed beside a solo (the copy would be silent/invisible). `stay`: a track that makes room itself.
 QHash<int, int> freeTracks(const Timeline& tl, TrackKind kind, const QMap<int, QVector<const Clip*>>& bySource, int frame,
                            int stay)
 {
@@ -1558,6 +1558,7 @@ QHash<int, int> freeTracks(const Timeline& tl, TrackKind kind, const QMap<int, Q
                 target[it.key()] = it.key();
                 used.insert(it.key());
             }
+    const bool anySolo = std::any_of(tracks.cbegin(), tracks.cend(), [](const Track& t) { return t.solo; });
     int above = -1; // picture: the layer below went here
     for (auto it = bySource.cbegin(); it != bySource.cend(); ++it) {
         if (target.contains(it.key())) continue;
@@ -1567,7 +1568,7 @@ QHash<int, int> freeTracks(const Timeline& tl, TrackKind kind, const QMap<int, Q
             const auto fits = [&](int i) {
                 if (used.contains(i) || !hasRoom(i, it.value())) return false;
                 return i >= tracks.size() || i == it.key()
-                       || (!tracks[i].locked && !tracks[i].muted && !tracks[i].hidden);
+                       || (!tracks[i].locked && !tracks[i].muted && !tracks[i].hidden && (!anySolo || tracks[i].solo));
             };
             while (!fits(t)) ++t;
         }
@@ -1716,7 +1717,10 @@ void Editor::paste(int frame, bool freeTrack)
                 if (!groupMap.contains(c.groupId)) groupMap[c.groupId] = nextGroup++;
                 c.groupId = groupMap[c.groupId];
             }
+            const bool newTrack = to.index >= tl.tracks(to.kind).size();
             TimelineOps::ensureTracks(tl, to.kind, to.index + 1);
+            if (newTrack && to != it.ref && it.ref.index < tl.tracks(to.kind).size() && tl.track(it.ref).solo)
+                tl.track(to).solo = true; // heard like the original
             TimelineOps::placeClip(tl.track(to), c, [p] { return p->newClipId(); }, tl.frameRate);
             pasted.insert(c.id);
         }
