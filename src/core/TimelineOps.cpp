@@ -1704,6 +1704,15 @@ int endFrame(const Timeline& tl)
     return end;
 }
 
+bool soundOnly(const Timeline& tl)
+{
+    const auto filled = [](const Track& t) { return !t.clips.isEmpty(); };
+    return std::any_of(tl.audio.cbegin(), tl.audio.cend(), filled)
+           && std::none_of(tl.video.cbegin(), tl.video.cend(), filled)
+           && std::all_of(tl.subtitles.cbegin(), tl.subtitles.cend(),
+                          [](const SubtitleTrack& t) { return t.cues.isEmpty(); });
+}
+
 bool sameSound(const Timeline& a, const Timeline& b)
 {
     QSet<int> seen;

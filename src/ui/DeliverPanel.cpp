@@ -548,6 +548,11 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     lay->addWidget(m_status);
 
     connect(m_preset, qOverload<int>(&QComboBox::activated), this, &DeliverPanel::applyPreset);
+    for (QComboBox* c : {m_preset, m_format, m_outputColor, m_resolution, m_rate, m_quality, m_encoder, m_audioFormat, m_audioBitrate, m_audioBits, m_subtitles})
+        connect(c, qOverload<int>(&QComboBox::activated), this, [this] { m_choice.byHand = true; });
+    connect(m_project, &Project::timelineChanged, this, [this] {
+        if (isVisible()) suggestFormat(); // (else when the page is shown)
+    });
     for (QComboBox* c : {m_format, m_outputColor, m_resolution, m_rate, m_quality, m_encoder, m_audioFormat, m_audioBitrate, m_audioBits, m_subtitles})
         connect(c, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
             updateControls();
@@ -618,6 +623,7 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
         for (const RenderJob& j : m_project->renderQueue())
             if (j.id == id) {
                 setSettings(j.settings);
+                m_choice.byHand = true;
                 // A review job: the box again, the name without the suffix makeJob() adds, the resolution of its
                 // settings (the job's own size is always the 540 p of the review)
                 m_review->setChecked(j.review);
@@ -987,9 +993,28 @@ void DeliverPanel::updateSourceBitrate()
         m_quality->setItemText(RenderSettings::kQualitySource, text);
 }
 
+void DeliverPanel::suggestFormat()
+{
+    const bool sound = TimelineOps::soundOnly(m_project->timeline());
+    if (m_choice.byHand || sound == m_choice.beforeSound.has_value()) return;
+    if (!sound) {
+        RenderSettings back = *std::exchange(m_choice.beforeSound, std::nullopt);
+        // About the timeline, not the format: as the boxes are now (like applyPreset)
+        back.chapters = m_chaptersWanted;
+        back.chaptersFile = m_chaptersFile->isChecked();
+        back.keepEmptyStart = !m_skipStart->isChecked();
+        return setSettings(back);
+    }
+    if (settings().audioOnly() || !HardwareEncoders::formatAvailable("mp3")) return;
+    m_choice.beforeSound = settings();
+    for (int i = 0; i < m_presets.size(); ++i)
+        if (m_presets[i].builtin && m_presets[i].id == QLatin1String("mp3")) return selectPreset(i);
+}
+
 void DeliverPanel::showEvent(QShowEvent* e)
 {
     QWidget::showEvent(e);
+    suggestFormat();
     updateSourceBitrate();
     HardwareEncoders::probeInBackground(); // once: which hardware encoders work (does not block)
 }
@@ -1067,7 +1092,13 @@ QString DeliverPanel::suggestedName() const
 void DeliverPanel::setProjectFile(const QString& path, bool another)
 {
     m_projectName = path.isEmpty() ? QString() : QFileInfo(path).completeBaseName();
-    if (another) m_name->clear();
+    if (another) {
+        m_name->clear();
+        // The choice was for the project before; only a video format of it is the one to come back to
+        m_choice.byHand = false;
+        if (!settings().audioOnly()) m_choice.beforeSound.reset();
+        if (isVisible()) suggestFormat();
+    }
     updateName();
 }
 

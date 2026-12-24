@@ -213,6 +213,36 @@ void testSmaller()
     CHECK(smaller(Choice::Project, 960, QSize(1080, 1920)) == Choice::Auto);
 }
 
+// Only sound on the timeline (a mix of two songs): there is no picture to make smoother, whatever was measured
+void testSoundOnly(const QString& dir)
+{
+    if (!Check::haveFfmpeg()) return;
+    const QString song = Check::makeMedia(dir + "/song.wav", {"-f", "lavfi", "-i", "sine=frequency=300:duration=4"});
+    if (!CHECK(!song.isEmpty())) return;
+    Engine engine;
+    QString err;
+    if (!CHECK(engine.init(&err))) return;
+    std::setlocale(LC_NUMERIC, "C");
+    MainWindow w(&engine);
+    w.disableAutosave();
+    w.resize(1600, 950);
+    w.show();
+    w.importFiles({song}, true);
+    QApplication::processEvents();
+    auto* viewer = w.findChild<Viewer*>();
+    if (!CHECK(viewer)) return;
+    // The preview raised above the automatic size: with a picture this offers "Vorschau verkleinern"
+    w.setPreviewResolution(PreviewResolution::Target::Viewer, PreviewResolution::Choice::Project);
+    const int slowFor = PlaybackMeter::kWarmupMs + PlaybackMeter::kWindowMs + 1200;
+    fakePlayback(engine, 500, slowFor);
+    CHECK(viewer->hint().isEmpty());
+    // A title over the song is a picture
+    w.findChild<Editor*>()->addTitle(0);
+    QApplication::processEvents();
+    fakePlayback(engine, 500, slowFor);
+    CHECK(!viewer->hint().isEmpty());
+}
+
 void testLowerPreview(const QString& dir)
 {
     if (!Check::haveFfmpeg()) return;
@@ -336,6 +366,7 @@ int main(int argc, char** argv)
     testMeterShortDip();
     testSmaller();
     testMainWindow(dir.path());
+    testSoundOnly(dir.path());
     testLowerPreview(dir.path());
     return Check::result();
 }

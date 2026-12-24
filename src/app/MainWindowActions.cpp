@@ -225,7 +225,7 @@ void MainWindow::buildActions()
     makeAction(edit, "paste", T("Einfügen am Abspielkopf"), QKeySequence("Ctrl+V"), [this, tv, notOnDirect] {
         if (!notOnDirect()) return;
         if (m_page == Page::Color) colorPanel()->pasteGrade();
-        else m_editor->paste(tv->playhead());
+        else m_editor->paste(tv->playhead(), true);
     });
     makeAction(edit, "paste_attributes", T("Attribute einfügen…"), QKeySequence("Alt+V"), [this] {
         const int targets = int(m_editor->editable(m_editor->clipIdsOf(m_selection->ids())).size());
