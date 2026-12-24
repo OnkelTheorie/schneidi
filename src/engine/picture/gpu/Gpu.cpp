@@ -1016,7 +1016,6 @@ TexturePtr Context::smear(const Texture& a, const Hits::Smear& way)
             const QSize half((from.size.width() + 1) / 2, (from.size.height() + 1) / 2);
             TexturePtr next = target(half);
             if (!next) return {};
-            next->pendingClear = false; // every pixel is written
             Uniforms u;
             u.rect[2] = float(half.width()), u.rect[3] = float(half.height());
             u.target[3] = 1;

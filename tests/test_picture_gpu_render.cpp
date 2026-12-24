@@ -407,6 +407,12 @@ int main(int argc, char** argv)
                 CHECK(d.mean < 1.5 && d.max <= 12); // (a plain clip: 0.75 and 3)
             }
         }
+        { // see-through pictures on their way
+            Timeline half = tl;
+            transition(half, TransitionType::ZoomIn);
+            for (Clip& c : half.video[0].clips) c.transform.opacity = 50;
+            same("zoom, half transparent", half, {27, 30}, 1.5, 30);
+        }
         Timeline fades = oneTrack({media(1, g_a, 0, 30)});
         fades.video[0].clips[0].transIn = 8;
         fades.video[0].clips[0].transInAlone = true;

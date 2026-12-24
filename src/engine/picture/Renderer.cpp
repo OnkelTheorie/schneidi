@@ -3908,6 +3908,7 @@ struct Renderer::Impl {
             case GpuOp::Smear: {
                 Gpu::TexturePtr picture = g.target(size);
                 if (picture) runOps(g, *picture, op.a, size, keep);
+                if (keep.refused) return;
                 Gpu::TexturePtr out = picture ? g.smear(*picture, op.way) : nullptr;
                 if (!out) { // not a frame without the track: the CPU makes it
                     keep.refused = true;

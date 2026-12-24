@@ -7,12 +7,20 @@
 // does with the last column differs, so the picture jumped a little where one level meets the next
 layout(location = 0) in vec2 dpos;
 layout(location = 0) out vec4 fragColor;
+// (the whole block as in quad.vert: strict OpenGL drivers link only equal ones)
 layout(std140, binding = 0) uniform Uniforms {
     vec4 rect;    // destination rectangle drawn, pixels of the target: x0, y0, x1, y1
     vec4 target;  // target width, height, NDC y sign (1 or -1), mode
-    vec4 way;     // log of the scale and turn (radians) where the shutter opens, how much both change until it closes
-    vec4 path;    // path length per pixel from the middle, largest scale, last level, this pass's level
+    vec4 inv0;    // destination -> source pixel map: a, b, c (x), opacity
+    vec4 inv1;    // d, e, f (y), mip level
+    vec4 src;     // source width, height (of level 0), chroma subsampling log2 x, y
+    vec4 chroma;  // chroma offset x, y (chroma texels), sample scale (16-bit planes), grade on (> 0.5)
+    mat4 yuv;     // columns: R G B (A unused) = yuv * vec4(Y, U, V, 1)
+    vec4 lut;     // 3D LUT: scale, offset; transition: progress, softness
+    vec4 crop;    // source pixels kept: x0, y0, x1, y1 (x1 < x0 = no crop)
 };
+#define way inv0  // log of the scale and turn (radians) where the shutter opens, how much both change until it closes
+#define path inv1 // path length per pixel from the middle, largest scale, last level, this pass's level
 layout(binding = 1) uniform sampler2D tex0;
 
 const int kSamples = 16, kSteps = 240;
