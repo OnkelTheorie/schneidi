@@ -197,6 +197,7 @@ void switching(const QString& film, const QString& other)
     {
         MediaCache cache; // another project without this film
         begin(cache);
+        cache.waveform(film, 0, {0}); // a routed one waits as well
         cache.keepOnly({other});
         CHECK(waitFor([&] { return !readingOf(cache, film); }, 500));
         cache.thumbnail(other, 0); // its own film is read next, not after the old one
@@ -350,7 +351,7 @@ int main(int argc, char** argv)
     settings();
     QTemporaryDir dir;
     // Under two minutes (one pass, no coarse one before it), sound and picture interleaved
-    const QString film = Check::makeMedia(dir.filePath("film.mkv"),
+    const QString film = Check::makeMedia(dir.filePath("film #1.mkv"),
                                           {"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25,noise=alls=10:allf=t", "-f", "lavfi",
                                            "-i", "sine=frequency=440", "-t", "20", "-c:v", "libx264", "-preset", "ultrafast", "-g",
                                            "25", "-pix_fmt", "yuv420p", "-c:a", "aac"});

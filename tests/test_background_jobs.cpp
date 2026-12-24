@@ -182,7 +182,7 @@ QStringList makeClips(const QString& dir, const QString& prefix, int n)
 // jobs, gone afterwards
 void testReading(const QString& dir)
 {
-    const QString film = Check::makeMedia(dir + "/reading film.mkv",
+    const QString film = Check::makeMedia(dir + "/reading film of a long day 2026-12-24.mkv",
                                           {"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25,noise=alls=20:allf=t", "-t", "20",
                                            "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-pix_fmt", "yuv420p"});
     if (!CHECK(!film.isEmpty())) return;
@@ -212,7 +212,8 @@ void testReading(const QString& dir)
     QTest::qWait(60);
     CHECK(jobs.jobIds().isEmpty());
     CHECK(QTest::qWaitFor([&] { return jobs.hasJob("reading"); }, 5000));
-    CHECK(jobs.text() == T("Liest %1 ein (Filmstreifen)").arg("reading film.mkv"));
+    CHECK_EQ(jobs.text(), T("Liest %1 ein").arg(QStringLiteral("reading film \u2026") + "2026-12-24.mkv")); // a long name shortened ...
+    CHECK(jobs.toolTip().contains(T("Liest %1 ein (Filmstreifen)").arg("reading film of a long day 2026-12-24.mkv"))); // ... whole here
     CHECK(jobs.findChild<QProgressBar*>()->isHidden());
     dump(&jobs, "reading");
     BackgroundJobs::Job other;
@@ -223,7 +224,7 @@ void testReading(const QString& dir)
     jobs.finishJob("proxies", "done");
     CHECK_EQ(jobs.text(), QString("done"));
     jobs.removeJob("proxies");
-    CHECK(jobs.text().contains("reading film.mkv"));
+    CHECK(jobs.text().contains("reading film "));
     cache.holdFinePassForTest({}, 0);
     CHECK(QTest::qWaitFor([&] { return jobs.jobIds().isEmpty(); }, 5000));
     CHECK(jobs.isHidden());

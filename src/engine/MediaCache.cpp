@@ -230,6 +230,10 @@ QSize thumbSize(const ProjectFormat& format)
     return QSize(std::max(2, s.width()), std::max(2, s.height()));
 }
 
+// The path in a key: before "#<frame>" of a picture (thumbKey), before the \0 of a waveform (waveform())
+QString thumbPath(const QString& key) { return key.left(key.lastIndexOf('#')); }
+QString wavePath(const QString& key) { return key.section(QChar(0), 0, 0); }
+
 } // namespace
 
 MediaCache::MediaCache(QObject* parent) : QObject(parent)
@@ -393,9 +397,8 @@ void MediaCache::setFormat(const ProjectFormat& format)
 
 void MediaCache::forget(const std::function<bool(const QString& path)>& which)
 {
-    // The path in a key: before "#<frame>" of a picture, before the \0 of a waveform
-    const auto ofThumb = [&](const QString& k) { return which(k.left(k.lastIndexOf('#'))); };
-    const auto ofWave = [&](const QString& k) { return which(k.section(QChar(0), 0, 0)); };
+    const auto ofThumb = [&](const QString& k) { return which(thumbPath(k)); };
+    const auto ofWave = [&](const QString& k) { return which(wavePath(k)); };
     const QList<QString> thumbs = m_thumbs.keys();
     for (const QString& k : thumbs)
         if (ofThumb(k)) m_thumbs.remove(k);
@@ -428,8 +431,8 @@ void MediaCache::keepOnly(const QSet<QString>& paths)
         // Whatever is under way was asked for first: it stands in one of these
         QSet<QString> known;
         for (auto it = m_keys.cbegin(); it != m_keys.cend(); ++it) known << it.key();
-        for (const QString& k : std::as_const(m_waveRequested)) known << k.section(QChar(0), 0, 0);
-        for (const QString& k : std::as_const(m_thumbPending)) known << k.left(k.lastIndexOf('#'));
+        for (const QString& k : std::as_const(m_waveRequested)) known << wavePath(k);
+        for (const QString& k : std::as_const(m_thumbPending)) known << thumbPath(k);
         for (const QString& p : std::as_const(known))
             if (gone(p)) ++m_fileGeneration[p];
         forget(gone);

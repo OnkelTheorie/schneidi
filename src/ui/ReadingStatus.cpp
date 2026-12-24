@@ -22,6 +22,15 @@ QString describe(const MediaCache::Reading& r)
     return (r.waveform ? T("Liest %1 ein (Wellenform)") : T("Liest %1 ein (Filmstreifen)")).arg(file);
 }
 
+// In the status bar there is room for a name, not for the rest as well: that stands in the tooltip
+QString brief(const MediaCache::Reading& r)
+{
+    constexpr int kMost = 28; // characters; the end of a name (a date, a number) tells as much as its start
+    QString file = QFileInfo(r.path).fileName();
+    if (file.size() > kMost) file = file.left(kMost / 2 - 1) + QChar(0x2026) + file.right(kMost / 2);
+    return T("Liest %1 ein").arg(file);
+}
+
 } // namespace
 
 ReadingStatus::ReadingStatus(MediaCache* cache, BackgroundJobs* jobs, int showAfterMs, int goneAfterMs)
@@ -61,7 +70,7 @@ void ReadingStatus::update()
     QStringList lines;
     for (const MediaCache::Reading& r : now) lines << describe(r);
     BackgroundJobs::Job job;
-    job.text = lines.takeFirst();
+    job.text = brief(now.first());
     lines << T("Nur einmal pro Datei, das Ergebnis wird gespeichert. Das Tempo lässt sich in den Einstellungen unter "
                "Allgemein › Leistung begrenzen.");
     job.toolTip = lines.join('\n');
