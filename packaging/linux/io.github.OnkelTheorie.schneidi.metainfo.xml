@@ -110,6 +110,15 @@
   </requires>
 
   <releases>
+    <release version="0.30.0" date="2026-12-25">
+      <description>
+        <p>AI: a shorter guide with facts only, your own rules and notes, and rule packs to switch on or import; clips
+        drawn by a script (code clips), adjustment clips, six transitions that hit on the cut, picture stories made from
+        a script, clip speed in the Inspector, paste that overwrites nothing, a loudness readout in the render queue, and
+        exports without clicks in loud AAC sound.</p>
+      </description>
+      <url type="details">https://github.com/OnkelTheorie/schneidi/releases/tag/v0.30.0</url>
+    </release>
     <release version="0.29.0" date="2026-12-15">
       <description>
         <p>Color: an input color space per clip (camera log, Display P3, Rec.2020, HLG, PQ), photos shown by their color
