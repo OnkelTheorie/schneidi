@@ -371,6 +371,7 @@ void testFreeTrack()
     CHECK_EQ(Speech::freeAudioTrack(tl, 50, 80, 1), 1);
     tl.audio[1].name = "Music";
     CHECK_EQ(Speech::freeAudioTrack(tl, 50, 80), 2);
+    CHECK_EQ(Speech::freeAudioTrack(tl, 50, 80, -1, true), 1); // a song belongs there
     tl.audio[1].name.clear();
     tl.audio[1].muted = true;
     CHECK_EQ(Speech::freeAudioTrack(tl, 50, 80), 2);
