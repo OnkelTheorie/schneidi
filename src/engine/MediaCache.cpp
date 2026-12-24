@@ -344,6 +344,12 @@ void MediaCache::holdFinePassForTest(const QString& path, int after)
     m_stripCond.wakeAll();
 }
 
+void MediaCache::forgetPicturesForTest()
+{
+    QMutexLocker lock(&m_mutex);
+    m_thumbs.clear();
+}
+
 void MediaCache::setFormat(const ProjectFormat& format)
 {
     {

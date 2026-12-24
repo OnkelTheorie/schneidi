@@ -5,9 +5,12 @@
 #include "check.h"
 
 #include "engine/FileStamp.h"
+#include "engine/FilmstripStore.h"
 #include "engine/MediaCache.h"
 
 #include <QApplication>
+#include <QDateTime>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QTemporaryDir>
@@ -71,6 +74,207 @@ void secondOpening(const QString& film)
     CHECK(second < size / 10);
 }
 
+const FrameRate kRate{kFps, 1};
+const QSize kBox(160, 90); // the tile size of a 16:9 project
+
+QImage plain(int i)
+{
+    QImage img(kBox, QImage::Format_RGB32);
+    img.fill(QColor::fromHsv(i * 37 % 360, 200, 220));
+    return img;
+}
+
+bool similar(const QImage& a, const QImage& b)
+{
+    if (a.isNull() || a.size() != b.size()) return false;
+    const QColor x = a.pixelColor(80, 45), y = b.pixelColor(80, 45);
+    return std::abs(x.red() - y.red()) + std::abs(x.green() - y.green()) + std::abs(x.blue() - y.blue()) < 24;
+}
+
+QString writeStrip(const QString& name, int pictures, qint64 maxBytes = FilmstripStore::kMaxBytes)
+{
+    const QString file = FilmstripStore::folder() + "/" + name + ".strip";
+    FilmstripStore::Writer w(file);
+    for (int i = 0; i < pictures; ++i) w.add(i * 50, i * 2.0, plain(i));
+    CHECK(w.commit(maxBytes));
+    return file;
+}
+
+QByteArray contents(const QString& file)
+{
+    QFile f(file);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+
+void put(const QString& file, const QByteArray& data)
+{
+    QFile f(file);
+    CHECK(f.open(QIODevice::WriteOnly) && f.write(data) == data.size());
+}
+
+void age(const QString& file, int days)
+{
+    QFile f(file);
+    CHECK(f.open(QIODevice::ReadWrite)
+          && f.setFileTime(QDateTime::currentDateTime().addDays(-days), QFileDevice::FileModificationTime));
+}
+
+void storeAlone()
+{
+    using FilmstripStore::Strip;
+    const QString file = writeStrip("alone", 20);
+    const auto strip = Strip::load(file);
+    if (!CHECK(strip != nullptr)) return;
+    CHECK_EQ(strip->frames().size(), 20);
+    CHECK(strip->has(950) && !strip->has(951) && !strip->has(1000));
+    for (int i : {0, 7, 19}) CHECK(similar(strip->picture(i * 50), plain(i)));
+    CHECK(strip->picture(51).isNull());
+
+    // Cut off anywhere, a byte wrong in the head, the index or the end mark, something else altogether: nothing stored
+    const QByteArray good = contents(file);
+    for (qsizetype keep : {qsizetype(0), qsizetype(5), qsizetype(30), good.size() / 2, good.size() - 1}) {
+        put(file, good.left(keep));
+        CHECK(Strip::load(file) == nullptr);
+    }
+    for (qsizetype at : {qsizetype(1), qsizetype(6), good.size() - 60, good.size() - 12, good.size() - 1}) {
+        QByteArray bad = good;
+        bad[at] = char(bad[at] ^ 0x41);
+        put(file, bad);
+        CHECK(Strip::load(file) == nullptr);
+    }
+    // A byte wrong in a picture: that picture is none, and the strip says so
+    QByteArray bad = good;
+    bad[100] = char(bad[100] ^ 0x41);
+    put(file, bad);
+    const auto damaged = Strip::load(file);
+    if (CHECK(damaged != nullptr)) {
+        CHECK(damaged->picture(0).isNull());
+        CHECK(!damaged->pictures(1, [](int, const QImage&) { return true; }));
+    }
+
+    // Without commit nothing is left, not even a temporary file
+    {
+        FilmstripStore::Writer w(FilmstripStore::folder() + "/stopped.strip");
+        w.add(0, 0, plain(0));
+    }
+    CHECK(QDir(FilmstripStore::folder()).entryList({"stopped*"}, QDir::Files).isEmpty());
+
+    // Every frame a key frame (intra-only): about two a second are kept; one that comes again is left out
+    {
+        const QString intra = FilmstripStore::folder() + "/intra.strip";
+        FilmstripStore::Writer w(intra);
+        for (int f = 0; f < 250; ++f) w.add(f, f / 25.0, plain(f));
+        w.add(100, 4.0, plain(0));
+        CHECK(w.commit());
+        const auto s = Strip::load(intra);
+        CHECK(s && s->frames().size() >= 18 && s->frames().size() <= 24);
+    }
+}
+
+void sizeLimit()
+{
+    QDir(FilmstripStore::folder()).removeRecursively();
+    const QString a = writeStrip("a", 30), b = writeStrip("b", 30), c = writeStrip("c", 30);
+    const qint64 one = QFileInfo(a).size();
+    age(a, 2);
+    age(b, 5);
+    age(c, 3);
+    const QString left = FilmstripStore::folder() + "/x.strip.AbCdEf", young = FilmstripStore::folder() + "/y.strip.AbCdEf";
+    put(left, "left by a crash");
+    age(left, 2);
+    put(young, "being written by another schneidi");
+    CHECK(FilmstripStore::Strip::load(b) != nullptr); // used today: no longer the oldest
+    const QString d = writeStrip("d", 30, one * 3 + one / 2);
+    CHECK(QFile::exists(a) && QFile::exists(b) && QFile::exists(d));
+    CHECK(!QFile::exists(c)); // the one not used for longest
+    CHECK(!QFile::exists(left) && QFile::exists(young));
+    const QString e = writeStrip("e", 30, 10); // larger than the limit by itself: the newest one stays
+    CHECK(QFile::exists(e) && !QFile::exists(d) && !QFile::exists(a));
+}
+
+void inTheCache(const QString& film)
+{
+    const QString file = FilmstripStore::file(film, kRate, kBox);
+    CHECK(QFile::exists(file)); // from the openings before
+    CHECK(file != FilmstripStore::file(film, {30, 1}, kBox) && file != FilmstripStore::file(film, kRate, {90, 160}));
+
+    // A picture the memory cache does not hold comes from the disk: no exact frame, the film stays unread
+    {
+        MediaCache cache;
+        cache.setFormat(ProjectFormat{640, 360, kRate});
+        cache.thumbnail(film, 0);
+        CHECK(waitFor([&] { return allThere(cache, film); }));
+        waitFor([&] { return false; }, 50); // the index is in place right after the last picture
+        cache.forgetPicturesForTest();
+        const qint64 before = bytesRead();
+        CHECK(cache.thumbnail(film, 100 * kFps, 4 * kFps).isNull());
+        CHECK(waitFor([&] { return !cache.cachedThumbnail(film, 99 * kFps).isNull(); }));
+        CHECK_EQ(cache.exactRequestsForTest(), 0);
+        if (before >= 0) CHECK(bytesRead() - before < 200 * 1024);
+        // The key frame is too far away for this zoom: the exact frame, as ever
+        cache.thumbnail(film, 100 * kFps, 1);
+        CHECK_EQ(cache.exactRequestsForTest(), 1);
+    }
+
+    // A damaged strip: the film is read again and the strip replaced
+    const QByteArray good = contents(file);
+    for (bool cutOff : {true, false}) {
+        QByteArray bad = good.left(cutOff ? good.size() / 2 : good.size());
+        if (!cutOff) bad[2000] = char(bad[2000] ^ 0x41); // inside a picture
+        put(file, bad);
+        openFilm(film);
+        const auto again = FilmstripStore::Strip::load(file);
+        CHECK(again && again->frames().size() == kKeys && again->pictures(1, [](int, const QImage&) { return true; }));
+    }
+
+    // Closed in the middle of the pass: nothing stored
+    QFile::remove(file);
+    {
+        MediaCache cache;
+        cache.setFormat(ProjectFormat{640, 360, kRate});
+        cache.holdFinePassForTest(film, 10);
+        cache.thumbnail(film, 0);
+        CHECK(waitFor([&] { return !cache.cachedThumbnail(film, 27 * kFps).isNull(); }));
+    }
+    CHECK(QDir(FilmstripStore::folder()).entryList({QFileInfo(file).fileName() + "*"}, QDir::Files).isEmpty());
+
+    // Paused for a clip asked for meanwhile, then gone on with: stored whole
+    {
+        const QString clip = film + ".clip.mp4";
+        QFile::remove(clip);
+        CHECK(QFile::copy(film, clip));
+        MediaCache cache;
+        cache.setFormat(ProjectFormat{640, 360, kRate});
+        cache.holdFinePassForTest(film, 10);
+        cache.thumbnail(film, 0);
+        CHECK(waitFor([&] { return !cache.cachedThumbnail(film, 27 * kFps).isNull(); }));
+        cache.thumbnail(clip, 0);
+        CHECK(waitFor([&] { return !cache.cachedThumbnail(clip, 0).isNull(); }));
+        cache.holdFinePassForTest({}, 0);
+        CHECK(waitFor([&] { return QFile::exists(file); }));
+        QFile::remove(clip);
+    }
+    const auto whole = FilmstripStore::Strip::load(file);
+    CHECK(whole && whole->frames().size() == kKeys && whole->frames().last() == (kKeys - 1) * 3 * kFps);
+
+    // Written to during the pass: what was read belongs to no film there is, nothing stored under either
+    QFile::remove(file);
+    {
+        MediaCache cache;
+        cache.setFormat(ProjectFormat{640, 360, kRate});
+        cache.holdFinePassForTest(film, 10);
+        cache.thumbnail(film, 0);
+        CHECK(waitFor([&] { return !cache.cachedThumbnail(film, 27 * kFps).isNull(); }));
+        QFile f(film);
+        CHECK(f.open(QIODevice::Append) && f.write(QByteArray(1000, 0)) == 1000);
+        f.close();
+        cache.holdFinePassForTest({}, 0);
+        CHECK(waitFor([&] { return allThere(cache, film); }));
+    }
+    CHECK(!QFile::exists(file));
+    CHECK(FilmstripStore::file(film, kRate, kBox) != file && !QFile::exists(FilmstripStore::file(film, kRate, kBox)));
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -87,6 +291,9 @@ int main(int argc, char** argv)
                                            "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-sc_threshold", "0",
                                            "-pix_fmt", "yuv420p"});
     if (!CHECK(!film.isEmpty())) return Check::result();
+    storeAlone();
+    sizeLimit();
     secondOpening(film);
+    inTheCache(film);
     return Check::result();
 }

@@ -80,8 +80,9 @@ public:
     void invalidateFile(const QString& path);
 
     // Tests: the key frame pass of `path` waits after `after` pictures until released (empty path = none, release);
-    // how many exact frames were requested so far
+    // how many exact frames (read from the film, not from its stored strip) were requested so far
     void holdFinePassForTest(const QString& path, int after);
+    void forgetPicturesForTest(); // as if the memory cache had dropped them all
     int exactRequestsForTest() const { return m_exactRequests.load(); }
 
     // Filmstrip tiles with each clip's Color page grade (engine/GradedThumbs); its updates come as updated()
