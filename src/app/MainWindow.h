@@ -636,6 +636,7 @@ private:
     std::optional<PreviewResolution::Choice> smallerPreview() const;
     int previewEdgeFor(PreviewResolution::Choice viewerRes) const; // what updatePreviewEdge asks for with that choice
     QStringList playingVideoFiles() const; // video files of what plays (timeline incl. nested clips, or the source)
+    bool pictureAtPlayhead() const; // a clip or subtitle is shown there (not only sound)
     bool expensiveAtPlayhead() const;      // a clip with effects or changed speed plays here (RenderCache::isExpensive)
     void createMulticamClip(const QStringList& paths);
     void addMulticamMenu(QMenu* menu); // "Switch Angle" + "Flatten" for selected multicam segments

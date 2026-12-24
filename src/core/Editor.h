@@ -673,10 +673,11 @@ public:
     QHash<int, QVector<int>> blurNames(const QHash<int, QVector<NameBlur::Mask>>& masks, const QString& fill,
                                        double amount, int* dropped = nullptr, int* locked = nullptr);
 
-    // Clipboard (Ctrl+C/X/V): paste at the playhead on the same tracks, overwrites
+    // Clipboard (Ctrl+C/X/V): paste at the playhead on the same tracks. freeTrack (the app): clips without room there go
+    // to the next free track (sound below, picture above, else a new one); without it (CLI op copy) they overwrite
     void copySelection();
     void cutSelection();
-    void paste(int frame);
+    void paste(int frame, bool freeTrack = false);
     bool hasCopiedCues() const { return !m_subtitleClipboard.isEmpty(); }
 
     // Paste Attributes (Alt+V) like DaVinci "Paste Attributes": transfers the chosen properties (with their
