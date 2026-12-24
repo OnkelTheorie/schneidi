@@ -25,6 +25,7 @@
 //     2:1 and more (the caller generates mips), opacity, crop (source pixels, area share), Y'CbCr planes or RGBA input,
 //     the clip's colour grade as a 3D LUT (ColorGrade::bake evaluated on an N^3 lattice; one draw per layer).
 //   - mix.frag: cross dissolve (premultiplied mix) and luma wipes (gradient texture, smoothstep band, straight mix).
+//   - smear.frag: the moving picture of a zoom or spin transition (HitTransitions).
 //   - toyuv.frag: OutputColor::fromRgba for the encoder: Y / NV12 CbCr / Cb / Cr packed 4 values per RGBA8 texel, so
 //     the readback is the encoder's plane bytes (1.5 bytes per pixel back instead of 4, no RGB->YUV on the CPU).
 // Sharing with the viewer: QRhiWidget makes its own QRhi; a QRhi's textures are not visible to another. On OpenGL
@@ -60,6 +61,10 @@ struct Target;
 }
 namespace Video {
 struct Info;
+}
+
+namespace Picture::Hits {
+struct Smear;
 }
 
 namespace Picture::Gpu {
@@ -156,6 +161,8 @@ public:
     TexturePtr mix(const Texture& a, const Texture& b, double t);
     // Luma wipe: b replaces a where gradient < progress*(1+softness), over the softness band (Renderer luma())
     TexturePtr luma(const Texture& a, const Texture& b, const Texture& gradient, double progress, double softness);
+    // Zoom, spin (HitTransitions): `a`, a target(), smeared along its way into a new target. nullptr = refused
+    TexturePtr smear(const Texture& a, const Hits::Smear& way);
 
     // ---- Compositing graphs (gpu/CompGpu): node pictures in RGBA16F premultiplied targets (no rounding to 8 bits
     // between nodes; a mask holds its value in every channel). draw() works onto them too (transform, grade nodes);

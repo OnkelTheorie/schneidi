@@ -3266,6 +3266,7 @@ struct Renderer::Impl {
             Group, // `a` onto a new target cleared to `fill`, that over the target with `opacity` (placed by `m`,
                    // graded when `graded`: an adjustment clip, gpuAdjust)
             Mix,   // `a` and `b` each onto a transparent target, cross dissolved (t), the result over the target
+            Smear, // `a` onto a transparent target, that on its way through a zoom or spin (`way`) over the target
             Luma,  // as Mix, wiped by `gradient` (progress t, softness)
             Adjust, // an adjustment clip below full strength (gpuAdjust): `a` onto a new target cleared to `fill`,
                     // drawn plain over the target, then once more placed by `m` and graded onto a `fill` target and
@@ -3291,6 +3292,7 @@ struct Renderer::Impl {
         std::vector<GpuOp> a, b;
         QColor fill = Qt::transparent;
         double t = 0, softness = 0;
+        Hits::Smear way;
         std::shared_ptr<const std::vector<uint8_t>> gradient; // 8-bit gray, output size (shared, Impl::gradient)
     };
 
@@ -3549,7 +3551,8 @@ struct Renderer::Impl {
         return true;
     }
 
-    // A transition span on the GPU (types it has: dissolve, luma wipes, wipes between two clips without border, dip)
+    // A transition span on the GPU (types it has: dissolve, luma wipes, wipes between two clips without border, dip,
+    // zoom, spin)
     void gpuTransition(std::vector<GpuOp>& ops, const Track& track, int trackIndex, const TimelineOps::TransitionSpan& s,
                        int f, const Ctx& ctx, const Timeline& tl, const QString& prefix, int depth)
     {
@@ -3574,6 +3577,17 @@ struct Renderer::Impl {
         const bool wipe = type == TransitionType::WipeRight || type == TransitionType::WipeLeft
                           || type == TransitionType::WipeDown || type == TransitionType::WipeUp;
         const bool styled = type != TransitionType::CrossDissolve && (!st.isLuma() || both);
+        if (st.isZoom() || st.isSpin()) { // (as hitLayer: only the picture of its side of the cut)
+            const Hits::Moment moment{i, len, s.cut - s.start, ctx.fps};
+            GpuOp m;
+            m.kind = GpuOp::Smear;
+            m.way = Hits::smearAt(st, moment, ctx.W, ctx.H);
+            const bool old = moment.beforeCut();
+            const Clip* c = old ? a : b;
+            if (c && gpuSide(m.a, c, f, clipLane(track, *c, lane), ctx, tl, depth, 1.0)) // (alone: its own decoder)
+                ops.push_back(std::move(m));
+            return;
+        }
         if (styled && ((wipe && (!both || st.border >= 0.5)) || st.isSlide() || st.isHit())) {
             // Not on the card yet: the CPU's picture of the track
             Image layer = trackLayer(track, trackIndex, f, ctx, tl, prefix, depth);
@@ -3889,6 +3903,20 @@ struct Renderer::Impl {
                 g.draw(dst, {adjusted.get(), {}, op.opacity, nullptr, {}});
                 keep.textures.push_back(std::move(below));
                 keep.textures.push_back(std::move(adjusted));
+                break;
+            }
+            case GpuOp::Smear: {
+                Gpu::TexturePtr picture = g.target(size);
+                if (picture) runOps(g, *picture, op.a, size, keep);
+                if (keep.refused) return;
+                Gpu::TexturePtr out = picture ? g.smear(*picture, op.way) : nullptr;
+                if (!out) { // not a frame without the track: the CPU makes it
+                    keep.refused = true;
+                    return;
+                }
+                g.draw(dst, {out.get(), {}, 1.0, nullptr, {}});
+                keep.textures.push_back(std::move(picture));
+                keep.textures.push_back(std::move(out));
                 break;
             }
             case GpuOp::Mix:

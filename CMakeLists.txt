@@ -744,7 +744,8 @@ if(SCHNEIDI_RHI)
                          FILES src/engine/picture/shaders/quad.vert.qsb src/engine/picture/shaders/layer.frag.qsb
                                src/engine/picture/shaders/mix.frag.qsb src/engine/picture/shaders/toyuv.frag.qsb
                                src/engine/picture/shaders/merge.frag.qsb src/engine/picture/shaders/mask.frag.qsb
-                               src/engine/picture/shaders/key.frag.qsb src/engine/picture/shaders/blur.frag.qsb)
+                               src/engine/picture/shaders/key.frag.qsb src/engine/picture/shaders/blur.frag.qsb
+                               src/engine/picture/shaders/smear.frag.qsb)
         message(STATUS "GPU viewer: Qt RHI")
     else()
         message(STATUS "GPU viewer: off (no Qt RHI headers - install qt6-base-private-dev); QPainter only")
@@ -963,6 +964,7 @@ if(MINGW)
     # every target that compiles these files (h264-proto, schneidi_lib, tests).
     set_property(SOURCE src/engine/encoder/h264/H264Encoder.cpp src/engine/encoder/h264/Lookahead.cpp
                         src/engine/encoder/h264/H264Cabac.cpp src/engine/encoder/h264/Cavlc.cpp
+                        src/engine/picture/HitTransitions.cpp # (its AVX2 rows likewise)
                  APPEND PROPERTY COMPILE_OPTIONS "-Wa,-muse-unaligned-vector-move")
 endif()
 

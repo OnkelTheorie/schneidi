@@ -2,6 +2,8 @@
 #include "core/StartupTrace.h"
 #include "engine/picture/gpu/Gpu.h"
 
+#include "engine/picture/HitTransitions.h"
+
 #include "engine/ColorGrade.h"
 #include "engine/ColorTransform.h"
 #include "engine/GpuAdapter.h"
@@ -260,8 +262,8 @@ struct Context::Impl {
     std::unique_ptr<QRhiSampler> nearest, linear;
     std::unique_ptr<QRhiTexture> dummy2d, dummy3d;
     std::unique_ptr<QRhiShaderResourceBindings> layoutSrb;
-    std::unique_ptr<QRhiGraphicsPipeline> layerPs, mixPs, yuvPs;
-    QShader vert, layerFrag, mixFrag, yuvFrag;
+    std::unique_ptr<QRhiGraphicsPipeline> layerPs, mixPs, smearPs, yuvPs;
+    QShader vert, layerFrag, mixFrag, smearFrag, yuvFrag;
     // Compositing (RGBA16F targets: pipelines of their own, the render pass differs)
     std::unique_ptr<QRhiGraphicsPipeline> layer16Ps, comp16Ps[4];
     QShader compFrag[4];
@@ -369,6 +371,7 @@ struct Context::Impl {
         vert = loadShader(QStringLiteral(":/picture-shaders/quad.vert.qsb"));
         layerFrag = loadShader(QStringLiteral(":/picture-shaders/layer.frag.qsb"));
         mixFrag = loadShader(QStringLiteral(":/picture-shaders/mix.frag.qsb"));
+        smearFrag = loadShader(QStringLiteral(":/picture-shaders/smear.frag.qsb"));
         yuvFrag = loadShader(QStringLiteral(":/picture-shaders/toyuv.frag.qsb"));
         if (!vert.isValid() || !layerFrag.isValid() || !mixFrag.isValid() || !yuvFrag.isValid()) {
             info.error = QStringLiteral("shaders missing");
@@ -997,6 +1000,36 @@ TexturePtr Context::mix(const Texture& a, const Texture& b, double t)
     u.target[3] = 0;
     u.lut[2] = float(std::lround(std::clamp(t, 0.0, 1.0) * 256) / 256.0);
     d->pass(*out, d->mixPs, d->mixFrag, false, u, a.tex[0].get(), b.tex[0].get(), nullptr, nullptr);
+    return out;
+}
+
+TexturePtr Context::smear(const Texture& a, const Hits::Smear& way)
+{
+    if (!d->recording || !d->smearFrag.isValid()) return {};
+    TexturePtr out = target(a.size);
+    if (!out) return {};
+    d->flushClear(const_cast<Texture&>(a));
+    TexturePtr smaller; // the picture halved `level` times
+    for (int level = 0; level < way.levels; ++level) {
+        const Texture& from = smaller ? *smaller : a;
+        if (level > 0) {
+            const QSize half((from.size.width() + 1) / 2, (from.size.height() + 1) / 2);
+            TexturePtr next = target(half);
+            if (!next) return {};
+            Uniforms u;
+            u.rect[2] = float(half.width()), u.rect[3] = float(half.height());
+            u.target[3] = 1;
+            d->pass(*next, d->smearPs, d->smearFrag, false, u, from.tex[0].get(), nullptr, nullptr, nullptr);
+            smaller = std::move(next);
+        }
+        Uniforms u;
+        u.rect[2] = float(a.size.width()), u.rect[3] = float(a.size.height());
+        const float p[40] = {float(way.zoom), float(way.turn), float(way.dZoom), float(way.dTurn),
+                             float(way.perPixel), float(way.widest), float(way.levels - 1), float(level)};
+        u.setParameters(p);
+        d->pass(*out, d->smearPs, d->smearFrag, false, u, (smaller ? *smaller : a).tex[0].get(), nullptr, nullptr, nullptr);
+        if (!d->smearPs) return {}; // the pipeline was refused (pass() drew nothing)
+    }
     return out;
 }
 
@@ -1711,6 +1744,7 @@ LutPtr Context::gradeLut(const ColorGrade::Baked&, int) { return {}; }
 void Context::draw(Texture&, const Layer&) {}
 TexturePtr Context::mix(const Texture&, const Texture&, double) { return {}; }
 TexturePtr Context::luma(const Texture&, const Texture&, const Texture&, double, double) { return {}; }
+TexturePtr Context::smear(const Texture&, const Hits::Smear&) { return {}; }
 bool Context::compSupported() const { return false; }
 TexturePtr Context::compTarget(QSize, const float*) { return {}; }
 TexturePtr Context::compPass(CompShader, QSize, const float*, const Texture*, const Texture*, const Texture*) { return {}; }
