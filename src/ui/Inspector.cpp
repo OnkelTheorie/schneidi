@@ -409,6 +409,8 @@ Inspector::Inspector(Editor* editor, QWidget* parent) : QWidget(parent), m_edito
     addSlider(comp, "opacity", T("Deckkraft"), 0, 100, 100, 0.5, 2, [](Clip& c) -> double& { return c.transform.opacity; },
               AnimParam::Opacity);
 
+    buildSpeedSection(videoLay, V);
+
     // ---- Slow motion: what fills the time between two source frames (only on retimed clips) ----
     Section slow = addSection(videoLay, V, T("Zeitlupe"), [](Clip& c) { c.interpolate = FrameInterp::Repeat; });
     auto* interpBox = new QComboBox;
@@ -622,6 +624,7 @@ Inspector::Inspector(Editor* editor, QWidget* parent) : QWidget(parent), m_edito
     };
     vol.grid->addWidget(streamLabel, vol.rows, 0);
     vol.grid->addWidget(streamBox, vol.rows++, 1, 1, 2);
+    buildSpeedSection(audioLay, A);
     m_audioFxLay = audioLay;
     m_audioFxIndex = audioLay->count(); // Audio FX sections below (arrangeEffectSections)
     audioLay->addStretch(1);

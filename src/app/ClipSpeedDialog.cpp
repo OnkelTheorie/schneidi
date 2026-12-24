@@ -22,7 +22,8 @@ ClipSpeedDialog::ClipSpeedDialog(const Editor::Retime& current, int clipLength, 
 
     m_percent = new QDoubleSpinBox;
     m_percent->setRange(1, 10000);
-    m_percent->setDecimals(1);
+    m_percent->setObjectName("SpeedPercent");
+    m_percent->setDecimals(2); // 131 to 125 BPM = 95.42 %: a tenth is 33 ms off after two and a half minutes
     m_percent->setSuffix(" %");
     m_percent->setValue(current.speed * 100);
     form->addRow(T("Geschwindigkeit"), m_percent);
@@ -75,6 +76,9 @@ ClipSpeedDialog::ClipSpeedDialog(const Editor::Retime& current, int clipLength, 
         updateDuration();
     });
     m_freeze->toggled(m_freeze->isChecked());
+    // Type at once: the number is selected when the dialog opens
+    m_percent->setFocus();
+    m_percent->selectAll();
     setMinimumWidth(340); // the fields get room for their numbers (it was squeezed to the labels' width)
 }
 

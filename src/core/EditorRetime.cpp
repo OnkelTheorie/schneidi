@@ -240,23 +240,25 @@ void Editor::setClipSpeed(const QVector<int>& ids, const Retime& r, bool ripple)
         // The new in point of a clip on its own: the first material frame whose picture is the same file frame as
         // before (on direction change: the same piece reversed; rounding could land one before it: a flash of the
         // previous frame at the cut)
+        const auto reversed = [&r](const Clip& c) { return r.speedOnly ? c.reverse : r.reverse; };
         const auto ownIn = [&](const Clip& c, int L, int* avail) {
+            const bool reverse = reversed(c);
             Clip n = c;
             n.speed = r.speed;
-            n.reverse = r.reverse;
+            n.reverse = reverse;
             n.freeze = r.freeze;
             n.ramp.clear();
             const RetimeMap oldMap(c, L), newMap(n, L);
-            const int startFile = r.reverse != c.reverse ? oldMap.pictureFrame(c.out) : oldMap.pictureFrame(c.in);
+            const int startFile = reverse != c.reverse ? oldMap.pictureFrame(c.out) : oldMap.pictureFrame(c.in);
             *avail = std::max(1, int(L / r.speed));
             // `in` itself still shows that picture (the same speed - the dialog closed with OK -, or a slow motion's in
             // point that is not the first of the frames showing its picture): it stays - else every such call grew the
             // head by a few frames and rippled the timeline
-            if (r.reverse == c.reverse && c.in < *avail && newMap.pictureFrame(c.in) == startFile) return c.in;
+            if (reverse == c.reverse && c.in < *avail && newMap.pictureFrame(c.in) == startFile) return c.in;
             return std::clamp(newMap.materialForPicture(startFile), 0, *avail - 1);
         };
         const auto retimable = [&](const Clip& c) -> const MediaInfo* {
-            if (!all.contains(c.id) || c.isTitle()) return nullptr;
+            if (!all.contains(c.id) || c.isTitle() || (r.speedOnly && c.freeze)) return nullptr;
             const MediaInfo* m = m_project->mediaInfo(c.mediaPath);
             return m && !m->isImage && m->length > 0 ? m : nullptr;
         };
@@ -276,10 +278,11 @@ void Editor::setClipSpeed(const QVector<int>& ids, const Retime& r, bool ripple)
                 if (!m) continue;
                 Clip& c = t.clips[i]; // (only now: the copy of the track detaches for a clip that changes)
                 const int L = m->length;
+                const bool reverse = reversed(c);
                 // Constant speed replaces a speed ramp (like DaVinci "Change Clip Speed")
                 Clip n = c;
                 n.speed = r.speed;
-                n.reverse = r.reverse;
+                n.reverse = reverse;
                 n.freeze = r.freeze;
                 n.ramp.clear();
                 const RetimeMap oldMap(c, L), newMap(n, L);
@@ -297,7 +300,7 @@ void Editor::setClipSpeed(const QVector<int>& ids, const Retime& r, bool ripple)
                     // end (rounding the source span / speed could show a picture beyond the old out-point)
                     const double s0 = oldMap.sourceAt(c.in), s1 = oldMap.sourceAt(c.out + 1);
                     const double t0 = c.reverse ? L - s1 : s0, t1 = c.reverse ? L - s0 : s1;
-                    const int past = int(std::ceil(newMap.materialAt(r.reverse ? L - t0 : t1) - 1e-6));
+                    const int past = int(std::ceil(newMap.materialAt(reverse ? L - t0 : t1) - 1e-6));
                     newLen = std::max(1, past - newIn);
                 }
                 if (!r.freeze) newLen = std::min(newLen, avail - newIn);
@@ -326,10 +329,10 @@ void Editor::setClipSpeed(const QVector<int>& ids, const Retime& r, bool ripple)
                 c.out = newIn + newLen - 1;
                 c.speed = r.speed;
                 c.slot.ownSpeed = 0; // the user's speed is the slot's own one now (not a fill's slow motion)
-                c.reverse = r.reverse;
+                c.reverse = reverse;
                 c.freeze = r.freeze;
                 c.freezeFrame = r.freeze ? still : -1; // (stays when splitting/trimming)
-                c.keepPitch = r.keepPitch;
+                if (!r.speedOnly) c.keepPitch = r.keepPitch;
                 if (r.interpolate) c.interpolate = *r.interpolate;
                 c.ramp.clear();
                 c.fadeIn = std::min(c.fadeIn, newLen);

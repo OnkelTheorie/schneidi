@@ -436,6 +436,7 @@ public:
         double speed = 1.0;
         bool reverse = false, freeze = false, keepPitch = true;
         std::optional<FrameInterp> interpolate; // in-between pictures for slow motion; unset = keep the clip's
+        bool speedOnly = false; // direction and pitch stay each clip's own, a freeze frame stays one (the Inspector's field)
     };
     void setClipSpeed(const QVector<int>& ids, const Retime& r, bool ripple);
 
