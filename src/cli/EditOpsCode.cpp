@@ -262,7 +262,7 @@ void forgetCodeErrors(const Timeline& tl)
         for (const Timeline& t : *tl.nested) scan(t);
 }
 
-QJsonArray codeErrorsJson(const Timeline& tl)
+QJsonArray codeErrorsJson(const Timeline& tl, bool file)
 {
     QJsonArray out;
     QSet<int> seen; // the open timeline can be among the nested ones too
@@ -270,7 +270,8 @@ QJsonArray codeErrorsJson(const Timeline& tl)
         for (const Track& track : t.video)
             for (const Clip& c : track.clips)
                 if (c.isTitle() && c.title.isCode() && !seen.contains(c.id))
-                    if (const Picture::CodeScene::Outcome o = Picture::CodeScene::lastError(c.id, c.title.code); !o.ok) {
+                    if (const Picture::CodeScene::Outcome o = file ? Picture::CodeScene::lastFileError(c.id)
+                                                                   : Picture::CodeScene::lastError(c.id, c.title.code); !o.ok) {
                         seen << c.id;
                         out << QJsonObject{{"clip", c.id}, {"error", o.text()}};
                     }

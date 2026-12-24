@@ -1622,8 +1622,9 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         }
         o["skipped_effects"] = skipped;
     }
-    // A code clip whose script failed shows a placeholder with the reason in the file
-    if (const QJsonArray errors = codeErrorsJson(tl); !errors.isEmpty()) {
+    // A code clip whose script failed shows a placeholder with the reason in the file (not: in the app's preview, which
+    // may play meanwhile and waits less long)
+    if (const QJsonArray errors = codeErrorsJson(tl, true); !errors.isEmpty()) {
         o["code_errors"] = errors;
         o["code_errors_hint"] = "the file is NOT right: where these code clips fail it shows a panel with the error instead of their "
                                 "picture. Fix the scripts (op code) and render again";

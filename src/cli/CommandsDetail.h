@@ -270,7 +270,7 @@ QJsonObject codeJson(const TitleStyle& t);
 QString codeClipError(const Clip& c, const ProjectFormat& f);
 // Before a render: errors of an earlier one (a picture was missing then) do not count
 void forgetCodeErrors(const Timeline& tl);
-QJsonArray codeErrorsJson(const Timeline& tl);
+QJsonArray codeErrorsJson(const Timeline& tl, bool file = false); // file: only what an export's pictures ran into
 QJsonObject drawingJson(const TitleStyle& t, const ProjectFormat& f);
 // AI cutout (0.19, EditOpsCutout.cpp): op cutout_node
 void addCutoutOps(QVector<OpDef>& ops);
