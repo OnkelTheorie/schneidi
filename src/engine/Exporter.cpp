@@ -3,6 +3,7 @@
 #include "engine/Exporter.h"
 
 #include "core/ChannelLayout.h"
+#include "core/Chapters.h"
 #include "core/CodeTrust.h"
 #include "core/EffectRegistry.h"
 #include "core/I18n.h"
@@ -28,6 +29,7 @@
 #include "engine/Stabilizer.h"
 #include "engine/audio/Mixer.h"
 #include "engine/encoder/h264/DevEnv.h"
+#include "engine/picture/CodeScene.h"
 #include "engine/picture/Renderer.h"
 #include "engine/picture/gpu/Gpu.h"
 #include "engine/video/Reader.h"
@@ -815,6 +817,23 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
     // Effects this engine does not have (frei0r/LADSPA plugins, ids of newer versions) stay in the project but are
     // skipped: said in the log and to the caller (skippedEffects())
     m_skipped.clear();
+    // Scripts that failed are said at the end (codeNote); errors of an earlier export are forgotten
+    m_codeNote.clear();
+    m_codeClips.clear();
+    const auto noteCode = [&](const Timeline& t, bool inner) {
+        for (int i = 0; i < t.video.size(); ++i)
+            for (const Clip& c : t.video[i].clips)
+                if (c.isTitle() && c.title.isCode() && !m_codeClips.contains(c.id)) {
+                    const QString name = trackDisplayName(t.video[i], {TrackKind::Video, i});
+                    m_codeClips[c.id] = inner ? name : name + QStringLiteral(", ") + Chapters::clock(qint64(std::max(0, c.start - m_from) * 1000.0 / s.format.rate.fps()), false);
+                    Picture::CodeScene::forgetFileError(c.id);
+                }
+    };
+    if (!s.videoCodec.isEmpty()) {
+        noteCode(tl, false);
+        if (tl.nested)
+            for (const Timeline& t : *tl.nested) noteCode(t, true);
+    }
     for (const Picture::SkippedEffect& e : Picture::skippedEffects(tl)) {
         if (e.video ? s.videoCodec.isEmpty() : s.audioCodec.isEmpty()) continue; // no picture/sound written anyway
         m_skipped << e;
@@ -883,6 +902,7 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
                 po.format = out;
                 po.timelineSize = s.format.size();
                 po.mode = Picture::Mode::Export;
+                po.file = true;
                 po.rangeStart = from;
                 po.rangeEnd = from + length - 1;
                 po.subtitles = s.burnSubtitles;
@@ -1317,6 +1337,12 @@ void Exporter::pollWriter()
     }
     case ExportWriter::State::Done: {
         m_ownSpeed = m_writer->ownSpeed();
+        for (auto it = m_codeClips.cbegin(); it != m_codeClips.cend(); ++it)
+            if (const Picture::CodeScene::Outcome o = Picture::CodeScene::lastFileError(it.key()); !o.ok) {
+                const QString line = QStringLiteral("%1 (%2): %3").arg(T("Fehler im Code"), it.value(), o.text());
+                qWarning("Export: code clip %d: %s", it.key(), qPrintable(o.text()));
+                m_codeNote += (m_codeNote.isEmpty() ? QString() : QStringLiteral("\n")) + line;
+            }
         if (const int copied = m_writer->framesCopied(); copied > 0) {
             m_copiedPercent = std::clamp(int(std::lround(copied * 100.0 / std::max(1, m_length))), 1, 100);
             qInfo("Export: smart render copied %d of %d frames", copied, m_length);

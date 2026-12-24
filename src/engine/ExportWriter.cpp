@@ -654,6 +654,7 @@ struct ExportWriter::Impl {
         // GPU path: the card writes the encoder's planes itself where it can (8-bit 4:2:0 / NV12)
         Picture::RenderHints hints;
         if (direct) hints.yuv = &t;
+        hints.cancel = &stop; // a cancel waits for the workers: decoding and a slow code clip stop (take() gives nothing then)
         const Picture::Frame frame = o.renderer->render(timelineFrame(i), hints);
         if (frame.isNull() || frame.width() != width || frame.height() != height) {
             av_frame_free(&f);

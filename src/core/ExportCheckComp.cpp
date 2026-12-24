@@ -80,6 +80,8 @@ QVector<Issue> comp(const Timeline& tl, int from, int to, const ProjectFormat& f
                                "wirkt nicht. Ein Bild-Knoten als Ausgabe (Maske in den Masken-Eingang eines Merge)")
                                  .arg(o->id).arg(o->type),
                              a, b, c.id};
+            if (Comp::echoWithoutCopies(c))
+                out << Issue{Severity::Warning, QStringLiteral("comp_echo_no_copies"), Comp::echoWithoutCopiesText(), a, b, c.id};
             const QVector<int> order = g.evalOrder();
             // A tracker is read through `follow`, a camera through `camera` (values, not links): they count as used
             const QSet<int> followed = Comp::valueReads(*e, g, order, &c);

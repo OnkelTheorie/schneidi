@@ -681,6 +681,69 @@ void testTiming()
 
 } // namespace
 
+// ---- an adjustment clip has no pictures of other times: its echo never depends on which frames were made before ----
+void testAdjustment()
+{
+    std::printf("renderer: echo on an adjustment clip\n");
+    Clip adj;
+    adj.id = 2;
+    adj.kind = ClipKind::Adjustment;
+    adj.out = 39;
+    withEcho(adj, {{"count", 3}, {"delay", 0.12}, {"opacity", 0.6}, {"falloff", 0.5}, {"output", "echoes"}});
+    Timeline tl = emptyTimeline();
+    TimelineOps::ensureTracks(tl, TrackKind::Video, 2);
+    tl.video[0].clips << movingShape(1, 0, 40);
+    tl.video[1].clips << adj;
+    Picture::Options o;
+    o.format = kFormat;
+    o.gpu = false;
+    for (const Picture::Mode mode : {Picture::Mode::Export, Picture::Mode::Preview}) {
+        o.mode = mode;
+        const QImage alone = Picture::Renderer(tl, o).render(20).toImage();
+        Picture::Renderer r(tl, o);
+        QImage played;
+        for (int f = 0; f <= 20; ++f) played = r.render(f).toImage();
+        CHECK(!alone.isNull() && played == alone);
+        CHECK(r.stats().echoHistoryBytes == 0);
+    }
+    CHECK(::Comp::echoWithoutCopies(adj));
+    Clip disc = movingShape(1, 0, 40);
+    withEcho(disc, {{"count", 3}});
+    CHECK(!::Comp::echoWithoutCopies(disc));
+    // The echo of a picture the graph makes itself (here a text) does have copies
+    CompGraph g;
+    g.nodes << CompNode{1, "text", QPointF()} << CompNode{2, "echo", QPointF()};
+    g.links << CompLink{1, 2, "src"};
+    g.out = 2;
+    ::Comp::setGraph(*EffectRegistry::instance(adj, ::Comp::kEffectId), g);
+    CHECK(!::Comp::echoWithoutCopies(adj));
+}
+
+// ---- an export keeps the pictures as far back as the echo reaches (where there is memory), the preview 256 MB ----
+void testHistorySize()
+{
+    std::printf("history: size in an export\n");
+    Clip c = movingShape(1, 0, 60);
+    withEcho(c, {{"count", 1}, {"delay", 1.6}}); // 40 frames of 8.3 MB
+    Timeline tl = emptyTimeline();
+    TimelineOps::ensureTracks(tl, TrackKind::Video, 1);
+    tl.video[0].clips << c;
+    Picture::Options o;
+    o.format = ProjectFormat{1920, 1080, {25, 1}};
+    o.gpu = false;
+    const auto kept = [&](bool file, const char* availableMb) {
+        qputenv("SCHNEIDI_AVAILABLE_MB", availableMb);
+        o.file = file;
+        Picture::Renderer r(tl, o);
+        for (int f = 0; f < 45; ++f) r.render(f);
+        qunsetenv("SCHNEIDI_AVAILABLE_MB");
+        return double(r.stats().echoHistoryBytes) / (1 << 20);
+    };
+    CHECK(kept(true, "4000") > 40 * 7.9);
+    CHECK(kept(true, "600") <= 256);
+    CHECK(kept(false, "4000") <= 256);
+}
+
 int main(int argc, char** argv)
 {
     Check::initEnv();
@@ -701,6 +764,8 @@ int main(int argc, char** argv)
     testHistoryKey(tmp.path());
     testParallel(tmp.path());
     testHistoryTrim();
+    testAdjustment();
+    testHistorySize();
     testTiming();
     return Check::result();
 }

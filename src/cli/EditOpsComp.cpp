@@ -344,6 +344,16 @@ void saveRecipe(Session& s, const QJsonObject& op)
     s.notes << QJsonObject{{"save_recipe", note}};
 }
 
+// An echo that has no copies on these clips (Comp::echoWithoutCopies): said right away, not found out in the render
+void noteEchoes(Session& s, const QVector<int>& ids)
+{
+    for (int id : ids)
+        if (const Clip* c = TimelineOps::findClip(s.project.timeline(), id); c && ::Comp::echoWithoutCopies(*c))
+            s.notes << QJsonObject{{"echo", QString("clip %1 is %2: an echo of its picture has no copies there (no pictures of earlier "
+                                                    "times). Put the echo on the clips below instead")
+                                                .arg(id).arg(c->isAdjustment() ? "an adjustment clip" : "a compound clip")}};
+}
+
 void opComp(Session& s, const QJsonObject& op)
 {
     if (op.contains("save_recipe")) {
@@ -368,6 +378,7 @@ void opComp(Session& s, const QJsonObject& op)
         if (const Clip* c = TimelineOps::findClip(s.project.timeline(), ids.first()))
             if (const EffectInstance* e = EffectRegistry::instance(*c, ::Comp::kEffectId)) note["graph"] = compJson(*e, s.format(), c);
         s.notes << QJsonObject{{"comp_recipe", note}};
+        noteEchoes(s, ids);
         return;
     }
     if (op.contains("with")) fail("BAD_ARGUMENT", "'with' fills the slots of a recipe: give recipe too");
@@ -381,6 +392,7 @@ void opComp(Session& s, const QJsonObject& op)
     const Parsed p = parseGraph(s, op.value("graph"));
     QString err;
     if (!s.editor.setCompGraph(ids, p.graph, p.values, kKinds, &err)) fail("FAILED", err);
+    noteEchoes(s, ids);
 }
 
 void opCompFrom(Session& s, const QJsonObject& op)
@@ -458,6 +470,7 @@ void opNode(Session& s, const QJsonObject& op)
                                                     {"graph", compJson(*EffectRegistry::instance(
                                                                   *TimelineOps::findClip(s.project.timeline(), clip),
                                                                   ::Comp::kEffectId), s.format())}}}};
+        noteEchoes(s, {clip});
         return;
     }
     const CompGraph g = graphOfClip(c);
@@ -465,6 +478,7 @@ void opNode(Session& s, const QJsonObject& op)
         const bool on = op.contains("link");
         const CompLink l = linkOf(op.value(on ? "link" : "unlink"), g, on ? "link" : "unlink", !on);
         done(s.editor.linkCompNodes(clip, l, on, kKinds, &err));
+        if (on) noteEchoes(s, {clip});
         return;
     }
     if (!op.contains("id"))

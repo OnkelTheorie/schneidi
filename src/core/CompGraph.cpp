@@ -2,6 +2,8 @@
 #include "core/CompGraph.h"
 
 #include "core/CompTrack.h"
+#include "core/EffectRegistry.h"
+#include "core/I18n.h"
 #include "core/Keyframes.h"
 #include "core/Types.h"
 
@@ -415,6 +417,33 @@ int cameraOf(const EffectInstance& e, const CompGraph& g, int node, const Clip* 
     if (id == 0) id = graphCamera(g);
     const CompNode* cam = id != node ? g.node(id) : nullptr;
     return cam && cam->type == QLatin1String(kCameraType) ? id : 0;
+}
+
+bool echoWithoutCopies(const Clip& c)
+{
+    if (!c.isAdjustment() && !c.isNested()) return false;
+    const EffectInstance* e = EffectRegistry::instance(c, kEffectId);
+    CompGraph g;
+    if (!e || !graphOf(*e, &g)) return false;
+    for (const CompNode& n : g.nodes) {
+        if (n.type != QLatin1String("echo") || e->params.value(CompGraph::paramKey(n.id, "count"), 3.0).toDouble() < 0.5) continue;
+        QVector<int> open{n.id}; // the nodes above it
+        QSet<int> seen;
+        while (!open.isEmpty()) {
+            const int id = open.takeLast();
+            if (seen.contains(id)) continue;
+            seen << id;
+            if (const CompNode* up = g.node(id); up && up->type == QLatin1String("clip")) return true;
+            for (const CompLink& l : g.links)
+                if (l.to == id) open << l.from;
+        }
+    }
+    return false;
+}
+
+QString echoWithoutCopiesText()
+{
+    return T("Auf einer Einstellungsebene oder einem Verbundclip hat ein Echo keine Kopien. Es gehört auf die Clips darunter.");
 }
 
 QSet<int> valueReads(const EffectInstance& e, const CompGraph& g, const QVector<int>& nodes, const Clip* clip)

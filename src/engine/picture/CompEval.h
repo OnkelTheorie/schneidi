@@ -36,6 +36,7 @@ public:
     // Drops every picture whose tag keep() refuses
     void keepOnly(const std::function<bool(uint64_t tag)>& keep);
     size_t bytes() const;
+    void setMaxBytes(size_t n) { m_max = n; } // before its first use
     static constexpr size_t kMaxBytes = size_t(96) << 20;
 
 private:

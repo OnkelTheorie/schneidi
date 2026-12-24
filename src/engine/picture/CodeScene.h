@@ -7,7 +7,7 @@
 // - It hears nothing itself: input.words and input.beats are CodeStyle::times, worked out by core/CodeTiming.h.
 // - One engine per thread; any number of threads may draw at once.
 // - The script reaches no file and no network. A picture taking longer than the time limit is stopped; a script that
-//   was stopped kStrikes times is not run again until check() or retry(). Lists and texts have a size limit, so that no
+//   was stopped kStrikes times is not run again until check() or retry(). An export waits longer (Moment::file). Lists and texts have a size limit, so that no
 //   single call blocks; the memory of a script is NOT limited (many texts, many lists): trust is what protects.
 // - Never decides about trust itself except in paint() (core/CodeTrust.h): callers of draw()/check() ask first.
 
@@ -22,6 +22,7 @@
 #include <QVariant>
 #include <QVector>
 
+#include <atomic>
 #include <cstdint>
 
 class QPainter;
@@ -29,6 +30,7 @@ class QPainter;
 namespace Picture::CodeScene {
 
 constexpr int kStrikes = 2;
+constexpr int kFilePatience = 15; // 30 s for a picture of an export
 
 // False in a build without Qt6Qml; why() says so for people
 bool available();
@@ -41,10 +43,16 @@ struct Moment {
     double fps = 25;
     QSizeF size;
     int clip = 0; // its id: errors are kept per clip
+    // The picture goes into a file: a slow one is waited for (kFilePatience times the limit; workers and the encoder
+    // share the processor), and its errors are kept apart from the preview's. cancel (may be null, only looked at for a
+    // file): set = the script is stopped soon, without an error to its name
+    bool file = false;
+    const std::atomic<bool>* cancel = nullptr;
 };
 struct Outcome {
     bool ok = true;
     bool timeout = false;
+    bool canceled = false; // Moment::cancel: not the script's fault
     QString error; // one line, without the line number
     int line = 0;  // 0 = not known
     QString text() const; // "line 12: ReferenceError: …"
@@ -89,8 +97,11 @@ void paint(uint8_t* rgba, int w, int h, QPoint origin, QSize output, const CodeS
 // The last error paint() met in this run with this clip as it is now (script, values, seed, files; ok = none)
 Outcome lastError(int clip, const CodeStyle& code);
 void retry(int clip); // forget the error: it runs again
+// The same for pictures of a file (Moment::file) alone: whatever the clip looked like; forgotten when an export starts
+Outcome lastFileError(int clip);
+void forgetFileError(int clip);
 
-// Milliseconds a picture may take (default 2000). Tests set it lower
+// Milliseconds a picture of the preview may take (default 2000). Tests set it lower
 void setTimeLimit(int ms);
 int timeLimit();
 

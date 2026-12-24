@@ -14,6 +14,7 @@
 #include "core/ProjectFile.h"
 #include "core/Retime.h"
 #include "core/ScrollTitle.h"
+#include "core/SystemMemory.h"
 #include "core/TimelineOps.h"
 #include "engine/BlurFill.h"
 #include "engine/ColorGrade.h"
@@ -286,6 +287,26 @@ void mix(Image& a, const Image& b, double t)
         }
         for (int c = 0; c < 3; ++c) d[c] = uint8_t(std::clamp((d[c] * aa + s[c] * ba + alpha / 2) / alpha, 0, 255));
         d[3] = uint8_t((alpha + 128) >> 8);
+    }
+}
+
+// Lays a straight-alpha picture over `below` (same size) when that is opaque everywhere; else it stays as it is
+void ontoOpaque(Image& img, const Image& below)
+{
+    uint8_t* p = img.data();
+    const uint8_t* q = below.data();
+    const size_t n = size_t(img.w) * img.h;
+    bool cut = false;
+    for (size_t i = 0; i < n; ++i) {
+        if (q[i * 4 + 3] != 255) return;
+        cut = cut || p[i * 4 + 3] != 255;
+    }
+    if (!cut) return;
+    for (size_t i = 0; i < n; ++i, p += 4, q += 4) {
+        const int a = p[3];
+        if (a == 255) continue;
+        for (int c = 0; c < 3; ++c) p[c] = uint8_t((p[c] * a + q[c] * (255 - a) + 127) / 255);
+        p[3] = 255;
     }
 }
 
@@ -954,6 +975,11 @@ struct Renderer::Impl {
         };
         if (!c.mediaPath.isEmpty()) file(options.proxy ? options.proxy(c.mediaPath) : c.mediaPath);
         file(ColorGrade::lutPath(c));
+        if (c.isTitle() && c.title.isCode()) { // its words and beats (not in the project file), its pictures, the trust
+            mix(qHash(c.title.code.times.key()));
+            mix(CodeTrust::epoch());
+            for (const QString& path : c.title.code.images) file(path);
+        }
         CompGraph g;
         if (::Comp::graphOf(comp, &g))
             for (const CompNode& n : g.nodes)
@@ -972,6 +998,37 @@ struct Renderer::Impl {
         for (const CompNode& n : g.nodes)
             if (const Comp::NodeType* k = Comp::find(n.type); k && !k->pastInput.isEmpty()) return true;
         return false;
+    }
+    // Bytes of history an export wants: as far back as its longest echo reaches. Copies that have left it are decoded
+    // again, each with a seek back: at 1080p60 with 3 copies 0.5 s apart that took 10x the time (and more memory, in
+    // decoders). 256 MB to 1 GB, never above a quarter of the free memory
+    size_t historyWanted(const Timeline& tl) const
+    {
+        constexpr double kLeast = 256.0 * (1 << 20), kMost = 1024.0 * (1 << 20);
+        double frames = 0;
+        const auto scan = [&](const Timeline& t) {
+            for (const Track& track : t.video)
+                for (const Clip& c : track.clips) {
+                    if (!c.enabled || c.isNested() || c.isAdjustment() || !readsPast(c)) continue;
+                    const EffectInstance* comp = EffectRegistry::instance(c, ::Comp::kEffectId);
+                    CompGraph g;
+                    if (!::Comp::graphOf(*comp, &g)) continue;
+                    double sum = 0;
+                    for (const CompNode& n : g.nodes)
+                        if (n.type == QLatin1String("echo"))
+                            sum += comp->params.value(CompGraph::paramKey(n.id, "count"), 3.0).toDouble()
+                                       * comp->params.value(CompGraph::paramKey(n.id, "delay"), 0.1).toDouble() * options.format.rate.fps()
+                                   + 2.0 * options.parallelFrames;
+                    frames = std::max(frames, sum);
+                }
+        };
+        scan(tl);
+        if (tl.nested)
+            for (const Timeline& t : *tl.nested) scan(t);
+        const QSize size = options.outputSize();
+        const double want = frames * size.width() * size.height() * 4;
+        if (want <= kLeast) return size_t(kLeast);
+        return size_t(std::clamp(std::min(want, SystemMemory::read().available / 4.0), kLeast, kMost));
     }
     // The decoder lane of this thread's earlier pictures (an echo's copies): one per rendering thread, so parallel
     // export workers each go forwards on their own instead of seeking one reader back and forth
@@ -1085,7 +1142,9 @@ struct Renderer::Impl {
             out->px.swap(pic.px);
             return true;
         };
-        if (!c.isNested()) {
+        // (not for an adjustment clip: its picture is the frame below it, which clipPictureAt cannot make for another
+        // time and the key says nothing about. Copies would be there only where another frame happened to be made before)
+        if (!c.isNested() && !c.isAdjustment()) {
             env.history = &echoHistory;
             std::optional<uint64_t> key;
             env.historyKey = [&c, &comp, &ctx, key, this]() mutable {
@@ -1998,6 +2057,8 @@ struct Renderer::Impl {
         at.duration = (c.in + c.length()) / fps;
         at.fps = fps;
         at.clip = c.id;
+        at.file = options.file;
+        at.cancel = t_hints ? t_hints->cancel : nullptr;
         at.size = QSizeF(ctx.PW, ctx.PH);
         // An export in another size scaled the timeline (positions, title sizes): the script keeps the project's
         // pixels, in another frame shape as many as its short side has (like scaleTimeline sizes titles)
@@ -2101,7 +2162,7 @@ struct Renderer::Impl {
     }
 
     // An adjustment clip (ClipKind::Adjustment) at clip frame t: the frame so far (every track below it) through the
-    // clip's effects, then its crop and transform (what the moved picture leaves free is the background: black on the
+    // clip's effects (where a key or a clip shape cuts them out, it stays as it was), then its crop and transform (what the moved picture leaves free is the background: black on the
     // outer timeline of an opaque output, else transparent), mixed back over the frame with strength k (opacity times
     // fade). Nothing to do (no effect, no transform): the frame is not touched (no copy)
     void adjustBelow(Image& canvas, const Clip& c, int t, const Ctx& ctx, const QString& lane, double k, bool black)
@@ -2117,6 +2178,7 @@ struct Renderer::Impl {
         const QSizeF fit(ctx.PW, ctx.PH);
         applyEffects(src, c, t, ctx, H, fit, lane);
         if (src.w != W || src.h != H || src.px.size() != canvas.px.size()) return;
+        ontoOpaque(src, canvas); // cut out by an effect (key, clip shape, graph): the clip does not work there
         if (transform || crop) {
             auto val = [&](AnimParam p) { return Keys::valueAt(c, p, t); };
             if (crop) {
@@ -4052,6 +4114,7 @@ Renderer::Renderer(const Timeline& tl, const Options& options) : d(std::make_uni
     d->options = options;
     d->snapshot = std::make_shared<const Timeline>(tl);
     d->output = options.outputSize();
+    if (options.file) d->echoHistory.setMaxBytes(d->historyWanted(tl));
     if (options.gpu) Gpu::Service::prepare(); // the surface on the GUI thread; the context comes with the first frame
 }
 

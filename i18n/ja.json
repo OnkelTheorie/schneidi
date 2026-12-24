@@ -513,6 +513,7 @@
  "Auf der Seite Compositing siehst du, was das Rezept gebaut hat: Der Keyer macht das Grün durchsichtig.": "コンポジットページで、レシピが作ったものを確認できます: キーノードが緑を透明にします。",
  "Auf diesem Gerät geht der KI-Chat noch nicht: dieser App fehlt die verschlüsselte Verbindung zu den KI-Anbietern. Alles andere geht ohne KI.": "このデバイスでは AI チャットはまだ使えません。このアプリには AI プロバイダーへの暗号化接続がありません。それ以外の機能は AI なしで使えます。",
  "Auf einen Schnitt, einen Clip bzw. in die Timeline ziehen, Doppelklick = am Abspielkopf bzw. auf die Auswahl anwenden": "編集点、クリップ、またはタイムラインにドラッグ。ダブルクリックで再生ヘッドの位置または選択範囲に適用",
+ "Auf einer Einstellungsebene oder einem Verbundclip hat ein Echo keine Kopien. Es gehört auf die Clips darunter.": "調整レイヤーやコンパウンドクリップでは、エコーのコピーは表示されません。下のクリップに付けてください。",
  "Auf-/zuklappen": "展開/折りたたみ",
  "Aufbau": "ビルドアップ",
  "Aufgeben nach": "諦めるまで",

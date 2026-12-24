@@ -132,6 +132,9 @@ struct Options {
     // preview: Engine's pictureOnly), so a progress bar over the timeline ends where the export's does; read at every
     // render; unset = the end of what the renderer gets
     std::shared_ptr<const std::atomic<int>> timelineEnd;
+    // The pictures go into a file (Exporter): a slow code clip is waited for (CodeScene::Moment::file), an
+    // echo that reaches far back gets a larger history
+    bool file = false;
     // Composite on the graphics card when Gpu::Service::instance() has a hardware device (CPU path otherwise)
     bool gpu = true;
     // Drawn onto every finished frame (RGBA, straight alpha, output size) after everything else, e.g. the marks of a

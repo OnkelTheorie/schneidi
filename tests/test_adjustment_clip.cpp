@@ -504,6 +504,41 @@ void testTransparent()
     CHECK(same(b, 0.5, "transparent"));
 }
 
+// ---- an effect that cuts the picture out (key, clip shape): the clip does not work there, the picture below shows as it
+// is, with and without a transform; a faint title above stays faint there ----
+void testCutOut()
+{
+    std::printf("cut out by an effect\n");
+    Clip faint = redSquare(3, 0, 40); // over the green and the blue band
+    faint.title.color = QColor(255, 255, 255);
+    faint.transform.opacity = 20;
+    Clip key = adjustment(2, 10, 10);
+    EffectRegistry::add(key, "chromakey");
+    EffectRegistry::instance(key, "chromakey")->params["color"] = QColor(0, 255, 0);
+    Clip zoomed = key;
+    zoomed.transform.zoomX = zoomed.transform.zoomY = 1.001;
+    for (const Clip& a : {key, zoomed}) {
+        const QImage img = render(scene(a, {faint}), 12);
+        if (!CHECK(!img.isNull())) return;
+        CHECK(is(img, 100, 20, qRgb(0, 255, 0)));   // keyed: as below
+        CHECK(is(img, 145, 90, qRgb(51, 255, 51))); // the title at 20 % over it
+        CHECK(is(img, 175, 90, qRgb(51, 51, 255))); // and over what stayed
+        CHECK_EQ(qAlpha(img.pixel(100, 20)), 255);
+    }
+    // A look only inside a shape: grey in the middle, the bands' colours in the corner
+    Clip shape = adjustment(2, 10, 10);
+    desaturate(shape);
+    EffectRegistry::add(shape, "clip_shape");
+    EffectRegistry::instance(shape, "clip_shape")->params["shape"] = "ellipse";
+    const QImage cut = render(scene(shape), 12);
+    CHECK(is(cut, 3, 3, qRgb(255, 0, 0)));
+    const QColor middle = cut.pixelColor(120, 90);
+    CHECK(std::abs(middle.red() - middle.green()) < 12 && std::abs(middle.blue() - middle.green()) < 12);
+    // A transparent output too, over a picture that fills the frame
+    const Both b = renderBoth(scene(key), 12, true);
+    CHECK_EQ(b.cpu.pixel(100, 20), qRgb(0, 255, 0));
+}
+
 // ---- project file: round trip, the file's form ----
 void testProjectFile(const QString& dir)
 {
@@ -631,7 +666,13 @@ QJsonObject run(const QString& name, QJsonObject raw)
     if (name == "edit") raw["full"] = true;
     const Cli::Command* cmd = Cli::find(name);
     Cli::Context ctx;
-    return cmd->run(Cli::normalize(*cmd, raw), ctx);
+    try {
+        return cmd->run(Cli::normalize(*cmd, raw), ctx);
+    } catch (const Cli::Error& e) {
+        std::printf("       %s: %s\n", qPrintable(name), qPrintable(e.message));
+        std::fflush(stdout);
+        throw;
+    }
 }
 QJsonObject edit(const QString& ops) { return run("edit", {{"project", g_path}, {"ops", ops}}); }
 ProjectData saved()
@@ -684,6 +725,10 @@ void testCli(const QString& dir)
         for (const QJsonValue& c : t.toObject().value("clips").toArray())
             if (c.toObject().value("id").toInt() == id) kind = c.toObject().value("kind").toString();
     CHECK_EQ(kind, QString("adjustment"));
+    // An echo on it has no copies: the op says so, check too
+    const QJsonObject echo = edit(QString(R"([{"op":"comp","clips":[%1],"graph":{"nodes":[{"id":1,"type":"clip"},{"id":2,"type":"echo"}],"links":[[1,2,"src"]],"out":2}}])").arg(id));
+    CHECK(QJsonDocument(echo.value("notes").toArray()).toJson().contains("has no copies"));
+    CHECK(QJsonDocument(run("check", {{"source", g_path}})).toJson().contains("comp_echo_no_copies"));
     // On a given track: there, overwriting only its range
     edit(R"([{"op":"adjustment","at":"1s","duration":"0.2s","track":"V3"}])");
     d = saved();
@@ -738,6 +783,7 @@ int main(int argc, char** argv)
     testCompound();
     testStacked();
     testTransparent();
+    testCutOut();
     testProjectFile(tmp.path());
     testEditor();
     testEditorBelowTitles();
