@@ -11,6 +11,8 @@
 // a seek each), so a film zoomed out shows a picture on every tile at once instead of filling in from the left over its
 // whole pass. Every newly asked file gets that (or, when short, its whole pass) before the long passes run; a long pass
 // pauses for a file asked for meanwhile and goes on where it stopped.
+// A film on a network drive (engine/NetworkDrive) gets the coarse key frames only, a short one too: its whole pass would
+// pull the film over the network. Zoomed in, the visible tiles ask for their exact frames.
 // A finished pass is kept on disk (engine/FilmstripStore): the next opening takes the pictures from there and does not
 // read the film again, nor does a picture the memory cache has dropped.
 

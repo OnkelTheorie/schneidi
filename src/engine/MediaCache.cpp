@@ -10,6 +10,7 @@
 #include "engine/Background.h"
 #include "engine/FileStamp.h"
 #include "engine/GradedThumbs.h"
+#include "engine/NetworkDrive.h"
 #include "engine/video/Thumbnails.h"
 
 #include <QCryptographicHash>
@@ -45,6 +46,18 @@ std::vector<double> coarseSpots(double seconds)
     for (int i = 0; i < n; ++i) at[size_t(i)] = seconds * i / n;
     return at;
 }
+
+// The same on a network drive, where the whole pass never follows: a short file gets its spots too, one a second up to
+// 32. None without a length (a raw stream cannot seek either: its whole pass is the only way)
+std::vector<double> coarseOnlySpots(double seconds)
+{
+    if (!(seconds > 0) || seconds >= kCoarseMinSeconds) return coarseSpots(seconds);
+    const int n = std::clamp(int(std::ceil(seconds)), 1, 32);
+    std::vector<double> at(size_t(n), 0.0);
+    for (int i = 0; i < n; ++i) at[size_t(i)] = seconds * i / n;
+    return at;
+}
+
 constexpr int kThumbCacheKB = 160 * 1024;
 
 // A stored filmstrip: at most this many pictures are put into memory at once (~30 MB), spread over the file; the ones
@@ -562,8 +575,15 @@ void MediaCache::stripLoop()
         const QString stripFile = FilmstripStore::file(path, format.rate, box); // of the film as it is now
         if (fresh) {
             if (loadStrip(path, stripFile, gen, fileGen)) continue;
+            const bool coarseOnly = NetworkDrive::holds(source);
+            const QString coarseFile = coarseOnly ? FilmstripStore::file(path, format.rate, box, true) : QString();
+            if (coarseOnly && loadStrip(path, coarseFile, gen, fileGen)) continue;
+            std::unique_ptr<FilmstripStore::Writer> coarse;
+            if (coarseOnly) coarse = std::make_unique<FilmstripStore::Writer>(coarseFile);
+            bool complete = false;
             // A long file: key frames spread over it first (a short one: nothing read, its whole pass right away)
-            Video::keyFramesAt(source, coarseSpots, {box, threads}, [&](double seconds, const QImage& img) {
+            Video::keyFramesAt(source, coarseOnly ? coarseOnlySpots : coarseSpots,
+                               {.box = box, .threads = threads, .complete = &complete}, [&](double seconds, const QImage& img) {
                 {
                     QMutexLocker lock(&m_mutex);
                     if (!keepKeyFrame(path, gen, fileGen, frameOf(seconds), seconds, img, false)) {
@@ -571,10 +591,26 @@ void MediaCache::stripLoop()
                         return false;
                     }
                 }
+                if (coarse) coarse->add(frameOf(seconds), seconds, img);
                 shown();
                 return true;
             });
             if (aborted) continue;
+            if (count > 0 && coarseOnly) {
+                std::shared_ptr<const FilmstripStore::Strip> stored;
+                if (complete && !FileStamp::changing(path) && FilmstripStore::file(path, format.rate, box, true) == coarseFile
+                    && coarse->commit())
+                    stored = FilmstripStore::Strip::load(coarseFile);
+                {
+                    QMutexLocker lock(&m_mutex);
+                    if (stale(gen, path, fileGen)) continue;
+                    KeyIndex& ki = m_keys[path];
+                    ki.stored = stored;
+                    ki.done = true;
+                }
+                emit updated();
+                continue;
+            }
             if (count > 0) {
                 emit updated();
                 // Its whole pass after the other newly asked files' first pictures

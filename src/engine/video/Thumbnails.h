@@ -25,7 +25,7 @@ struct KeyFrameOptions {
     int threads = 0;  // decoder threads (0 = FFmpeg's choice); independent key frames decode in parallel
     double from = 0;  // keyFrames: start at the key frame at or before this time (seconds; the start if it cannot seek)
     InputColorSpace inputColorSpace = InputColorSpace::Auto; // Auto = HdrTone for HDR streams, unchanged for SDR
-    // keyFrames: set to whether the pass got to the file's end (not stopped, no read error on the way: a network share
+    // Set to whether the pass got to the file's end (not stopped, no read error on the way: a network share
     // that dropped out ends a pass early)
     bool* complete = nullptr;
 };

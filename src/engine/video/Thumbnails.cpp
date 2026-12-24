@@ -262,6 +262,7 @@ int keyFramesAt(const QString& path, const std::function<std::vector<double>(dou
     const double tb = av_q2d(src.st->time_base);
     int64_t last = AV_NOPTS_VALUE;
     int count = 0;
+    bool stop = false;
     for (const double spot : at) {
         const int64_t target = int64_t(std::floor((std::max(0.0, spot) + src.startSeconds) / tb));
         if (av_seek_frame(src.fmt, src.st->index, target, AVSEEK_FLAG_BACKWARD) < 0) continue;
@@ -293,8 +294,12 @@ int keyFramesAt(const QString& path, const std::function<std::vector<double>(dou
         if (img.isNull()) continue;
         if (std::isnan(t)) t = ts != AV_NOPTS_VALUE ? double(ts) * tb - src.startSeconds : 0;
         ++count;
-        if (!onPicture(t, img)) break;
+        if (!onPicture(t, img)) {
+            stop = true;
+            break;
+        }
     }
+    if (options.complete) *options.complete = !stop && !(src.fmt->pb && src.fmt->pb->error < 0);
     return count;
 }
 

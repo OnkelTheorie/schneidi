@@ -53,7 +53,7 @@ QString folder()
     return dir;
 }
 
-QString file(const QString& path, const FrameRate& rate, const QSize& box)
+QString file(const QString& path, const FrameRate& rate, const QSize& box, bool coarse)
 {
     const QFileInfo fi(path);
     const QString id = QString("%1|%2|%3|%4/%5|%6x%7")
@@ -64,7 +64,7 @@ QString file(const QString& path, const FrameRate& rate, const QSize& box)
                            .arg(rate.den)
                            .arg(box.width())
                            .arg(box.height())
-                       + '|' + fi.absoluteFilePath(); // last and not through arg(): a name may hold "%1"
+                       + (coarse ? "|coarse|" : "|") + fi.absoluteFilePath(); // last and not through arg(): a name may hold "%1"
     return folder() + "/" + QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha1).toHex() + ".strip";
 }
 

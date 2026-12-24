@@ -26,8 +26,9 @@ namespace FilmstripStore {
 constexpr qint64 kMaxBytes = 512LL << 20; // the folder's limit: the files not used for longest go first
 
 // Where the filmstrip of `path` as it is on the disk now (size, modification time) belongs. Looks at the file: not on
-// the UI thread
-QString file(const QString& path, const FrameRate& rate, const QSize& box);
+// the UI thread. coarse: the key frames spread over it alone (network drives), a file of its own: never taken for the
+// whole strip
+QString file(const QString& path, const FrameRate& rate, const QSize& box, bool coarse = false);
 QString folder();
 
 class Strip {

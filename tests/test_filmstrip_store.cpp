@@ -7,6 +7,7 @@
 #include "engine/FileStamp.h"
 #include "engine/FilmstripStore.h"
 #include "engine/MediaCache.h"
+#include "engine/NetworkDrive.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -275,6 +276,67 @@ void inTheCache(const QString& film)
     CHECK(FilmstripStore::file(film, kRate, kBox) != file && !QFile::exists(FilmstripStore::file(film, kRate, kBox)));
 }
 
+// A film on a network drive: key frames spread over it, never the whole film; the next opening reads nothing of it
+void onNetworkDrive(const QString& film)
+{
+    const qint64 size = QFileInfo(film).size();
+    QDir(FilmstripStore::folder()).removeRecursively();
+    NetworkDrive::pretendForTest(QFileInfo(film).absolutePath());
+    const auto open = [&](int& pictures) {
+        const qint64 before = bytesRead();
+        {
+            MediaCache cache;
+            cache.setFormat(ProjectFormat{640, 360, kRate});
+            cache.thumbnail(film, 0);
+            // Asked again at the far end until the pass is through: then an exact frame is asked for there
+            CHECK(waitFor([&] {
+                cache.thumbnail(film, 200 * kFps + 7, 1);
+                return cache.exactRequestsForTest() > 0;
+            }));
+            pictures = 0;
+            for (int i = 0; i < kKeys; ++i) pictures += !cache.cachedThumbnail(film, i * 3 * kFps).isNull();
+        }
+        return bytesRead() - before;
+    };
+    int first = 0, again = 0;
+    const qint64 bytes = open(first), bytesAgain = open(again);
+    std::printf("network drive: %d and %d pictures, %lld KB and %lld KB read\n", first, again, bytes / 1024, bytesAgain / 1024);
+    CHECK(first >= 30 && first < 40);
+    CHECK_EQ(again, first);
+    if (bytes >= 0) CHECK(bytes < size / 2 && bytesAgain < size / 10);
+    CHECK(QFile::exists(FilmstripStore::file(film, kRate, kBox, true)));
+    CHECK(!QFile::exists(FilmstripStore::file(film, kRate, kBox))); // the whole strip is another file
+
+    // The same film on the own disk: its whole pass as ever, the coarse strip does not stand in for it
+    NetworkDrive::pretendForTest({});
+    openFilm(film);
+    CHECK(QFile::exists(FilmstripStore::file(film, kRate, kBox)));
+}
+
+void whichDrive()
+{
+    const QByteArray table = "22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n"
+                             "40 22 0:35 / /mnt/films rw shared:2 - cifs //nas/films rw\n"
+                             "41 22 0:36 / /mnt/my\\040server rw - nfs4 nas:/x rw\n"
+                             "42 40 8:1 / /mnt/films/usb rw - ext4 /dev/sda1 rw\n"
+                             "43 22 0:50 / /home/u/remote rw - fuse.sshfs u@h:/ rw\n"
+                             "44 22 8:17 / /mnt/win rw - fuseblk /dev/sdb1 rw\n"
+                             "45 22 0:60 / /mnt/auto rw - autofs systemd-1 rw\n"
+                             "46 45 0:61 / /mnt/auto rw - nfs nas:/a rw\n"
+                             "a broken line\n";
+    for (const char* p : {"/mnt/films/a.mkv", "/mnt/films", "/mnt/my server/a.mkv", "/home/u/remote/b/c.mp4", "/mnt/auto/x"})
+        Check::report(NetworkDrive::byMountTable(table, p), "network drive", __FILE__, __LINE__, p);
+    for (const char* p : {"/a.mkv", "/mnt/films2/a.mkv", "/mnt/films/usb/a.mkv", "/mnt/win/a.mkv", "/home/u/a.mkv"})
+        Check::report(!NetworkDrive::byMountTable(table, p), "own disk", __FILE__, __LINE__, p);
+    CHECK(!NetworkDrive::byMountTable({}, "/a"));
+    for (const char* p : {"\\\\nas\\films\\a.mkv", "//nas/films/a.mkv", "\\\\?\\UNC\\nas\\films\\a.mkv"})
+        Check::report(NetworkDrive::isUncPath(p), "UNC", __FILE__, __LINE__, p);
+    for (const char* p : {"C:\\films\\a.mkv", "\\\\?\\C:\\a.mkv", "\\\\.\\pipe\\x", "/home/a", "///a", "//", ""})
+        Check::report(!NetworkDrive::isUncPath(p), "no UNC", __FILE__, __LINE__, p);
+    QTemporaryDir dir; // this machine's own folder
+    CHECK(!NetworkDrive::holds(dir.filePath("a.mkv")));
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -291,9 +353,11 @@ int main(int argc, char** argv)
                                            "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-sc_threshold", "0",
                                            "-pix_fmt", "yuv420p"});
     if (!CHECK(!film.isEmpty())) return Check::result();
+    whichDrive();
     storeAlone();
     sizeLimit();
     secondOpening(film);
+    onNetworkDrive(film);
     inTheCache(film);
     return Check::result();
 }
