@@ -290,14 +290,22 @@ void mix(Image& a, const Image& b, double t)
     }
 }
 
-// Lays a straight-alpha picture on black: opaque everywhere
-void onBlack(Image& img)
+// Lays a straight-alpha picture over `below` (same size) when that is opaque everywhere; else it stays as it is
+void ontoOpaque(Image& img, const Image& below)
 {
     uint8_t* p = img.data();
-    for (size_t i = 0, n = size_t(img.w) * img.h; i < n; ++i, p += 4) {
+    const uint8_t* q = below.data();
+    const size_t n = size_t(img.w) * img.h;
+    bool cut = false;
+    for (size_t i = 0; i < n; ++i) {
+        if (q[i * 4 + 3] != 255) return;
+        cut = cut || p[i * 4 + 3] != 255;
+    }
+    if (!cut) return;
+    for (size_t i = 0; i < n; ++i, p += 4, q += 4) {
         const int a = p[3];
         if (a == 255) continue;
-        for (int c = 0; c < 3; ++c) p[c] = uint8_t((p[c] * a + 127) / 255);
+        for (int c = 0; c < 3; ++c) p[c] = uint8_t((p[c] * a + q[c] * (255 - a) + 127) / 255);
         p[3] = 255;
     }
 }
@@ -2154,7 +2162,7 @@ struct Renderer::Impl {
     }
 
     // An adjustment clip (ClipKind::Adjustment) at clip frame t: the frame so far (every track below it) through the
-    // clip's effects, then its crop and transform (what the moved picture leaves free is the background: black on the
+    // clip's effects (where a key or a clip shape cuts them out, it stays as it was), then its crop and transform (what the moved picture leaves free is the background: black on the
     // outer timeline of an opaque output, else transparent), mixed back over the frame with strength k (opacity times
     // fade). Nothing to do (no effect, no transform): the frame is not touched (no copy)
     void adjustBelow(Image& canvas, const Clip& c, int t, const Ctx& ctx, const QString& lane, double k, bool black)
@@ -2170,6 +2178,7 @@ struct Renderer::Impl {
         const QSizeF fit(ctx.PW, ctx.PH);
         applyEffects(src, c, t, ctx, H, fit, lane);
         if (src.w != W || src.h != H || src.px.size() != canvas.px.size()) return;
+        ontoOpaque(src, canvas); // cut out by an effect (key, clip shape, graph): the clip does not work there
         if (transform || crop) {
             auto val = [&](AnimParam p) { return Keys::valueAt(c, p, t); };
             if (crop) {
@@ -2190,8 +2199,6 @@ struct Renderer::Impl {
             const Tilt tilt = transform ? tiltOf(c, t, (ctx.PW / 2 + x) * sx, (ctx.PH / 2 - y) * sy) : Tilt{};
             drawTilted(placed.data(), W, H, src.data(), W, H, m, tilt, 1.0);
             src = std::move(placed);
-        } else if (black) { // an effect may have cut something out (key, clip shape, graph): the canvas stays opaque
-            onBlack(src);
         }
         if (k >= 1.0) canvas.px.swap(src.px);
         else mix(canvas, src, k);

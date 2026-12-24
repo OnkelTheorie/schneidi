@@ -504,8 +504,8 @@ void testTransparent()
     CHECK(same(b, 0.5, "transparent"));
 }
 
-// ---- an effect that cuts the picture out (key, clip shape): what goes is the background, black on an opaque output,
-// with and without a transform; a faint title above stays faint there ----
+// ---- an effect that cuts the picture out (key, clip shape): the clip does not work there, the picture below shows as it
+// is, with and without a transform; a faint title above stays faint there ----
 void testCutOut()
 {
     std::printf("cut out by an effect\n");
@@ -520,23 +520,23 @@ void testCutOut()
     for (const Clip& a : {key, zoomed}) {
         const QImage img = render(scene(a, {faint}), 12);
         if (!CHECK(!img.isNull())) return;
-        CHECK(is(img, 100, 20, qRgb(0, 0, 0)));     // keyed
-        CHECK(is(img, 145, 90, qRgb(51, 51, 51)));  // the title at 20 % over it
+        CHECK(is(img, 100, 20, qRgb(0, 255, 0)));   // keyed: as below
+        CHECK(is(img, 145, 90, qRgb(51, 255, 51))); // the title at 20 % over it
         CHECK(is(img, 175, 90, qRgb(51, 51, 255))); // and over what stayed
         CHECK_EQ(qAlpha(img.pixel(100, 20)), 255);
     }
-    // A cut-out clip half on: half the picture below, half black
-    Clip half = key;
-    half.transform.opacity = 50;
-    CHECK(is(render(scene(half), 12), 100, 20, qRgb(0, 128, 0)));
+    // A look only inside a shape: grey in the middle, the bands' colours in the corner
     Clip shape = adjustment(2, 10, 10);
+    desaturate(shape);
     EffectRegistry::add(shape, "clip_shape");
     EffectRegistry::instance(shape, "clip_shape")->params["shape"] = "ellipse";
     const QImage cut = render(scene(shape), 12);
-    CHECK(is(cut, 3, 3, qRgb(0, 0, 0)) && is(cut, 145, 90, qRgb(0, 255, 0)));
-    // A transparent output stays transparent there
+    CHECK(is(cut, 3, 3, qRgb(255, 0, 0)));
+    const QColor middle = cut.pixelColor(120, 90);
+    CHECK(std::abs(middle.red() - middle.green()) < 12 && std::abs(middle.blue() - middle.green()) < 12);
+    // A transparent output too, over a picture that fills the frame
     const Both b = renderBoth(scene(key), 12, true);
-    CHECK_EQ(qAlpha(b.cpu.pixel(100, 20)), 0);
+    CHECK_EQ(b.cpu.pixel(100, 20), qRgb(0, 255, 0));
 }
 
 // ---- project file: round trip, the file's form ----

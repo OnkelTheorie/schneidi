@@ -19,7 +19,7 @@ check each with `scopes` and adjust the outliers - same scene, same look.
 One look over many clips (or over everything) without touching each clip: `{"op":"adjustment","at":"0s",
 "duration":"<timeline length>"}` puts an adjustment clip on a free video track above everything (the notes give its
 id as `{adjustment: id}`); then `{"op":"color","clips":[<id>],"saturation":60,"contrast":1.1,"lut":"edit"}` grades
-the picture of every track below it. Tracks above it (titles, a logo) stay untouched - put text on a track above.
+the picture of every track below it. Effect `clip_shape` on it limits its look to the shape (outside: the picture below as it is). Tracks above it (titles, a logo) stay untouched - put text on a track above.
 Correct each shot first (per clip, `Match shots`), the shared look goes on the adjustment clip. `transform` opacity
 50 on it = half the look; `fade` in/out blends it in. A `transition` on it (or a dissolve between two adjustment
 clips: look A to look B) fades its strength; wipes, luma wipes and dips act as that plain fade there. Effects work the same way (`effect` with `blur`, `glow`,
