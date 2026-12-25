@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 project(schneidi VERSION 0.30.0 LANGUAGES CXX)
 # Version being worked on. While it differs from the released version above, the app shows "0.11.0 → 0.12.0".
 # On release set both to the same number; after that, set this one to the next target.
-set(SCHNEIDI_NEXT_VERSION 0.30.0)
+set(SCHNEIDI_NEXT_VERSION 0.31.0)
 
 # Build optimized when nothing is given (debug builds stutter in playback: own filters run per frame)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -328,6 +328,9 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/engine/Transcriber.h      src/engine/Transcriber.cpp
     src/engine/Tts.h              src/engine/Tts.cpp
     src/engine/MediaCache.h       src/engine/MediaCache.cpp
+    src/engine/FilmstripStore.h   src/engine/FilmstripStore.cpp
+    src/engine/NetworkDrive.h     src/engine/NetworkDrive.cpp
+    src/engine/ReadPace.h         src/engine/ReadPace.cpp
     src/engine/StorageThumbCache.h src/engine/StorageThumbCache.cpp
     src/engine/StillFetcher.h     src/engine/StillFetcher.cpp
     src/engine/ScrubFrames.h      src/engine/ScrubFrames.cpp
@@ -342,6 +345,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/engine/StabilizeCorrection.h
     src/engine/StabilizeMotion.h  src/engine/StabilizeMotion.cpp
     src/engine/AudioAnalysis.h    src/engine/AudioAnalysis.cpp
+    src/engine/MeasureMemo.h      src/engine/MeasureMemo.cpp
     src/engine/CheckMeasure.h     src/engine/CheckMeasure.cpp
     src/engine/FrameGaps.h        src/engine/FrameGaps.cpp
     src/engine/MediaIndex.h       src/engine/MediaIndex.cpp
@@ -507,6 +511,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/ui/FlowLayout.h           src/ui/FlowLayout.cpp
     src/ui/MediaPool.h            src/ui/MediaPool.cpp
     src/ui/BackgroundJobs.h       src/ui/BackgroundJobs.cpp
+    src/ui/ReadingStatus.h        src/ui/ReadingStatus.cpp
     src/ui/ProxyProgress.h        src/ui/ProxyProgress.cpp
     src/ui/TimelineFormatDialog.h src/ui/TimelineFormatDialog.cpp
     src/ui/TrustDialog.h          src/ui/TrustDialog.cpp

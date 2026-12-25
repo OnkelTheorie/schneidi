@@ -38,9 +38,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <functional>
 #include <future>
+#include <memory>
 #include <cmath>
 #include <mutex>
 #include <thread>
@@ -616,11 +618,19 @@ constexpr double kFigureWindow = 1.5; // s of movement that show where the figur
 constexpr float kHeardPeak = 0.01f;   // -40 dBFS
 
 // The movement of each shot's source range, for impactHints. Measured in the background while check does the rest
-// (decoding and mixing are its long waits), several files at once
+// (decoding and mixing are its long waits), several files at once. It ends early with the check: canceled, or failed
+// before it asked for the result (the future waits for its thread)
 struct Movement {
+    struct Stop {
+        std::shared_ptr<std::atomic<bool>> flag = std::make_shared<std::atomic<bool>>(false);
+        Stop() = default;
+        Stop(Stop&&) = default; // (the moved-from one has no flag)
+        ~Stop() { if (flag) *flag = true; }
+    };
     QVector<Clip> shots;
     QVector<std::optional<ReframeAnalysis::Need>> seen; // what each clip itself shows
     std::future<QVector<std::optional<MotionScan::Result>>> scans;
+    Stop stop; // after scans: goes first
 };
 
 Movement measureMovement(Session& s, const Timeline& tl, int from, int to, const ProjectFormat& f)
@@ -647,7 +657,7 @@ Movement measureMovement(Session& s, const Timeline& tl, int from, int to, const
         if (n && !again && (budget -= n->to - n->from) < 0) n.reset();
         needs << n;
     }
-    out.scans = std::async(std::launch::async, [needs] {
+    out.scans = std::async(std::launch::async, [needs, stop = out.stop.flag] {
         QVector<std::optional<MotionScan::Result>> scans(needs.size());
         std::atomic<int> next{0};
         // The first clip of each range measures it; the others take it from the cache afterwards
@@ -659,8 +669,8 @@ Movement measureMovement(Session& s, const Timeline& tl, int from, int to, const
             if (needs[i] && std::none_of(first.begin(), first.end(), same)) first << i;
         }
         const auto work = [&] {
-            for (int k; (k = next++) < first.size();)
-                scans[first[k]] = MotionScan::scan(needs[first[k]]->file, needs[first[k]]->from, needs[first[k]]->to);
+            for (int k; (k = next++) < first.size() && !*stop;)
+                scans[first[k]] = MotionScan::scan(needs[first[k]]->file, needs[first[k]]->from, needs[first[k]]->to, stop.get());
         };
         std::vector<std::thread> pool;
         for (int k = 1; k < std::min(8, int(std::thread::hardware_concurrency())); ++k) pool.emplace_back(work);
@@ -684,6 +694,7 @@ QJsonArray impactHints(Session& s, const Timeline& tl, int from, int to, const P
     const double fps = f.rate.fps();
     const QVector<Clip>& shots = movement.shots;
     const auto& seen = movement.seen;
+    while (movement.scans.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) failIfCanceled();
     const QVector<std::optional<MotionScan::Result>> scans = movement.scans.get();
 
     // The recordings' own sound (with its peaks) and the sound effects
@@ -699,8 +710,10 @@ QJsonArray impactHints(Session& s, const Timeline& tl, int from, int to, const P
             if (!own) {
                 if (t.name == kSfxTrackName || generatedSound(c.mediaPath) || c.length() <= kShortSound * fps)
                     effects << c.start;
-            } else if (const auto peaks = AudioAnalysis::clipFramePeaks(f, c)) {
-                recorded << std::pair{c, *peaks};
+            } else {
+                const auto peaks = AudioAnalysis::clipFramePeaks(f, c, goOn());
+                failIfCanceled(); // (stopped halfway it has none, or only the first part)
+                if (peaks) recorded << std::pair{c, *peaks};
             }
         }
     }
@@ -870,7 +883,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
         if (to <= from) fail("BAD_ARGUMENT", "'to' must be after 'from'");
         result["range"] = range(from, to, f);
         std::optional<Movement> movement;
-        if (!a.contains("hints") || a["hints"].toBool()) movement = measureMovement(s, tl, from, to, f);
+        if (!a.contains("hints") || a["hints"].toBool()) movement.emplace(measureMovement(s, tl, from, to, f));
         if (skipped > 0) {
             result["skipped_start_s"] = std::round(skipped / f.rate.fps() * 1000) / 1000;
             opt.rangeIsVideo = true; // the video starts at `from`: its opening is checked there
@@ -893,6 +906,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
         if (const auto st = CheckMeasure::stutter(
                 f, tl, from, to, [&](const QString& p) { return media(p) ? media(p)->length : 0; }, progress(0, scanned)))
             issues += *st;
+        failIfCanceled();
         issues += CheckMeasure::hook(f, render, from, to, opt);
         issues += CheckMeasure::bars(f, tl, from, to);
         // Custom effects this machine cannot draw (shader without a graphics card or qsb, filter chain without
@@ -992,6 +1006,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
             const int channels = measuredChannels(a, f.audioChannels, &soundNote);
             soundChannels = channels > 0 ? channels : f.audioChannels;
             const auto loud = AudioAnalysis::timelineLoudness(f, render, from, soundTo, progress(scanned, 0.55), &peaks, channels);
+            failIfCanceled(); // (not as a file that cannot be read)
             if (!loud) fail("DECODE_FAILED", "could not mix the sound");
             measured = {peaks, *loud};
             wideRange(loud->range);
@@ -1028,6 +1043,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
             const auto picture = [&](const QString& p) { return media(p) && media(p)->hasVideo && !media(p)->isImage; };
             if (const auto balance = CheckMeasure::mix(f, render, from, soundTo, picture, opt, progress(0.55, 1)))
                 issues += *balance;
+            failIfCanceled(); // stopped, it has no findings: not the same as none
         }
         const ExportCheck::IsStill isStill = [&s](const QString& path) {
             const MediaInfo* m = s.project.mediaInfo(path);
@@ -1104,6 +1120,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
             const double start = m.info.hasVideo ? 0.5 : 0;
             const auto peaks = AudioAnalysis::clipFramePeaks(f, c, progress(start, start + (1 - start) / 2));
             const auto loud = AudioAnalysis::clipLoudness(f, c, progress(start + (1 - start) / 2, 1));
+            failIfCanceled();
             if (!peaks || !loud) fail("DECODE_FAILED", "could not read the sound of " + m.info.path);
             measured = {*peaks, *loud};
             wideRange(loud->range);

@@ -3,6 +3,7 @@
 #include "app/AiSettings.h"
 #include "engine/PreviewResolution.h"
 #include "engine/ProxyManager.h"
+#include "engine/ReadPace.h"
 #include "ui/SecondScreen.h"
 #include "ui/touch/Touch.h"
 #include "ui/timeline/PlayheadMove.h"
@@ -17,6 +18,7 @@ class QPlainTextEdit;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QSpinBox;
 class QTabWidget;
 class StartTemplatesPage;
 class TimelineSettingsPage;
@@ -63,6 +65,7 @@ public:
     QString timelineMomentum() const; // the glide after a flick: "low" (default), "normal", "off" (timeline/momentum)
     bool updateHint() const;  // look for new versions at the start (UpdateCheck::enabled)
     int backgroundThreads() const; // Background::chosenThreads (0 = automatic)
+    ReadPace::Limit readLimit() const; // the speed limit for reading media in
     QStringList vocabulary() const; // the word list for speech recognition (Vocabulary::stored), one entry per line
     bool gameTerms() const;         // a known game's terms for short/direct captions (Vocabulary::gameTermsOn)
     bool captionsCheck() const;     // automatic captions checked by a second model (Vocabulary::captionsCheckOn)
@@ -136,6 +139,9 @@ private:
     QComboBox* m_momentum = nullptr;
     QComboBox* m_startPage = nullptr;
     QComboBox* m_threads = nullptr;
+    QCheckBox* m_readLimit = nullptr;
+    QSpinBox* m_readMbit = nullptr;
+    QComboBox* m_readDrives = nullptr; // data: every drive (else network drives only)
     QPlainTextEdit* m_vocabulary = nullptr;
     QCheckBox* m_gameTerms = nullptr;
     QCheckBox* m_captionsCheck = nullptr;

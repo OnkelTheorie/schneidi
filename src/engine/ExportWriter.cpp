@@ -1508,8 +1508,12 @@ struct ExportWriter::Impl {
                 // FFmpeg's AAC encoder: its noise shaping (TNS) and noise substitution (PNS) put clicks into loud voices
                 // over game sound (up to 0.5 of full scale, 32 of them in a minute at 192 kbit/s). Without them none, and
                 // the sound is closer to the mix at every bit rate (128 to 320 kbit/s measured)
-                if (std::strcmp(acodec->name, "aac") == 0)
+                if (std::strcmp(acodec->name, "aac") == 0) {
                     for (const char* tool : {"aac_tns", "aac_pns"}) av_opt_set_int(a.enc->priv_data, tool, 0, 0);
+                    // FFmpeg 9.1 made "nmr" the default: four times the error on sudden sounds (Arch, test_export_audio)
+                    if (const int e = av_opt_set(a.enc->priv_data, "aac_coder", "twoloop", 0); e < 0)
+                        qWarning("Export: this FFmpeg refuses AAC's two loop coder (%s); its default is used", qPrintable(avError(e)));
+                }
                 if ((r = avcodec_open2(a.enc, acodec, nullptr)) < 0) {
                     fail(QStringLiteral("audio encoder %1 cannot be opened: %2").arg(s.audioCodec, avError(r)));
                     return false;

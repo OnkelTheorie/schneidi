@@ -25,6 +25,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
+#include <atomic>
 #include <clocale>
 #include <cmath>
 #include <thread>
@@ -182,12 +183,12 @@ void testLookLater(const QString& file, const QString& red, const QString& blue)
     std::printf("-- look later\n");
     if (!CHECK(overwrite(red, file, 61))) return;
     FileStamp::now(file);
-    QThread* seenOn = nullptr;
-    int seen = 0;
+    std::atomic<QThread*> seenOn = nullptr;
+    std::atomic<int> seen = 0; // counted on a pool thread
     const int id = FileStamp::addObserver([&](const QString& path) {
         if (path != file) return;
-        ++seen;
         seenOn = QThread::currentThread();
+        ++seen; // last: the test reads seenOn once it sees this
     });
     if (CHECK(overwrite(blue, file, 62))) {
         MediaCache cache;
@@ -239,7 +240,7 @@ void testEngine(Engine& engine, const QString& file, const QString& red, const Q
     if (!CHECK(overwrite(red, file, 21))) return;
     FileStamp::now(file);
     engine.updateTimeline(Picture::mediaTimeline(file));
-    int seen = 0;
+    std::atomic<int> seen = 0; // counted on a pool thread
     const int id = FileStamp::addObserver([&](const QString& path) { seen += path == file; });
     engine.checkFiles();
     CHECK_EQ(seen, 0); // nothing changed
@@ -251,6 +252,43 @@ void testEngine(Engine& engine, const QString& file, const QString& red, const Q
         t.start();
         while (seen == 0 && t.elapsed() < FileStamp::kSettleMs + 3000) QTest::qWait(50);
         CHECK_EQ(seen, 1);
+    }
+    FileStamp::removeObserver(id);
+}
+
+// A file that is copied in with stalls settles slowly; another one overwritten meanwhile is seen as soon as ever
+void testSlowAndQuick(Engine& engine, const QString& slow, const QString& quick, const QString& red, const QString& blue)
+{
+    std::printf("-- slow and quick\n");
+    if (!CHECK(overwrite(red, slow, 23) && overwrite(red, quick, 24))) return;
+    // It has grown and settled again and again: the next change must hold still for about 20 s
+    const qint64 now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    qint64 at = now - 20000;
+    FileStamp::lookForTest(slow, {1, 1}, at);
+    for (int i = 2, hold = kSettle; hold < 10000; ++i, hold *= 2) {
+        FileStamp::lookForTest(slow, {i, i}, at);
+        CHECK(FileStamp::lookForTest(slow, {i, i}, at += hold));
+    }
+    FileStamp::now(quick);
+    Timeline tl = Picture::mediaTimeline(slow);
+    Clip second = tl.video[0].clips[0];
+    second.id += 1;
+    second.mediaPath = quick;
+    second.start = tl.video[0].clips[0].end();
+    tl.video[0].clips << second;
+    engine.updateTimeline(tl);
+    engine.checkFiles();
+    QTest::qWait(300);
+    CHECK(FileStamp::changing(slow) && FileStamp::settleMs(slow) > 15000);
+    std::atomic<int> seen = 0; // counted on a pool thread
+    const int id = FileStamp::addObserver([&](const QString& path) { seen += path == quick; });
+    if (CHECK(overwrite(blue, quick, 25))) {
+        engine.checkFiles();
+        QElapsedTimer t;
+        t.start();
+        while (seen == 0 && t.elapsed() < FileStamp::kSettleMs + 3000) QTest::qWait(50);
+        CHECK_EQ(seen, 1);
+        CHECK(FileStamp::changing(slow));
     }
     FileStamp::removeObserver(id);
 }
@@ -275,7 +313,7 @@ void testUnstamped(Engine& engine, const QString& file, const QString& loud, con
     t.start();
     while (!FileStamp::known(file) && t.elapsed() < 3000) QTest::qWait(10);
     CHECK(FileStamp::known(file));
-    int seen = 0;
+    std::atomic<int> seen = 0; // counted on a pool thread
     const int id = FileStamp::addObserver([&](const QString& path) { seen += path == file; });
     if (CHECK(overwrite(quiet, file, 52))) {
         engine.checkFiles(); // the app active again
@@ -426,6 +464,8 @@ void testObservers(const QString& file)
         f.close();
     }
     settle(file);
+    QTest::qWait(kSettle); // grew again right after its last change: it must hold still twice as long
+    FileStamp::now(file);
     CHECK_EQ(first, 1); // removed itself
     CHECK_EQ(second, 1);
     FileStamp::removeObserver(secondId);
@@ -496,6 +536,7 @@ int main(int argc, char** argv)
     QString err;
     if (!CHECK(engine.init(&err))) return Check::result();
     testEngine(engine, dir.filePath("engine.png"), png[0], png[1]);
+    testSlowAndQuick(engine, dir.filePath("slow.png"), dir.filePath("quick.png"), png[0], png[1]);
     testGrowing(dir.filePath("growing.mkv"));
     testObservers(dir.filePath("observed.bin"));
     testMissing(dir.filePath("missing.bin"));

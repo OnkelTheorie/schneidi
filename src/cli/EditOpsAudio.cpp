@@ -199,30 +199,6 @@ void opRoute(Session& s, const QJsonObject& op)
 
 using Range = std::pair<int, int>; // timeline frames [first, second)
 
-// The 400 ms loudness blocks of the mix in each of `ranges` (sorted, not overlapping), loudness only (the steps
-// below need no true peak, which costs as much again). One pass over [first start, last end); what lies between the
-// ranges is mixed too, so callers give ranges close together (clips one after the other) or call it per range.
-std::vector<std::vector<double>> rangeBlocks(const ProjectFormat& f, const Timeline& tl, const std::vector<Range>& ranges,
-                                             const std::function<bool(double)>& progress = {})
-{
-    std::vector<LoudnessMeter> meters(ranges.size());
-    if (ranges.empty()) return {};
-    int frame = ranges.front().first;
-    size_t r = 0;
-    AudioAnalysis::timelineSound(f, tl, ranges.front().first, ranges.back().second,
-                                 [&](const float* pcm, int samples, int channels, int rate) {
-                                     while (r < ranges.size() && frame >= ranges[r].second) ++r;
-                                     if (r < ranges.size() && frame >= ranges[r].first && pcm)
-                                         meters[r].addPlanar(pcm, samples, channels, rate);
-                                     ++frame;
-                                 },
-                                 progress, 0); // loudness over every channel of a 5.1/7.1 mix
-    std::vector<std::vector<double>> out;
-    out.reserve(meters.size());
-    for (const LoudnessMeter& m : meters) out.push_back(m.blocks());
-    return out;
-}
-
 // Fader so that the mix (master) or one track alone reaches target LUFS. Without the limiter a fader moves the
 // loudness by exactly its change (one measurement). With it the limiter takes part of every raise (peaky game sound:
 // 1 dB more fader gives maybe 0.5 LU), so step with the measured slope after the limiter. On a long edit the steps
@@ -283,7 +259,7 @@ void mixToLoudness(Session& s, int track, double target)
         std::vector<double> blocks;
         const double each = windowUnit / std::max<size_t>(1, windows.size());
         for (const Range& w : windows) {
-            for (const std::vector<double>& b : rangeBlocks(f, tl, {w}, progressOf(each)))
+            for (const std::vector<double>& b : AudioAnalysis::loudnessBlocks(f, tl, {w}, progressOf(each)))
                 blocks.insert(blocks.end(), b.begin(), b.end());
             stopIfCanceled(!TaskProgress::report(shown));
             done += each;
@@ -617,7 +593,7 @@ AfterLimiter normalizeAfterLimiter(Session& s, const Timeline& before, const QVe
                 t.clips = kept;
             }
             for (Track& t : tl.video) t.clips.clear();
-            const std::vector<std::vector<double>> b = rangeBlocks(s.format(), tl, ranges);
+            const std::vector<std::vector<double>> b = AudioAnalysis::loudnessBlocks(s.format(), tl, ranges);
             for (int i = 0; i < pass.size() && i < int(b.size()); ++i) blocks[pass[i]->id] = b[size_t(i)];
             todo = later;
         }

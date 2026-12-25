@@ -215,6 +215,8 @@ struct Reader::Impl {
                 if (r != AVERROR_EOF) {
                     ++stats.decodeErrors;
                     ++stats.readErrors;
+                } else if (fmt->pb && fmt->pb->error < 0 && fmt->pb->error != AVERROR_EOF && fmt->pb->error != AVERROR_EXIT) {
+                    ++stats.readErrors; // most demuxers call a failed read the file's end (AVERROR_EXIT: OpenMedia::ReadLimit)
                 }
                 return false;
             }

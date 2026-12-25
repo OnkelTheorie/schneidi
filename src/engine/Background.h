@@ -41,6 +41,10 @@ bool inProgramJob(qint64 pid);
 void suspendProcess(QProcess& process);
 void resumeProcess(QProcess& process);
 
+// Bytes the running child has read so far, from whatever file (Linux: /proc, Windows: the process's I/O counters).
+// -1: not running, or this system does not tell
+qint64 bytesReadBy(const QProcess& process);
+
 // Processor threads for background work: transcription, analyses, proxies, reading files on import (Settings ›
 // General › Performance, setting "performance/threads"). 0 = automatic: each kind of work keeps its own default.
 // Rendering has its own choice on the Deliver page.

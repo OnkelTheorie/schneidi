@@ -9,7 +9,9 @@
 // B-frames, MKV, a clean file, disk cache), `probe` gaps, `highlights` stutter/clean, `check` on a small project and
 // its render, on a project with a clip at frame 2^30 (sound measured at most a day), on a vertical project (buried game sound, title at the bottom, still start) against a normal 16:9 one
 // (no new findings), and a clip over a stutter.
+#include "cli/AnalysisDetail.h"
 #include "cli/Commands.h"
+#include "core/AppPaths.h"
 #include "core/Captions.h"
 #include "core/ExportCheck.h"
 #include "core/Keyframes.h"
@@ -2369,6 +2371,38 @@ int main(int argc, char** argv)
             const QRectF box = t->figure(0, 2);
             CHECK(std::abs(box.left() - want.left()) < 0.06 && std::abs(box.right() - want.right()) < 0.06);
             CHECK(std::abs(box.top() - want.top()) < 0.08 && std::abs(box.bottom() - want.bottom()) < 0.08);
+        }
+        // A canceled check does not wait for the movement scan it started: no file is looked at to its end
+        {
+            const auto scanned = [] {
+                return QDir(AppPaths::writable(QStandardPaths::CacheLocation) + "/motion").entryList(QDir::Files).size();
+            };
+            const QString project = dir.filePath("canceled.schneidi");
+            QFile::remove(project);
+            QJsonArray files;
+            for (int i = 0; i < 3; ++i) { // new files: nothing of them in the cache
+                const QString file = dir.filePath(QString("canceled%1.mp4").arg(i));
+                if (CHECK(QFile::copy(mover, file))) files << file;
+            }
+            run("new", {{"project", project}, {"width", 270}, {"height", 480}, {"fps", 25}, {"media", files}});
+            QJsonArray places;
+            for (int i = 0; i < files.size(); ++i) places << QJsonObject{{"op", "place"}, {"media", files[i]}, {"at", i * 125}};
+            CHECK(!run("edit", {{"project", project}, {"ops", QString::fromUtf8(QJsonDocument(places).toJson())}}).contains("failed"));
+            const auto before = scanned();
+            const std::atomic<bool> stop{true};
+            QString code;
+            try {
+                const Cli::detail::CancelScope scope(&stop);
+                Cli::Context ctx;
+                const Cli::Command* cmd = Cli::find("check");
+                cmd->run(Cli::normalize(*cmd, {{"source", project}, {"sound", false}}), ctx);
+            } catch (const Cli::Error& e) {
+                code = e.code;
+            }
+            CHECK_EQ(code, QString("CANCELED"));
+            CHECK_EQ(scanned(), before);
+            run("check", {{"source", project}, {"sound", false}}); // not canceled: looked at
+            CHECK_EQ(scanned(), before + files.size());
         }
         const auto none = MotionScan::scan(still, 0, 2);
         CHECK(none && none->figure(0, 2).isEmpty());

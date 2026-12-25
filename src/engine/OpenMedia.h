@@ -60,4 +60,7 @@ bool refused(const char* demuxerName);
 // Does `path` (UTF-8) exist but is no regular file? A named pipe would block the open, a device never end.
 bool notAFile(const char* path);
 
+// Tests: once files opened from now on have given `bytes` in all, their reads fail as when a network share is gone (-1: off)
+void failReadsForTest(long long bytes);
+
 } // namespace OpenMedia

@@ -28,6 +28,7 @@
 #include "core/StartTemplates.h"
 #include "core/Voiceover.h"
 #include "engine/Background.h"
+#include "engine/ReadPace.h"
 #include "ui/DeliverPanel.h"
 #include "ui/RenderQueuePanel.h"
 #include "ui/timeline/TimelineOptions.h"
@@ -144,6 +145,7 @@ void MainWindow::applySettingsDialog(SettingsDialog& dlg)
     }
     if (dlg.backgroundThreads() != Background::chosenThreads() && !m_autosaveDisabled)
         Background::setChosenThreads(dlg.backgroundThreads()); // takes effect with the next job
+    if (!m_autosaveDisabled && dlg.readLimit() != ReadPace::limit()) ReadPace::saveLimit(dlg.readLimit()); // at once
     // Interface size: after a restart (asked below, with the language's question when that changed too)
     const bool scaleChanged = dlg.uiScale() != UiScale::saved() && !m_autosaveDisabled;
     if (scaleChanged) {

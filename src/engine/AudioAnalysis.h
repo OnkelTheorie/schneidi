@@ -95,6 +95,13 @@ std::optional<std::vector<float>> clipFramePeaks(const ProjectFormat& format, co
 std::optional<std::vector<float>> timelineFramePeaks(const ProjectFormat& format, const Timeline& timeline, int from,
                                                      int to, const std::function<bool(double)>& progress = {});
 
+// The 400 ms loudness blocks (LoudnessMeter::integratedOf over several ranges) of the mix in each of `ranges` (sorted,
+// not overlapping), loudness only: a true peak costs as much again. One pass over [first start, last end); what lies
+// between the ranges is mixed too, so callers give ranges close together or call it per range.
+std::vector<std::vector<double>> loudnessBlocks(const ProjectFormat& format, const Timeline& timeline,
+                                                const std::vector<std::pair<int, int>>& ranges,
+                                                const std::function<bool(double)>& progress = {});
+
 // The sound itself, timeline frame by timeline frame, as planar float (48 kHz, stereo): of the clip as
 // clipFramePeaks reads it, or of the timeline mix [from, to) as timelineFramePeaks (schneidi-cli `beats`).
 // pcm == nullptr = a frame that could not be decoded (keeps counting sinks in step). false = no audio,

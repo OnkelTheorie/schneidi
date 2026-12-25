@@ -1121,9 +1121,10 @@ struct Renderer::Impl {
         // The clip's picture at other clip frames (an echo's copies): decoded on a lane of its own (the main lane goes
         // on forwards), through the effects before the graph; pictures already made are found in echoHistory
         const double frameHeightPx = scale * ctx.PH;
-        env.clipPictureAt = [&, frameHeightPx](double when, Comp::Buf* out) -> bool {
+        const int last = std::max(c.length() - 1, int(std::floor(t + 1e-6))); // (a dissolve shows it past its end)
+        env.clipPictureAt = [&, frameHeightPx, last](double when, Comp::Buf* out) -> bool {
             const int at = int(std::floor(when + 1e-6));
-            if (at < 0 || at >= c.length() || c.isNested() || !c.enabled) return false;
+            if (at < 0 || at > last || c.isNested() || !c.enabled) return false;
             Image pic;
             if (c.isTitle()) {
                 if (clip.w != ctx.W || clip.h != ctx.H) return false; // drawn on the whole frame only

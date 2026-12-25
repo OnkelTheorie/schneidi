@@ -697,6 +697,9 @@ int main(int argc, char* argv[])
             w.setChatRunner([server](const QString& command, const QJsonObject& args) {
                 return server->runForChat(command, args);
             });
+            w.setChatPlanPreparer([server](const QJsonObject& args, const std::function<void()>& ready) {
+                server->preparePlan(args, ready);
+            });
         } else {
             qWarning("Live connection not available: %s", qPrintable(liveError));
             live.reset();

@@ -2,6 +2,7 @@
 #include "engine/OpenMedia.h"
 
 #include "engine/ContentUri.h"
+#include "engine/ReadPace.h"
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -14,6 +15,7 @@ extern "C" {
 #include <QList>
 
 #include <algorithm>
+#include <atomic>
 #ifdef Q_OS_UNIX
 #include <unistd.h>
 #endif
@@ -71,6 +73,23 @@ bool notAFile(const char* path)
     return fi.exists() && !fi.isFile();
 }
 
+namespace {
+
+std::atomic<long long> s_failAfter{-1};
+std::atomic<int (*)(void*, uint8_t*, int)> s_fileRead{nullptr}; // the file protocol's, the same for every file
+
+int failingRead(void* opaque, uint8_t* buf, int size)
+{
+    if (s_failAfter <= 0) return AVERROR(EIO);
+    const int n = s_fileRead.load()(opaque, buf, size);
+    if (n > 0) s_failAfter = std::max(0LL, s_failAfter - n);
+    return n;
+}
+
+} // namespace
+
+void failReadsForTest(long long bytes) { s_failAfter = bytes; }
+
 int input(AVFormatContext** fmt, const char* path, const AVDictionary* extra)
 {
     // Android's content:// (the system picker): a descriptor of its own from ContentResolver, read through FFmpeg's
@@ -89,6 +108,7 @@ int input(AVFormatContext** fmt, const char* path, const AVDictionary* extra)
 #ifdef Q_OS_UNIX
         ::close(fd);
 #endif
+        if (r >= 0) ReadPace::attach(*fmt);
         return r;
     }
     // Folders, named pipes (FIFOs), devices and sockets are no media files: opening a pipe nobody writes into blocks
@@ -100,6 +120,11 @@ int input(AVFormatContext** fmt, const char* path, const AVDictionary* extra)
     av_dict_set(&options, "format_whitelist", allowed().constData(), 0);
     const int r = avformat_open_input(fmt, path, nullptr, &options);
     av_dict_free(&options);
+    if (r >= 0 && s_failAfter >= 0 && (*fmt)->pb) {
+        s_fileRead = (*fmt)->pb->read_packet;
+        (*fmt)->pb->read_packet = &failingRead;
+    }
+    if (r >= 0) ReadPace::attach(*fmt);
     return r;
 }
 

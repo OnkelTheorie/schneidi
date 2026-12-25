@@ -20,6 +20,7 @@
 #include "core/AiMemory.h"
 #include "core/I18n.h"
 #include "engine/Background.h"
+#include "engine/ReadPace.h"
 #include "engine/Engine.h"
 #include "core/Editor.h"
 #include "core/Project.h"
@@ -311,6 +312,36 @@ void testVocabulary()
     CHECK(Vocabulary::cacheId({"AWP"}) != Vocabulary::cacheId({"AWP", "Pump"}));
     CHECK_EQ(Vocabulary::cacheId({"AWP"}), Vocabulary::cacheId({"AWP"}));
     Vocabulary::setStored({});
+}
+
+// The speed limit for reading media in: off, network drives only; number and drives can be set once it is on
+void testReadLimit()
+{
+    ReadPace::saveLimit({});
+    {
+        SettingsDialog dlg(AiSettings{});
+        auto* on = dlg.findChild<QCheckBox*>("read_limit");
+        auto* mbit = dlg.findChild<QSpinBox*>("read_limit_mbit");
+        auto* drives = dlg.findChild<QComboBox*>("read_limit_drives");
+        if (!CHECK(on && mbit && drives)) return;
+        CHECK(dlg.readLimit() == ReadPace::Limit{});
+        CHECK(!mbit->isEnabled() && !drives->isEnabled());
+        on->setChecked(true);
+        CHECK(mbit->isEnabled() && drives->isEnabled());
+        mbit->setValue(40);
+        CHECK((dlg.readLimit() == ReadPace::Limit{40, false}));
+        drives->setCurrentIndex(drives->findData(true));
+        CHECK((dlg.readLimit() == ReadPace::Limit{40, true}));
+        if (const QString dump = qEnvironmentVariable("SETTINGS_DUMP"); !dump.isEmpty()) {
+            dlg.resize(560, 560);
+            dlg.show();
+            QApplication::processEvents();
+            on->parentWidget()->grab().save(dump + "/settings-performance.png");
+        }
+    }
+    ReadPace::saveLimit({40, true});
+    CHECK((SettingsDialog(AiSettings{}).readLimit() == ReadPace::Limit{40, true})); // shown again
+    ReadPace::saveLimit({});
 }
 
 void testBackgroundThreads()
@@ -799,6 +830,7 @@ int main(int argc, char** argv)
     testSettings();
     testDialog();
     testBackgroundThreads();
+    testReadLimit();
     testVocabulary();
     testProjectFolder();
     testTimelineTab();

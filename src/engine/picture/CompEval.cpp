@@ -408,7 +408,8 @@ bool evaluateGraph(const CompGraph& g, int transparent, const EffectInstance& co
     auto historyTag = [&] { return env.historyTag ? env.historyTag() : uint64_t(0); };
     auto pastOf = [&](int id, const QString& name, double when) -> std::shared_ptr<const Buf> {
         if (!std::isfinite(when) || when < -1e-6) return nullptr;                       // before the clip's start
-        if (env.clip && when > env.clip->length() - 1 + 1e-6) return nullptr;           // after its end
+        // After its end - unless the clip itself is shown past it now (the second half of a dissolve, from its handle)
+        if (env.clip && when > std::max(double(env.clip->length() - 1), env.t) + 1e-6) return nullptr;
         if (std::abs(when - env.t) < 1e-9) { // now: a copy of the input as it is (owned: the caller may keep it)
             const CompLink* l = g.linkInto(id, name);
             const auto it = l ? state.constFind(l->from) : state.cend();

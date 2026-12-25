@@ -40,7 +40,7 @@ source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         "https://media.xiph.org/rnnoise/models/rnnoise_data-$_rnnoise_model.tar.gz")
 # The model tarball is read by the build itself (checked by its SHA-256 there too)
 noextract=("rnnoise_data-$_rnnoise_model.tar.gz")
-sha256sums=('29024c21eaccf0a391b4c198c35b6e61377c195446396c185ee26d937a23b6cb'
+sha256sums=('d638355446eed92162f1f68c03c923e3de8932ab683b64fb89d5710e3b2a7148'
             '4ac81c5c0884ec4bd5907026aaae16209b7b76cd9d7f71af582094a2f98f4b43')
 
 _cmake_common=(
