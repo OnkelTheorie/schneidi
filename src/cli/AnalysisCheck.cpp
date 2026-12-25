@@ -881,7 +881,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
         if (to <= from) fail("BAD_ARGUMENT", "'to' must be after 'from'");
         result["range"] = range(from, to, f);
         std::optional<Movement> movement;
-        if (!a.contains("hints") || a["hints"].toBool()) movement = measureMovement(s, tl, from, to, f);
+        if (!a.contains("hints") || a["hints"].toBool()) movement.emplace(measureMovement(s, tl, from, to, f));
         if (skipped > 0) {
             result["skipped_start_s"] = std::round(skipped / f.rate.fps() * 1000) / 1000;
             opt.rangeIsVideo = true; // the video starts at `from`: its opening is checked there
