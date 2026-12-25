@@ -17,11 +17,19 @@
 
 namespace Video {
 
+// Which file a path names right now, as the disk says it (FileStamp's stamp waits for a change to settle: too late here)
+struct FileGeneration {
+    qint64 size = -1, modified = 0, changed = 0; // ms; changed: also after a copy that keeps the date
+    static FileGeneration of(const QString& path);
+    bool operator==(const FileGeneration&) const = default;
+};
+
 struct SourceFacts {
     bool ok = false;
     QString error;    // !ok: why the file does not open
     Info info;        // ok only
     int codecId = 0;  // AVCodecID of the stream
+    FileGeneration generation; // from before the file was opened
 };
 
 // Thread-safe. For the life of an export or a renderer: a file changed meanwhile keeps its facts until forget().

@@ -3,11 +3,23 @@
 
 #include "engine/Parallel.h"
 
+#include <QDateTime>
+#include <QFileInfo>
+#include <QTimeZone>
+
 extern "C" {
 #include <libavformat/avformat.h>
 }
 
 namespace Video {
+
+FileGeneration FileGeneration::of(const QString& path)
+{
+    const QFileInfo fi(path);
+    if (!fi.exists()) return {};
+    const auto ms = [&](QFile::FileTime t) { return fi.fileTime(t, QTimeZone::UTC).toMSecsSinceEpoch(); };
+    return {fi.size(), ms(QFile::FileModificationTime), ms(QFile::FileMetadataChangeTime)};
+}
 
 std::shared_ptr<const SourceFacts> SourceFactsCache::of(const QString& path)
 {
@@ -23,6 +35,7 @@ std::shared_ptr<const SourceFacts> SourceFactsCache::of(const QString& path)
         m_entries.emplace(path, entry);
     }
     auto facts = std::make_shared<SourceFacts>();
+    facts->generation = FileGeneration::of(path); // first: written anew while it is read, it counts as another file
     Reader::Options o;
     o.threads = 1;
     o.hardware = false;

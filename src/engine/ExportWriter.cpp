@@ -1230,6 +1230,9 @@ struct ExportWriter::Impl {
         if (OpenMedia::input(&src->fmt, file.constData()) < 0
             || avformat_find_stream_info(src->fmt, nullptr) < 0 || info.index >= int(src->fmt->nb_streams))
             return cannot("cannot be opened");
+        // Written anew since the look at it: all of the above is about another file. Asked after the opening, so the
+        // file held open here is the one looked at
+        if (Video::FileGeneration::of(path) != facts->generation) return cannot("file changed meanwhile");
         src->index = info.index;
         AVStream* st = src->fmt->streams[info.index];
         src->fps = av_q2d(info.frameRate);
