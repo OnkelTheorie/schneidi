@@ -521,7 +521,9 @@ QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectForma
         const auto otherScene = [&](const Clip& a, const Clip& b) {
             if (!otherShot) return false;
             const double frame = 1.0 / f.rate.fps();
-            const double aLast = a.out * frame, bFirst = b.in * frame;
+            // The file frames shown there: a speed moves them away from the clip's own in and out
+            const double aLast = RetimeMap(a, 0).pictureFrame(a.out) * frame;
+            const double bFirst = RetimeMap(b, 0).pictureFrame(b.in) * frame;
             return aLast < bFirst ? otherShot(a.mediaPath, aLast + frame / 2, bFirst + frame / 2)
                                   : otherShot(a.mediaPath, bFirst + frame / 2, aLast + frame / 2);
         };

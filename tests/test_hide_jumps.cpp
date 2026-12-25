@@ -267,6 +267,12 @@ void testOtherScene()
     tl.video[0].clips = {media(1, 0, 144, 48), media(2, 48, 48, 48)};
     CHECK_EQ(jumps(-1), 1);
     CHECK_EQ(jumps(5.0), 0);
+    // The same with speed: the shots count in the file's time. At 200 % 72..95 plays up to 7.9 s, 24.. from 2 s on
+    tl.video[0].clips = {media(1, 0, 72, 24), media(2, 24, 24, 24)};
+    for (Clip& c : tl.video[0].clips) c.speed = 2.0;
+    CHECK_EQ(jumps(-1), 1);
+    CHECK_EQ(jumps(5.0), 0); // between the two in the file
+    CHECK_EQ(jumps(1.5), 1); // before both, but between the clips' own in and out
 }
 
 void testOp(const QString& dir)

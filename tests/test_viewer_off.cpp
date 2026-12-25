@@ -80,6 +80,18 @@ void testMainWindow(const QString& dir)
     CHECK_EQ(viewer->offNote(), T("Der Clip unter dem Abspielkopf ist ausgeschaltet"));
     if (const QString dump = qEnvironmentVariable("VIEWER_OFF_DUMP"); !dump.isEmpty()) w.grab().save(dump);
 
+    // The timeline's picture on a second monitor, the viewer keeps a source frame: the note is not about that one
+    engine.showSource(a, 5);
+    QApplication::processEvents();
+    CHECK(viewer->offNote().isEmpty());
+    viewer->setProgramElsewhere(true);
+    engine.showTimeline(10);
+    QApplication::processEvents();
+    CHECK(viewer->programElsewhere() && !viewer->programAwayPageShown());
+    CHECK(viewer->offNote().isEmpty());
+    viewer->setProgramElsewhere(false); // back home: its own black picture
+    CHECK_EQ(viewer->offNote(), T("Der Clip unter dem Abspielkopf ist ausgeschaltet"));
+
     editor->toggleSelectionEnabled();
     QApplication::processEvents();
     CHECK(viewer->offNote().isEmpty());

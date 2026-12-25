@@ -733,10 +733,17 @@ void Viewer::placeNotice()
 
 void Viewer::setOffNote(const QString& text)
 {
-    if (text == offNote()) return;
+    if (text == m_offNote->text()) return;
     m_offNote->setText(text);
-    m_offNote->setVisible(!text.isEmpty());
-    if (text.isEmpty()) return;
+    updateOffNote();
+}
+
+void Viewer::updateOffNote()
+{
+    // It is about the timeline's picture: not over a source frame kept while that one is on the other monitor
+    const bool show = !m_offNote->text().isEmpty() && !keepsPicture();
+    m_offNote->setVisible(show);
+    if (!show) return;
     placeOffNote();
     m_offNote->raise(); // above the GPU surface
 }
@@ -839,6 +846,7 @@ void Viewer::updatePage()
 {
     // The overlay's handles belong to the timeline's picture: not over a kept source frame
     if (ViewerOverlay* want = keepsPicture() ? nullptr : m_overlay; m_screen->overlay() != want) m_screen->setOverlay(want);
+    updateOffNote(); // after the overlay: above it
     if (trimShown()) return; // endTrim comes back here
     QWidget* page = m_screen;
     if (m_multicamOn && m_multicam) page = m_multicam; // the angles stay in the main window (program on the monitor)

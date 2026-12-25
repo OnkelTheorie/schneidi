@@ -164,6 +164,7 @@ private:
     bool m_shortZoom = false; // setShortZoomText
     QLabel* m_notice = nullptr;       // showNotice
     void placeOffNote();
+    void updateOffNote(); // shown or not, by its text and by whose picture the viewer has
     QLabel* m_offNote = nullptr;
     void placeNotice();               // its size (wrapped when the viewer is narrow) and place at the top
     class QTimer* m_noticeTimer = nullptr;
