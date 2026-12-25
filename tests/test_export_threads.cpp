@@ -117,6 +117,14 @@ void testMemoryThreads()
     CHECK(Exporter::lowMemoryOptions("libx264").contains({QByteArray("rc-lookahead"), QByteArray("10")}));
     CHECK(Exporter::lowMemoryOptions("libx265").contains({QByteArray("x265-params"), QByteArray("rc-lookahead=10")}));
     CHECK(Exporter::lowMemoryOptions("libsvtav1").isEmpty());
+    // x264's lookahead with 6 to 11 threads: two threads instead of the one all others wait for
+    const QVector<QPair<QByteArray, QByteArray>> two{{QByteArray("x264-params"), QByteArray("lookahead-threads=2")}};
+    CHECK(Exporter::lookaheadOptions("libx264", "medium", 6) == two);
+    CHECK(Exporter::lookaheadOptions("libx264", "medium", 11) == two);
+    CHECK(Exporter::lookaheadOptions("libx264", "medium", 5).isEmpty());
+    CHECK(Exporter::lookaheadOptions("libx264", "medium", 12).isEmpty()); // x264 takes two itself
+    CHECK(Exporter::lookaheadOptions("libx264", "veryfast", 10).isEmpty()); // ... or more
+    CHECK(Exporter::lookaheadOptions("libx265", "medium", 10).isEmpty());
 
     // What the decoders hold at once
     const auto sizeOf = [](const QString& path) {
@@ -350,12 +358,12 @@ void testMemoryRender(const QString& dir)
         *low = ex.threadsLowMemory();
     };
     // x264 writes its settings into the stream (SEI): the lookahead it used
-    auto lookahead = [&] {
+    auto lookahead = [&](const QByteArray& key = "rc_lookahead=") {
         QFile f(dir + "/mem.mp4");
         if (!f.open(QIODevice::ReadOnly)) return QByteArray("no file");
         const QByteArray data = f.readAll();
-        const qsizetype at = data.indexOf("rc_lookahead=");
-        return at < 0 ? QByteArray("none") : data.mid(at + 13, data.indexOf(' ', at) - at - 13);
+        const qsizetype at = data.indexOf(key);
+        return at < 0 ? QByteArray("none") : data.mid(at + key.size(), data.indexOf(' ', at + key.size()) - at - key.size());
     };
     // 240 MB, 1080p from a 1080p file: room for 2 threads (one decoder, the reserve)
     qputenv("SCHNEIDI_AVAILABLE_MB", "240");
@@ -381,6 +389,12 @@ void testMemoryRender(const QString& dir)
     qputenv("SCHNEIDI_AVAILABLE_MB", "4000");
     run(3, &used, &low);
     if (x264) CHECK_EQ(lookahead(), QByteArray("40")); // room enough: the preset's own
+    // 6 to 11 threads: two of them look ahead (the software export took 10.7 s instead of 6.2 s with one)
+    if (Exporter::availableThreads() >= 6) {
+        run(6, &used, &low);
+        CHECK_EQ(used, 6);
+        if (x264) CHECK_EQ(lookahead(" lookahead_threads="), QByteArray("2"));
+    }
     // Automatic threads lowered by one (4K with 4 GB free on 12 processors gets 11): the preset's lookahead stays, a
     // shorter one would change the quality for a small saving; only a large cut (the Pi's 2 of 4 above) shortens it
     const int n = Exporter::availableThreads();

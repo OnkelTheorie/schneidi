@@ -7,7 +7,8 @@
 
 The video is a cut of eight made-up game recordings (1080p60, about 170 Mbit/s: made once in the data folder), written
 with the YouTube preset - once with the encoder an export takes here (graphics card if there is one), once with a range
-in software. Takes well under a minute. history.json in the data folder keeps the times of each computer.
+in software. Takes well under a minute. history.json in the data folder keeps the times of each computer, those of a
+software encoder for each number of threads (a computer that gives schneidi fewer cores is no slower schneidi).
 
 Exit code 0 = as fast as before (the times are kept), 3 = slower by more than LIMIT, also when measured again,
 1 = no answer (build of another commit, render failed). --accept takes a slower time as the new measure, for a change
@@ -76,7 +77,9 @@ def measure(cli, project, folder, name):
     answer = call(cli, "render", project, out, "--overwrite", "true", *RENDERS[name])
     seconds = time.monotonic() - start
     out.unlink(missing_ok=True)
-    return seconds, answer.get("encoder", "?")
+    encoder = answer.get("encoder", "?")
+    hardware = encoder.endswith(("_nvenc", "_vaapi", "_qsv", "_amf", "_videotoolbox", "_mf"))
+    return seconds, encoder if hardware else f"{encoder}/{answer.get('threads', 0)} threads"
 
 
 def install(data):

@@ -161,6 +161,10 @@ public:
     // Encoder options of a render whose threads were lowered a lot for the RAM (lowMemoryLookahead): shorter
     // lookahead of x264/x265 and the own H.264 encoder (a format's own options still win: they are applied after)
     static QVector<QPair<QByteArray, QByteArray>> lowMemoryOptions(const QString& codec);
+    // x264 gives its lookahead one thread per six encoder threads at the presets fast to slow: with 6 to 11 a single
+    // one, which has to weigh the B pictures of every frame while all the others wait for it. Two there (hardly a gain
+    // below 6; from 12 on x264 takes two itself, the faster presets more). Applied before a format's own options
+    static QVector<QPair<QByteArray, QByteArray>> lookaheadOptions(const QString& codec, const QString& preset, int threads);
     // The most memory the video decoders of the range [from, to) hold at one frame: every clip showing then with a
     // decoder of its own (another file, or the same file at another position: picture-in-picture, a transition;
     // the same file at the same position on another track - a kill-feed layer - shares one) keeps about 20 decoded

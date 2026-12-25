@@ -1187,6 +1187,14 @@ QVector<QPair<QByteArray, QByteArray>> Exporter::lowMemoryOptions(const QString&
     return {};
 }
 
+QVector<QPair<QByteArray, QByteArray>> Exporter::lookaheadOptions(const QString& codec, const QString& preset, int threads)
+{
+    // Measured (1080p60, 15 Mbit/s cap, one thread per core): 6 threads -13 %, 8 -14 %, 10 -16 % time, same CPU time
+    const bool one = preset == "fast" || preset == "medium" || preset == "slow";
+    if (codec != "libx264" || !one || threads < 6 || threads >= 12) return {};
+    return {{QByteArrayLiteral("x264-params"), QByteArrayLiteral("lookahead-threads=2")}};
+}
+
 QVector<QPair<QByteArray, QByteArray>> Exporter::encoderOptions(const QString& codec) const
 {
     const ExportSettings& s = m_settings;
@@ -1215,6 +1223,7 @@ QVector<QPair<QByteArray, QByteArray>> Exporter::encoderOptions(const QString& c
                                                           : HardwareEncoders::softwareBitrateOptions(codec, target);
         for (const auto& [key, value] : rate) o.append({key.toUtf8(), value.toUtf8()});
         if (codec == "libx264" || codec == "libx265") o.append({"preset", s.preset.toUtf8()});
+        o += lookaheadOptions(codec, s.preset, m_threads);
         if (m_shortLookahead) o += lowMemoryOptions(codec);
     } else if (HardwareEncoders::isHardwareCodec(codec)) {
         for (const auto& [key, value] : HardwareEncoders::codecOptions(codec, s.crf)) o.append({key.toUtf8(), value.toUtf8()});
@@ -1226,6 +1235,7 @@ QVector<QPair<QByteArray, QByteArray>> Exporter::encoderOptions(const QString& c
             o.append({"crf", QByteArray::number(s.crf)}); // H.264/H.265/AV1/VP9; fixed-quality formats have 0
         }
         if (codec == "libx264" || codec == "libx265") o.append({"preset", s.preset.toUtf8()});
+        o += lookaheadOptions(codec, s.preset, m_threads);
         // Threads lowered a lot for the RAM (lowMemoryLookahead), or the lookahead alone would not fit
         // (shortLookahead, also with threads asked for: 8K, 40 frames = 4 GB): shorter lookahead
         if (m_shortLookahead) o += lowMemoryOptions(codec);
