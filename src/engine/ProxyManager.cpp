@@ -368,7 +368,7 @@ QStringList ProxyManager::buildArguments(const ProxySpec& spec)
     }
     args << "-fps_mode" << "cfr";
     if (!spec.alpha)
-        args << "-c:a" << "aac" << "-aac_tns" << "0" << "-aac_pns" << "0" // (they click: see ExportWriter)
+        args << "-c:a" << "aac" << "-aac_tns" << "0" << "-aac_pns" << "0" << "-aac_coder" << "twoloop" // (they click: see ExportWriter)
              << "-b:a" << "192k" << "-movflags" << "+faststart" << "-f" << "mp4";
     else if (avcodec_find_encoder_by_name("libopus"))
         args << "-c:a" << "libopus" << "-b:a" << "160k" << "-f" << "webm";
