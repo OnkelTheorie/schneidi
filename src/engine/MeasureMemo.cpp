@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/MeasureMemo.h"
 
+#include <QSet>
+
 thread_local const MeasureMemo::Scope* MeasureMemo::t_scope = nullptr;
 
 MeasureMemo::Scope::Scope(MeasureMemo* memo, Mode mode, const std::atomic<bool>* cancel)
@@ -49,17 +51,24 @@ bool sameTrack(const Track& a, const Track& b)
     return true;
 }
 
-// Compound clips and multicam angles by their content (a change inside one is a change of the sound)
-bool sameNested(const std::shared_ptr<const NestedTimelines>& a, const std::shared_ptr<const NestedTimelines>& b)
+// What is heard of a timeline: its audio tracks, the master and the compound clips and multicam angles on them.
+// `nested` holds every timeline of the project (Project::renderTimeline): only those the sound reaches count, a new
+// or changed one elsewhere does not
+bool sameAudio(const Timeline& a, const Timeline& b, const NestedTimelines& inA, const NestedTimelines& inB, QSet<int>& seen)
 {
-    if (a == b) return true;
-    const NestedTimelines none;
-    const NestedTimelines &x = a ? *a : none, &y = b ? *b : none;
-    if (x.size() != y.size()) return false;
-    for (auto it = x.begin(); it != x.end(); ++it) {
-        const auto other = y.constFind(it.key());
-        if (other == y.constEnd() || !(it.value() == other.value()) || it.value().angles != other.value().angles) return false;
-    }
+    if (a.audio.size() != b.audio.size() || a.masterVolumeDb != b.masterVolumeDb || a.masterLimiter != b.masterLimiter
+        || a.masterLimiterDb != b.masterLimiterDb || a.audioChannels != b.audioChannels || a.angles != b.angles)
+        return false;
+    for (qsizetype i = 0; i < a.audio.size(); ++i)
+        if (!sameTrack(a.audio[i], b.audio[i])) return false;
+    for (const Track& t : a.audio)
+        for (const Clip& c : t.clips) {
+            if (!c.isNested() || seen.contains(c.sequenceId)) continue;
+            seen.insert(c.sequenceId);
+            const auto x = inA.constFind(c.sequenceId), y = inB.constFind(c.sequenceId);
+            if ((x == inA.constEnd()) != (y == inB.constEnd())) return false;
+            if (x != inA.constEnd() && !sameAudio(*x, *y, inA, inB, seen)) return false;
+        }
     return true;
 }
 
@@ -67,12 +76,9 @@ bool sameNested(const std::shared_ptr<const NestedTimelines>& a, const std::shar
 
 bool MeasureMemo::sameSound(const Timeline& a, const Timeline& b)
 {
-    if (a.audio.size() != b.audio.size() || a.masterVolumeDb != b.masterVolumeDb || a.masterLimiter != b.masterLimiter
-        || a.masterLimiterDb != b.masterLimiterDb || a.audioChannels != b.audioChannels)
-        return false;
-    for (qsizetype i = 0; i < a.audio.size(); ++i)
-        if (!sameTrack(a.audio[i], b.audio[i])) return false;
-    return sameNested(a.nested, b.nested);
+    const NestedTimelines none;
+    QSet<int> seen;
+    return sameAudio(a, b, a.nested ? *a.nested : none, b.nested ? *b.nested : none, seen);
 }
 
 const std::any* MeasureMemo::find(const QByteArray& what, const Timeline& timeline) const

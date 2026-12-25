@@ -58,17 +58,24 @@ void compare()
     CHECK(!same([](Timeline& t) { t.masterLimiterDb -= 1; }));
     CHECK(!same([](Timeline& t) { t.audioChannels = 6; }));
     // Inside a compound clip
-    const auto nested = [&](double db) {
+    const auto nested = [&](double db, bool heard = true) {
         Timeline t = a;
         NestedTimelines n;
         n[3] = sound("/a.wav");
         n[3].audio[0].volumeDb = db;
+        if (heard) {
+            t.audio[1].clips[0].kind = ClipKind::Compound;
+            t.audio[1].clips[0].sequenceId = 3;
+        }
         t.nested = std::make_shared<const NestedTimelines>(n);
         return t;
     };
     CHECK(MeasureMemo::sameSound(nested(0), nested(0)));
     CHECK(!MeasureMemo::sameSound(nested(0), nested(-6)));
     CHECK(!MeasureMemo::sameSound(nested(0), a));
+    // A timeline of the project that nothing here plays
+    CHECK(MeasureMemo::sameSound(nested(0, false), nested(-6, false)));
+    CHECK(MeasureMemo::sameSound(nested(0, false), a));
 }
 
 void keep()

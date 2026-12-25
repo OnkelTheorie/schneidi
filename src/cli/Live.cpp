@@ -349,6 +349,7 @@ struct Server::PeerEdit {
     JobHandle job;
     int rehearsals = 0;
     int known = 0;    // measurements there were before the last rehearsal
+    QJsonObject refused; // what the last rehearsal failed with, empty = it did not
     int activity = 0; // LiveActivity::id while the user sees that it measures
     // The project, timeline and playhead the call was made for: the user may move on meanwhile
     quint64 generation = 0;
@@ -765,6 +766,19 @@ void Server::runForPeer(QLocalSocket* s, const QJsonObject& msg)
     else applyRehearsed(edit);
 }
 
+// The edit's arguments for the project as it is now: it means the timeline and the playhead of when it came in, the user
+// may have gone on meanwhile
+QJsonObject Server::pinnedArgs(const PeerEdit& edit) const
+{
+    QJsonObject args = edit.msg.value("args").toObject();
+    if (args.contains("plan_id")) return args;
+    if ((args.value("timeline").isNull() || args.value("timeline").isUndefined())
+        && m_host->liveProject()->currentSequence() != edit.sequence)
+        args["timeline"] = edit.sequence;
+    if (m_host->livePlayhead() != edit.playhead) args["ops"] = detail::opsAtPlayhead(args.value("ops"), edit.playhead);
+    return args;
+}
+
 void Server::rehearse(const std::shared_ptr<PeerEdit>& edit)
 {
     ++edit->rehearsals;
@@ -779,7 +793,7 @@ void Server::rehearse(const std::shared_ptr<PeerEdit>& edit)
         m_host->liveActivity(a);
     };
     edit->job = rehearseEdit(
-        edit->msg.value("args").toObject(), edit->memo,
+        pinnedArgs(*edit), edit->memo,
         [edit, tell](double fraction, const QString&) {
             if (edit->activity) tell(LiveActivity::State::Progress, int(fraction * 100));
         },
@@ -788,6 +802,7 @@ void Server::rehearse(const std::shared_ptr<PeerEdit>& edit)
             if (edit->activity) tell(canceled ? LiveActivity::State::Failed : LiveActivity::State::Finished, 100);
             edit->activity = 0;
             edit->job = {}; // (it holds this function, which holds the edit)
+            edit->refused = reply.value("ok").toBool() ? QJsonObject() : reply;
             // Canceled: the peer is gone or the app quits. Any other failure is the edit's own: running it says so
             if (canceled) finishEdit(edit, errorReply("CANCELED", "canceled"));
             else applyRehearsed(edit);
@@ -819,23 +834,26 @@ void Server::applyRehearsed(const std::shared_ptr<PeerEdit>& edit)
         return;
     }
     edit->waiting.invalidate();
-    QJsonObject args = edit->msg.value("args").toObject();
-    if (edit->rehearsals > 0 && !args.contains("plan_id")) {
-        if (args.value("timeline").isNull() || args.value("timeline").isUndefined())
-            if (p->currentSequence() != edit->sequence) args["timeline"] = edit->sequence;
-        if (m_host->livePlayhead() != edit->playhead) args["ops"] = detail::opsAtPlayhead(args.value("ops"), edit->playhead);
-    }
     QJsonObject msg = edit->msg;
-    msg["args"] = args;
+    msg["args"] = pinnedArgs(*edit);
+    const int shown = p->currentSequence(); // another one than the edit is for: the user went on to it, it stays open
+    const auto stay = [&] {
+        if (shown != edit->sequence && p->generation() == edit->generation) p->setCurrentSequence(shown);
+    };
     bool missing = false;
     QJsonObject reply = runNow(s, msg, edit->memo.get(), &missing);
+    stay();
     if (m_edits.value(edit->socket) != edit) return;
     if (missing) {
         // The sound changed meanwhile, or an op that is not in measuresSound(). When the last rehearsal brought nothing
         // new (it stopped early, for a reason of its own) or the user keeps changing the sound, the edit measures itself
         // at last, as slow as that is for the window
         if (edit->rehearsals == 0 || (edit->rehearsals < 3 && edit->memo->size() > edit->known)) return rehearse(edit);
+        // An op the app does not measure at all (cut_pauses): what the rehearsal said is the answer
         reply = runNow(s, msg, nullptr, nullptr);
+        stay();
+        if (std::as_const(reply)["error"]["code"].toString() == QLatin1String("LIVE_NOT_PREPARED") && !edit->refused.isEmpty())
+            reply = edit->refused;
     }
     keepPlanMemo(reply.value("result").toObject(), edit->memo);
     finishEdit(edit, reply);

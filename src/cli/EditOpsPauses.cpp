@@ -17,6 +17,7 @@
 #include "engine/AnalysisCache.h"
 #include "engine/AudioAnalysis.h"
 #include "engine/FileStamp.h"
+#include "engine/MeasureMemo.h"
 
 #include <QCryptographicHash>
 #include <QJsonArray>
@@ -553,12 +554,14 @@ void opCutPauses(Session& s, const QJsonObject& op)
         analysed = true;
         if (a.fingerprint != timelineFingerprint(s))
             fail("PAUSES_STALE", "the timeline changed while its pauses were measured: run cut_pauses again");
-    } else if (Live::host()) {
-        // Inside the app nothing is decoded (the user would wait): schneidi-cli measures before it sends the edit
+    } else if (Live::host() && !MeasureMemo::replaying()) {
+        // Inside the app nothing is decoded (the user would wait): schneidi-cli measures before it sends the edit, or
+        // the app itself on a copy (Live::rehearseEdit)
         fail("LIVE_NOT_PREPARED", "cut_pauses without ranges is measured by schneidi-cli first (preparePauses): send it "
                                   "as the first op of an edit through schneidi-cli or MCP, or give ranges");
     } else {
-        a = analyse(s, op, {});
+        a = MeasureMemo::of("cut_pauses " + QJsonDocument(op).toJson(QJsonDocument::Compact), s.project.renderTimeline(),
+                            [&] { return analyse(s, op, {}); });
         analysed = true;
     }
     QJsonObject note;

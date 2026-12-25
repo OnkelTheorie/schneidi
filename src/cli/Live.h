@@ -146,6 +146,7 @@ private:
     struct PeerEdit;
     void runForPeer(QLocalSocket* s, const QJsonObject& msg);
     QJsonObject runNow(QLocalSocket* s, const QJsonObject& msg, MeasureMemo* memo, bool* missing);
+    QJsonObject pinnedArgs(const PeerEdit& edit) const;
     void rehearse(const std::shared_ptr<PeerEdit>& edit);
     void applyRehearsed(const std::shared_ptr<PeerEdit>& edit);
     void finishEdit(const std::shared_ptr<PeerEdit>& edit, const QJsonObject& reply);

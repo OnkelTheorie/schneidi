@@ -60,6 +60,8 @@ public:
     }
     // Is a measurement on this thread canceled? For the loops that have no progress of their own to ask
     static bool canceled();
+    // Does this thread replay a rehearsal (nothing may be measured now)?
+    static bool replaying() { return t_scope && t_scope->m_memo && t_scope->m_mode == Mode::Replay; }
 
     int size() const { return int(m_entries.size()); }
 
