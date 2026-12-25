@@ -1866,6 +1866,7 @@ void MediaPool::updateSequenceItems()
         f.setBold(id == m_project->currentSequence()); // highlight the opened timeline
         it->setFont(f);
     }
+    m_list->doItemsLayout(); // the items were added without their text: one line's room, the length was cut off
 }
 
 void MediaPool::newTimeline()
