@@ -405,6 +405,31 @@ void testVideo(const QString& dir)
     // Frame 24 of the cut: one copy (clip frame 1 = file frame 21)
     img = render(cut, 24);
     CHECK(lum(img, box(21), 90) > 240 && lum(img, box(18), 90) < 10);
+    // A dissolve at 20 over 12 frames (14..25): its second half shows the left piece past its last frame, from its handle.
+    // Its copies go on with it - also those of moments after that last frame
+    Timeline mix = cut;
+    mix.video[0].clips[0].effects.clear(); // (which frames the dissolve shows)
+    mix.video[0].clips[1].mediaPath = file;
+    mix.video[0].clips[1].effects.clear();
+    mix.video[0].clips[1].in = 60; // its own box far to the right
+    mix.video[0].clips[1].out = 79;
+    mix.video[0].clips[0].transOut = mix.video[0].clips[1].transIn = 12;
+    const int leftNow = lum(render(mix, 23), box(23), 90);
+    if (!CHECK(leftNow > 20 && leftNow < 240)) std::printf("       box of the left piece at 23: %d\n", leftNow);
+    mix.video[0].clips[0].effects = left.effects;
+    img = render(mix, 23); // copies of 20 (past the last frame, 19) and 17
+    const int newest = lum(img, box(20), 90), older = lum(img, box(17), 90);
+    if (!CHECK(older > 20 && std::abs(newest - older) < 8)) std::printf("       copies at 23: %d (frame 20), %d (frame 17)\n", newest, older);
+    // Played through (history) = made fresh
+    {
+        Picture::Options o;
+        o.format = kFormat;
+        o.mode = Picture::Mode::Export;
+        Picture::Renderer r(mix, o);
+        QImage played;
+        for (int f = 10; f <= 23; ++f) played = r.render(f).toImage();
+        CHECK(played.convertToFormat(QImage::Format_RGBA8888) == img.convertToFormat(QImage::Format_RGBA8888));
+    }
 }
 
 
