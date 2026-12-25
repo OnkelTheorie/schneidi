@@ -221,11 +221,12 @@ void testOverwrittenWhileOpen(const QString& root)
     const auto video = [&](const QString& name, const QString& size, int seconds, const QStringList& codec) {
         return Check::makeMedia(dir + '/' + name,
                                 QStringList{"-f", "lavfi", "-i", QStringLiteral("testsrc2=s=%1:r=25:d=%2").arg(size).arg(seconds),
-                                            "-pix_fmt", "yuv420p", "-g", "10"} + codec);
+                                            "-pix_fmt", "yuv420p", "-g", "10", "-colorspace", "bt709", "-color_primaries",
+                                            "bt709", "-color_trc", "bt709"} + codec);
     };
     const QStringList h264{"-c:v", "libx264", "-preset", "ultrafast", "-bf", "0"};
     const QString first = video("long.mp4", "320x180", kLong / 25 + 1, {"-c:v", "mpeg4", "-q:v", "4"});
-    const QString file = video("clip.ts", "320x180", 3, h264), small = video("small.ts", "160x90", 3, h264);
+    const QString file = video("clip.ts", "320x180", 20, h264), small = video("small.ts", "160x90", 20, h264);
     if (!CHECK(!first.isEmpty() && !file.isEmpty() && !small.isEmpty())) return;
     QFile in(small);
     if (!CHECK(in.open(QIODevice::ReadOnly))) return;
@@ -240,7 +241,8 @@ void testOverwrittenWhileOpen(const QString& root)
     b.id = 2;
     b.mediaPath = file;
     b.start = kLong;
-    b.out = 2 * kEach - 1;
+    b.in = 300; // far behind what the opening left in the read buffer
+    b.out = b.in + 2 * kEach - 1;
     tl.video[0].clips = {a, b};
     for (const bool overwritten : {false, true}) {
         Picture::Options po;
