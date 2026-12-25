@@ -618,6 +618,7 @@ MediaPool::MediaPool(Project* project, Engine* engine, QWidget* parent)
     m_list = new MediaList;
     m_list->setObjectName("pool_list");
     m_list->setItemDelegate(new SearchHitDelegate(m_list)); // search hits: the matched part, the bin of other bins' hits
+    m_list->setTextElideMode(Qt::ElideMiddle); // a long name keeps its start and its end; the tool tip has all of it
     m_list->setMovement(QListView::Static);
     m_list->setResizeMode(QListView::Adjust);
     m_list->setDragEnabled(true);
@@ -1855,7 +1856,7 @@ void MediaPool::updateSequenceItems()
         // What it is, and its resolution: its own (a 9:16 short) or the project's
         const ProjectFormat own = m_project->sequenceFormat(id);
         const QString size = resolutionLabel(own.width, own.height);
-        const QString tip =
+        const QString tip = q->name + "\n" +
             (q->multicam ? T("Multicam-Clip – in die Timeline ziehen legt ihn ab, Doppelklick öffnet die Winkel")
              : q->compound ? T("Verbundclip – Doppelklick öffnet ihn, in die Timeline ziehen legt ihn ab")
                            : T("Timeline – Doppelklick öffnet sie, in eine andere Timeline ziehen verschachtelt sie"))
