@@ -570,6 +570,13 @@ bool ProxyManager::isPending(const QString& original) const
     return original == m_current || m_queue.contains(original) || m_changed.contains(original);
 }
 
+QStringList ProxyManager::queued() const
+{
+    QStringList changed = m_changed.keys();
+    changed.sort(); // (a hash has no order of its own)
+    return m_queue + changed;
+}
+
 int ProxyManager::progressOf(const QString& original) const
 {
     if (original == m_current) return m_progress;

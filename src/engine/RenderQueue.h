@@ -56,9 +56,13 @@ public:
     // The same with the project's media lengths (ExportSettings::mediaLengths) and a file size limit
     // (RenderSettings::maxMb) as sizePlan gives it, when that plan works out
     static ExportSettings exportSettings(const RenderJob& job, const Project& project);
+    // ... for `tl`, the timeline that is rendered, where it is not the project's as it is (the CLI's `mute_tracks`):
+    // everything read from a timeline (empty start, chapters, HDR, size limit) comes from it
+    static ExportSettings exportSettings(const RenderJob& job, const Project& project, const Timeline& tl);
     // File size limit (RenderSettings::hasMaxMb): bit rates and size for the job's range as the timeline is now.
     // scale: the picture may get smaller; audioFixed: the sound's bit rate stays as set (else at most 128 kbit/s)
     static TargetSize::Plan sizePlan(const RenderJob& job, const Project& project, bool scale = true, bool audioFixed = false);
+    static TargetSize::Plan sizePlan(const RenderJob& job, const Project& project, const Timeline& tl, bool scale, bool audioFixed);
     // A size-limited job whose file (`bytes`) is still over its limit after the last try: the note for the job (the
     // CLI's fits:false); empty when it fits or has no limit
     static QString sizeMissNote(const RenderJob& job, const Project& project, qint64 bytes);

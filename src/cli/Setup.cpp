@@ -147,14 +147,15 @@ QJsonObject setupCode(bool remove)
     bool ok = true;
 
     if (remove) {
-        if (QFileInfo(skillDir).isDir() && !QDir(skillDir).removeRecursively()) {
+        if (!Guide::removeSkill(skillDir)) {
             ok = false;
             notes << "cannot delete " + QDir::toNativeSeparators(skillDir);
         }
     } else {
-        QString error;
-        if (Guide::installSkill(skillDir, &error)) {
+        QString error, backup;
+        if (Guide::installSkill(skillDir, &error, &backup)) {
             out["skill"] = QDir::toNativeSeparators(skillDir);
+            if (!backup.isEmpty()) out["skill_backup"] = QDir::toNativeSeparators(backup); // the user's changed one
         } else {
             ok = false;
             notes << error;
@@ -187,9 +188,12 @@ QJsonObject setupCode(bool remove)
         }
     }
     out["state"] = ok ? "done" : "failed";
-    out["message"] = ok ? (remove ? QString("removed (MCP server and skill)")
-                                  : QString("MCP server and skill installed; new Claude Code sessions have them"))
-                        : notes.join("; ");
+    if (ok)
+        notes = {remove ? QString("removed (MCP server and skill)")
+                        : QString("MCP server and skill installed; new Claude Code sessions have them")};
+    if (out.contains("skill_backup"))
+        notes << "the skill folder that was there may have been changed by you and is kept in " + out["skill_backup"].toString();
+    out["message"] = notes.join("; ");
     return out;
 }
 
@@ -243,7 +247,13 @@ void print(const QJsonObject& o, bool pretty)
 void refreshClaudeSkill()
 {
     const QString dir = claudeCodeDir();
-    if (QFileInfo(dir).isDir()) Guide::refreshSkill(QDir(dir).filePath("skills/" + kName));
+    if (!QFileInfo(dir).isDir()) return;
+    QString backup;
+    Guide::refreshSkill(QDir(dir).filePath("skills/" + kName), &backup);
+    if (!backup.isEmpty()) // (stderr: the MCP client's log)
+        qWarning("The schneidi skill of Claude Code was brought up to date; the old folder may have been changed by you "
+                 "and is kept in %s",
+                 qUtf8Printable(QDir::toNativeSeparators(backup)));
 }
 
 QStringList serverCommand()
