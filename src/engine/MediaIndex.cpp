@@ -637,6 +637,13 @@ std::optional<Entry> cached(const QString& file)
     return e;
 }
 
+bool shotStartsIn(const QString& file, double after, double upTo)
+{
+    const std::optional<Entry> e = cached(file);
+    return e && std::any_of(e->shots.begin(), e->shots.end(),
+                            [&](const Shot& s) { return s.n > 1 && s.from > after && s.from <= upTo; });
+}
+
 std::optional<Entry> build(const QString& file, const Options& options, QString* error)
 {
     const QFileInfo fi(file);

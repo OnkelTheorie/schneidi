@@ -189,6 +189,10 @@ int main(int argc, char** argv)
         CHECK(!shots[0].toObject().contains("events"));
     }
     CHECK(r["note"].toString().contains("annotate"));
+    // What `check` asks for its jump cuts: a shot starts at 4 s, none inside the first shot
+    CHECK(MediaIndex::shotStartsIn(media, 3.0, 5.0));
+    CHECK(!MediaIndex::shotStartsIn(media, 0.5, 1.5));
+    CHECK(!MediaIndex::shotStartsIn(dir.filePath("never indexed.mp4"), 0, 100));
 
     // Second call: from the cache, no new measurement and no events asked again
     timer.restart();

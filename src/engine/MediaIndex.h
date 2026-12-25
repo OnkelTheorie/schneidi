@@ -81,6 +81,9 @@ struct Options {
 std::optional<Entry> build(const QString& file, const Options& options = {}, QString* error = nullptr);
 // Only what is cached (no measuring); notes attached
 std::optional<Entry> cached(const QString& file);
+// Whether a shot of the file starts in (after, upTo] seconds, as far as it is cached (else false). `check` asks it
+// (ExportCheck::OtherShot).
+bool shotStartsIn(const QString& file, double after, double upTo);
 
 // The words of the transcript (ms of the source file) into the shots they start in
 void addSpeech(Entry& e, const QVector<TranscriptWord>& words);

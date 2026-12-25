@@ -99,6 +99,10 @@ public:
     // when none is shown
     void showNotice(const QString& text, int ms = 2000);
     QString notice() const;
+    // A quiet line in the middle of the picture that stays while its reason does (black because the clip under the
+    // playhead is switched off); empty = none
+    void setOffNote(const QString& text);
+    QString offNote() const;
 
     // The time field again in the format chosen in Settings › Timeline (after the dialog)
     void refreshTimeDisplay() { updateTimecode(m_timecodeFrame); }
@@ -159,6 +163,9 @@ private:
     bool m_compact = false;
     bool m_shortZoom = false; // setShortZoomText
     QLabel* m_notice = nullptr;       // showNotice
+    void placeOffNote();
+    void updateOffNote(); // shown or not, by its text and by whose picture the viewer has
+    QLabel* m_offNote = nullptr;
     void placeNotice();               // its size (wrapped when the viewer is narrow) and place at the top
     class QTimer* m_noticeTimer = nullptr;
     class QTimer* m_edgeTimer = nullptr; // bundles resize steps before previewEdgeWanted

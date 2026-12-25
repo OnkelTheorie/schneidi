@@ -265,6 +265,13 @@ Viewer::Viewer(Engine* engine, QWidget* parent) : QWidget(parent), m_engine(engi
                                     "padding: 6px 12px; font-weight: 600; }")
                                 .arg(Theme::text.name()));
     m_notice->hide();
+    m_offNote = new QLabel(m_screen);
+    m_offNote->setObjectName("viewer_off_note");
+    m_offNote->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_offNote->setAlignment(Qt::AlignCenter);
+    m_offNote->setWordWrap(true);
+    m_offNote->setStyleSheet(QString("QLabel { background: transparent; color: %1; }").arg(Theme::textDim.name()));
+    m_offNote->hide();
     m_noticeTimer = new QTimer(this);
     m_noticeTimer->setSingleShot(true);
     connect(m_noticeTimer, &QTimer::timeout, m_notice, &QWidget::hide);
@@ -694,6 +701,7 @@ bool Viewer::eventFilter(QObject* obj, QEvent* event)
         case QEvent::DevicePixelRatioChange:
             m_edgeTimer->start();
             if (m_notice->isVisible()) placeNotice();
+            if (!m_offNote->isHidden()) placeOffNote();
             break;
         default: break;
         }
@@ -721,6 +729,33 @@ void Viewer::placeNotice()
         m_notice->resize(room, m_notice->heightForWidth(room));
     }
     m_notice->move((m_screen->width() - m_notice->width()) / 2, 12);
+}
+
+void Viewer::setOffNote(const QString& text)
+{
+    if (text == m_offNote->text()) return;
+    m_offNote->setText(text);
+    updateOffNote();
+}
+
+void Viewer::updateOffNote()
+{
+    // It is about the timeline's picture: not over a source frame kept while that one is on the other monitor
+    const bool show = !m_offNote->text().isEmpty() && !keepsPicture();
+    m_offNote->setVisible(show);
+    if (!show) return;
+    placeOffNote();
+    m_offNote->raise(); // above the GPU surface
+}
+
+void Viewer::placeOffNote()
+{
+    m_offNote->setGeometry(m_screen->rect().adjusted(8, 8, -8, -8));
+}
+
+QString Viewer::offNote() const
+{
+    return m_offNote->isHidden() ? QString() : m_offNote->text();
 }
 
 QString Viewer::notice() const
@@ -811,6 +846,7 @@ void Viewer::updatePage()
 {
     // The overlay's handles belong to the timeline's picture: not over a kept source frame
     if (ViewerOverlay* want = keepsPicture() ? nullptr : m_overlay; m_screen->overlay() != want) m_screen->setOverlay(want);
+    updateOffNote(); // after the overlay: above it
     if (trimShown()) return; // endTrim comes back here
     QWidget* page = m_screen;
     if (m_multicamOn && m_multicam) page = m_multicam; // the angles stay in the main window (program on the monitor)

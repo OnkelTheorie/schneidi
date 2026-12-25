@@ -22,6 +22,7 @@
 #include <QFile>
 #include <QDir>
 #include "ui/MediaPool.h"
+#include "ui/SearchHitDelegate.h"
 #include "ui/MediaStorage.h"
 
 #include <QApplication>
@@ -647,6 +648,18 @@ int main(int argc, char** argv)
         q.setFormat({1280, 720, q.format().rate});
         app.processEvents();
         CHECK(tipOf(edit).contains("1280 × 720"));
+        // A narrow pool cuts long names in the middle (the number and the extension stay); the tool tip has all of it
+        const int longId = q.addTimeline("Sommerurlaub an der Nordsee, Fassung für die Familie 3");
+        app.processEvents();
+        if (CHECK(list)) CHECK_EQ(list->textElideMode(), Qt::ElideMiddle);
+        const QString tile = "Sommerurlaub an der Nordsee Tag 03 Strandspaziergang.mp4\n00:20";
+        const QFontMetrics metrics(list ? list->font() : QFont());
+        const QStringList lines = SearchHitDelegate::fitLines(tile, metrics, 150).split(QChar::LineSeparator);
+        if (CHECK_EQ(lines.size(), 2)) {
+            CHECK(lines[0].startsWith("Som") && lines[0].endsWith("mp4") && lines[0].contains(QChar(0x2026)));
+            CHECK_EQ(lines[1], QString("00:20"));
+        }
+        CHECK(tipOf(longId).startsWith("Sommerurlaub an der Nordsee, Fassung für die Familie 3\n"));
     }
     // The root bin's name follows the UI language (it is not stored in the project, id 0 is fixed). It has its own
     // key, not the mixer's "Master" bus (zh "总输出" = main output): a language without its translation yet shows

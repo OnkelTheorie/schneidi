@@ -502,6 +502,7 @@ private:
     // qualifier = the Color page's qualifier pipette (the picture before the qualifier, LUT and windows)
     void startKeyPick(int clipId, bool qualifier = false);
     void stopKeyPick();
+    void updateViewerOffNote(); // black because the clip under the playhead is switched off
     void updateRenderCacheBar(); // render cache bar above the timeline
     void updateRenderCacheJob(bool allDone); // its job at the bottom right (ui/BackgroundJobs)
     void clipSpeedDialog();

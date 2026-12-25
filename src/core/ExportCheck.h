@@ -326,7 +326,11 @@ QVector<Issue> story(const Timeline& tl, int from, int to, const ProjectFormat& 
 // Only what is seen counts (hiddenAbove): a jump whose cut shows, seconds that show both times.
 // A zoom in and back out on one shot that runs on is not reported: on the beat or on a word it is a normal style, and
 // nothing in the timeline tells that from a pointless one.
-QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectFormat& f, const QVector<MediaInfo>& media = {});
+// otherShot (may be empty): whether another shot of the file starts in (after, upTo] seconds - a cut that leads into
+// another scene of a recording is no jump_cut.
+using OtherShot = std::function<bool(const QString& path, double after, double upTo)>;
+QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectFormat& f, const QVector<MediaInfo>& media = {},
+                        const OtherShot& otherShot = {});
 
 // ---- Retention curve (YouTube Studio / TikTok export): where viewers leave
 

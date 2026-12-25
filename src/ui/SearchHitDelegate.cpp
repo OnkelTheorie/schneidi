@@ -34,6 +34,24 @@ int SearchHitDelegate::subtitleHeight(const QFont& font)
     return QFontMetrics(subtitleFont(font)).height();
 }
 
+QString SearchHitDelegate::fitLines(const QString& text, const QFontMetrics& metrics, int width)
+{
+    QStringList lines = text.split(QChar::LineSeparator);
+    if (lines.size() == 1) lines = text.split('\n');
+    for (QString& line : lines) line = metrics.elidedText(line, Qt::ElideMiddle, width);
+    return lines.join(QChar::LineSeparator);
+}
+
+void SearchHitDelegate::initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const
+{
+    QStyledItemDelegate::initStyleOption(option, index);
+    // (search hits keep the whole name, wrapped: the marked part has to show)
+    const auto* view = qobject_cast<const QListView*>(option->widget);
+    if (view && view->gridSize().isValid() && option->decorationPosition == QStyleOptionViewItem::Top
+        && index.data(kHighlightRole).toList().isEmpty())
+        option->text = fitLines(option->text, option->fontMetrics, view->gridSize().width() - 16);
+}
+
 QSize SearchHitDelegate::sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const
 {
     QSize s = QStyledItemDelegate::sizeHint(option, index);
