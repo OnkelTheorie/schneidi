@@ -710,9 +710,10 @@ QJsonArray impactHints(Session& s, const Timeline& tl, int from, int to, const P
             if (!own) {
                 if (t.name == kSfxTrackName || generatedSound(c.mediaPath) || c.length() <= kShortSound * fps)
                     effects << c.start;
-            } else if (const auto peaks = AudioAnalysis::clipFramePeaks(f, c, goOn())) {
-                failIfCanceled(); // (stopped halfway it may still hold the first part)
-                recorded << std::pair{c, *peaks};
+            } else {
+                const auto peaks = AudioAnalysis::clipFramePeaks(f, c, goOn());
+                failIfCanceled(); // (stopped halfway it has none, or only the first part)
+                if (peaks) recorded << std::pair{c, *peaks};
             }
         }
     }

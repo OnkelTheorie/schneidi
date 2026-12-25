@@ -125,14 +125,14 @@ QString backUp(const QString& dir)
 // of the user, linked folders. They do not stop a refresh, but they go into the copy (backUp) before it
 bool hasHiddenOwn(const QString& dir)
 {
-    static const QStringList leftovers{kRecord, ".DS_Store", ".directory", ".localized"};
+    static const QStringList leftovers{kRecord, ".DS_Store", ".directory", ".localized", "desktop.ini", "Thumbs.db"};
     const QDir root(dir);
     QDirIterator it(dir, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         const QString path = it.next(), rel = root.relativeFilePath(path);
         const QFileInfo fi(path);
         if (fi.isDir() ? isLink(path)
-                       : (rel.startsWith('.') || rel.contains(QLatin1String("/.")))
+                       : (rel.startsWith('.') || rel.contains(QLatin1String("/.")) || fi.isHidden()) // (Windows: an attribute)
                              && !leftovers.contains(fi.fileName()) && !fi.fileName().startsWith("._"))
             return true;
     }
