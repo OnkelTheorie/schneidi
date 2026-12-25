@@ -25,6 +25,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
+#include <atomic>
 #include <clocale>
 #include <cmath>
 #include <thread>
@@ -182,12 +183,12 @@ void testLookLater(const QString& file, const QString& red, const QString& blue)
     std::printf("-- look later\n");
     if (!CHECK(overwrite(red, file, 61))) return;
     FileStamp::now(file);
-    QThread* seenOn = nullptr;
-    int seen = 0;
+    std::atomic<QThread*> seenOn = nullptr;
+    std::atomic<int> seen = 0; // counted on a pool thread
     const int id = FileStamp::addObserver([&](const QString& path) {
         if (path != file) return;
-        ++seen;
         seenOn = QThread::currentThread();
+        ++seen; // last: the test reads seenOn once it sees this
     });
     if (CHECK(overwrite(blue, file, 62))) {
         MediaCache cache;
@@ -239,7 +240,7 @@ void testEngine(Engine& engine, const QString& file, const QString& red, const Q
     if (!CHECK(overwrite(red, file, 21))) return;
     FileStamp::now(file);
     engine.updateTimeline(Picture::mediaTimeline(file));
-    int seen = 0;
+    std::atomic<int> seen = 0; // counted on a pool thread
     const int id = FileStamp::addObserver([&](const QString& path) { seen += path == file; });
     engine.checkFiles();
     CHECK_EQ(seen, 0); // nothing changed
@@ -279,7 +280,7 @@ void testSlowAndQuick(Engine& engine, const QString& slow, const QString& quick,
     engine.checkFiles();
     QTest::qWait(300);
     CHECK(FileStamp::changing(slow) && FileStamp::settleMs(slow) > 15000);
-    int seen = 0;
+    std::atomic<int> seen = 0; // counted on a pool thread
     const int id = FileStamp::addObserver([&](const QString& path) { seen += path == quick; });
     if (CHECK(overwrite(blue, quick, 25))) {
         engine.checkFiles();
@@ -312,7 +313,7 @@ void testUnstamped(Engine& engine, const QString& file, const QString& loud, con
     t.start();
     while (!FileStamp::known(file) && t.elapsed() < 3000) QTest::qWait(10);
     CHECK(FileStamp::known(file));
-    int seen = 0;
+    std::atomic<int> seen = 0; // counted on a pool thread
     const int id = FileStamp::addObserver([&](const QString& path) { seen += path == file; });
     if (CHECK(overwrite(quiet, file, 52))) {
         engine.checkFiles(); // the app active again
