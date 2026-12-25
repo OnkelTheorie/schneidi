@@ -1032,6 +1032,7 @@ struct ExportWriter::Impl {
         double fps = 0;
         int64_t firstPts = AV_NOPTS_VALUE;
         std::shared_ptr<AVCodecParameters> params; // the stream after the bit stream filter
+        Video::FileGeneration generation; // the file opened here
         std::deque<AVPacket*> ready;
         bool eof = false;
         ~Source()
@@ -1233,6 +1234,7 @@ struct ExportWriter::Impl {
         // Written anew since the look at it: all of the above is about another file. Asked after the opening, so the
         // file held open here is the one looked at
         if (Video::FileGeneration::of(path) != facts->generation) return cannot("file changed meanwhile");
+        src->generation = facts->generation;
         src->index = info.index;
         AVStream* st = src->fmt->streams[info.index];
         src->fps = av_q2d(info.frameRate);
@@ -1382,6 +1384,12 @@ struct ExportWriter::Impl {
             AVPacket* next = nullptr;
             readGop(*src, p, *g, next, s1);
             p = next;
+            // Written over in place while it is open: these packets may be another video's. Asked after they are read
+            // (a file replaced by a new one of its name does not matter here, but is not told apart: encoded too)
+            if (g->whole && Video::FileGeneration::of(span.file) != src->generation) {
+                g->whole = false;
+                g->why = "file changed meanwhile";
+            }
             if (g->whole && s.maxBitrateK > 0) { // "Web" quality: a copy must stay below the cap like the encoder
                 int64_t bytes = 0;
                 for (const AVPacket* q : g->packets) bytes += q->size;

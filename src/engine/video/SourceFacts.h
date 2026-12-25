@@ -19,7 +19,8 @@ namespace Video {
 
 // Which file a path names right now, as the disk says it (FileStamp's stamp waits for a change to settle: too late here)
 struct FileGeneration {
-    qint64 size = -1, modified = 0, changed = 0; // ms; changed: also after a copy that keeps the date
+    qint64 size = -1, modified = 0, changed = 0; // ms; changed: also after a copy that keeps the date (not on
+                                                 // Windows: Qt gives the modification time there)
     static FileGeneration of(const QString& path);
     bool operator==(const FileGeneration&) const = default;
 };
@@ -41,6 +42,8 @@ public:
     // Opens those of `paths` not known yet, up to `threads` (at most kMostThreads) at once; returns when they are
     // known. cancel set: no further file is opened
     void prepare(const QStringList& paths, int threads, const std::atomic<bool>* cancel = nullptr);
+    // of(), but a file written anew since the look at it, or one that did not open then, is looked at again
+    std::shared_ptr<const SourceFacts> current(const QString& path);
     // The file was written anew: the next caller opens it again
     void forget(const QString& path);
     // Files opened so far

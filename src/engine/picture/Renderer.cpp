@@ -798,8 +798,9 @@ struct Renderer::Impl {
         }
         if (length < 0) { // not drawn yet: the container's duration, the decoder closed again at once
             length = 0;
+            // (current(): an export looked at the file at its start, maybe long ago)
             if (!looksLikeStill(file)) // (several workers want the same clips' lengths at once: one opens the file)
-                if (const auto f = options.facts->of(file); f->ok && f->info.duration > 0)
+                if (const auto f = options.facts->current(file); f->ok && f->info.duration > 0)
                     length = int(double(f->info.duration) / AV_TIME_BASE * options.format.rate.fps() + 0.5);
         }
         std::lock_guard lock(lengthMutex);

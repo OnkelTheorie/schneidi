@@ -116,6 +116,16 @@ void testFacts(const QString& plain, const QString& root)
     CHECK(QFile::remove(broken) && QFile::copy(plain, broken));
     cache.forget(broken);
     CHECK(cache.of(broken)->ok);
+    // current(): looks again only at a file written anew
+    const int before = cache.opened();
+    CHECK(cache.current(broken)->ok);
+    CHECK_EQ(cache.opened(), before);
+    CHECK(QFile::remove(broken) && f.open(QIODevice::WriteOnly) && f.write("gone") > 0);
+    f.close();
+    CHECK(cache.of(broken)->ok);
+    CHECK(!cache.current(broken)->ok);
+    CHECK(QFile::remove(broken) && QFile::copy(plain, broken));
+    CHECK(cache.current(broken)->ok); // did not open the last time
     // Canceled: nothing is begun
     Video::SourceFactsCache other;
     const std::atomic<bool> cancel{true};
@@ -201,6 +211,71 @@ void testReplacedMeanwhile(const QString& plain, const QString& root)
     }
 }
 
+// A file written over in place while the writer has it open already (opened ahead, a long clip encodes before it).
+// MPEG-TS: read by time, without an index that would give the new content away
+void testOverwrittenWhileOpen(const QString& root)
+{
+    const QString dir = root + "/inplace";
+    QDir().mkpath(dir);
+    constexpr int kLong = 3000;
+    const auto video = [&](const QString& name, const QString& size, int seconds, const QStringList& codec) {
+        return Check::makeMedia(dir + '/' + name,
+                                QStringList{"-f", "lavfi", "-i", QStringLiteral("testsrc2=s=%1:r=25:d=%2").arg(size).arg(seconds),
+                                            "-pix_fmt", "yuv420p", "-g", "10"} + codec);
+    };
+    const QStringList h264{"-c:v", "libx264", "-preset", "ultrafast", "-bf", "0"};
+    const QString first = video("long.mp4", "320x180", kLong / 25 + 1, {"-c:v", "mpeg4", "-q:v", "4"});
+    const QString file = video("clip.ts", "320x180", 3, h264), small = video("small.ts", "160x90", 3, h264);
+    if (!CHECK(!first.isEmpty() && !file.isEmpty() && !small.isEmpty())) return;
+    QFile in(small);
+    if (!CHECK(in.open(QIODevice::ReadOnly))) return;
+    const QByteArray fresh = in.readAll();
+    Timeline tl;
+    tl.video.resize(1);
+    Clip a;
+    a.id = 1;
+    a.mediaPath = first;
+    a.out = kLong - 1;
+    Clip b;
+    b.id = 2;
+    b.mediaPath = file;
+    b.start = kLong;
+    b.out = 2 * kEach - 1;
+    tl.video[0].clips = {a, b};
+    for (const bool overwritten : {false, true}) {
+        Picture::Options po;
+        po.format = kFmt;
+        ExportWriter::Own own;
+        own.renderer = std::make_shared<Picture::Renderer>(tl, po);
+        own.size = QSize(kFmt.width, kFmt.height);
+        own.rate = own.timelineRate = kFmt.rate;
+        own.facts = std::make_shared<Video::SourceFactsCache>();
+        ExportWriter::Settings s;
+        s.path = dir + "/out.mp4";
+        s.videoCodec = "libx264";
+        s.pixFmt = "yuv420p";
+        s.videoOptions = {{"preset", "ultrafast"}};
+        s.length = kLong + 2 * kEach;
+        s.copy = SmartRender::spans(tl, 0, s.length, false);
+        CHECK_EQ(int(s.copy.size()), 2);
+        ExportWriter w(s, own);
+        w.start();
+        QElapsedTimer t;
+        t.start();
+        while (own.facts->opened() < 2 && t.elapsed() < 20000) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(150)); // the look is over, the file open for its copy
+        if (overwritten) {
+            CHECK(w.framesWritten() < kLong); // else the test came too late
+            QFile out(file);
+            CHECK(out.open(QIODevice::WriteOnly | QIODevice::Truncate) && out.write(fresh) == fresh.size());
+        }
+        while (w.state() == ExportWriter::State::Running && t.elapsed() < 120000)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if (!CHECK(w.state() == ExportWriter::State::Done)) std::printf("       %s\n", qPrintable(w.error()));
+        CHECK_EQ(w.framesCopied() > 0, !overwritten);
+    }
+}
+
 void testCancelAnywhere(const Timeline& tl, const QString& root)
 {
     const QString dir = root + "/cancel";
@@ -258,6 +333,7 @@ int main(int argc, char** argv)
     testFacts(plain, root);
     testEncodesWhileOpening(other, root);
     testReplacedMeanwhile(plain, root);
+    testOverwrittenWhileOpen(root);
     QDir().mkpath(root + "/mixed");
     const Timeline mixed = timeline(root + "/mixed", plain, other, 12);
     testCancelAnywhere(mixed, root);

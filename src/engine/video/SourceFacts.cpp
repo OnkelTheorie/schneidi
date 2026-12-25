@@ -53,6 +53,17 @@ std::shared_ptr<const SourceFacts> SourceFactsCache::of(const QString& path)
     return facts;
 }
 
+std::shared_ptr<const SourceFacts> SourceFactsCache::current(const QString& path)
+{
+    const auto facts = of(path);
+    if (facts->ok && facts->generation == FileGeneration::of(path)) return facts;
+    {
+        std::lock_guard lock(m_mutex); // (not when another caller has done so meanwhile)
+        if (const auto it = m_entries.find(path); it != m_entries.end() && it->second->facts == facts) m_entries.erase(it);
+    }
+    return of(path);
+}
+
 void SourceFactsCache::prepare(const QStringList& paths, int threads, const std::atomic<bool>* cancel)
 {
     QStringList todo;
