@@ -7,6 +7,7 @@
 #include "engine/MeasureMemo.h"
 
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QTemporaryDir>
 
 #include <functional>
@@ -132,7 +133,7 @@ void keep()
     CHECK(!MeasureMemo::canceled());
 }
 
-// Every measurement of AudioAnalysis: with a memo the value it has without one, then the kept one for a file that is gone
+// Every measurement of AudioAnalysis: with a memo the value it has without one, then the kept one as long as the file is the same
 void analysis(const QString& dir)
 {
     const QString file = Check::makeMedia(dir + "/tone.wav", {"-f", "lavfi", "-i", "sine=frequency=300:duration=4", "-ac", "2"});
@@ -168,9 +169,17 @@ void analysis(const QString& dir)
         const MeasureMemo::Scope record(&memo, MeasureMemo::Mode::Record);
         CHECK(all() == plain);
     }
-    CHECK(QFile::remove(file));
     const MeasureMemo::Scope replay(&memo, MeasureMemo::Mode::Replay);
-    CHECK(all() == plain);
+    CHECK(all() == plain); // (a replay that measured would throw)
+    // The file written anew: another sound
+    CHECK(QFile::resize(file, QFileInfo(file).size() - 4000));
+    bool missed = false;
+    try {
+        all();
+    } catch (const MeasureMemo::Missing&) {
+        missed = true;
+    }
+    CHECK(missed);
 }
 
 } // namespace

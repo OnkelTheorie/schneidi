@@ -121,6 +121,9 @@ public:
     // edit plan_id + run/discard), as the chat's commands run: one undo step, lit up, in the AI log. The reply as for
     // a "run" request ({"ok":true,"result"} or {"ok":false,"error"}); APP_BUSY while another command runs.
     QJsonObject runForChat(const QString& command, const QJsonObject& args);
+    // Before runForChat runs a plan (args: plan_id, run): measures the sound its steps need in the background, then
+    // ready() - at once when nothing is left to measure (only some steps of a plan that measures need it)
+    void preparePlan(const QJsonObject& args, const std::function<void()>& ready);
 
 signals:
     void stateChanged(); // attached/allowed changed
@@ -148,6 +151,7 @@ private:
     QJsonObject runNow(QLocalSocket* s, const QJsonObject& msg, MeasureMemo* memo, bool* missing);
     QJsonObject pinnedArgs(const PeerEdit& edit) const;
     void rehearse(const std::shared_ptr<PeerEdit>& edit);
+    bool planMeasured(const QJsonObject& args, std::shared_ptr<MeasureMemo>* memo) const;
     void applyRehearsed(const std::shared_ptr<PeerEdit>& edit);
     void finishEdit(const std::shared_ptr<PeerEdit>& edit, const QJsonObject& reply);
     void dropEdit(QLocalSocket* s); // the peer is gone or let go
@@ -175,6 +179,7 @@ private:
     int m_lastJob = 0;      // LiveActivity::id: unique in the app (every client process counts from 1)
     QHash<QLocalSocket*, std::shared_ptr<PeerEdit>> m_edits; // edits being rehearsed, one per peer
     QVector<std::pair<QString, std::shared_ptr<MeasureMemo>>> m_planMemos; // what the last plans measured (plan id)
+    std::shared_ptr<PeerEdit> m_preparing; // preparePlan while it measures
     QStringList m_pendingOpen; // handed-over files not opened yet
     bool m_opening = false;    // the host opens handed-over files (may show "save changes?")
 };

@@ -355,11 +355,17 @@ struct Server::PeerEdit {
     quint64 generation = 0;
     int sequence = 0, playhead = 0;
     QElapsedTimer waiting; // measured, but the app cannot take it yet
+    std::function<void()> ready; // preparePlan: no peer, the chat's plan card runs it after the rehearsal
 };
 
 Server::~Server()
 {
-    for (const auto& edit : std::as_const(m_edits)) edit->job.cancel();
+    QList<std::shared_ptr<PeerEdit>> edits = m_edits.values();
+    if (m_preparing) edits << m_preparing;
+    for (const auto& edit : std::as_const(edits)) {
+        edit->job.cancel();
+        edit->job = {}; // its end is not told any more: the job and the edit would hold each other
+    }
     if (!m_file.isEmpty()) QFile::remove(m_file);
 }
 
@@ -756,13 +762,11 @@ void Server::runForPeer(QLocalSocket* s, const QJsonObject& msg)
     edit->generation = m_host->liveProject()->generation();
     edit->sequence = m_host->liveProject()->currentSequence();
     edit->playhead = m_host->livePlayhead();
-    const QString plan = args.value("plan_id").toString().trimmed().toLower();
-    for (const auto& [id, memo] : std::as_const(m_planMemos))
-        if (id == plan) edit->memo = memo;
+    const bool unmeasured = args.contains("plan_id") && !planMeasured(args, &edit->memo);
     m_edits.insert(s, edit);
     // Refused anyway in the chat's plan mode: at once, not after half a minute
     const bool refused = m_peers.value(s).chat && m_host->livePlanOnly() && !args.value("plan").toBool();
-    if (!refused && measuresSound(args)) rehearse(edit);
+    if (!refused && (unmeasured || measuresSound(args))) rehearse(edit);
     else applyRehearsed(edit);
 }
 
@@ -803,6 +807,7 @@ void Server::rehearse(const std::shared_ptr<PeerEdit>& edit)
             edit->activity = 0;
             edit->job = {}; // (it holds this function, which holds the edit)
             edit->refused = reply.value("ok").toBool() ? QJsonObject() : reply;
+            if (edit->ready) return edit->ready();
             // Canceled: the peer is gone or the app quits. Any other failure is the edit's own: running it says so
             if (canceled) finishEdit(edit, errorReply("CANCELED", "canceled"));
             else applyRehearsed(edit);
@@ -846,14 +851,18 @@ void Server::applyRehearsed(const std::shared_ptr<PeerEdit>& edit)
     if (m_edits.value(edit->socket) != edit) return;
     if (missing) {
         // The sound changed meanwhile, or an op that is not in measuresSound(). When the last rehearsal brought nothing
-        // new (it stopped early, for a reason of its own) or the user keeps changing the sound, the edit measures itself
-        // at last, as slow as that is for the window
-        if (edit->rehearsals == 0 || (edit->rehearsals < 3 && edit->memo->size() > edit->known)) return rehearse(edit);
-        // An op the app does not measure at all (cut_pauses): what the rehearsal said is the answer
+        // new, it stopped early for a reason of its own: that is the answer
+        const bool more = edit->memo->size() > edit->known;
+        if (edit->rehearsals == 0 || (edit->rehearsals < 3 && more)) return rehearse(edit);
+        if (more)
+            return finishEdit(edit, errorReply("APP_BUSY", "the user kept changing the sound while this edit measured it; "
+                                                           "nothing was changed, try again in a moment"));
+        if (!edit->refused.isEmpty()) return finishEdit(edit, edit->refused);
+        // Must not happen: the same edit measured something else than on the copy. Slow for the window, but right
+        qWarning("Live: an edit was measured again on the UI thread");
         reply = runNow(s, msg, nullptr, nullptr);
         stay();
-        if (std::as_const(reply)["error"]["code"].toString() == QLatin1String("LIVE_NOT_PREPARED") && !edit->refused.isEmpty())
-            reply = edit->refused;
+        return finishEdit(edit, reply);
     }
     keepPlanMemo(reply.value("result").toObject(), edit->memo);
     finishEdit(edit, reply);
@@ -876,14 +885,44 @@ void Server::dropEdit(QLocalSocket* s)
     if (const std::shared_ptr<PeerEdit> edit = m_edits.take(s)) edit->job.cancel();
 }
 
+// Is everything known that running this plan measures? `memo`: a copy of what is known (a rehearsal adds to it on its
+// own thread). All steps measure what making the plan did, some of them something else - unless it measured nothing
+bool Server::planMeasured(const QJsonObject& args, std::shared_ptr<MeasureMemo>* memo) const
+{
+    if (args.value("discard").toBool()) return true;
+    const QString plan = args.value("plan_id").toString().trimmed().toLower();
+    for (const auto& [id, kept] : m_planMemos) {
+        if (id != plan) continue;
+        *memo = std::make_shared<MeasureMemo>(*kept);
+        return kept->size() == 0 || args.value("run").toString().trimmed().toLower() == QLatin1String("all");
+    }
+    return false;
+}
+
+void Server::preparePlan(const QJsonObject& args, const std::function<void()>& ready)
+{
+    auto edit = std::make_shared<PeerEdit>();
+    if (m_preparing || planMeasured(args, &edit->memo)) return ready();
+    edit->msg = QJsonObject{{"command", "edit"}, {"args", args}};
+    const QString plan = args.value("plan_id").toString().trimmed().toLower();
+    edit->ready = [this, ready, plan, memo = edit->memo] {
+        m_preparing.reset();
+        m_planMemos.removeIf([&plan](const auto& kept) { return kept.first == plan; });
+        m_planMemos.append({plan, memo});
+        ready();
+    };
+    m_preparing = edit;
+    rehearse(edit);
+}
+
 // Running a plan measures what making it measured (nothing changed in between, else it is refused)
 void Server::keepPlanMemo(const QJsonObject& result, const std::shared_ptr<MeasureMemo>& memo)
 {
     const QString id = result.value("plan").toObject().value("id").toString();
-    if (id.isEmpty() || memo->size() == 0) return;
+    if (id.isEmpty()) return;
     m_planMemos.removeIf([&id](const auto& kept) { return kept.first == id; });
     m_planMemos.append({id, memo});
-    if (m_planMemos.size() > 4) m_planMemos.removeFirst();
+    if (m_planMemos.size() > 16) m_planMemos.removeFirst();
 }
 
 QJsonObject Server::runForChat(const QString& command, const QJsonObject& args)
@@ -898,7 +937,7 @@ QJsonObject Server::runForChat(const QString& command, const QJsonObject& args)
     m_host->liveCommandRunning(true, true);
     const QJsonObject msg{{"command", command}, {"args", args}};
     const QString plan = args.value("plan_id").toString().trimmed().toLower();
-    std::shared_ptr<MeasureMemo> memo;
+    std::shared_ptr<MeasureMemo> memo; // (preparePlan before this: also of some of its steps)
     for (const auto& [id, kept] : std::as_const(m_planMemos))
         if (id == plan) memo = kept;
     bool missing = false;
@@ -964,6 +1003,7 @@ QJsonObject Server::runCommand(const QJsonObject& msg, bool ownChat, bool byUser
     const bool step = (name == "edit" && !planning) || name == "import" || name == "watch" || name == "brand"
                       || name == "templates";
     const StepGuard guard(p->undoStack());
+    const Project::LastIds idsBefore = p->lastIds();
     // The magnetic main track: the AI's ops keep their own meaning (a place at a time stays there, nothing is packed
     // between them); V1 is packed once at the end of the step, in its undo step
     std::optional<Project::MagnetHold> magnetHold;
@@ -990,6 +1030,7 @@ QJsonObject Server::runCommand(const QJsonObject& msg, bool ownChat, bool byUser
         if (!step) return;
         magnetHold.reset();
         guard.drop();
+        p->restoreLastIds(idsBefore);
         restoreMedia(*p, mediaBefore);
         if (p->watchFolders() != watchBefore) p->setWatchFolders(watchBefore);
     };

@@ -321,6 +321,10 @@ public:
     {
         m_chatRunner = run;
     }
+    // Called before the plan card's steps run: measures the sound they need without holding up the window, then calls
+    // the function given (Cli::Live::Server::preparePlan)
+    using PlanPreparer = std::function<void(const QJsonObject& args, const std::function<void()>& ready)>;
+    void setChatPlanPreparer(const PlanPreparer& prepare) { m_chatPlanPreparer = prepare; }
     // Runs an edit op of the command layer for one of the app's own menu entries (Clip › "Musik auf Länge…"; main.cpp
     // hands in Cli::Live::runForUser: the user's own undo step, not the AI's). Reply as for setChatRunner.
     using UserRunner = std::function<QJsonObject(const QString& command, const QJsonObject& args, const QString& undoText)>;
@@ -924,8 +928,11 @@ private:
     void acceptChatChanges();
     void discardChatChanges();
     void runChatPlan(const QString& id, const QVector<int>& steps); // plan card: the ticked steps, one undo step
+    void applyChatPlan(const QString& id, const QVector<int>& steps); // runChatPlan, once its sound is measured
     void discardChatPlan(const QString& id);
     std::function<QJsonObject(const QString&, const QJsonObject&)> m_chatRunner;
+    PlanPreparer m_chatPlanPreparer;
+    QString m_planPreparing; // the plan the user started whose sound is measured now
     std::function<void(const QString&)> m_liveWaiting;
     QString m_liveTourMessage; // a tour runs: AIs wait
     // Hands m_liveWaiting what AIs hear now: the tour's message, else "reading media" while the Media Pool probes an

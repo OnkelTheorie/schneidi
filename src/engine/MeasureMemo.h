@@ -11,6 +11,8 @@
 #include "core/Types.h"
 
 #include <QByteArray>
+#include <QHash>
+#include <QString>
 
 #include <any>
 #include <atomic>
@@ -43,7 +45,8 @@ public:
     };
 
     // `what` names the measurement with all its numbers (kind, range, format, channels …), `timeline` the sound it is
-    // made of: compared by what is heard (sameSound). compute() returns a copyable value.
+    // made of: compared by what is heard (sameSound) and by its files (one written anew is another sound). compute()
+    // returns a copyable value.
     template <class Compute>
     static auto of(const QByteArray& what, const Timeline& timeline, Compute&& compute) -> decltype(compute())
     {
@@ -53,9 +56,10 @@ public:
         if (const std::any* hit = scope->m_memo->find(what, timeline)) return std::any_cast<R>(*hit);
         if (scope->m_mode == Mode::Replay) throw Missing{};
         stopIfCanceled();
+        Files files = filesOf(timeline); // before it reads them
         R value = compute();
         stopIfCanceled();
-        scope->m_memo->add(what, timeline, value);
+        scope->m_memo->add(what, timeline, value, std::move(files));
         return value;
     }
     // Is a measurement on this thread canceled? For the loops that have no progress of their own to ask
@@ -69,14 +73,17 @@ public:
     static bool sameSound(const Timeline& a, const Timeline& b);
 
 private:
+    using Files = QHash<QString, std::pair<qint64, qint64>>; // size and modification time of every file heard
+    static Files filesOf(const Timeline& timeline);
     struct Entry {
         QByteArray what;
         Timeline timeline; // without its picture; shares the clips with the project
         std::any value;
+        Files files;
     };
     static void stopIfCanceled();
     const std::any* find(const QByteArray& what, const Timeline& timeline) const;
-    void add(const QByteArray& what, const Timeline& timeline, std::any value);
+    void add(const QByteArray& what, const Timeline& timeline, std::any value, Files files);
 
     std::vector<Entry> m_entries;
     static thread_local const Scope* t_scope;

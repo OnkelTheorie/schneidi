@@ -337,6 +337,13 @@ public:
 
     int newClipId() { return ++m_lastClipId; }
     int newLinkId() { return ++m_lastLinkId; }
+    // The last ids given out. Put back after steps that were taken back and dropped as if they had never been (an AI's
+    // edit that failed): the ids are part of the saved project, a plan runs only on exactly the state it was made on
+    struct LastIds {
+        int clip = 0, link = 0;
+    };
+    LastIds lastIds() const { return {m_lastClipId, m_lastLinkId}; }
+    void restoreLastIds(const LastIds& ids) { m_lastClipId = ids.clip, m_lastLinkId = ids.link; }
 
 signals:
     void timelineChanged();

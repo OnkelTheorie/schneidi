@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/MeasureMemo.h"
 
+#include <QDateTime>
+#include <QFileInfo>
 #include <QSet>
 
 thread_local const MeasureMemo::Scope* MeasureMemo::t_scope = nullptr;
@@ -81,14 +83,38 @@ bool MeasureMemo::sameSound(const Timeline& a, const Timeline& b)
     return sameAudio(a, b, a.nested ? *a.nested : none, b.nested ? *b.nested : none, seen);
 }
 
+MeasureMemo::Files MeasureMemo::filesOf(const Timeline& timeline)
+{
+    Files files;
+    QSet<int> seen;
+    const auto collect = [&](const auto& self, const Timeline& tl) -> void {
+        for (const Track& t : tl.audio)
+            for (const Clip& c : t.clips) {
+                if (c.isNested()) {
+                    if (!timeline.nested || seen.contains(c.sequenceId)) continue;
+                    seen.insert(c.sequenceId);
+                    if (const auto inner = timeline.nested->constFind(c.sequenceId); inner != timeline.nested->constEnd())
+                        self(self, *inner);
+                } else if (!c.mediaPath.isEmpty() && !files.contains(c.mediaPath)) {
+                    // Read now, not FileStamp's settled stamp (as AnalysisCache): one overwritten a moment ago counts
+                    const QFileInfo f(c.mediaPath);
+                    files.insert(c.mediaPath, f.exists() ? std::pair(f.size(), f.lastModified().toMSecsSinceEpoch())
+                                                         : std::pair(qint64(-1), qint64(0)));
+                }
+            }
+    };
+    collect(collect, timeline);
+    return files;
+}
+
 const std::any* MeasureMemo::find(const QByteArray& what, const Timeline& timeline) const
 {
     for (const Entry& e : m_entries)
-        if (e.what == what && sameSound(e.timeline, timeline)) return &e.value;
+        if (e.what == what && sameSound(e.timeline, timeline) && e.files == filesOf(timeline)) return &e.value;
     return nullptr;
 }
 
-void MeasureMemo::add(const QByteArray& what, const Timeline& timeline, std::any value)
+void MeasureMemo::add(const QByteArray& what, const Timeline& timeline, std::any value, Files files)
 {
     Timeline sound;
     sound.audio = timeline.audio;
@@ -97,5 +123,5 @@ void MeasureMemo::add(const QByteArray& what, const Timeline& timeline, std::any
     sound.masterLimiterDb = timeline.masterLimiterDb;
     sound.audioChannels = timeline.audioChannels;
     sound.nested = timeline.nested;
-    m_entries.push_back({what, std::move(sound), std::move(value)});
+    m_entries.push_back({what, std::move(sound), std::move(value), std::move(files)});
 }

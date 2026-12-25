@@ -272,6 +272,74 @@ void test(const QString& dir)
     CHECK(std::abs(p.timeline().masterVolumeDb - alone) < 0.001);
     stack.undo();
 
+    // Only some steps of a plan: the mix sounds different without the others, so it is measured anew - not on the UI
+    // thread, not with the numbers of the whole plan and without making the plan stale (a split gives out clip ids)
+    const QString some = QString(R"([{"op":"split","at":450},%1,%2])").arg(volume, loud);
+    const QString without = QString(R"([{"op":"split","at":450},%1])").arg(loud);
+    const double partly = onFile(without);
+    CHECK(std::abs(partly - onFile(some)) > 0.0005);
+    const auto planned = [&](const char* what) {
+        const Answer a = row(what, cli({"edit", "@app", "--plan", "--ops", some}));
+        return a.json["plan"]["id"].toString(a.json["result"]["plan"]["id"].toString());
+    };
+    const QString first = planned("plan of four steps");
+    const Answer steps = row("some of its steps", cli({"edit", "@app", "--plan_id", first, "--run", "[1,4]"}));
+    CHECK_EQ(stack.index(), before + 1);
+    CHECK(std::abs(p.timeline().masterVolumeDb - partly) < 0.001);
+    stack.undo();
+    CHECK(p.timeline() == start);
+    // The same from the chat's plan card
+    const QString second = planned("plan for the card");
+    const QJsonObject chosen{{"project", "@app"}, {"plan_id", second}, {"run", QJsonArray{1, 4}}};
+    {
+        idle(300);
+        Gap gap;
+        bool ready = false;
+        QEventLoop loop;
+        QTimer::singleShot(60000, &loop, &QEventLoop::quit);
+        server.preparePlan(chosen, [&] { ready = true, loop.quit(); });
+        CHECK(!ready);
+        loop.exec();
+        CHECK(ready);
+        const QJsonObject done = server.runForChat("edit", chosen);
+        std::printf("%-34s UI thread away %5lld ms\n", "some steps from the card", (long long)gap.worst());
+        CHECK(gap.worst() < kLimit);
+        CHECK(done["ok"].toBool());
+        CHECK_EQ(stack.index(), before + 1);
+        CHECK(std::abs(p.timeline().masterVolumeDb - partly) < 0.001);
+        stack.undo();
+    }
+
+    // An edit that fails leaves the ids as they were, too (part of the saved project: a plan made before still runs)
+    const auto ids = p.lastIds();
+    row("an edit that fails", edit(R"([{"op":"split","at":450},{"op":"split","at":-5,"clips":[99999]}])"), false);
+    CHECK_EQ(p.lastIds().clip, ids.clip);
+    CHECK_EQ(p.lastIds().link, ids.link);
+    CHECK(p.timeline() == start);
+
+    // The track of the voice gets its name while the pauses are measured: they are those of the voice, not of both
+    const Answer pauses = row("a voice track named meanwhile", edit("[" + volume + R"(,{"op":"cut_pauses"}])", [&](QProcess&) {
+        p.edit("name", [](Timeline& tl) { tl.audio[0].name = "Voice"; });
+    }));
+    const QByteArray heard = QJsonDocument(pauses.json).toJson(QJsonDocument::Compact);
+    CHECK(heard.contains(R"("threshold_db")"));
+    CHECK(heard.contains(R"("tracks":[{"threshold_db":)"));
+    CHECK(heard.contains(R"("track":"A1"}])")); // the only one
+    while (stack.index() > before) stack.undo();
+    CHECK(p.timeline() == start);
+
+    // The file written anew between the plan and its run: the new sound counts
+    const Answer old = row("plan before the file changes", cli({"edit", "@app", "--plan", "--ops",
+        QString(R"([{"op":"normalize","clips":[%1],"mode":"peak"}])").arg(takes[0])}));
+    const QString third = old.json["plan"]["id"].toString(old.json["result"]["plan"]["id"].toString());
+    const QString quiet = Check::makeMedia(dir + "/quiet.wav", {"-i", wav, "-af", "volume=-12dB", "-c:a", "pcm_s16le"});
+    CHECK(!quiet.isEmpty() && QFile::remove(wav) && QFile::rename(quiet, wav));
+    row("its run", cli({"edit", "@app", "--plan_id", third, "--run", "all"}));
+    const double gain = p.timeline().audio[1].clips[0].volumeDb;
+    std::printf("normalized by %.2f dB\n", gain);
+    CHECK(gain > 8); // the old file needed about 3 dB (the fader ends at 12)
+    stack.undo();
+
     // Another project opened meanwhile: refused, nothing of it touched
     ProjectData empty;
     empty.format = p.format();
