@@ -487,6 +487,7 @@ int main(int argc, char** argv)
         mcp.closeWriteChannel(); // no client: the server ends
         CHECK(mcp.waitForFinished(30000));
         CHECK_EQ(readFile(ad), fresh);
+        CHECK(mcp.readAllStandardOutput().trimmed().isEmpty());
 
         // The same without a record: the log (stderr) says where the old folder went, stdout stays the MCP channel
         writeFile(home + "/.claude/skills/schneidi/my-notes.md", "mine\n");
@@ -501,8 +502,8 @@ int main(int argc, char** argv)
             const QString folder = QDir::toNativeSeparators(QFileInfo(kept[0]).absolutePath());
             const QByteArray err = mcp.readAllStandardError();
             if (!CHECK(err.contains(folder.toUtf8()))) std::printf("       stderr: %s\n", err.constData());
-            CHECK(!mcp.readAllStandardOutput().contains(folder.toUtf8()));
         }
+        CHECK(mcp.readAllStandardOutput().trimmed().isEmpty());
         // ... and `setup claude` says it in its answer
         writeFile(home + "/.claude/skills/schneidi/my-notes-2.md", "mine\n");
         const Run over = setup({"claude", "--only", "code"}, true);
@@ -511,7 +512,6 @@ int main(int argc, char** argv)
         CHECK(!backup.isEmpty() && QFile::exists(backup + "/my-notes-2.md"));
         // Nothing of the user's in it: no backup, none named
         CHECK(!setup({"claude", "--only", "code"}, true).out["claude_code"].toObject().contains("skill_backup"));
-        CHECK(mcp.readAllStandardOutput().trimmed().isEmpty());
     }
 
     // --remove: entry, skill and Desktop entry gone, the rest of the Desktop config stays
