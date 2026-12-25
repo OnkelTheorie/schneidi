@@ -119,6 +119,8 @@ public:
         int64_t from = 0;        // timeline frame of output frame 0
         int audioBits = 0;       // integer sample formats: rounded to this many bits (0 = the full format)
         int parallel = 1;        // frames rendered at once
+        // Smart render: what the files are, as far as the caller knows it already; nullptr = the writer finds out
+        std::shared_ptr<Video::SourceFactsCache> facts;
     };
     // Can the writer write this? videoCodec empty = audio only, pixFmt "vaapi" = upload to the card. why: what does not
     // fit, for the user ("the .webm container cannot hold libx264 video"). libx264/libx265 count also when only the

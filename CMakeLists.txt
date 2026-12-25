@@ -409,6 +409,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/engine/Licenses.h         src/engine/Licenses.cpp
     src/engine/video/Reader.h     src/engine/video/Reader.cpp
     src/engine/video/Scan.h       src/engine/video/Scan.cpp
+    src/engine/video/SourceFacts.h src/engine/video/SourceFacts.cpp src/engine/Parallel.h
     src/engine/video/Hardware.h   src/engine/video/Hardware.cpp
     src/engine/video/Thumbnails.h src/engine/video/Thumbnails.cpp
     src/engine/audio/Mixer.h      src/engine/audio/Mixer.cpp

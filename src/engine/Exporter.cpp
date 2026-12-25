@@ -25,6 +25,7 @@
 #include "engine/MemoryRelease.h"
 #include "engine/OpenMedia.h"
 #include "engine/MediaProbe.h"
+#include "engine/Parallel.h"
 #include "engine/SmartRender.h"
 #include "engine/Stabilizer.h"
 #include "engine/audio/Mixer.h"
@@ -33,6 +34,7 @@
 #include "engine/picture/Renderer.h"
 #include "engine/picture/gpu/Gpu.h"
 #include "engine/video/Reader.h"
+#include "engine/video/SourceFacts.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -118,6 +120,68 @@ bool tenBitFormat(const QString& pixFmt)
 {
     const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(av_get_pix_fmt(pixFmt.toUtf8().constData()));
     return d && d->comp[0].depth > 8;
+}
+
+constexpr int kFilesAtOnce = 6; // files whose headers are read at once
+
+// A file as the memory estimate of a render counts it (Exporter::decodedSourceBytes)
+struct SourceSize {
+    QSize size;           // empty: no video decoder (sound, stills)
+    bool software = true; // decodes in software: pictures per decoder thread too
+};
+
+// From the container's stream description only: no decoder opened, nothing decoded, no graphics card device
+SourceSize sourceSize(const QString& path)
+{
+    SourceSize src;
+    AVFormatContext* fmt = nullptr;
+    if (MediaProbe::isAudioFile(path) || OpenMedia::input(&fmt, path.toUtf8().constData()) < 0) return src;
+    const char* demuxer = fmt->iformat ? fmt->iformat->name : "";
+    const bool picture = std::strstr(demuxer, "image2") || std::strstr(demuxer, "_pipe");
+    const int v = picture ? -1 : av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    // MPEG-TS/M2TS (a camera's or recorder's .ts/.m2ts) name no picture size before their stream analysis:
+    // a short one then (the first 1 MB, half a second), else counted as 1080p - never as nothing
+    if (v >= 0 && fmt->streams[v]->codecpar->width <= 0
+        && !(fmt->streams[v]->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
+        fmt->probesize = 1 << 20;
+        fmt->max_analyze_duration = AV_TIME_BASE / 2;
+        avformat_find_stream_info(fmt, nullptr);
+    }
+    if (v >= 0) {
+        const AVCodecParameters* par = fmt->streams[v]->codecpar;
+        const bool cover = fmt->streams[v]->disposition & AV_DISPOSITION_ATTACHED_PIC;
+        if (!cover) {
+            const bool known = par->width > 0 && par->height > 0;
+            src.size = known ? QSize(par->width, par->height) : QSize(1920, 1080);
+            src.software = !known || !Video::likelyHardware(par);
+        }
+    }
+    avformat_close_input(&fmt);
+    return src;
+}
+
+// The threads of a render that leaves them to schneidi (Exporter::automaticThreads), with the sizes of the files [from,
+// to) shows: opens them, several at once (not in the GUI thread; a slow disk or share takes its time per file)
+Exporter::ThreadChoice sourceThreads(const Timeline& tl, int from, int to, QSize output, qint64 available,
+                                     const std::atomic<bool>& cancel)
+{
+    QStringList files;
+    Exporter::decodedSourceBytes(tl, from, to, [&files](const QString& path) {
+        if (!files.contains(path)) files << path;
+        return QSize();
+    });
+    std::vector<SourceSize> sizes(size_t(files.size()));
+    Parallel::forEach(int(files.size()), std::min(kFilesAtOnce, Exporter::availableThreads()), &cancel,
+                      [&](int i) { sizes[size_t(i)] = sourceSize(files.at(i)); });
+    QHash<QString, SourceSize> known;
+    for (int i = 0; i < files.size(); ++i) known.insert(files.at(i), sizes[size_t(i)]);
+    const qint64 sources =
+        Exporter::decodedSourceBytes(tl, from, to, [&](const QString& path) { return known.value(path).size; });
+    const qint64 perThread = Exporter::sourceBytesPerThread(tl, from, to, [&](const QString& path) {
+        const SourceSize src = known.value(path);
+        return src.software ? src.size : QSize();
+    });
+    return Exporter::automaticThreads(Exporter::availableThreads(), output, available, sources, perThread);
 }
 
 std::atomic<int> g_running{0}; // running exports (m_timer runs exactly then)
@@ -658,64 +722,13 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
     const FrameRate rate = s.rate.num > 0 && s.rate.den > 0 ? s.rate : s.format.rate;
     const bool convertRate = rate != s.format.rate && !s.videoCodec.isEmpty();
     const qint64 available = s.videoCodec.isEmpty() ? 0 : SystemMemory::read().available;
-    ThreadChoice automatic{availableThreads(), false};
-    if (s.threads <= 0 && available > 0) {
-        // Each file once: its picture size and whether it would decode in software (pictures per decoder thread)
-        struct Source {
-            QSize size;
-            bool software = true;
-        };
-        QHash<QString, Source> known;
-        auto source = [&known](const QString& path) -> const Source& {
-            auto it = known.find(path);
-            if (it != known.end()) return *it;
-            Source src;
-            // The container's stream description only: no decoder opened, nothing decoded, no graphics card
-            // device (start() runs on the GUI thread; opening every file there blocked it 115-140 ms for 24 clips)
-            AVFormatContext* fmt = nullptr;
-            if (!MediaProbe::isAudioFile(path) && OpenMedia::input(&fmt, path.toUtf8().constData()) >= 0) {
-                const char* demuxer = fmt->iformat ? fmt->iformat->name : "";
-                const bool picture = std::strstr(demuxer, "image2") || std::strstr(demuxer, "_pipe");
-                const int v = picture ? -1 : av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
-                // MPEG-TS/M2TS (a camera's or recorder's .ts/.m2ts) name no picture size before their stream analysis:
-                // a short one then (the first 1 MB, half a second), else counted as 1080p - never as nothing
-                if (v >= 0 && fmt->streams[v]->codecpar->width <= 0
-                    && !(fmt->streams[v]->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
-                    fmt->probesize = 1 << 20;
-                    fmt->max_analyze_duration = AV_TIME_BASE / 2;
-                    avformat_find_stream_info(fmt, nullptr);
-                }
-                if (v >= 0) {
-                    const AVCodecParameters* par = fmt->streams[v]->codecpar;
-                    const bool cover = fmt->streams[v]->disposition & AV_DISPOSITION_ATTACHED_PIC;
-                    if (!cover) {
-                        const bool known = par->width > 0 && par->height > 0;
-                        src.size = known ? QSize(par->width, par->height) : QSize(1920, 1080);
-                        src.software = !known || !Video::likelyHardware(par);
-                    }
-                }
-                avformat_close_input(&fmt);
-            }
-            return *known.insert(path, src);
-        };
-        const qint64 sources = decodedSourceBytes(scaled, m_from, m_from + m_length,
-                                                  [&](const QString& path) { return source(path).size; });
-        const qint64 perThread = sourceBytesPerThread(scaled, m_from, m_from + m_length, [&](const QString& path) {
-            const Source& src = source(path);
-            return src.software ? src.size : QSize();
-        });
-        automatic = automaticThreads(availableThreads(), out.size(), available, sources, perThread);
-    }
-    const int threads = s.threads > 0 ? s.threads : automatic.threads;
-    m_threadsLowMemory = s.threads <= 0 && automatic.lowMemory;
-    m_availableBytes = available;
-    m_shortLookahead = (s.threads <= 0 && lowMemoryLookahead(availableThreads(), automatic))
-                       || shortLookahead(out.size(), available);
     m_settings = s;
     m_convertRate = convertRate;
     m_sampleFormat = sampleFormat;
-    m_threads = threads;
-    m_frames = parallelFrames(scaled, threads); // effects on left-out tracks do not count
+    m_availableBytes = available;
+    // (chosen in the build thread, for the sources' sizes: sourceThreads)
+    m_threads = s.threads > 0 ? s.threads : availableThreads();
+    m_threadsLowMemory = m_shortLookahead = false;
     m_target = s.path;
     m_subtitles = std::move(subtitles);
     m_textTracks.clear();
@@ -867,7 +880,7 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
     auto graph = std::make_shared<Graph>();
     // The GPU's surface on this thread (the renderer is made in the build thread), also while the app still defers it
     Picture::Gpu::Service::prepare(true);
-    const int from = m_from, length = m_length, frames = m_frames;
+    const int from = m_from, length = m_length;
     m_buildCancel = std::make_shared<std::atomic<bool>>(false);
     std::optional<Timeline> mixed;
     if (sound) mixed = tl;
@@ -889,12 +902,21 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
     // made then is never used (its finished() is stale).
     m_build = QThread::create([graph, cancel = m_buildCancel, scaled = std::move(scaled), mixed = std::move(mixed),
                                tapTracks = std::move(tapTracks), out, s,
-                               threads, from, length, frames, rate, convertRate, smart, audioChannels, copy = m_copy] {
+                               from, length, rate, convertRate, smart, audioChannels, available, copy = m_copy] {
         Graph& g = *graph;
         {
-            if (smart) g.copy = SmartRender::withinCap(copy, s.maxBitrateK, cancel.get());
+            g.threads = {s.threads > 0 ? s.threads : availableThreads(), false};
+            if (s.threads <= 0 && available > 0)
+                g.threads = sourceThreads(scaled, from, from + length, out.size(), available, *cancel);
+            if (*cancel) return;
+            const int threads = g.threads.threads;
+            g.frames = parallelFrames(scaled, threads); // effects on left-out tracks do not count
+            g.facts = std::make_shared<Video::SourceFactsCache>();
+            if (smart) g.copy = SmartRender::withinCap(copy, s.maxBitrateK, std::min(kFilesAtOnce, threads), cancel.get());
             if (!g.copy.isEmpty())
-                if (const int cs = SmartRender::colorspace(g.copy, s.videoCodec, out.size(), cancel.get()); cs > 0)
+                if (const int cs = SmartRender::colorspace(g.copy, s.videoCodec, out.size(), *g.facts, threads,
+                                                           cancel.get());
+                    cs > 0)
                     g.colorspace = cs;
             if (*cancel) return;
             if (!s.videoCodec.isEmpty()) {
@@ -907,7 +929,8 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
                 po.rangeEnd = from + length - 1;
                 po.subtitles = s.burnSubtitles;
                 po.decoderThreads = threads;
-                po.parallelFrames = frames;
+                po.parallelFrames = g.frames;
+                po.facts = g.facts;
                 po.overlay = s.overlay;
                 g.renderer = std::make_shared<Picture::Renderer>(scaled, po);
             }
@@ -935,6 +958,12 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
             fail(graph->error);
             return;
         }
+        m_threads = graph->threads.threads;
+        m_threadsLowMemory = m_settings.threads <= 0 && graph->threads.lowMemory;
+        m_shortLookahead = (m_settings.threads <= 0 && lowMemoryLookahead(availableThreads(), graph->threads))
+                           || shortLookahead(m_outSize, m_availableBytes);
+        m_frames = graph->frames;
+        m_facts = std::move(graph->facts);
         m_renderer = std::move(graph->renderer);
         m_mixer = std::move(graph->mixer);
         m_colorspace = (m_hdrTransfer || m_outputColor != OutputColorSpace::Auto) ? 2020 : graph->colorspace; // (BT.2020 primaries + matrix)
@@ -1261,6 +1290,7 @@ bool Exporter::startWriter(const QString& codec, QString* error)
         if (codec.endsWith("_vaapi")) w.hwDevice = HardwareEncoders::vaapiDevice();
         ExportWriter::Own o;
         o.renderer = m_renderer;
+        o.facts = m_facts;
         o.mixer = m_mixer;
         if (m_mixer && m_mixer->tapCount() > 0) {
             w.mixName = T("Mischung");
@@ -1656,6 +1686,7 @@ void Exporter::cleanup()
     m_writer.reset(); // stops its threads and render workers, releases every frame before the renderer goes
     m_copy.clear();
     m_renderer.reset();
+    m_facts.reset();
     m_mixer.reset();
     Picture::releasePools();
     MemoryRelease::requestRelease(); // the app gives the heap back once nothing renders any more

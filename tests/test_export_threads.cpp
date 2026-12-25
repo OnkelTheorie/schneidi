@@ -344,10 +344,10 @@ void testMemoryRender(const QString& dir)
         QObject::connect(&ex, &Exporter::finished, &loop, [&](bool, const QString&) { loop.quit(); });
         QString error;
         if (!CHECK(ex.start(tl, s, &error))) return;
-        *used = ex.threads();
-        *low = ex.threadsLowMemory();
         QTimer::singleShot(120000, &loop, &QEventLoop::quit);
         loop.exec();
+        *used = ex.threads();
+        *low = ex.threadsLowMemory();
     };
     // x264 writes its settings into the stream (SEI): the lookahead it used
     auto lookahead = [&] {

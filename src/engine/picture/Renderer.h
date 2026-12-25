@@ -45,6 +45,10 @@
 #include <functional>
 #include <memory>
 
+namespace Video {
+class SourceFactsCache;
+}
+
 namespace OutputColor {
 struct Target;
 }
@@ -145,6 +149,9 @@ struct Options {
     // gone, the file moved). Called from a rendering thread, at most once per attempt (a lost source is tried again
     // after the next seek or play start: Renderer::retryLost).
     std::function<void(const QString& path)> sourceLost;
+    // What the files' picture streams are, shared with whoever else asks for it (the export's writer); unset = the
+    // renderer keeps its own
+    std::shared_ptr<Video::SourceFactsCache> facts;
 
     QSize outputSize() const { return output.isEmpty() ? format.size() : output; }
 };

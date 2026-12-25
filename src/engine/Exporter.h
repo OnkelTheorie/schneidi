@@ -24,6 +24,9 @@
 namespace Audio {
 class Mixer;
 }
+namespace Video {
+class SourceFactsCache;
+}
 class ExportWriter;
 class QSaveFile;
 class QThread;
@@ -224,9 +227,9 @@ public:
     // After start(): effects the render leaves out because this version does not have them (frei0r/LADSPA plugins of
     // older projects, ids of newer versions); only those of what is written (picture, sound)
     const QVector<Picture::SkippedEffect>& skippedEffects() const { return m_skipped; }
-    // After start(): processor threads the render uses (also caps the frames rendered at once)
+    // After started(): processor threads the render uses (also caps the frames rendered at once)
     int threads() const { return m_threads; }
-    // After start(): threads() is lower than the processors because of the RAM available (automaticThreads); x264
+    // After started(): threads() is lower than the processors because of the RAM available (automaticThreads); x264
     // then also looks fewer frames ahead
     bool threadsLowMemory() const { return m_threadsLowMemory; }
     // After finished(): share of the frames copied by smart render (0 = everything encoded)
@@ -295,6 +298,9 @@ private:
         int colorspace = 709;
         QVector<SmartRender::Span> copy; // of m_copy what is worth a look (SmartRender::withinCap)
         int length = 0;
+        ThreadChoice threads; // for the RAM and the sources (ExportSettings::threads 0), else as asked for
+        int frames = 1;       // rendered at once
+        std::shared_ptr<Video::SourceFactsCache> facts; // the files looked at so far, for renderer and writer
         QString error;
     };
     QThread* m_build = nullptr;
@@ -325,6 +331,7 @@ private:
     ExportSettings m_settings;
     bool m_convertRate = false;
     std::shared_ptr<Picture::Renderer> m_renderer;
+    std::shared_ptr<Video::SourceFactsCache> m_facts; // what the render knows of its files (also smart render's writer)
     std::shared_ptr<Audio::Mixer> m_mixer;
     QStringList m_stemNames; // separate audio tracks tapped on m_mixer
     // HDR passed through (ExportSettings::hdr with a 10-bit format) or converted output color space (Hlg/Pq):

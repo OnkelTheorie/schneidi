@@ -262,6 +262,8 @@ QVector<TransitionSpan> transitions(const Track& track, const SourceLength& sour
 // The spans of transitions() that cover `frame`, asking sourceLength only for the clips around it (a source length
 // can mean opening the file: the first frame of a project with many dissolves waited for all of them)
 QVector<TransitionSpan> transitionsAt(const Track& track, int frame, const SourceLength& sourceLength);
+// The same for the frames first..last: every span that covers one of them
+QVector<TransitionSpan> transitionsIn(const Track& track, int first, int last, const SourceLength& sourceLength);
 
 // Fade handle ramp (0..1, linear) at clip frame t (from clip start); fades limited to the clip length.
 // Video uses the value as opacity, audio as a sine curve (audioFadeGain).

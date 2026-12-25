@@ -10,6 +10,7 @@
 #include "engine/encoder/h264/H264Encoder.h"
 #include "engine/picture/Renderer.h"
 #include "engine/video/Reader.h"
+#include "engine/video/SourceFacts.h"
 
 #include <QDir>
 #include <QFile>
@@ -24,7 +25,9 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 extern "C" {
@@ -574,6 +577,15 @@ struct ExportWriter::Impl {
             }
             work.notify_all();
         }
+        // The range goes on to b: the frames in flight stay, the workers never run dry
+        void extend(int b)
+        {
+            {
+                std::lock_guard lock(mutex);
+                end = std::max(end, b);
+            }
+            work.notify_all();
+        }
         void loop()
         {
             for (;;) {
@@ -1020,6 +1032,7 @@ struct ExportWriter::Impl {
         double fps = 0;
         int64_t firstPts = AV_NOPTS_VALUE;
         std::shared_ptr<AVCodecParameters> params; // the stream after the bit stream filter
+        Video::FileGeneration generation; // the file opened here
         std::deque<AVPacket*> ready;
         bool eof = false;
         ~Source()
@@ -1080,43 +1093,123 @@ struct ExportWriter::Impl {
         }
     };
     std::map<QString, std::unique_ptr<Source>> sources; // nullptr = does not fit, encode
+    struct Opened {
+        std::unique_ptr<Source> source; // nullptr = does not fit
+        QString why;                    // ... for the log
+    };
+
+    // Opens the files of the spans ahead of the fetch thread (20-60 ms each), a few at once and at most kWindow files
+    // before it needs them
+    struct Ahead {
+        static constexpr int kThreads = 4, kWindow = 6;
+        std::vector<QString> files; // each once, as the spans come
+        std::vector<std::thread> threads;
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::map<QString, Opened> done;
+        size_t next = 0, wanted = 0; // index of the file opened next, asked for last
+        bool quit = false;
+
+        ~Ahead()
+        {
+            {
+                std::lock_guard lock(mutex);
+                quit = true;
+            }
+            changed.notify_all();
+            for (std::thread& t : threads) t.join();
+        }
+        void loop(Impl* d)
+        {
+            std::unique_lock lock(mutex);
+            for (;;) {
+                changed.wait(lock, [this] { return quit || next >= files.size() || next <= wanted + kWindow; });
+                if (quit || d->stop || next >= files.size()) {
+                    changed.notify_all(); // (take() waits for a file nobody begins any more)
+                    return;
+                }
+                const QString path = files[next++];
+                lock.unlock();
+                Opened o = d->openSource(path);
+                lock.lock();
+                done[path] = std::move(o);
+                changed.notify_all();
+            }
+        }
+        // The file at index i (each is taken once), waiting for it; nullopt = stopped before it was begun
+        std::optional<Opened> take(size_t i, const std::atomic<bool>& stop)
+        {
+            std::unique_lock lock(mutex);
+            wanted = std::max(wanted, i);
+            changed.notify_all();
+            changed.wait(lock, [&] { return done.contains(files[i]) || (stop && i >= next); });
+            const auto it = done.find(files[i]);
+            if (it == done.end()) return std::nullopt;
+            Opened o = std::move(it->second);
+            done.erase(it);
+            return o;
+        }
+    };
+    std::unique_ptr<Ahead> ahead;
+
+    void openAhead()
+    {
+        std::vector<QString> files;
+        for (const SmartRender::Span& span : s.copy)
+            if (std::find(files.begin(), files.end(), span.file) == files.end()) files.push_back(span.file);
+        const int threads = std::min({Ahead::kThreads, int(files.size()) - 1, ownThreads()});
+        if (threads < 1) return;
+        ahead = std::make_unique<Ahead>();
+        ahead->files = std::move(files);
+        for (int t = 0; t < threads; ++t) {
+            try {
+                ahead->threads.emplace_back([this, a = ahead.get()] { a->loop(this); });
+            } catch (const std::system_error&) { // no more threads: fewer, or the fetch thread opens them itself
+                break;
+            }
+        }
+        if (ahead->threads.empty()) ahead.reset();
+    }
 
     Source* sourceFor(const QString& path)
     {
         auto it = sources.find(path);
         if (it != sources.end()) return it->second.get();
-        auto src = openSource(path);
-        Source* result = src.get();
-        sources.emplace(path, std::move(src));
+        std::optional<Opened> opened;
+        if (ahead) {
+            const auto at = std::find(ahead->files.begin(), ahead->files.end(), path);
+            if (at != ahead->files.end()) opened = ahead->take(size_t(at - ahead->files.begin()), stop);
+        }
+        if (stop) return nullptr;
+        if (!opened) opened = openSource(path);
+        if (!opened->source)
+            qInfo("Export: smart render encodes %s (%s)", qPrintable(QFileInfo(path).fileName()), qPrintable(opened->why));
+        Source* result = opened->source.get();
+        sources.emplace(path, std::move(opened->source));
         return result;
     }
 
-    std::unique_ptr<Source> openSource(const QString& path)
+    // Any thread (reads only what is set before the threads start)
+    Opened openSource(const QString& path) const
     {
         // What the render path makes of the file (frame rate guess, color, rotation): the copy must show
         // the same pictures
-        Video::Info info;
-        AVCodecID codec = AV_CODEC_ID_NONE;
-        AVFieldOrder fields = AV_FIELD_UNKNOWN;
-        {
-            Video::Reader::Options o;
-            o.threads = 1;
-            o.hardware = false;
-            o.deinterlace = false; // the pictures as the packets hold them
+        const std::shared_ptr<const Video::SourceFacts> facts = o.facts->of(path);
+        if (!facts->ok) return {nullptr, facts->error};
+        const Video::Info& info = facts->info;
+        const auto codec = AVCodecID(facts->codecId);
+        auto fields = AVFieldOrder(info.fieldOrder);
+        // Not stated by the stream: the decoder's flag on the first picture. Interlaced pictures are deinterlaced
+        // everywhere else (Video::Reader::Options::deinterlace): copied packets would put the woven fields back
+        if (fields == AV_FIELD_UNKNOWN && codec == codecId) {
+            Video::Reader::Options ro;
+            ro.threads = 1;
+            ro.hardware = false;
+            ro.deinterlace = false; // the pictures as the packets hold them
             QString error;
-            auto reader = Video::Reader::open(path, o, &error);
-            if (!reader) {
-                qInfo("Export: smart render encodes %s (%s)", qPrintable(QFileInfo(path).fileName()), qPrintable(error));
-                return nullptr;
-            }
-            info = reader->info();
-            const AVCodecParameters* par = reader->container()->streams[info.index]->codecpar;
-            codec = par->codec_id;
-            fields = par->field_order;
-            // Not stated by the stream: the decoder's flag on the first picture. Interlaced pictures are deinterlaced
-            // everywhere else (Video::Reader::Options::deinterlace): copied packets would put the woven fields back
-            if (fields == AV_FIELD_UNKNOWN && codec == codecId)
-                if (const auto first = reader->picture(0); first && !first->progressive) fields = AV_FIELD_TT;
+            const auto reader = Video::Reader::open(path, ro, &error);
+            if (!reader) return {nullptr, error};
+            if (const auto first = reader->picture(0); first && !first->progressive) fields = AV_FIELD_TT;
         }
         auto why = [&]() -> const char* {
             if (codec != codecId) return "other codec";
@@ -1131,19 +1224,17 @@ struct ExportWriter::Impl {
             if (fields != AV_FIELD_PROGRESSIVE && fields != AV_FIELD_UNKNOWN) return "interlaced";
             return nullptr;
         };
-        if (const char* reason = why()) {
-            qInfo("Export: smart render encodes %s (%s)", qPrintable(QFileInfo(path).fileName()), reason);
-            return nullptr;
-        }
+        if (const char* reason = why()) return {nullptr, QString::fromLatin1(reason)};
         auto src = std::make_unique<Source>();
         const QByteArray file = path.toUtf8();
-        auto cannot = [&](const char* what) {
-            qInfo("Export: smart render encodes %s (%s)", qPrintable(QFileInfo(path).fileName()), what);
-            return nullptr;
-        };
+        const auto cannot = [](const char* what) { return Opened{nullptr, QString::fromLatin1(what)}; };
         if (OpenMedia::input(&src->fmt, file.constData()) < 0
             || avformat_find_stream_info(src->fmt, nullptr) < 0 || info.index >= int(src->fmt->nb_streams))
             return cannot("cannot be opened");
+        // Written anew since the look at it: all of the above is about another file. Asked after the opening, so the
+        // file held open here is the one looked at
+        if (Video::FileGeneration::of(path) != facts->generation) return cannot("file changed meanwhile");
+        src->generation = facts->generation;
         src->index = info.index;
         AVStream* st = src->fmt->streams[info.index];
         src->fps = av_q2d(info.frameRate);
@@ -1155,7 +1246,7 @@ struct ExportWriter::Impl {
         if (av_bsf_init(src->bsf) < 0) return cannot("bitstream filter failed");
         src->params = std::shared_ptr<AVCodecParameters>(avcodec_parameters_alloc(),
                                                           [](AVCodecParameters* p) { avcodec_parameters_free(&p); });
-        if (!src->params || avcodec_parameters_copy(src->params.get(), src->bsf->par_out) < 0) return nullptr;
+        if (!src->params || avcodec_parameters_copy(src->params.get(), src->bsf->par_out) < 0) return cannot("out of memory");
         src->params->codec_tag = 0;
         // As the Reader: frame 0 is the first key frame
         for (int n = 0; n < 500 && src->firstPts == AV_NOPTS_VALUE; ++n) {
@@ -1167,7 +1258,7 @@ struct ExportWriter::Impl {
             av_packet_unref(src->pkt);
         }
         av_seek_frame(src->fmt, -1, 0, AVSEEK_FLAG_BACKWARD);
-        return src;
+        return {std::move(src), {}};
     }
 
     // Sound of output frame i (frames come in order) appended to pcm
@@ -1182,21 +1273,29 @@ struct ExportWriter::Impl {
         return true;
     }
 
-    // Output frames [a, b) encoded: the timeline from a, one new encoder for the piece
-    bool encodePiece(int a, int b)
+    // Output frames from pos up to b are encoded: they go on the piece begun last or, after a copied GOP, begin a new
+    // one (a new encoder). Handed over but for the last `keep` of them: the workers render those while the caller
+    // looks at the next file, and a call with a later b goes on without them ever waiting for work.
+    bool pieceOpen = false, pieceBegins = false; // ... and none of its pictures handed over yet
+    bool encodeTo(int& pos, int b, int keep = 0)
     {
-        if (b <= a || stop) return !stop;
+        if (b <= pos || stop) return !stop;
         // The pictures from the pump, the sound in order (nextSound)
-        pump->run(a, b);
-        for (int i = a; i < b && !stop; ++i) {
+        if (pieceOpen) {
+            pump->extend(b);
+        } else {
+            pump->run(pos, b);
+            pieceOpen = pieceBegins = true;
+        }
+        for (; pos < b - keep && !stop; ++pos) {
             Item item;
-            item.picture = pump->take(i);
+            item.picture = pump->take(pos);
             if (!item.picture) {
-                if (!stop) fail(noFrame(i));
+                if (!stop) fail(noFrame(pos));
                 return false;
             }
-            item.restart = i == a;
-            if (!nextSound(i, item.pcm) || !push(std::move(item))) return false;
+            item.restart = std::exchange(pieceBegins, false);
+            if (!nextSound(pos, item.pcm) || !push(std::move(item))) return false;
         }
         return !stop;
     }
@@ -1254,14 +1353,16 @@ struct ExportWriter::Impl {
         if (!g.whole) g.why = "gap before the next key frame";
     }
 
-    // Copy what fits of span. `pos` = first output frame not written yet: what comes before a copied GOP is encoded
-    // only once that GOP is known to fit, in one piece from pos on (clips before it, refused GOPs). A piece is a new
-    // encoder and new work for the picture workers: one per clip cost a third of an export's time. What does not fit
-    // stays behind pos, for the next copied GOP or the end.
+    // Copy what fits of span. `pos` = first output frame not written yet. What comes before a copied GOP is one piece
+    // (clips before it, refused GOPs): a piece is a new encoder and new work for the picture workers, one per clip cost
+    // a third of an export's time. What does not fit stays behind pos, for the next span, copied GOP or the end.
     bool copySpan(const SmartRender::Span& span, int& pos)
     {
+        // Up to this span nothing is copied any more: encoded now, not only once a later GOP turned out to fit (a cut
+        // of 30 recordings without one looked at all of them before its first picture)
+        if (!encodeTo(pos, span.from, pump->window)) return false;
         Source* src = sourceFor(span.file);
-        if (!src) return true;
+        if (!src) return !stop;
         const int64_t s0 = span.sourceFrame, s1 = s0 + (span.to - span.from);
         src->seek(s0);
         AVPacket* p = nullptr;
@@ -1283,6 +1384,14 @@ struct ExportWriter::Impl {
             AVPacket* next = nullptr;
             readGop(*src, p, *g, next, s1);
             p = next;
+            // Written over in place while it is open: these packets may be another video's. Asked after they are read
+            // (a file replaced by a new one of its name does not matter here, but is not told apart: encoded too; one
+            // that is only gone stays readable here, and nobody else could open it)
+            const auto now = Video::FileGeneration::of(span.file);
+            if (g->whole && now.size >= 0 && now != src->generation) {
+                g->whole = false;
+                g->why = "file changed meanwhile";
+            }
             if (g->whole && s.maxBitrateK > 0) { // "Web" quality: a copy must stay below the cap like the encoder
                 int64_t bytes = 0;
                 for (const AVPacket* q : g->packets) bytes += q->size;
@@ -1296,7 +1405,7 @@ struct ExportWriter::Impl {
                     qInfo("Export: smart render encodes %s from %d (%s)", qPrintable(QFileInfo(span.file).fileName()), out, g->why);
                 break;
             }
-            if (!encodePiece(pos, out)) {
+            if (!encodeTo(pos, out)) {
                 av_packet_free(&p);
                 return false;
             }
@@ -1310,6 +1419,7 @@ struct ExportWriter::Impl {
                 q->duration = 1;
             }
             item.packets = std::move(g->packets);
+            pieceOpen = false;
             for (int i = 0; i < item.frames; ++i)
                 if (!nextSound(out + i, item.pcm)) {
                     freeItem(item);
@@ -1333,13 +1443,15 @@ struct ExportWriter::Impl {
     {
         int pos = 0;
         bool ok = true;
+        openAhead();
         for (const SmartRender::Span& span : s.copy) {
             if (!ok || stop) break;
             const int from = std::max(span.from, pos), to = std::min(span.to, s.length);
             if (from >= to) continue;
             ok = copySpan({from, to, span.file, span.sourceFrame + (from - span.from)}, pos);
         }
-        if (ok) encodePiece(pos, s.length);
+        ahead.reset();
+        if (ok) encodeTo(pos, s.length);
         sources.clear();
     }
 
@@ -2431,6 +2543,7 @@ ExportWriter::ExportWriter(const Settings& s, Own own) : d(std::make_unique<Impl
         d->sound = soundFormat(d->sampleFmt);
         d->sampleBytes = av_get_bytes_per_sample(d->sampleFmt);
     }
+    if (!d->o.facts) d->o.facts = std::make_shared<Video::SourceFactsCache>();
     const int parallel = std::max(1, d->o.parallel);
     d->queueMax = size_t(std::clamp(parallel, 2, 8));
     if (AVMediaType type; !encoderKind(s.videoCodec, &d->codecId, &type)) d->codecId = AV_CODEC_ID_NONE;

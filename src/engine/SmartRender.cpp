@@ -6,10 +6,13 @@
 #include "core/MediaAspect.h"
 #include "engine/ColorTransform.h"
 #include "engine/OpenMedia.h"
-#include "engine/video/Reader.h"
+#include "engine/Parallel.h"
+#include "engine/video/SourceFacts.h"
 
 #include <QFileInfo>
 #include <QHash>
+#include <QSet>
+#include <QStringList>
 
 #include <algorithm>
 #include <cmath>
@@ -45,23 +48,21 @@ bool plain(const Clip& c)
 
 namespace SmartRender {
 
-int colorspace(const QVector<Span>& spans, const QString& videoCodec, QSize size, const std::atomic<bool>* cancel)
+int colorspace(const QVector<Span>& spans, const QString& videoCodec, QSize size, Video::SourceFactsCache& facts,
+               int threads, const std::atomic<bool>* cancel)
 {
     const AVCodec* encoder = avcodec_find_encoder_by_name(videoCodec.toUtf8().constData());
     if (!encoder) return 0;
     QHash<QString, int> frames;
     for (const Span& s : spans) frames[s.file] += s.to - s.from;
+    facts.prepare(frames.keys(), threads, cancel);
+    if (cancel && cancel->load()) return 0;
     QHash<int, int> votes;
     for (auto it = frames.cbegin(); it != frames.cend(); ++it) {
-        if (cancel && cancel->load()) return 0;
-        Video::Reader::Options o;
-        o.threads = 1;
-        o.hardware = false;
-        auto reader = Video::Reader::open(it.key(), o);
-        if (!reader) continue;
-        const Video::Info& info = reader->info();
-        const AVCodecParameters* par = reader->container()->streams[info.index]->codecpar;
-        if (par->codec_id != encoder->id || QSize(info.width, info.height) != size) continue;
+        const std::shared_ptr<const Video::SourceFacts> file = facts.of(it.key());
+        if (!file->ok) continue;
+        const Video::Info& info = file->info;
+        if (file->codecId != int(encoder->id) || QSize(info.width, info.height) != size) continue;
         if (info.colorspace == 601 || info.colorspace == 709) votes[info.colorspace] += it.value();
     }
     int best = 0;
@@ -70,36 +71,37 @@ int colorspace(const QVector<Span>& spans, const QString& videoCodec, QSize size
     return best;
 }
 
-QVector<Span> withinCap(const QVector<Span>& spans, int maxBitrateK, const std::atomic<bool>* cancel)
+QVector<Span> withinCap(const QVector<Span>& spans, int maxBitrateK, int threads, const std::atomic<bool>* cancel)
 {
     if (maxBitrateK <= 0) return spans;
     // A calm GOP of a file somewhat above the cap may still fit, one of a file this far above hardly
     constexpr double kFarAbove = 1.5;
-    QHash<QString, bool> fits;
-    QVector<Span> out;
-    for (const Span& s : spans) {
-        if (cancel && cancel->load()) return {};
-        auto it = fits.constFind(s.file);
-        if (it == fits.cend()) {
-            int64_t rate = 0; // bit/s of the first picture stream, 0 = not told
-            AVFormatContext* fmt = nullptr;
-            if (OpenMedia::input(&fmt, s.file.toUtf8().constData()) >= 0) {
-                for (unsigned i = 0; i < fmt->nb_streams; ++i) {
-                    const AVStream* st = fmt->streams[i];
-                    if (st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO || (st->disposition & AV_DISPOSITION_ATTACHED_PIC)) continue;
-                    rate = st->codecpar->bit_rate;
-                    break;
-                }
-                avformat_close_input(&fmt);
-            }
-            const bool fit = double(rate) <= kFarAbove * 1000 * maxBitrateK;
-            if (!fit)
-                qInfo("Export: smart render encodes %s (%lld kbit/s, far above the cap of %d)",
-                      qPrintable(QFileInfo(s.file).fileName()), static_cast<long long>(rate / 1000), maxBitrateK);
-            it = fits.insert(s.file, fit);
+    QStringList files;
+    for (const Span& s : spans)
+        if (!files.contains(s.file)) files << s.file;
+    std::vector<int64_t> rates(size_t(files.size()), 0); // bit/s of the first picture stream, 0 = not told
+    Parallel::forEach(int(files.size()), threads, cancel, [&](int i) {
+        AVFormatContext* fmt = nullptr;
+        if (OpenMedia::input(&fmt, files.at(i).toUtf8().constData()) < 0) return;
+        for (unsigned k = 0; k < fmt->nb_streams; ++k) {
+            const AVStream* st = fmt->streams[k];
+            if (st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO || (st->disposition & AV_DISPOSITION_ATTACHED_PIC)) continue;
+            rates[size_t(i)] = st->codecpar->bit_rate;
+            break;
         }
-        if (*it) out << s;
+        avformat_close_input(&fmt);
+    });
+    if (cancel && cancel->load()) return {};
+    QSet<QString> above;
+    for (int i = 0; i < files.size(); ++i) {
+        if (double(rates[size_t(i)]) <= kFarAbove * 1000 * maxBitrateK) continue;
+        qInfo("Export: smart render encodes %s (%lld kbit/s, far above the cap of %d)",
+              qPrintable(QFileInfo(files.at(i)).fileName()), static_cast<long long>(rates[size_t(i)] / 1000), maxBitrateK);
+        above.insert(files.at(i));
     }
+    QVector<Span> out;
+    for (const Span& s : spans)
+        if (!above.contains(s.file)) out << s;
     return out;
 }
 

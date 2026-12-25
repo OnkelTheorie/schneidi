@@ -92,18 +92,20 @@ QStringList vaapiDevices()
 #endif
 }
 
-// False only where we know there is no Intel GPU (Linux: no DRM device of vendor 0x8086); elsewhere we cannot tell
-bool mayHaveIntelGpu()
+// False only where we know there is no graphics card of this PCI vendor ("0x8086" Intel, "0x10de" NVIDIA; Linux: no
+// such DRM device); elsewhere we cannot tell
+bool mayHaveGpuOf(const char* vendorId)
 {
 #ifdef Q_OS_LINUX
     const QDir drm("/sys/class/drm");
     if (!drm.exists()) return true;
     for (const QString& name : drm.entryList({"card*", "renderD*"}, QDir::Dirs | QDir::System | QDir::NoDotAndDotDot)) {
         QFile vendor(drm.filePath(name + "/device/vendor"));
-        if (vendor.open(QIODevice::ReadOnly) && vendor.readAll().trimmed() == "0x8086") return true;
+        if (vendor.open(QIODevice::ReadOnly) && vendor.readAll().trimmed() == vendorId) return true;
     }
     return false;
 #else
+    Q_UNUSED(vendorId)
     return true;
 #endif
 }
@@ -187,7 +189,7 @@ void runProbe()
 #endif
     QVector<QStringList> args;
     // Quick Sync only where an Intel GPU can be there (its test spins at full CPU until the timeout without one)
-    const bool qsv = mayHaveIntelGpu();
+    const bool qsv = mayHaveGpuOf("0x8086");
     const auto test = [qsv, &hasEncoder](const QString& c, bool tenBit) {
         if (!hasEncoder(c)) return QStringList{};
         return !qsv && c.endsWith("_qsv") ? QStringList{} : argumentsFor(c, kProbeSize, 22, {}, tenBit);
@@ -689,6 +691,18 @@ Notifier* notifier()
     return g_notifier.load();
 }
 
+// "Auto" takes NVENC wherever it works (first in available()): with nothing probed yet, its own test encode answers that
+// - one `render` of the CLI waited for the tests of every encoder and card. false = ask available()
+static bool nvencAlone(const QString& format)
+{
+    {
+        State& st = state();
+        std::lock_guard lock(st.mutex);
+        if (st.probe != ProbeState::Idle) return false;
+    }
+    return mayHaveGpuOf("0x10de") && test(codecName(VideoEncoder::Nvenc, format), kProbeSize, 22, tenBitFormat(format));
+}
+
 // The choice between hardware and software encoders (below)
 static Choice resolveHardware(VideoEncoder wanted, const QString& format);
 
@@ -709,6 +723,11 @@ static Choice resolveHardware(VideoEncoder wanted, const QString& format)
     const QString software = c.codec.isEmpty() ? QString(f.videoCodec) : c.codec;
     if (!f.hardware || (wanted == VideoEncoder::Software && !c.codec.isEmpty())) {
         c.codec = software;
+        return c;
+    }
+    if (wanted == VideoEncoder::Auto && nvencAlone(format)) {
+        c.fallback = c.codec;
+        c.codec = codecName(VideoEncoder::Nvenc, format);
         return c;
     }
     const QVector<VideoEncoder> list = available(format);

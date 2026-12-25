@@ -13,6 +13,10 @@
 #include <atomic>
 #include <cstdint>
 
+namespace Video {
+class SourceFactsCache;
+}
+
 namespace SmartRender {
 
 // Output frames [from, to) show the frames sourceFrame, sourceFrame + 1 … of file, unchanged
@@ -29,14 +33,17 @@ struct Span {
 QVector<Span> spans(const Timeline& tl, int first, int length, bool burnSubtitles);
 
 // Color standard (MLT number, 601 or 709) of most frames among the spans whose files have the encoder's codec and the
-// output size; 0 = none such. Opens the files (slow, not in the GUI thread). cancel: set = stop opening them (0)
-int colorspace(const QVector<Span>& spans, const QString& videoCodec, QSize size,
-               const std::atomic<bool>* cancel = nullptr);
+// output size; 0 = none such. Opens the files not in `facts` yet, up to `threads` at once (slow, not in the GUI
+// thread). cancel: set = stop opening them (0)
+int colorspace(const QVector<Span>& spans, const QString& videoCodec, QSize size, Video::SourceFactsCache& facts,
+               int threads = 1, const std::atomic<bool>* cancel = nullptr);
 
 // spans without those of files whose picture stream runs far above maxBitrateK on average (kbit/s, the export's cap;
 // 0 = none): the writer would read a GOP of each and refuse it, and with no span left the export is a plain one.
-// Reads only the headers; a file that tells no rate stays (the writer looks at every GOP anyway). cancel: set = stop
-QVector<Span> withinCap(const QVector<Span>& spans, int maxBitrateK, const std::atomic<bool>* cancel = nullptr);
+// Reads only the headers, of up to `threads` files at once; a file that tells no rate stays (the writer looks at every
+// GOP anyway). cancel: set = stop
+QVector<Span> withinCap(const QVector<Span>& spans, int maxBitrateK, int threads = 1,
+                        const std::atomic<bool>* cancel = nullptr);
 
 // Wanted? SCHNEIDI_SMART_RENDER=off switches it off for tests and comparisons
 bool enabled();
