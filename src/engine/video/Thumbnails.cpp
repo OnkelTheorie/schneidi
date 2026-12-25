@@ -195,6 +195,7 @@ int keyFramePass(const QString& path, const KeyFrameOptions& options, bool keyPa
         av_seek_frame(src.fmt, src.st->index, target, AVSEEK_FLAG_BACKWARD);
     }
     int count = 0;
+    int r = 0; // the last av_read_frame
     bool stop = false;
     auto drain = [&] {
         while (!stop && avcodec_receive_frame(src.dec, src.frame) >= 0) {
@@ -207,7 +208,7 @@ int keyFramePass(const QString& path, const KeyFrameOptions& options, bool keyPa
             if (!onPicture(t, img)) stop = true;
         }
     };
-    while (!stop && av_read_frame(src.fmt, src.pkt) >= 0) {
+    while (!stop && (r = av_read_frame(src.fmt, src.pkt)) >= 0) {
         const bool key = src.pkt->flags & AV_PKT_FLAG_KEY;
         if (src.pkt->stream_index == src.st->index && (key || !keyPackets)) {
             sawKeys = sawKeys || key;
@@ -221,6 +222,9 @@ int keyFramePass(const QString& path, const KeyFrameOptions& options, bool keyPa
         avcodec_send_packet(src.dec, nullptr);
         drain();
     }
+    // Some demuxers report a failed read as the end of the file: the I/O keeps its error. Junk at the end stays junk.
+    if (options.complete)
+        *options.complete = !stop && (r == AVERROR_EOF || r == AVERROR_INVALIDDATA) && !(src.fmt->pb && src.fmt->pb->error < 0);
     return count;
 }
 
@@ -258,6 +262,7 @@ int keyFramesAt(const QString& path, const std::function<std::vector<double>(dou
     const double tb = av_q2d(src.st->time_base);
     int64_t last = AV_NOPTS_VALUE;
     int count = 0;
+    bool stop = false;
     for (const double spot : at) {
         const int64_t target = int64_t(std::floor((std::max(0.0, spot) + src.startSeconds) / tb));
         if (av_seek_frame(src.fmt, src.st->index, target, AVSEEK_FLAG_BACKWARD) < 0) continue;
@@ -289,8 +294,12 @@ int keyFramesAt(const QString& path, const std::function<std::vector<double>(dou
         if (img.isNull()) continue;
         if (std::isnan(t)) t = ts != AV_NOPTS_VALUE ? double(ts) * tb - src.startSeconds : 0;
         ++count;
-        if (!onPicture(t, img)) break;
+        if (!onPicture(t, img)) {
+            stop = true;
+            break;
+        }
     }
+    if (options.complete) *options.complete = !stop && !(src.fmt->pb && src.fmt->pb->error < 0);
     return count;
 }
 

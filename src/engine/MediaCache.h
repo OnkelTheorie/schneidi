@@ -11,8 +11,13 @@
 // a seek each), so a film zoomed out shows a picture on every tile at once instead of filling in from the left over its
 // whole pass. Every newly asked file gets that (or, when short, its whole pass) before the long passes run; a long pass
 // pauses for a file asked for meanwhile and goes on where it stopped.
+// A film on a network drive (engine/NetworkDrive) gets the coarse key frames only, a short one too: its whole pass would
+// pull the film over the network. Zoomed in, the visible tiles ask for their exact frames.
+// A finished pass is kept on disk (engine/FilmstripStore): the next opening takes the pictures from there and does not
+// read the film again, nor does a picture the memory cache has dropped.
 
 #include "core/ProjectFormat.h"
+#include "engine/FilmstripStore.h"
 
 #include <QCache>
 #include <QHash>
@@ -25,6 +30,7 @@
 #include <QWaitCondition>
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <memory>
 
 class GradedThumbs;
@@ -69,6 +75,13 @@ public:
     // Disk cache file of the per-channel peaks of a stream (tests: an old or damaged file there is rebuilt)
     static QString channelPeaksFile(const QString& path, int stream, const FrameRate& rate);
 
+    // Files whose sound or pictures are being read in right now (not what comes from the disk cache); readingChanged tells
+    struct Reading {
+        QString path;
+        bool waveform = false, filmstrip = false;
+    };
+    QVector<Reading> reading();
+
     // Project settings changed: frames count in the new frame rate, images in the new aspect ratio
     // -> discard everything computed (waveforms on disk are separated by frame rate)
     void setFormat(const ProjectFormat& format);
@@ -76,9 +89,14 @@ public:
     // Drops what was computed of `path` (overwritten under its name: FileStamp tells); its pictures come again
     void invalidateFile(const QString& path);
 
+    // Another project was opened, it uses these files: reading the others in ends at once and what was computed of them
+    // is dropped (finished ones come back from the disk). Files both projects use stay, a pass under way goes on
+    void keepOnly(const QSet<QString>& paths);
+
     // Tests: the key frame pass of `path` waits after `after` pictures until released (empty path = none, release);
-    // how many exact frames were requested so far
+    // how many exact frames (read from the film, not from its stored strip) were requested so far
     void holdFinePassForTest(const QString& path, int after);
+    void forgetPicturesForTest(); // as if the memory cache had dropped them all
     int exactRequestsForTest() const { return m_exactRequests.load(); }
 
     // Filmstrip tiles with each clip's Color page grade (engine/GradedThumbs); its updates come as updated()
@@ -86,6 +104,7 @@ public:
 
 signals:
     void updated(); // queued from the worker threads
+    void readingChanged(); // likewise
 
 private:
     struct ThumbJob {
@@ -99,16 +118,22 @@ private:
         int passedFrame = -1;
         double passedSeconds = 0; // the time of that key frame: where a paused pass goes on
         bool done = false;
+        std::shared_ptr<const FilmstripStore::Strip> stored; // its pictures on disk (once the pass is done)
         bool failed = false; // no key frame pictures (no video, unreadable) -> exact frames only
     };
     static QString thumbKey(const QString& path, int frame);
-    void queueThumb(const QString& path, int frame);
+    void forget(const std::function<bool(const QString& path)>& which); // everything of these files (m_mutex held)
+    void queueThumb(const QString& path, int frame, bool exact = true); // exact: from the film, not its stored strip
     void thumbLoop();
     void stripLoop();
+    // The filmstrip of `path` from the disk into the index and the cache; false: none there
+    bool loadStrip(const QString& path, const QString& file, int gen, int fileGen);
     // A key frame picture into the index and the cache (m_mutex held); inOrder: from the pass in file order. false: the
     // result is stale (quit, new format or file)
     bool keepKeyFrame(const QString& path, int gen, int fileGen, int frame, double seconds, const QImage& img, bool inOrder);
     void waveLoop();
+    // Is the job of `path` begun at these generations no longer wanted? Takes m_mutex (ReadPace::Scope's question)
+    bool dropped(const QString& path, int gen, int fileGen);
 
     QMutex m_mutex;
     QWaitCondition m_thumbCond;
@@ -140,6 +165,9 @@ private:
     // The routed waveform's thread part: per-channel peaks from disk (only the routed channels) or a decode, then combined
     void routedWave(const QString& key, const QString& path, int stream, const QVector<int>& pick,
                     const ProjectFormat& format, int gen, int fileGen);
+
+    QString m_waveReading, m_stripReading; // the files the threads read now (empty: none)
+    void setReading(QString& which, const QString& path);
 
     QHash<QString, std::shared_ptr<const Waveform>> m_waves;
     std::deque<QString> m_waveJobs;

@@ -29,6 +29,8 @@ public:
         // A message, not work (e.g. "3 proxies failed", details in the tooltip): no bar, not counted as running, shown
         // when nothing runs, stays until its ✕ (cancel: dismiss it) or removeJob
         bool notice = false;
+        // Going on by itself, only good to know (files being read in): text without a bar, behind everything else, not counted
+        bool quiet = false;
     };
 
     explicit BackgroundJobs(QWidget* parent = nullptr);

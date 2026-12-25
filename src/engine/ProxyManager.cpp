@@ -6,6 +6,8 @@
 
 #include "core/I18n.h"
 #include "engine/Background.h"
+#include "engine/NetworkDrive.h"
+#include "engine/ReadPace.h"
 #include "engine/HardwareEncoders.h"
 #include "engine/MediaProbe.h"
 #include "engine/OpenMedia.h"
@@ -35,6 +37,7 @@ extern "C" {
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -71,6 +74,7 @@ struct ProxyJob {
     QString hardwareCodec;    // non-empty when `args` use a hardware encoder
     QStringList softwareArgs; // fallback software ffmpeg arguments when `hardwareCodec` is non-empty
     double durationUs = 0;
+    bool network = false; // the original lies on a network drive
 };
 
 // Hardware H.264 codec actually used for `spec`, empty = software (alpha stays VP9)
@@ -220,6 +224,7 @@ QString deinterlaceFilter(const QString& program, const QString& parity)
 ProxyJob prepareJob(const QString& original, const QString& part, int maxSize)
 {
     ProxyJob job;
+    job.network = NetworkDrive::holds(original);
     const SourceInfo info = probeSource(original);
     if (!info.ok || !info.hasVideo) {
         job.error = T("Für diese Datei lässt sich kein Proxy erzeugen (kein Video).");
@@ -397,6 +402,13 @@ QStringList ProxyManager::programFilters(const QString& program) { return listFi
 ProxyManager::ProxyManager(QObject* parent) : QObject(parent)
 {
     m_enabled = QSettings().value(kSettingKey, true).toBool();
+    m_changedTimer = new QTimer(this);
+    m_changedTimer->setSingleShot(true);
+    m_changedTimer->setInterval(FileStamp::kSettleMs);
+    connect(m_changedTimer, &QTimer::timeout, this, &ProxyManager::lookAtChanged);
+    m_paceTimer = new QTimer(this);
+    m_paceTimer->setInterval(50);
+    connect(m_paceTimer, &QTimer::timeout, this, &ProxyManager::pace);
 }
 
 ProxyManager::~ProxyManager()
@@ -507,6 +519,13 @@ QString proxyPathOf(const QString& original, int maxSize, bool hdr)
     return ProxyManager::cacheDir() + "/" + hash + ".mp4";
 }
 
+FileStamp::Stamp stampOf(const QString& path) // the disk's now, whether it has settled or not
+{
+    const QFileInfo fi(path);
+    if (!fi.exists()) return {};
+    return {fi.size(), fi.lastModified().toMSecsSinceEpoch()};
+}
+
 } // namespace
 
 QString ProxyManager::proxyPath(const QString& original, int maxSize)
@@ -548,13 +567,13 @@ void ProxyManager::setEnabled(bool on)
 
 bool ProxyManager::isPending(const QString& original) const
 {
-    return original == m_current || m_queue.contains(original);
+    return original == m_current || m_queue.contains(original) || m_changed.contains(original);
 }
 
 int ProxyManager::progressOf(const QString& original) const
 {
     if (original == m_current) return m_progress;
-    return m_queue.contains(original) ? 0 : -1;
+    return isPending(original) ? 0 : -1;
 }
 
 void ProxyManager::generate(const QStringList& originals)
@@ -691,7 +710,7 @@ void ProxyManager::cancel(const QStringList& originals)
 {
     bool changed = false;
     for (const QString& p : originals) {
-        if (m_queue.removeAll(p) > 0) {
+        if (m_queue.removeAll(p) + qsizetype(m_changed.remove(p)) > 0) {
             changed = true;
             emit proxyChanged(p);
         }
@@ -709,7 +728,7 @@ void ProxyManager::cancel(const QStringList& originals)
 void ProxyManager::cancelAll()
 {
     ++m_importRun; // files of an import still being read are not queued afterwards
-    QStringList all = m_queue;
+    QStringList all = m_queue + m_changed.keys();
     if (!m_current.isEmpty()) all << m_current;
     cancel(all);
 }
@@ -720,15 +739,15 @@ void ProxyManager::setPlaybackActive(bool playing)
     m_playbackActive = playing;
     if (playing) {
         if (m_process && m_process->state() == QProcess::Running && !m_suspended) {
-            Background::suspendProcess(*m_process);
             m_suspended = true;
+            applyStop();
             emit queueChanged();
         }
         return;
     }
     if (m_process && m_suspended) {
-        Background::resumeProcess(*m_process);
         m_suspended = false;
+        applyStop();
         emit queueChanged();
     } else if (m_pendingLaunch) {
         PendingLaunch pending = std::move(*m_pendingLaunch);
@@ -736,6 +755,40 @@ void ProxyManager::setPlaybackActive(bool playing)
         launch(pending.original, pending.args, pending.hardwareCodec, pending.softwareArgs, pending.durationUs, {});
         emit queueChanged();
     }
+}
+
+void ProxyManager::applyStop()
+{
+    const bool stop = m_process && (m_suspended || m_paced);
+    if (stop == m_stopped) return;
+    m_stopped = stop;
+    if (!m_process) return;
+    if (stop) Background::suspendProcess(*m_process);
+    else Background::resumeProcess(*m_process);
+}
+
+void ProxyManager::pace()
+{
+    if (!m_process || m_process->state() != QProcess::Running) return;
+    if (m_paced) {
+        if (m_paceClock.elapsed() < m_paceUntil && m_paceChanges == ReadPace::changes()) return;
+        m_paced = false; // paid, or the limit was changed meanwhile
+        applyStop();
+    }
+    if (!ReadPace::covers(m_currentNetwork)) {
+        m_pacedBytes = -1; // a limit set later counts from then on
+        return;
+    }
+    const qint64 bytes = Background::bytesReadBy(*m_process);
+    const qint64 before = std::exchange(m_pacedBytes, bytes);
+    if (bytes < 0 || before < 0 || bytes <= before) return;
+    m_paceChanges = ReadPace::changes();
+    const qint64 wait = ReadPace::charge(bytes - before, m_currentNetwork);
+    if (wait <= 0) return;
+    m_paceClock.start();
+    m_paceUntil = wait;
+    m_paced = true;
+    applyStop();
 }
 
 bool ProxyManager::isPaused() const
@@ -750,16 +803,15 @@ void ProxyManager::stopCurrent()
     if (m_process) {
         m_process->disconnect(this);
         // Resume before killing so no platform or future clean-exit path can stall on a suspended child
-        if (m_suspended) {
-            Background::resumeProcess(*m_process);
-            m_suspended = false;
-        }
+        m_suspended = m_paced = false;
+        applyStop();
         m_process->kill();
         m_process->waitForFinished(3000);
         m_process->deleteLater();
         m_process = nullptr;
     }
-    m_suspended = false;
+    m_suspended = m_paced = m_stopped = false;
+    m_paceTimer->stop();
     if (!m_currentPart.isEmpty()) QFile::remove(m_currentPart); // half-finished file gone
     m_current.clear();
     m_currentPart.clear();
@@ -769,6 +821,21 @@ void ProxyManager::stopCurrent()
     m_currentArgs.clear();
     m_currentSoftwareArgs.clear();
     m_progress = 0;
+}
+
+void ProxyManager::lookAtChanged()
+{
+    QStringList again;
+    for (const QString& p : m_changed.keys()) {
+        const FileStamp::Stamp stamp = stampOf(p);
+        if (stamp == m_changed.value(p) || stamp.size < 0) again << p;
+        else m_changed.insert(p, stamp);
+    }
+    for (const QString& p : std::as_const(again)) m_changed.remove(p);
+    if (!m_changed.isEmpty()) m_changedTimer->start();
+    if (again.isEmpty()) return;
+    generate(again);
+    for (const QString& p : std::as_const(again)) emit proxyChanged(p); // (gone, or already there: no longer waiting)
 }
 
 void ProxyManager::startNext()
@@ -790,6 +857,7 @@ void ProxyManager::startNext()
     }
     const QString original = m_queue.takeFirst();
     m_current = original;
+    m_currentSource = stampOf(original);
     // A name of its own: another schneidi on the same cache (a second window, the app and a CLI) making the proxy of
     // the same file at once writes its own part file - two ffmpegs in one file would give a broken proxy
     m_currentSize = maxSize();
@@ -811,8 +879,9 @@ void ProxyManager::startNext()
     connect(m_probeThread, &QThread::finished, this, [this, result, original, job, thread = m_probeThread] {
         thread->deleteLater();
         if (m_probeThread == thread) m_probeThread = nullptr;
-        if (job == m_job)
-            launch(original, result->args, result->hardwareCodec, result->softwareArgs, result->durationUs, result->error);
+        if (job != m_job) return;
+        m_currentNetwork = result->network;
+        launch(original, result->args, result->hardwareCodec, result->softwareArgs, result->durationUs, result->error);
     });
     m_probeThread->start();
 }
@@ -849,10 +918,13 @@ void ProxyManager::launch(const QString& original, const QStringList& args, cons
     m_currentSoftwareArgs = softwareArgs;
     m_durationUs = durationUs;
     m_process = new QProcess(this);
+    m_paced = m_stopped = false;
+    m_pacedBytes = 0; // from its first byte
+    m_paceTimer->start();
     connect(m_process, &QProcess::started, this, [this] {
         if (m_playbackActive && m_process && !m_suspended) {
-            Background::suspendProcess(*m_process);
             m_suspended = true;
+            applyStop();
             emit queueChanged();
         }
     });
@@ -895,7 +967,8 @@ void ProxyManager::onFinished(int exitCode, bool crashed)
     const QString tail = m_errorTail.trimmed();
     const QString hwCodec = m_currentHardwareCodec;
     const QStringList swArgs = m_currentSoftwareArgs;
-    m_suspended = false;
+    m_suspended = m_paced = m_stopped = false;
+    m_paceTimer->stop();
     m_pendingLaunch.reset();
     if (m_process) {
         m_process->disconnect(this);
@@ -903,8 +976,17 @@ void ProxyManager::onFinished(int exitCode, bool crashed)
         m_process = nullptr;
     }
 
+    const FileStamp::Stamp source = stampOf(original);
+    if (source.size >= 0 && !(source == m_currentSource)) {
+        stopCurrent(); // throws the part file away
+        m_changed.insert(original, source);
+        m_changedTimer->start();
+        emit progress(original, 0);
+        startNext();
+        return;
+    }
     const QString target = proxyPath(original, m_currentSize); // the size it was made at
-    if (!crashed && exitCode == 0 && QFileInfo(part).size() > 0) {
+    if (!crashed && exitCode == 0 && source.size >= 0 && QFileInfo(part).size() > 0) {
         m_current.clear();
         m_currentPart.clear();
         m_currentHardwareCodec.clear();

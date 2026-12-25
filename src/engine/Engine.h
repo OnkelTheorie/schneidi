@@ -376,7 +376,7 @@ private: // steady ns of the last edit while paused, until its picture is shown 
     int m_stampObserver = 0;
     bool m_fileChangeQueued = false;
     QStringList m_changedFiles; // seen changed since the last mediaFilesChanged
-    bool m_recheckQueued = false;
+    QTimer m_recheckTimer;                  // the next look at files that are changing
     int m_recheckRounds = 0;                // looks again at a changing file since the last checkFiles()
     static constexpr int kRecheckRounds = 5; // then a file that keeps growing waits for the next activation
     void lookAtFiles();                     // checkFiles without resetting the rounds

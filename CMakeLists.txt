@@ -328,6 +328,9 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/engine/Transcriber.h      src/engine/Transcriber.cpp
     src/engine/Tts.h              src/engine/Tts.cpp
     src/engine/MediaCache.h       src/engine/MediaCache.cpp
+    src/engine/FilmstripStore.h   src/engine/FilmstripStore.cpp
+    src/engine/NetworkDrive.h     src/engine/NetworkDrive.cpp
+    src/engine/ReadPace.h         src/engine/ReadPace.cpp
     src/engine/StorageThumbCache.h src/engine/StorageThumbCache.cpp
     src/engine/StillFetcher.h     src/engine/StillFetcher.cpp
     src/engine/ScrubFrames.h      src/engine/ScrubFrames.cpp
@@ -506,6 +509,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/ui/FlowLayout.h           src/ui/FlowLayout.cpp
     src/ui/MediaPool.h            src/ui/MediaPool.cpp
     src/ui/BackgroundJobs.h       src/ui/BackgroundJobs.cpp
+    src/ui/ReadingStatus.h        src/ui/ReadingStatus.cpp
     src/ui/ProxyProgress.h        src/ui/ProxyProgress.cpp
     src/ui/TimelineFormatDialog.h src/ui/TimelineFormatDialog.cpp
     src/ui/TrustDialog.h          src/ui/TrustDialog.cpp

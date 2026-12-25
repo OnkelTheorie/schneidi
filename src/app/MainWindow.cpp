@@ -61,6 +61,7 @@
 #include "ui/RenderQueuePanel.h"
 #include "ui/BackgroundJobs.h"
 #include "ui/ProxyProgress.h"
+#include "ui/ReadingStatus.h"
 #include "engine/Exporter.h"
 #include "engine/RenderQueue.h"
 #include "ui/EffectsLibrary.h"
@@ -209,6 +210,13 @@ MainWindow::MainWindow(Engine* engine, QWidget* parent) : QMainWindow(parent), m
     m_aiKeys = std::make_unique<Ai::Keys>();
     m_chat = new AiChat(this);
     m_mediaCache = new MediaCache(this);
+    // Another project: the old one's films are not read in any further (at a low speed limit that would hold up the new
+    // ones for long)
+    connect(m_project, &Project::loaded, m_mediaCache, [this] {
+        QSet<QString> files = m_project->usedMedia();
+        for (const MediaInfo& m : m_project->media()) files << m.path;
+        m_mediaCache->keepOnly(files);
+    });
     m_folderWatch = new FolderWatch(m_project, this);
     createVoiceover();
     m_playClock.start();
@@ -1650,6 +1658,7 @@ void MainWindow::setupBackgroundJobs()
         m_backgroundJobs->adoptJobs(*m_oldJobs);
         delete m_oldJobs;
     }
+    new ReadingStatus(m_mediaCache, m_backgroundJobs); // which file is being read in, when it takes a while
     if (m_phone) phoneAdoptBackgroundJobs();     // the page bar is hidden there: the phone's top bar
     ProxyManager* proxies = m_engine->proxies();
     ProxyProgress* progress = ProxyProgress::of(proxies);
