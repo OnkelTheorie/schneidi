@@ -472,7 +472,7 @@ void testDissolveLength(const QString& file, const QString& longRed, const QStri
     settle(file);
     renderer.update(tl);
     CHECK_COLOR(renderer.render(26).toImage(), Color::Blue);
-    CHECK(colorOf(renderer.render(22).toImage()) == Color::Other); // before it instead
+    CHECK(colorOf(renderer.render(19).toImage()) == Color::Other); // before it instead
 }
 
 // Observers are called without a FileStamp lock held: one may add another and remove itself from inside
