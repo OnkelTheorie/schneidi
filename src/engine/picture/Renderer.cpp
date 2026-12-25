@@ -45,6 +45,7 @@
 #include "engine/video/Compose.h"
 #include "engine/video/Convert.h"
 #include "engine/video/Reader.h"
+#include "engine/video/SourceFacts.h"
 #include "engine/video/Text.h"
 
 extern "C" {
@@ -620,6 +621,7 @@ struct Renderer::Impl {
                 {
                     std::lock_guard lengthLock(lengthMutex);
                     lengths.erase(file);
+                    options.facts->forget(file);
                 }
                 compCache.clear(); // static media pictures of graphs
                 echoHistory.clear();
@@ -755,8 +757,9 @@ struct Renderer::Impl {
         return std::clamp(int(kBudget / bytes), 8, kMost);
     }
 
-    // Source length in project frames for TimelineOps::transitions (0 = unlimited: stills, titles)
-    int sourceLength(const Clip& c, const Timeline& tl)
+    // Source length in project frames for TimelineOps::transitions (0 = unlimited: stills, titles). With `unknown` no
+    // file is opened: one whose length is not known yet is named there (and counts as 0)
+    int sourceLength(const Clip& c, const Timeline& tl, QStringList* unknown = nullptr)
     {
         if (c.isNested()) {
             if (!tl.nested) return 0;
@@ -764,7 +767,7 @@ struct Renderer::Impl {
             return it == tl.nested->cend() ? 0 : TimelineOps::endFrame(*it);
         }
         if (c.isTitle() || c.mediaPath.isEmpty()) return 0;
-        const int length = mediaLength(c.mediaPath);
+        const int length = mediaLength(c.mediaPath, unknown);
         return length > 0 ? c.retimedLength(length) : 0;
     }
 
@@ -772,7 +775,7 @@ struct Renderer::Impl {
     // Asked for both clips of every transition on a track at every frame: a decoder of its own per file stayed open
     // for good (never unused, so neither trim() nor the export's dropBefore() closed it) – 60 clips with dissolves
     // opened 60 decoders before the first frame.
-    int mediaLength(const QString& path)
+    int mediaLength(const QString& path, QStringList* unknown = nullptr)
     {
         const QString file = options.proxy ? options.proxy(path) : path;
         {
@@ -789,14 +792,15 @@ struct Renderer::Impl {
                     break;
                 }
         }
+        if (length < 0 && unknown && !looksLikeStill(file)) {
+            *unknown << file;
+            return 0;
+        }
         if (length < 0) { // not drawn yet: the container's duration, the decoder closed again at once
             length = 0;
-            Video::Reader::Options ro;
-            ro.threads = 1;
-            ro.hardware = false;
-            if (!looksLikeStill(file))
-                if (auto r = Video::Reader::open(file, ro); r && r->info().duration > 0)
-                    length = int(double(r->info().duration) / AV_TIME_BASE * options.format.rate.fps() + 0.5);
+            if (!looksLikeStill(file)) // (several workers want the same clips' lengths at once: one opens the file)
+                if (const auto f = options.facts->of(file); f->ok && f->info.duration > 0)
+                    length = int(double(f->info.duration) / AV_TIME_BASE * options.format.rate.fps() + 0.5);
         }
         std::lock_guard lock(lengthMutex);
         return lengths.emplace(file, length).first->second;
@@ -2632,22 +2636,27 @@ struct Renderer::Impl {
         return out;
     }
 
-    // Transition spans of a track (cached per render call would be nicer; cheap enough for now)
-    QVector<TimelineOps::TransitionSpan> spansOf(const Track& track, const Timeline& tl)
-    {
-        bool any = false;
-        for (const Clip& c : track.clips) any = any || c.transIn > 0 || c.transOut > 0;
-        if (!any) return {};
-        return TimelineOps::transitions(track, [&](const Clip& c) { return sourceLength(c, tl); });
-    }
-
-    // The spans of spansOf() that cover frame f: source lengths only of the clips around f (each can open a file)
+    // The spans of a track's transitions that cover a frame of [first, last]: source lengths only of the clips around
+    // there (each can open a file)
     QVector<TimelineOps::TransitionSpan> spansAt(const Track& track, int f, const Timeline& tl)
     {
+        return spansIn(track, f, f, tl);
+    }
+    QVector<TimelineOps::TransitionSpan> spansIn(const Track& track, int first, int last, const Timeline& tl)
+    {
         bool any = false;
         for (const Clip& c : track.clips) any = any || c.transIn > 0 || c.transOut > 0;
         if (!any) return {};
-        return TimelineOps::transitionsAt(track, f, [&](const Clip& c) { return sourceLength(c, tl); });
+        // A long row of dissolves asks for every file from its start on: those not known yet are opened together
+        QStringList unknown;
+        QVector<TimelineOps::TransitionSpan> spans =
+            TimelineOps::transitionsIn(track, first, last, [&](const Clip& c) { return sourceLength(c, tl, &unknown); });
+        if (unknown.isEmpty()) return spans;
+        const int threads = options.decoderThreads > 0 ? options.decoderThreads : int(std::thread::hardware_concurrency());
+        const std::atomic<bool>* cancel = t_hints ? t_hints->cancel : nullptr;
+        options.facts->prepare(unknown, std::max(1, threads), cancel);
+        if (cancel && cancel->load()) return spans; // (the picture is not wanted any more)
+        return TimelineOps::transitionsIn(track, first, last, [&](const Clip& c) { return sourceLength(c, tl); });
     }
 
     static const Clip* clipAt(const Track& track, int f)
@@ -4118,6 +4127,7 @@ void Renderer::Impl::dropBefore(int64_t frame)
 Renderer::Renderer(const Timeline& tl, const Options& options) : d(std::make_unique<Impl>())
 {
     d->options = options;
+    if (!d->options.facts) d->options.facts = std::make_shared<Video::SourceFactsCache>();
     d->snapshot = std::make_shared<const Timeline>(tl);
     d->output = options.outputSize();
     if (options.file) d->echoHistory.setMaxBytes(d->historyWanted(tl));
@@ -4294,7 +4304,10 @@ void Renderer::prepare(int64_t frame)
     for (int i = 0; i < tl->video.size(); ++i) {
         const Track& track = tl->video[i];
         // The gradient of a luma transition or wipe starting soon (built once, before its first frame is due)
-        const QVector<TimelineOps::TransitionSpan> spans = d->spansOf(track, *tl);
+        // (only those near: asked for the whole track, the first call after Play opened every file with a transition,
+        // one after the other, before the clips starting next were prepared)
+        const QVector<TimelineOps::TransitionSpan> spans =
+            d->spansIn(track, int(frame), int(std::max<int64_t>(soon, frame + 50)), *tl);
         for (const auto& s : spans) {
             const TransitionType type = s.style.type;
             const bool wipe = type == TransitionType::WipeRight || type == TransitionType::WipeLeft

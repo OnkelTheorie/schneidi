@@ -93,6 +93,20 @@ void testTransitionsAt()
                             static_cast<long long>(got.size()), static_cast<long long>(want.size()));
                 return;
             }
+            // The same over a stretch of frames
+            const int last = f + std::rand() % 40;
+            want.clear();
+            for (const auto& s : all)
+                if (last >= s.start && f < s.end) want << s;
+            const QVector<TimelineOps::TransitionSpan> in = TimelineOps::transitionsIn(t, f, last, length);
+            same = in.size() == want.size();
+            for (qsizetype i = 0; same && i < in.size(); ++i)
+                same = in[i].leftId == want[i].leftId && in[i].rightId == want[i].rightId
+                       && in[i].start == want[i].start && in[i].end == want[i].end;
+            if (!CHECK(same)) {
+                std::printf("       round %d, frames %d to %d\n", round, f, last);
+                return;
+            }
         }
     }
     std::printf("       transitionsAt: %d lengths asked over all frames (transitions(): ~%d per call)\n",

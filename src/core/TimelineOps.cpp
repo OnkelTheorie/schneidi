@@ -1507,20 +1507,27 @@ QVector<TransitionSpan> transitions(const Track& track, const SourceLength& sour
 
 QVector<TransitionSpan> transitionsAt(const Track& track, int frame, const SourceLength& sourceLength)
 {
+    return transitionsIn(track, frame, frame, sourceLength);
+}
+
+QVector<TransitionSpan> transitionsIn(const Track& track, int first, int last, const SourceLength& sourceLength)
+{
     const QVector<Clip>& clips = track.clips;
-    // A clip's spans lie within it, a dissolve's up to the end of the next clip: only the last clip starting at or
-    // before the frame and the one before it can have a span there
-    const qsizetype last =
-        std::upper_bound(clips.begin(), clips.end(), frame, [](int f, const Clip& c) { return f < c.start; })
-        - clips.begin() - 1;
-    if (last < 0) return {};
+    // A clip's spans lie within it, a dissolve's up to the end of the next clip: only clips starting at or before
+    // `last`, and of those starting at or before `first` only the last one and the one before it, can have a span there
+    const auto startingBy = [&](int frame) {
+        return std::upper_bound(clips.begin(), clips.end(), frame, [](int f, const Clip& c) { return f < c.start; })
+               - clips.begin() - 1;
+    };
+    const qsizetype end = startingBy(last);
+    if (end < 0) return {};
     // A clip's transitions depend on the dissolves into it: from the start of that chain on (where nothing comes in,
-    // the whole track's walk starts afresh too). The clip after `last` is there as its partner; its own spans start
-    // after the frame and are dropped below.
-    qsizetype from = std::max<qsizetype>(0, last - 1);
+    // the whole track's walk starts afresh too). The clip after `end` is there as its partner; its own spans start
+    // after the frames and are dropped below.
+    qsizetype from = std::max<qsizetype>(0, startingBy(first) - 1);
     while (from > 0 && isDissolve(clips[from - 1], clips[from])) --from;
-    QVector<TransitionSpan> spans = transitionsOf(clips, from, std::min(clips.size(), last + 2), sourceLength);
-    spans.removeIf([frame](const TransitionSpan& s) { return frame < s.start || frame >= s.end; });
+    QVector<TransitionSpan> spans = transitionsOf(clips, from, std::min(clips.size(), end + 2), sourceLength);
+    spans.removeIf([first, last](const TransitionSpan& s) { return last < s.start || first >= s.end; });
     return spans;
 }
 
