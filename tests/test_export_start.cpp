@@ -155,7 +155,7 @@ void testEncodesWhileOpening(const QString& other, const QString& root)
         if (openedAtFirst < 0 && w.framesWritten() > 0) openedAtFirst = own.facts->opened();
         std::this_thread::sleep_for(std::chrono::microseconds(200));
     }
-    if (!CHECK(w.state() == ExportWriter::State::Finished)) std::printf("       %s\n", qPrintable(w.error()));
+    if (!CHECK(w.state() == ExportWriter::State::Done)) std::printf("       %s\n", qPrintable(w.error()));
     std::printf("       first picture encoded with %d of %d files opened\n", openedAtFirst, kFiles);
     CHECK(openedAtFirst > 0 && openedAtFirst < kFiles / 2);
     CHECK_EQ(own.facts->opened(), kFiles);

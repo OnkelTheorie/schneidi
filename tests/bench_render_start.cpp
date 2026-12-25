@@ -4,9 +4,11 @@
 // how late it fires: the longest stall and the sum of all stalls over 50 ms, from the click to the first rendered frame
 // and from the last frame to the end of the job (closing the graph).
 // Run: QT_QPA_PLATFORM=offscreen ./build/tests/bench_render_start [--files 30] [--media <folder>] [--seconds 2]
-//        [--encoder auto|software] [--runs 3]
+//        [--encoder auto|software] [--runs 3] [--quality 2] [--whole]
 //   --media keeps the generated clips in that folder (and reuses them next time); --encoder auto (the default of a new
-//   job): the first run of the session also waits for the graphics card probe
+//   job): the first run of the session also waits for the graphics card probe; --whole renders everything, not only the last
+//   second (a render opens only the files of its range); --quality as in the job (one with smart render looks at each
+//   file it may copy)
 #include "check.h"
 
 #include "core/Project.h"
@@ -123,15 +125,15 @@ int main(int argc, char** argv)
         d.lastLinkId = files;
         p.load(d);
     }
-    // Only the start matters: a short In/Out range at the end (every file is still opened)
+    // Only the start matters: a short In/Out range at the end, unless all files are wanted
     RenderJob job;
     job.id = 1;
     job.path = QDir(tmp.path()).filePath("out.mp4");
     job.settings.format = "h264";
     job.settings.encoder = encoder;
-    job.settings.quality = 2;
+    job.settings.quality = option("--quality", "2").toInt();
     job.size = QSize(1280, 720);
-    job.inOut = true;
+    job.inOut = !args.contains("--whole");
     job.from = TimelineOps::endFrame(p.timeline()) - 25;
     job.to = TimelineOps::endFrame(p.timeline()) - 1;
 
