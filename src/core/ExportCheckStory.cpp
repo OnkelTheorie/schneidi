@@ -492,7 +492,8 @@ QVector<Issue> story(const Timeline& tl, int from, int to, const ProjectFormat& 
 
 // ---------- jump cuts
 
-QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectFormat& f, const QVector<MediaInfo>& media)
+QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectFormat& f, const QVector<MediaInfo>& media,
+                        const OtherShot& otherShot)
 {
     QVector<Issue> out;
     int count = 0, repeats = 0; // infos and warnings, each with its own limit: many jumps push no repeat out
@@ -515,6 +516,15 @@ QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectForma
         };
         // Both sides of the cut show
         const auto seen = [&](int at) { return at > from && at < to && hidden(at - 1, at + 1).isEmpty(); };
+        // The two sides of the cut show different shots of the file: one starts between the last frame of `a` and
+        // the first of `b` (whichever of the two comes first in the file)
+        const auto otherScene = [&](const Clip& a, const Clip& b) {
+            if (!otherShot) return false;
+            const double frame = 1.0 / f.rate.fps();
+            const double aLast = a.out * frame, bFirst = b.in * frame;
+            return aLast < bFirst ? otherShot(a.mediaPath, aLast + frame / 2, bFirst + frame / 2)
+                                  : otherShot(a.mediaPath, bFirst + frame / 2, aLast + frame / 2);
+        };
         const auto add = [&](const Issue& i) {
             const bool repeat = i.severity == Severity::Warning;
             if (++(repeat ? repeats : count) <= 20) out << i;
@@ -526,7 +536,7 @@ QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectForma
             if (j.skipped < 0 || !seen(j.at)) continue; // back in the file: below
             const Clip* a = TimelineOps::findClip(tl, j.left);
             const Clip* b = TimelineOps::findClip(tl, j.right);
-            if (!a || !b || fileLength(a->mediaPath) < 0 || !JumpCut::sameFraming(*a, *b)) continue;
+            if (!a || !b || fileLength(a->mediaPath) < 0 || !JumpCut::sameFraming(*a, *b) || otherScene(*a, *b)) continue;
             add(issue(Severity::Info, "jump_cut",
                       T("Sprung im Bild bei %1 s: dieselbe Aufnahme, %2 s ausgelassen – abwechselnd "
                         "heranzoomen lässt ihn wie einen Kamerawechsel wirken")
@@ -567,7 +577,7 @@ QVector<Issue> jumpCuts(const Timeline& tl, int from, int to, const ProjectForma
                 continue;
             }
             // Far back in a long recording it is most likely another scene, unless the picture looks the same
-            if (!seen(r.at)) continue;
+            if (!seen(r.at) || otherScene(*a, *b)) continue;
             if (r.back > 10 * f.rate.fps() && !JumpCut::sameFraming(*a, *b)) continue;
             add(issue(Severity::Info, "jump_cut",
                       T("Sprung im Bild bei %1 s: dieselbe Aufnahme springt %2 s zurück – der Reihe nach zeigen oder "

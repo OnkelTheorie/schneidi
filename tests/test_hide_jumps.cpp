@@ -243,6 +243,32 @@ int jumpInfos(const Project& p)
     return n;
 }
 
+// A skip that leads into another shot of the file (the index's shots) is a cut between scenes, not a jump
+void testOtherScene()
+{
+    Timeline tl;
+    tl.video.resize(1);
+    tl.video[0].clips = {media(1, 0, 0, 48), media(2, 48, 96, 48)}; // skips 48..95 of the file
+    ProjectFormat f;
+    f.rate = {24, 1};
+    const QVector<MediaInfo> pool{{"/x/a.mp4", "a.mp4", 240, true, false, false}};
+    const auto jumps = [&](double shotAt) {
+        return ExportCheck::jumpCuts(tl, 0, 96, f, pool, [shotAt](const QString&, double after, double upTo) {
+                   return shotAt > after && shotAt <= upTo;
+               }).size();
+    };
+    CHECK_EQ(jumps(-1), 1);  // no shot known
+    CHECK_EQ(jumps(3.0), 0); // a new shot inside the skipped part
+    CHECK_EQ(jumps(2.0), 0); // right where the first clip ends
+    CHECK_EQ(jumps(4.0), 0); // right where the second one starts
+    CHECK_EQ(jumps(1.0), 1); // inside the first clip: the second is still in that shot
+    CHECK_EQ(jumps(5.0), 1); // later
+    // Back in the file to another shot: none either
+    tl.video[0].clips = {media(1, 0, 144, 48), media(2, 48, 48, 48)};
+    CHECK_EQ(jumps(-1), 1);
+    CHECK_EQ(jumps(5.0), 0);
+}
+
 void testOp(const QString& dir)
 {
     g_path = dir + "/jumps.schneidi";
@@ -333,6 +359,7 @@ int main(int argc, char** argv)
     QTemporaryDir dir;
     testFind();
     testRepeat();
+    testOtherScene();
     testOp(dir.path());
     return Check::result();
 }

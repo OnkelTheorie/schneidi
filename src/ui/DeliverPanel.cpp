@@ -13,6 +13,7 @@
 #include "core/Project.h"
 #include "core/TimelineOps.h"
 #include "core/TranscriptCut.h"
+#include "engine/MediaIndex.h"
 #include "engine/AudioAnalysis.h"
 #include "engine/CheckMeasure.h"
 #include "engine/Exporter.h"
@@ -1575,7 +1576,7 @@ bool DeliverPanel::runCheck()
     if (!job.settings.audioOnly()) {
         const ExportCheck::Pace pace = ExportCheck::pace(tl, from, to, f);
         issues += ExportCheck::paceIssues(pace, from, to, f);
-        issues += ExportCheck::jumpCuts(tl, from, to, f, m_project->media());
+        issues += ExportCheck::jumpCuts(tl, from, to, f, m_project->media(), MediaIndex::shotStartsIn);
         QVector<int> words;
         for (const TranscriptCut::Word& w : TranscriptCut::timelineWords(tl, m_project->media(), f.rate.fps()))
             words << w.from;
