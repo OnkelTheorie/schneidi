@@ -636,8 +636,11 @@ struct ExportWriter::Impl {
             last = av_frame_clone(got.picture);
             return got.picture;
         }
+        // After `stop` was set. Through the mutex: a thread that has just looked at `stop` and is about to wait would
+        // miss the call, and nobody calls again once the workers are gone
         void wake()
         {
+            { std::lock_guard lock(mutex); }
             work.notify_all();
             ready.notify_all();
         }
@@ -822,8 +825,15 @@ struct ExportWriter::Impl {
         if (encoderProblem) encoderBroke = true;
         state = State::Failed;
         stop = true;
-        cond.notify_all();
+        wakeQueue();
         if (pump) pump->wake();
+    }
+
+    // After `stop` was set (never with the mutex held), as Pump::wake
+    void wakeQueue()
+    {
+        { std::lock_guard<std::mutex> lock(mutex); }
+        cond.notify_all();
     }
 
     bool push(Item item)
@@ -2607,13 +2617,13 @@ void ExportWriter::start()
 void ExportWriter::cancel()
 {
     if (d->state == State::Running) d->stop = true;
-    d->cond.notify_all();
+    d->wakeQueue();
     if (d->pump) d->pump->wake();
     // The fetch thread may wait for the frame being rendered: the workers still run and deliver it
     if (d->fetcher.joinable()) d->fetcher.join();
     if (d->pump) d->pump->stopThreads();
     d->stop = true;
-    d->cond.notify_all();
+    d->wakeQueue();
     if (d->encoder.joinable()) d->encoder.join();
     d->discardQueue();
 }
