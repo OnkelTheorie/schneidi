@@ -856,6 +856,7 @@ QJsonArray opsAtPlayhead(const QJsonValue& given, int playhead)
     for (int i = 0; i < ops.size(); ++i) {
         QJsonObject op = ops[i].toObject();
         const QString name = op.value("op").toString();
+        unwrapOpKeys(op); // (an `at` inside 'params' is a place too)
         if ((name != "speak" && name != "storyboard" && name != "voiceover")
             || !(op.value("at").isUndefined() || op.value("at").isNull()))
             continue;

@@ -238,6 +238,8 @@ struct OpObject {
 QVector<OpObject> opObjects(const QString& text);
 // Every key the op accepts ("op" included), from its texts and moreKeys; empty = no such op
 QStringList editOpKeys(const QString& name);
+// Takes the keys out of 'keys', 'params', 'args' … ({op:'transform', params:{fit:'blur'}}); returns which were read
+QStringList unwrapOpKeys(QJsonObject& op);
 void addTimelineOps(QVector<OpDef>& ops); // EditOpsTimelines.cpp
 void addLookOps(QVector<OpDef>& ops);     // EditOpsLook.cpp
 void addAudioOps(QVector<OpDef>& ops);    // EditOpsAudio.cpp

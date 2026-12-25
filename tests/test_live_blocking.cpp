@@ -270,6 +270,12 @@ void test(const QString& dir, bool plans)
         if (CHECK(p.timeline().audio.size() > 2 && !p.timeline().audio[2].clips.isEmpty()))
             CHECK_EQ(p.timeline().audio[2].clips[0].start, at);
         while (stack.index() > before) stack.undo();
+        // ... and one with its place in 'params' goes there
+        row("the same with a place", edit("[" + loud + QString(R"(,{"op":"voiceover","file":"%1","track":"new","params":{"at":300}}])").arg(wav),
+                                          [&](QProcess&) { engine.seek(600); }));
+        if (CHECK(p.timeline().audio.size() > 2 && !p.timeline().audio[2].clips.isEmpty()))
+            CHECK_EQ(p.timeline().audio[2].clips[0].start, 300);
+        while (stack.index() > before) stack.undo();
         CHECK(p.timeline() == start);
         return;
     }
