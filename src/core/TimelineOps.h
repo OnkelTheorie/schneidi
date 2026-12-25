@@ -293,7 +293,7 @@ void forgetSlotLengths(const Timeline& before, Timeline& after);
 
 int endFrame(const Timeline& tl);
 // The picture at `frame` is black only because the clip(s) there are switched off: a disabled clip on a video track
-// that is shown, and no enabled one anywhere. A hidden track or an adjustment clip (no picture of its own) do not count.
+// that is shown, and no enabled one anywhere, nor one dissolving in or out there. A hidden track or an adjustment clip (no picture of its own) do not count.
 bool onlyDisabledAt(const Timeline& tl, int frame);
 // Sound on the timeline and nothing for the picture (no clip on a video track, no subtitle): a mix, a podcast
 bool soundOnly(const Timeline& tl);

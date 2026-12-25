@@ -47,6 +47,18 @@ void testWhere()
     // An adjustment clip has no picture of its own
     tl.video[1].clips[0].kind = ClipKind::Adjustment;
     CHECK(TimelineOps::onlyDisabledAt(tl, 20));
+    // Dissolve into an enabled clip: that one shows already before the cut
+    Timeline cross;
+    cross.video.resize(1);
+    cross.video[0].clips = {clip(1, 0, 50, false), clip(2, 50, 50, true)};
+    cross.video[0].clips[1].in += 100;
+    cross.video[0].clips[1].out += 100;
+    CHECK(TimelineOps::onlyDisabledAt(cross, 47));
+    cross.video[0].clips[0].transOut = cross.video[0].clips[1].transIn = 24;
+    CHECK(!TimelineOps::onlyDisabledAt(cross, 47));
+    CHECK(TimelineOps::onlyDisabledAt(cross, 20));
+    cross.video[0].clips[1].enabled = false;
+    CHECK(TimelineOps::onlyDisabledAt(cross, 47));
     // A hidden track: the eye is why it is black
     tl.video[0].hidden = true;
     CHECK(!TimelineOps::onlyDisabledAt(tl, 10));

@@ -1705,6 +1705,13 @@ bool onlyDisabledAt(const Timeline& tl, int frame)
             if (c.enabled) return false;
             off = true;
         }
+        if (!off) continue;
+        // In a dissolve with a disabled clip the other one shows across the whole span. (Its real length may be shorter
+        // than without the files' lengths: then no note where one could be.)
+        for (const TransitionSpan& s : transitionsAt(t, frame, [](const Clip&) { return 0; }))
+            for (const int id : {s.leftId, s.rightId})
+                for (const Clip& c : t.clips)
+                    if (s.isDissolve() && c.id == id && c.enabled && !c.isAdjustment()) return false;
     }
     return off;
 }

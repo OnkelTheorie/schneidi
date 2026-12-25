@@ -1075,7 +1075,8 @@ void MainWindow::sourceEditPath(Editor::SourceEditMode mode, const QString& path
 
 void MainWindow::updateViewerOffNote()
 {
-    const bool off = !sourceActive() && TimelineOps::onlyDisabledAt(m_project->timeline(), m_engine->position());
+    // (not sourceActive(): a file just taken out of the pool still shows)
+    const bool off = m_engine->mode() != Engine::Mode::Source && TimelineOps::onlyDisabledAt(m_project->timeline(), m_engine->position());
     m_viewer->setOffNote(off ? T("Der Clip unter dem Abspielkopf ist ausgeschaltet") : QString());
 }
 
