@@ -23,6 +23,8 @@
 //   {"type":"open","files":[…]}           -> {"ok":true,"queued":bool} (`schneidi <file>` while the app runs: the
 //                                              user's hand-over, see handOver(); no attach needed, also when AIs are
 //                                              refused; opened right after the answer, or once the app stops waiting)
+// An edit that measures sound (mixer target_lufs, normalize, duck, sfx …) is rehearsed on a copy of the project on a
+// thread of its own first and applied in one go afterwards (Server::rehearse): the answer comes later, the app stays usable
 // hello and open are also answered while a command runs (others wait for its end): a hand-over meanwhile is queued
 // attach, snapshot and run while the app waits (Server::setWaiting, or a modal dialog is open) -> {"ok":false,"error":{"code":"APP_WAITING","message":text}}
 // With only a modal dialog open hello has "reads":true: attach, snapshot and `app state` are still answered, other
@@ -46,12 +48,15 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QVector>
 
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <utility>
 
 class LiveHost;
+class MeasureMemo;
 struct ProjectData;
 class QLocalServer;
 class QLockFile;
@@ -116,6 +121,9 @@ public:
     // edit plan_id + run/discard), as the chat's commands run: one undo step, lit up, in the AI log. The reply as for
     // a "run" request ({"ok":true,"result"} or {"ok":false,"error"}); APP_BUSY while another command runs.
     QJsonObject runForChat(const QString& command, const QJsonObject& args);
+    // Before runForChat runs a plan (args: plan_id, run): measures the sound its steps need in the background, then
+    // ready() - at once when nothing is left to measure (only some steps of a plan that measures need it)
+    void preparePlan(const QJsonObject& args, const std::function<void()>& ready);
 
 signals:
     void stateChanged(); // attached/allowed changed
@@ -132,7 +140,22 @@ private:
     void onConnection();
     void onReadyRead(QLocalSocket* s);
     void handle(QLocalSocket* s, const QJsonObject& msg);
-    QJsonObject runCommand(const QJsonObject& msg, bool ownChat, bool byUser = false);
+    // memo: an edit takes its measurements of sound from it (engine/MeasureMemo.h); one that is not there takes the edit
+    // back, *missing = true and nobody hears of it. Without memo it measures itself (the window stands still meanwhile)
+    QJsonObject runCommand(const QJsonObject& msg, bool ownChat, bool byUser = false, MeasureMemo* memo = nullptr,
+                           bool* missing = nullptr);
+    // A run of the peer: at once, or - an edit that measures sound - rehearsed on a copy of the project in the
+    // background first, so that the app stays usable. The peer's next requests wait meanwhile (m_edits)
+    struct PeerEdit;
+    void runForPeer(QLocalSocket* s, const QJsonObject& msg);
+    QJsonObject runNow(QLocalSocket* s, const QJsonObject& msg, MeasureMemo* memo, bool* missing);
+    QJsonObject pinnedArgs(const PeerEdit& edit) const;
+    void rehearse(const std::shared_ptr<PeerEdit>& edit);
+    bool planMeasured(const QJsonObject& args, std::shared_ptr<MeasureMemo>* memo) const;
+    void applyRehearsed(const std::shared_ptr<PeerEdit>& edit);
+    void finishEdit(const std::shared_ptr<PeerEdit>& edit, const QJsonObject& reply);
+    void dropEdit(QLocalSocket* s); // the peer is gone or let go
+    void keepPlanMemo(const QJsonObject& result, const std::shared_ptr<MeasureMemo>& memo);
     void attach(QLocalSocket* s, const QString& client);
     void detach(QLocalSocket* s);
     void letGoIfIdle();
@@ -154,6 +177,10 @@ private:
     QTimer* m_idle = nullptr; // runs while an AI is attached, restarted by everything it sends
     int m_idleMs = 2 * 60 * 1000;
     int m_lastJob = 0;      // LiveActivity::id: unique in the app (every client process counts from 1)
+    QHash<QLocalSocket*, std::shared_ptr<PeerEdit>> m_edits; // edits being rehearsed, one per peer
+    QVector<std::pair<QString, std::shared_ptr<MeasureMemo>>> m_planMemos; // what the last plans measured (plan id)
+    std::shared_ptr<PeerEdit> m_preparing; // preparePlan while it measures
+    QString m_prepared;                    // the plan whose ready() runs
     QStringList m_pendingOpen; // handed-over files not opened yet
     bool m_opening = false;    // the host opens handed-over files (may show "save changes?")
 };
@@ -211,12 +238,21 @@ public:
 private:
     friend JobHandle runInBackground(const QString&, const QJsonObject&, std::function<void(double, const QString&)>,
                                      std::function<void(const QJsonObject&)>, LiveHost*, QObject*);
+    friend JobHandle rehearseEdit(const QJsonObject&, const std::shared_ptr<MeasureMemo>&,
+                                  std::function<void(double, const QString&)>, std::function<void(const QJsonObject&)>,
+                                  LiveHost*, QObject*);
     std::shared_ptr<BackgroundJob> m_job;
 };
 JobHandle runInBackground(const QString& command, const QJsonObject& args,
                           std::function<void(double fraction, const QString& stage)> onProgress,
                           std::function<void(const QJsonObject& reply)> onDone, LiveHost* host = nullptr,
                           QObject* receiver = nullptr);
+// Runs an edit of the app's project on a copy of it, only for what it measures (engine/MeasureMemo.h): `memo` is filled,
+// nothing changes. Starts at once (an AI waits for it), beside the queue. onProgress/onDone as for runInBackground; the
+// reply says only whether it got to its end.
+JobHandle rehearseEdit(const QJsonObject& args, const std::shared_ptr<MeasureMemo>& memo,
+                       std::function<void(double fraction, const QString& stage)> onProgress,
+                       std::function<void(const QJsonObject& reply)> onDone, LiveHost* host, QObject* receiver);
 // May `command` with `args` run as a background job? (*why: for the refusal)
 bool runsInBackground(const QString& command, const QJsonObject& args, QString* why = nullptr);
 // Jobs at once (0 = automatic: Background::threads, half the processors, halved again, 1..4)
@@ -233,6 +269,7 @@ struct AppCopy {
     QString path; // the app's project file (empty = never saved)
     std::shared_ptr<const ProjectData> data;
     QJsonObject app; // appState() at that time
+    bool holdMagnet = false; // rehearseEdit: V1 stays as the ops leave it, as while an AI's edit runs in the app
 };
 const AppCopy* appCopy(); // the calling thread's, nullptr = not a background job
 struct AppCopyScope {

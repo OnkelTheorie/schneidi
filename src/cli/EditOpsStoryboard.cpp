@@ -14,6 +14,7 @@
 #include "core/TimelineOps.h"
 #include "core/Transcript.h"
 #include "engine/AudioAnalysis.h"
+#include "engine/MeasureMemo.h"
 #include "engine/Engine.h"
 #include "engine/Extensions.h"
 #include "engine/Tts.h"
@@ -881,16 +882,20 @@ void opStoryboard(Session& s, const QJsonObject& op)
                 solo.audio[k].muted = (k != trackIdx);
                 solo.audio[k].solo = false;
             }
-            LoudnessMeter meter;
-            for (const auto& [rFrom, rTo] : ranges) {
-                if (rTo <= rFrom) continue;
-                AudioAnalysis::timelineSound(fmt, solo, rFrom, rTo,
-                                             [&](const float* pcm, int samples, int ch, int rate) {
-                                                 if (pcm) meter.addPlanar(pcm, samples, ch, rate);
-                                             },
-                                             {}, 0);
-            }
-            return meter.integrated();
+            QByteArray name = "storyboard ranges";
+            for (const auto& [rFrom, rTo] : ranges) name += ' ' + QByteArray::number(rFrom) + '-' + QByteArray::number(rTo);
+            return MeasureMemo::of(name, solo, [&] {
+                LoudnessMeter meter;
+                for (const auto& [rFrom, rTo] : ranges) {
+                    if (rTo <= rFrom) continue;
+                    AudioAnalysis::timelineSound(fmt, solo, rFrom, rTo,
+                                                 [&](const float* pcm, int samples, int ch, int rate) {
+                                                     if (pcm) meter.addPlanar(pcm, samples, ch, rate);
+                                                 },
+                                                 {}, 0);
+                }
+                return meter.integrated();
+            });
         };
 
         // Level of a section too short to be measured (BS.1770 needs 400 ms): its file from the start, repeated up
@@ -918,13 +923,15 @@ void opStoryboard(Session& s, const QJsonObject& op)
                 }
                 solo.audio[k].clips = whole;
             }
-            LoudnessMeter meter;
-            AudioAnalysis::timelineSound(fmt, solo, 0, frames,
-                                         [&](const float* pcm, int samples, int ch, int rate) {
-                                             if (pcm) meter.addPlanar(pcm, samples, ch, rate);
-                                         },
-                                         {}, 0);
-            return meter.integrated();
+            return MeasureMemo::of("storyboard music " + QByteArray::number(frames), solo, [&] {
+                LoudnessMeter meter;
+                AudioAnalysis::timelineSound(fmt, solo, 0, frames,
+                                             [&](const float* pcm, int samples, int ch, int rate) {
+                                                 if (pcm) meter.addPlanar(pcm, samples, ch, rate);
+                                             },
+                                             {}, 0);
+                return meter.integrated();
+            });
         };
 
         // Place all music section clips first (reusing one Media Pool entry per unique file)

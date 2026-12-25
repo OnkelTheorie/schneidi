@@ -14,7 +14,6 @@ A vertical podcast clip (speaker, topic on top, word captions, logo): the `podca
 ## Remove pauses
 - **One speaker, one file:** put it on the timeline and cut in the same call:
   `[{"op":"append","media":"talk.mp4"},{"op":"cut_pauses"}]`. It keeps 0.15 s of quiet at both ends of a cut (`pad`).
-  In the open app (`@app`) make it two `edit` calls: there `cut_pauses` has to be the first op of its call.
 - **Conversation on a timeline (two or more microphones, also live in the app):** `{"op":"cut_pauses"}` cuts only
   where EVERY voice track is quiet (`tracks` "A1,A2"; default the voice tracks), each track measured against its own
   noise floor, so one hissing microphone does not hold up the cuts and nobody's answer is cut away. `min_pause`

@@ -238,6 +238,8 @@ struct OpObject {
 QVector<OpObject> opObjects(const QString& text);
 // Every key the op accepts ("op" included), from its texts and moreKeys; empty = no such op
 QStringList editOpKeys(const QString& name);
+// Takes the keys out of 'keys', 'params', 'args' … ({op:'transform', params:{fit:'blur'}}); returns which were read
+QStringList unwrapOpKeys(QJsonObject& op);
 void addTimelineOps(QVector<OpDef>& ops); // EditOpsTimelines.cpp
 void addLookOps(QVector<OpDef>& ops);     // EditOpsLook.cpp
 void addAudioOps(QVector<OpDef>& ops);    // EditOpsAudio.cpp
@@ -431,6 +433,8 @@ QJsonObject cmdNew(const QJsonObject& a, Context& ctx);
 QJsonObject cmdTemplates(const QJsonObject& a, Context& ctx);
 QJsonObject cmdInfo(const QJsonObject& a, Context& ctx);
 QJsonObject cmdImport(const QJsonObject& a, Context& ctx);
+// `ops` with the playhead written into the ones that land there without `at` (speak, storyboard)
+QJsonArray opsAtPlayhead(const QJsonValue& ops, int playhead);
 QJsonObject cmdEdit(const QJsonObject& a, Context& ctx);
 QJsonObject cmdBackups(const QJsonObject& a, Context& ctx);
 QJsonObject cmdRestore(const QJsonObject& a, Context& ctx);

@@ -345,6 +345,7 @@ add_library(schneidi_lib ${SCHNEIDI_LIB_TYPE}
     src/engine/StabilizeCorrection.h
     src/engine/StabilizeMotion.h  src/engine/StabilizeMotion.cpp
     src/engine/AudioAnalysis.h    src/engine/AudioAnalysis.cpp
+    src/engine/MeasureMemo.h      src/engine/MeasureMemo.cpp
     src/engine/CheckMeasure.h     src/engine/CheckMeasure.cpp
     src/engine/FrameGaps.h        src/engine/FrameGaps.cpp
     src/engine/MediaIndex.h       src/engine/MediaIndex.cpp
