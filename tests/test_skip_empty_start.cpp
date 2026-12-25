@@ -346,6 +346,53 @@ int main(int argc, char** argv)
         CHECK(checksOf(r).contains("black"));
     }
 
+    // --- CLI: a render that leaves tracks out (mute_tracks) starts at the first clip of what it renders - music from 0 s
+    // left out, the rest from 1 s: file, subtitles, size plan and the measured sound all from there
+    {
+        ProjectData d = makeProject(media);
+        Track music = d.timeline.audio[0];
+        music.clips[0].id = 10;
+        music.clips[0].linkId = 0;
+        music.clips[0].start = 0;
+        d.timeline.audio.prepend(music);
+        const QString withMusic = tmp.filePath("music.schneidi");
+        QString error;
+        CHECK(ProjectFile::save(d, withMusic, &error));
+        const QJsonArray mute{"A1"};
+        QJsonObject r = run("render", {{"project", withMusic}, {"out", tmp.filePath("all.wav")}, {"format", "wav"}});
+        CHECK(!r.isEmpty() && !r.contains("skipped_start_s")); // with the music: from 0 s
+        r = run("render", {{"project", withMusic}, {"out", tmp.filePath("muted.wav")}, {"format", "wav"}, {"mute_tracks", mute}});
+        CHECK(std::abs(r["skipped_start_s"].toDouble() - 1.0) < 1e-6);
+        const QByteArray pcm = decode(tmp.filePath("muted.wav"), false);
+        if (!CHECK(std::abs(pcm.size() / 2 / 48000.0 - 2.0) < 0.01)) std::printf("       %.2f s\n", pcm.size() / 2 / 48000.0);
+        CHECK(std::abs(firstLoud(pcm) / 48000.0 - 0.8) < 0.002);
+        // A video with a size limit and subtitles beside it = the same render of the project without the music
+        const QJsonObject limited{{"format", "h264"}, {"encoder", "software"}, {"max_mb", 0.1}, {"subtitles", "srt"}};
+        const auto limitedRender = [&](const QString& project, const QString& name, const QJsonArray& muted) {
+            QJsonObject a = limited;
+            a["project"] = project;
+            a["out"] = tmp.filePath(name + ".mp4");
+            if (!muted.isEmpty()) a["mute_tracks"] = muted;
+            return run("render", a);
+        };
+        const QJsonObject without = limitedRender(projectPath, "without", {}), muted = limitedRender(withMusic, "muted", mute);
+        CHECK(without["video_bitrate_k"].toInt() > 0);
+        CHECK_EQ(muted["video_bitrate_k"].toInt(), without["video_bitrate_k"].toInt());
+        CHECK_EQ(muted["integrated_lufs"].toDouble(), without["integrated_lufs"].toDouble());
+        CHECK_EQ(lumas(decode(tmp.filePath("muted.mp4"), true), kFmt.width * kFmt.height).size(), kFrames);
+        QFile srt(tmp.filePath("muted.srt"));
+        CHECK(srt.open(QIODevice::ReadOnly) && QString::fromUtf8(srt.readAll()).contains("00:00:00,400 --> 00:00:00,800"));
+        // Only the subtitle file: the same times
+        run("render", {{"project", withMusic}, {"out", tmp.filePath("only.srt")}, {"format", "srt"}, {"mute_tracks", mute}});
+        QFile only(tmp.filePath("only.srt"));
+        CHECK(only.open(QIODevice::ReadOnly) && QString::fromUtf8(only.readAll()).contains("00:00:00,400 --> 00:00:00,800"));
+        // The other way round: kept or a range of its own, nothing is skipped
+        r = run("render", {{"project", withMusic}, {"out", tmp.filePath("muted-kept.wav")}, {"format", "wav"},
+                           {"mute_tracks", mute}, {"keep_empty_start", true}});
+        CHECK(!r.isEmpty() && !r.contains("skipped_start_s"));
+        CHECK(std::abs(decode(tmp.filePath("muted-kept.wav"), false).size() / 2 / 48000.0 - 3.0) < 0.01);
+    }
+
     // --- Deliver page: the note while it applies, the box keeps the start, In/Out leaves it alone
     {
         DeliverPanel deliver(&p);

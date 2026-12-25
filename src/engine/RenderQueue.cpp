@@ -179,12 +179,16 @@ void RenderQueue::makeReview(ExportSettings& s)
 
 ExportSettings RenderQueue::exportSettings(const RenderJob& job, const Project& project)
 {
+    return exportSettings(job, project, project.renderTimeline(job.sequence));
+}
+
+ExportSettings RenderQueue::exportSettings(const RenderJob& job, const Project& project, const Timeline& tl)
+{
     ExportSettings s = exportSettings(job, project.sequenceFormat(job.sequence)); // the timeline's own resolution
     // The whole timeline: from its first clip, unless the job keeps the empty start (the timeline as it is now)
-    if (const int skip = skippedStart(job, project.renderTimeline(job.sequence)); skip > 0) s.from = skip;
+    if (const int skip = skippedStart(job, tl); skip > 0) s.from = skip;
     // YouTube's chapter list next to the file, when the range has named markers (none: no empty file)
     if (job.settings.chaptersFile && !job.review) {
-        const Timeline tl = project.renderTimeline(job.sequence);
         const int end = TimelineOps::endFrame(tl);
         // The range as the Exporter renders it: cut to the timeline end (a named marker behind it is no chapter)
         if (Chapters::hasNamed(tl, s.from, s.to >= 0 ? std::min(s.to + 1, end) : end))
@@ -193,7 +197,6 @@ ExportSettings RenderQueue::exportSettings(const RenderJob& job, const Project& 
     for (const MediaInfo& m : project.media()) s.mediaLengths.insert(m.path, m.length);
     // HDR files shown as they are: passed through (a 10-bit format), see Exporter::hdrPassThrough
     if (!s.videoCodec.isEmpty() && !job.review) {
-        const Timeline tl = project.renderTimeline(job.sequence);
         const int end = TimelineOps::endFrame(tl);
         s.hdr = Exporter::hdrPassThrough(tl, s.from, s.to >= 0 ? std::min(s.to + 1, end) : end,
                                          [&project](const QString& path) {
@@ -207,15 +210,20 @@ ExportSettings RenderQueue::exportSettings(const RenderJob& job, const Project& 
                                          &s.hdrSource);
     }
     if (job.settings.hasMaxMb() && !job.review)
-        if (const TargetSize::Plan p = sizePlan(job, project); p.ok) applySizePlan(s, p);
+        if (const TargetSize::Plan p = sizePlan(job, project, tl, true, false); p.ok) applySizePlan(s, p);
     return s;
 }
 
 TargetSize::Plan RenderQueue::sizePlan(const RenderJob& job, const Project& project, bool scale, bool audioFixed)
 {
+    return sizePlan(job, project, project.renderTimeline(job.sequence), scale, audioFixed);
+}
+
+TargetSize::Plan RenderQueue::sizePlan(const RenderJob& job, const Project& project, const Timeline& tl, bool scale,
+                                       bool audioFixed)
+{
     const ProjectFormat format = project.sequenceFormat(job.sequence);
     const RenderFormatInfo& f = renderFormat(job.settings.format);
-    const Timeline tl = project.renderTimeline(job.sequence);
     const auto [from, to] = range(job, tl);
     const FrameRate rate = job.settings.outputRate(format.rate);
     TargetSize::Input in;

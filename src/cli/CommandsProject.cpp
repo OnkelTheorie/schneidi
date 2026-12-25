@@ -1387,7 +1387,7 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         if (job.to < job.from) fail("BAD_ARGUMENT", "'to' must be after 'from'");
     }
     // The whole timeline starts at its first clip (or subtitle): an empty start before it is left out unless asked to
-    // keep it (RenderQueue::skippedStart; exportSettings takes the same start)
+    // keep it (RenderQueue::skippedStart; exportSettings and sizePlan get tl too, so they take the same start)
     job.settings.keepEmptyStart = a["keep_empty_start"].toBool();
     const int skipped = RenderQueue::skippedStart(job, tl);
     const int rangeFrom = job.inOut ? job.from : skipped, rangeTo = job.inOut ? std::min(job.to + 1, end) : end;
@@ -1478,7 +1478,7 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
     // sound as asked when audio_bitrate is)
     TargetSize::Plan sizePlan;
     if (maxMb > 0) {
-        sizePlan = RenderQueue::sizePlan(job, s.project, !a.contains("height") && !a.contains("size"),
+        sizePlan = RenderQueue::sizePlan(job, s.project, tl, !a.contains("height") && !a.contains("size"),
                                          a.contains("audio_bitrate"));
         if (!sizePlan.ok) fail("BAD_ARGUMENT", sizePlan.error);
     }
@@ -1489,7 +1489,7 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
     QString message;
     QElapsedTimer timer;
     timer.start();
-    ExportSettings es = RenderQueue::exportSettings(job, s.project);
+    ExportSettings es = RenderQueue::exportSettings(job, s.project, tl);
     if (maxMb > 0) RenderQueue::applySizePlan(es, sizePlan);
     if (threads > 0) es.threads = threads;
     es.partId = ctx.partId;
