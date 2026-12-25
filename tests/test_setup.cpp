@@ -7,6 +7,7 @@
 #include "cli/CommandsDetail.h"
 #include "cli/Guide.h"
 
+#include "core/AppPaths.h"
 #include "core/CompRecipes.h"
 #include "core/EffectRegistry.h"
 #include "engine/picture/CompNodes.h"
@@ -17,6 +18,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QFile>
@@ -46,6 +48,15 @@ void writeFile(const QString& path, const QByteArray& data)
     QDir().mkpath(QFileInfo(path).absolutePath());
     QFile f(path);
     if (f.open(QIODevice::WriteOnly)) f.write(data);
+}
+
+// The files called `name` anywhere below dir
+QStringList filesNamed(const QString& dir, const QString& name)
+{
+    QStringList out;
+    QDirIterator it(dir, {name}, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) out << it.next();
+    return out;
 }
 
 } // namespace
@@ -219,6 +230,84 @@ int main(int argc, char** argv)
         writeFile(skill + "/references/ad.md", "# Ad\nmy own notes\n");
         CHECK(Cli::Guide::refreshSkill(skill) == SkillState::UserEdited);
         CHECK_EQ(readFile(skill + "/references/ad.md"), QByteArray("# Ad\nmy own notes\n"));
+
+        // Without a record (0.29 and older, or copied by hand) nobody can tell whether the user changed it: replaced, but
+        // the old folder is kept - outside the skills folder, where Claude would load it as a second skill
+        {
+            QTemporaryDir skills;
+            const QString mine = skills.filePath("schneidi");
+            const QString kept = QDir(AppPaths::writable(QStandardPaths::AppDataLocation)).filePath("skill-backups");
+            QDir(kept).removeRecursively();
+            CHECK(Cli::Guide::installSkill(mine, &error));
+            QFile::remove(mine + "/.schneidi-installed");
+            CHECK(Cli::Guide::refreshSkill(mine) == SkillState::Current); // the same as ours: nothing to keep
+            CHECK(filesNamed(kept, "SKILL.md").isEmpty());
+            writeFile(mine + "/references/ad.md", "# Ad\nmy own notes\n");
+            writeFile(mine + "/my-notes.md", "mine\n");
+            writeFile(mine + "/.hidden/draft.md", "hidden\n");
+            CHECK(Cli::Guide::refreshSkill(mine) == SkillState::Refreshed);
+            CHECK_EQ(readFile(mine + "/references/ad.md"), fresh);
+            CHECK_EQ(QDir(skills.path()).entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot), QStringList{"schneidi"});
+            const QStringList notes = filesNamed(kept, "my-notes.md"), ads = filesNamed(kept, "ad.md");
+            if (CHECK_EQ(notes.size(), 1)) CHECK_EQ(readFile(notes[0]), QByteArray("mine\n"));
+            if (CHECK_EQ(ads.size(), 1)) CHECK_EQ(readFile(ads[0]), QByteArray("# Ad\nmy own notes\n"));
+            CHECK_EQ(filesNamed(kept, "draft.md").size(), 1);
+
+            // An explicit install (`setup claude`) over a skill the user edited after we wrote it: kept too
+            writeFile(mine + "/second.md", "second\n");
+            CHECK(Cli::Guide::installSkill(mine, &error));
+            CHECK(!QFile::exists(mine + "/second.md"));
+            CHECK_EQ(filesNamed(kept, "second.md").size(), 1);
+            CHECK_EQ(filesNamed(kept, "my-notes.md").size(), 1); // the first copy is still there
+            // An untouched older version of ours needs no copy
+            writeFile(mine + "/references/ad.md", "# Ad\nold text\n");
+            writeFile(mine + "/.schneidi-installed", Cli::Guide::skillHash(mine));
+            CHECK(Cli::Guide::refreshSkill(mine) == SkillState::Refreshed);
+            CHECK_EQ(filesNamed(kept, "SKILL.md").size(), 2);
+        }
+
+#ifndef Q_OS_WIN // (links need a privilege there)
+        // The skill folder is a link to a checkout: never emptied through the link, and left as the user set it up
+        {
+            QTemporaryDir skills, checkout;
+            const QString source = checkout.filePath("skills/schneidi"), link = skills.filePath("schneidi");
+            CHECK(Cli::Guide::installSkill(source, &error));
+            QFile::remove(source + "/.schneidi-installed");
+            writeFile(source + "/references/ad.md", "# Ad\nwork in progress\n");
+            if (CHECK(QFile::link(source, link))) {
+                Cli::Guide::refreshSkill(link);
+                CHECK_EQ(readFile(source + "/references/ad.md"), QByteArray("# Ad\nwork in progress\n"));
+                CHECK(QFileInfo(link).isSymLink());
+                // An explicit install puts a folder of our own in the link's place; the checkout stays
+                CHECK(Cli::Guide::installSkill(link, &error));
+                CHECK_EQ(readFile(source + "/references/ad.md"), QByteArray("# Ad\nwork in progress\n"));
+                CHECK(QFile::exists(source + "/SKILL.md"));
+                CHECK(!QFileInfo(link).isSymLink());
+                CHECK_EQ(readFile(link + "/references/ad.md"), fresh);
+                CHECK_EQ(QDir(skills.path()).entryList(QDir::AllEntries | QDir::System | QDir::Hidden | QDir::NoDotAndDotDot),
+                         QStringList{"schneidi"});
+                // Links inside a folder without a record: the copy has their text, their targets stay
+                const QString outside = checkout.filePath("outside.md"), folder = checkout.filePath("folder");
+                writeFile(outside, "outside\n");
+                writeFile(folder + "/inner.md", "inner\n");
+                QFile::remove(link + "/.schneidi-installed");
+                CHECK(QFile::link(outside, link + "/linked.md"));
+                CHECK(QFile::link(folder, link + "/linked-folder"));
+                CHECK(Cli::Guide::refreshSkill(link) == SkillState::Refreshed);
+                CHECK_EQ(readFile(outside), QByteArray("outside\n"));
+                CHECK_EQ(readFile(folder + "/inner.md"), QByteArray("inner\n"));
+                const QString kept = QDir(AppPaths::writable(QStandardPaths::AppDataLocation)).filePath("skill-backups");
+                const QStringList linked = filesNamed(kept, "linked.md");
+                if (CHECK_EQ(linked.size(), 1)) CHECK_EQ(readFile(linked[0]), QByteArray("outside\n"));
+                // Taken away: of a link only the link
+                CHECK(Cli::Guide::removeSkill(link));
+                CHECK(!QFileInfo::exists(link));
+                CHECK(QFile::link(source, link));
+                CHECK(Cli::Guide::removeSkill(link));
+                CHECK(!QFileInfo(link).isSymLink() && QFile::exists(source + "/SKILL.md"));
+            }
+        }
+#endif
 
         // Someone else's skill called schneidi: not ours, left alone
         QTemporaryDir other;
@@ -398,6 +487,30 @@ int main(int argc, char** argv)
         mcp.closeWriteChannel(); // no client: the server ends
         CHECK(mcp.waitForFinished(30000));
         CHECK_EQ(readFile(ad), fresh);
+
+        // The same without a record: the log (stderr) says where the old folder went, stdout stays the MCP channel
+        writeFile(home + "/.claude/skills/schneidi/my-notes.md", "mine\n");
+        QFile::remove(home + "/.claude/skills/schneidi/.schneidi-installed");
+        mcp.start(Check::cliPath(), {"mcp"});
+        CHECK(mcp.waitForStarted(10000));
+        mcp.closeWriteChannel();
+        CHECK(mcp.waitForFinished(30000));
+        CHECK(!QFile::exists(home + "/.claude/skills/schneidi/my-notes.md"));
+        const QStringList kept = filesNamed(home + "/.local/share", "my-notes.md");
+        if (CHECK_EQ(kept.size(), 1)) {
+            const QString folder = QDir::toNativeSeparators(QFileInfo(kept[0]).absolutePath());
+            const QByteArray err = mcp.readAllStandardError();
+            if (!CHECK(err.contains(folder.toUtf8()))) std::printf("       stderr: %s\n", err.constData());
+            CHECK(!mcp.readAllStandardOutput().contains(folder.toUtf8()));
+        }
+        // ... and `setup claude` says it in its answer
+        writeFile(home + "/.claude/skills/schneidi/my-notes-2.md", "mine\n");
+        const Run over = setup({"claude", "--only", "code"}, true);
+        CHECK_EQ(over.exit, 0);
+        const QString backup = over.out["claude_code"]["skill_backup"].toString();
+        CHECK(!backup.isEmpty() && QFile::exists(backup + "/my-notes-2.md"));
+        // Nothing of the user's in it: no backup, none named
+        CHECK(!setup({"claude", "--only", "code"}, true).out["claude_code"].toObject().contains("skill_backup"));
         CHECK(mcp.readAllStandardOutput().trimmed().isEmpty());
     }
 
