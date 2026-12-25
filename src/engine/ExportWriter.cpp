@@ -1385,8 +1385,10 @@ struct ExportWriter::Impl {
             readGop(*src, p, *g, next, s1);
             p = next;
             // Written over in place while it is open: these packets may be another video's. Asked after they are read
-            // (a file replaced by a new one of its name does not matter here, but is not told apart: encoded too)
-            if (g->whole && Video::FileGeneration::of(span.file) != src->generation) {
+            // (a file replaced by a new one of its name does not matter here, but is not told apart: encoded too; one
+            // that is only gone stays readable here, and nobody else could open it)
+            const auto now = Video::FileGeneration::of(span.file);
+            if (g->whole && now.size >= 0 && now != src->generation) {
                 g->whole = false;
                 g->why = "file changed meanwhile";
             }
