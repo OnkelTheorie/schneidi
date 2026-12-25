@@ -473,7 +473,7 @@ void testNvidiaCard()
             CHECK(root.mkpath(dir));
             for (const auto& [name, value] : {std::pair{"vendor", d.vendor}, std::pair{"class", d.kind}}) {
                 QFile f(dir + '/' + name);
-                CHECK(f.open(QIODevice::WriteOnly) && f.write(value + "\n") > 0);
+                if (!value.isEmpty()) CHECK(f.open(QIODevice::WriteOnly) && f.write(value + "\n") > 0);
             }
             if (d.driver.isEmpty()) continue;
             CHECK(root.mkpath("sys/bus/pci/drivers/" + d.driver));
@@ -490,6 +490,7 @@ void testNvidiaCard()
     CHECK(!found({intel, sound}));
     CHECK(!found({intel, {"0x10de", "0x030000", "vfio-pci"}, {"0x10de", "0x040300", "vfio-pci"}}));
     CHECK(found({})); // nothing to see: cannot tell
+    CHECK(found({intel, {"", "", ""}})); // a device whose vendor cannot be read (container): cannot tell either
     CHECK(found({intel}, "dev/dxg")); // WSL
     CHECK(found({intel}, "proc/driver/nvidia/gpus/0000:01:00.0"));
     CHECK(!found({intel}, "proc/driver/nvidia/gpus"));

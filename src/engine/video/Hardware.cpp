@@ -139,7 +139,9 @@ bool mayHaveNvidiaCard(const QString& root)
         return f.open(QIODevice::ReadOnly) ? f.readAll().trimmed() : QByteArray();
     };
     for (const QString& device : devices) {
-        if (value(device, "vendor") != "0x10de") continue;
+        const QByteArray vendor = value(device, "vendor");
+        if (vendor.isEmpty()) return true; // not readable (container): cannot tell
+        if (vendor != "0x10de") continue;
         const QByteArray kind = value(device, "class");
         if (!kind.isEmpty() && !kind.startsWith("0x03") && !kind.startsWith("0x12")) continue; // its sound chip, a bridge
         // No driver bound counts as a card: NVIDIA's module may only be loaded by the first program that wants it
