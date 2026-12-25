@@ -68,13 +68,16 @@ public:
     static bool replaying() { return t_scope && t_scope->m_memo && t_scope->m_mode == Mode::Replay; }
 
     int size() const { return int(m_entries.size()); }
+    // Is every file that was measured still the one it was?
+    bool filesUnchanged() const;
 
     // Do both sound the same? Clip ids, links and groups, track names, locks and everything of the picture do not count
     static bool sameSound(const Timeline& a, const Timeline& b);
 
+    using Files = QHash<QString, std::pair<qint64, qint64>>; // size and modification time
+    static Files filesOf(const Timeline& timeline);          // of every file that is heard in it, as they are now
+
 private:
-    using Files = QHash<QString, std::pair<qint64, qint64>>; // size and modification time of every file heard
-    static Files filesOf(const Timeline& timeline);
     struct Entry {
         QByteArray what;
         Timeline timeline; // without its picture; shares the clips with the project

@@ -232,6 +232,9 @@ add_dependencies(test_live_ops016 schneidi-cli)
 schneidi_test(test_live_blocking)
 target_link_libraries(test_live_blocking PRIVATE schneidi_cli_lib)
 add_dependencies(test_live_blocking schneidi-cli)
+add_test(NAME test_live_blocking_plans COMMAND test_live_blocking plans)
+set_tests_properties(test_live_blocking_plans PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RESOURCE_LOCK test_live_blocking
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SCHNEIDI_AUDIO_DEVICE=null;SCHNEIDI_GPU=0")
 # The magnetic main track and the AI's live edits: ops keep their meaning, V1 packed once at the end, one undo step
 schneidi_test(test_live_magnetic)
 target_link_libraries(test_live_magnetic PRIVATE schneidi_cli_lib)

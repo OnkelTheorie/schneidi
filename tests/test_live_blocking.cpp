@@ -124,7 +124,8 @@ QString toneFile(const QString& path, int seconds, int freq, const QStringList& 
                                                   .arg(freq).arg(seconds)} + codec);
 }
 
-void test(const QString& dir)
+// Two halves that run on their own (ctest: test_live_blocking and test_live_blocking_plans)
+void test(const QString& dir, bool plans)
 {
     const QString wav = toneFile(dir + "/voice.wav", 40, 300, {"-c:a", "pcm_s16le"});
     const QString mp3 = toneFile(dir + "/music.mp3", 160, 220, {"-c:a", "libmp3lame", "-b:a", "192k"});
@@ -192,18 +193,20 @@ void test(const QString& dir)
         CHECK(p.timeline() == start);
         return a;
     };
-    row("app state", cli({"app", "state"}));
+    if (!plans) row("app state", cli({"app", "state"}));
     const QString volume = QString(R"({"op":"volume","clips":[%1],"db":-6},{"op":"fade","clips":[%1],"in":"0.5s","out":"0.5s"})").arg(takes[0]);
-    step("volume + fade", "[" + volume + "]");
     const QString loud = R"({"op":"mixer","track":"master","target_lufs":-14})";
-    const Answer mixed = step("volume, fade, mixer target_lufs", "[" + volume + "," + loud + "]");
-    CHECK(std::abs(reached(mixed.json) + 14) < 0.6);
-    step("mixer target_lufs, one track", R"([{"op":"mixer","track":"A2","target_lufs":-20}])");
-    step("normalize peak", QString(R"([{"op":"normalize","clips":[%1,%2],"mode":"peak"}])").arg(takes[0]).arg(takes[1]));
-    step("normalize lufs", QString(R"([{"op":"normalize","clips":[%1,%2,%3],"mode":"lufs"}])").arg(takes[0]).arg(takes[1]).arg(song[0]));
-    step("duck", QString(R"([{"op":"duck","clips":[%1,%2],"under":"A2"}])").arg(song[0]).arg(song[1]));
-    step("sfx", R"([{"op":"sfx","on":"cuts","kind":"whoosh"}])");
-    step("cut_pauses after another op", "[" + volume + R"(,{"op":"cut_pauses","tracks":"A2"}])");
+    if (!plans) {
+        step("volume + fade", "[" + volume + "]");
+        const Answer mixed = step("volume, fade, mixer target_lufs", "[" + volume + "," + loud + "]");
+        CHECK(std::abs(reached(mixed.json) + 14) < 0.6);
+        step("mixer target_lufs, one track", R"([{"op":"mixer","track":"A2","target_lufs":-20}])");
+        step("normalize peak", QString(R"([{"op":"normalize","clips":[%1,%2],"mode":"peak"}])").arg(takes[0]).arg(takes[1]));
+        step("normalize lufs", QString(R"([{"op":"normalize","clips":[%1,%2,%3],"mode":"lufs"}])").arg(takes[0]).arg(takes[1]).arg(song[0]));
+        step("duck", QString(R"([{"op":"duck","clips":[%1,%2],"under":"A2"}])").arg(song[0]).arg(song[1]));
+        step("sfx", R"([{"op":"sfx","on":"cuts","kind":"whoosh"}])");
+        step("cut_pauses after another op", "[" + volume + R"(,{"op":"cut_pauses","tracks":"A2"}])");
+    }
 
     // The same result as on the file, where nothing is rehearsed
     const auto onFile = [&](const QString& ops) {
@@ -220,43 +223,56 @@ void test(const QString& dir)
     const QString both = "[" + volume + "," + loud + "]";
     const double alone = onFile(both);
     const int before = stack.index();
-    // The user pulls a fader while the AI's edit measures: measured again with it, both changes there
-    const auto fader = [&] { p.edit("fader", [](Timeline& tl) { tl.audio[0].volumeDb = -9; }); };
-    row("a fader moved meanwhile", edit(both, [&](QProcess&) { fader(); }));
-    CHECK_EQ(p.timeline().audio[0].volumeDb, -9.0);
-    CHECK_EQ(stack.index(), before + 2);
-    const double withFader = p.timeline().masterVolumeDb;
-    stack.undo();
-    CHECK(std::abs(withFader - onFile(both)) < 0.001);
-    CHECK(std::abs(withFader - alone) > 0.5);
-    stack.undo();
-    CHECK(p.timeline() == start);
+    if (!plans) {
+        // The user pulls a fader while the AI's edit measures: measured again with it, both changes there
+        const auto fader = [&] { p.edit("fader", [](Timeline& tl) { tl.audio[0].volumeDb = -9; }); };
+        row("a fader moved meanwhile", edit(both, [&](QProcess&) { fader(); }));
+        CHECK_EQ(p.timeline().audio[0].volumeDb, -9.0);
+        CHECK_EQ(stack.index(), before + 2);
+        const double withFader = p.timeline().masterVolumeDb;
+        stack.undo();
+        CHECK(std::abs(withFader - onFile(both)) < 0.001);
+        CHECK(std::abs(withFader - alone) > 0.5);
+        stack.undo();
+        CHECK(p.timeline() == start);
 
-    // Another timeline opened meanwhile: the edit lands on the one it was meant for, the new one stays open
-    const int film = p.currentSequence();
-    int other = 0;
-    row("another timeline opened meanwhile", edit(both, [&](QProcess&) {
-        p.editSequences("new", [&](QVector<Sequence>& all, int& current) {
-            Sequence q;
-            q.id = other = p.newClipId() + 1000;
-            q.name = "Other";
-            all << q;
-            current = q.id;
-        });
-    }));
-    CHECK_EQ(p.currentSequence(), other);
-    CHECK_EQ(p.timeline().masterVolumeDb, 0.0);
-    CHECK(std::abs(p.sequence(film)->timeline.masterVolumeDb - alone) < 0.001);
-    while (stack.index() > before) stack.undo();
-    CHECK_EQ(p.currentSequence(), film);
-    CHECK(p.timeline() == start);
+        // Another timeline opened meanwhile: the edit lands on the one it was meant for, the new one stays open
+        const int film = p.currentSequence();
+        int other = 0;
+        row("another timeline opened meanwhile", edit(both, [&](QProcess&) {
+            p.editSequences("new", [&](QVector<Sequence>& all, int& current) {
+                Sequence q;
+                q.id = other = p.newClipId() + 1000;
+                q.name = "Other";
+                all << q;
+                current = q.id;
+            });
+        }));
+        CHECK_EQ(p.currentSequence(), other);
+        CHECK_EQ(p.timeline().masterVolumeDb, 0.0);
+        CHECK(std::abs(p.sequence(film)->timeline.masterVolumeDb - alone) < 0.001);
+        while (stack.index() > before) stack.undo();
+        CHECK_EQ(p.currentSequence(), film);
+        CHECK(p.timeline() == start);
 
-    // The client is gone: nothing changes, and the next one is served
-    edit(both, [](QProcess& client) { client.kill(); });
-    idle(500);
-    CHECK_EQ(Cli::Live::backgroundJobs(), 0);
-    CHECK_EQ(stack.index(), before);
-    CHECK(p.timeline() == start);
+        // The client is gone: nothing changes, and the next one is served
+        edit(both, [](QProcess& client) { client.kill(); });
+        idle(500);
+        CHECK_EQ(Cli::Live::backgroundJobs(), 0);
+        CHECK_EQ(stack.index(), before);
+        CHECK(p.timeline() == start);
+
+        // The playhead moved meanwhile: a recording without a place still goes where it was when the call came in
+        const int at = w.livePlayhead();
+        row("the playhead moved meanwhile", edit("[" + loud + QString(R"(,{"op":"voiceover","file":"%1","track":"new"}])").arg(wav),
+                                                 [&](QProcess&) { engine.seek(900); }));
+        CHECK(w.livePlayhead() != at);
+        if (CHECK(p.timeline().audio.size() > 2 && !p.timeline().audio[2].clips.isEmpty()))
+            CHECK_EQ(p.timeline().audio[2].clips[0].start, at);
+        while (stack.index() > before) stack.undo();
+        CHECK(p.timeline() == start);
+        return;
+    }
 
     // A plan measures when it is made; running it (the chat's plan card, on the UI thread) does not measure again
     const Answer plan = row("plan", cli({"edit", "@app", "--plan", "--ops", both}));
@@ -312,7 +328,8 @@ void test(const QString& dir)
 
     // An edit that fails leaves the ids as they were, too (part of the saved project: a plan made before still runs)
     const auto ids = p.lastIds();
-    row("an edit that fails", edit(R"([{"op":"split","at":450},{"op":"split","at":-5,"clips":[99999]}])"), false);
+    row("an edit that fails", edit(R"([{"op":"split","at":450},{"op":"duplicate_timeline"},{"op":"split","at":-5,"clip":99999}])"), false);
+    CHECK_EQ(p.lastIds().sequence, ids.sequence);
     CHECK_EQ(p.lastIds().clip, ids.clip);
     CHECK_EQ(p.lastIds().link, ids.link);
     CHECK(p.timeline() == start);
@@ -332,6 +349,11 @@ void test(const QString& dir)
     const Answer old = row("plan before the file changes", cli({"edit", "@app", "--plan", "--ops",
         QString(R"([{"op":"normalize","clips":[%1],"mode":"peak"}])").arg(takes[0])}));
     const QString third = old.json["plan"]["id"].toString(old.json["result"]["plan"]["id"].toString());
+    // (and one whose pauses were measured by schneidi-cli: they are of the old file)
+    const Answer cuts = row("plan of pauses", cli({"edit", "@app", "--plan", "--ops", R"([{"op":"cut_pauses","tracks":"A2"}])"}));
+    const QString fourth = cuts.json["plan"]["id"].toString(cuts.json["result"]["plan"]["id"].toString());
+    // (and a loudness plan for the chat's card)
+    const QString fifth = planned("another plan for the card");
     const QString quiet = Check::makeMedia(dir + "/quiet.wav", {"-i", wav, "-af", "volume=-12dB", "-c:a", "pcm_s16le"});
     CHECK(!quiet.isEmpty() && QFile::remove(wav) && QFile::rename(quiet, wav));
     row("its run", cli({"edit", "@app", "--plan_id", third, "--run", "all"}));
@@ -339,6 +361,26 @@ void test(const QString& dir)
     std::printf("normalized by %.2f dB\n", gain);
     CHECK(gain > 8); // the old file needed about 3 dB (the fader ends at 12)
     stack.undo();
+
+    CHECK_EQ(row("the pauses of the old file", cli({"edit", "@app", "--plan_id", fourth, "--run", "all"}), false).code(),
+             QString("PAUSES_STALE"));
+    CHECK(p.timeline() == start);
+    {
+        const QJsonObject all{{"project", "@app"}, {"plan_id", fifth}, {"run", "all"}};
+        // Not measured on the UI thread, whoever forgot to prepare it
+        Gap gap;
+        bool ready = false;
+        QEventLoop loop;
+        QTimer::singleShot(60000, &loop, &QEventLoop::quit);
+        QJsonObject done;
+        server.preparePlan(all, [&] { ready = true, done = server.runForChat("edit", all), loop.quit(); });
+        CHECK(!ready);
+        loop.exec();
+        std::printf("%-34s UI thread away %5lld ms\n", "all steps, the file changed", (long long)gap.worst());
+        CHECK(ready && done["ok"].toBool());
+        CHECK(gap.worst() < kLimit);
+        stack.undo();
+    }
 
     // Another project opened meanwhile: refused, nothing of it touched
     ProjectData empty;
@@ -359,6 +401,6 @@ int main(int argc, char** argv)
     I18n::install("de");
     if (!Check::haveFfmpeg()) return Check::kSkip;
     QTemporaryDir dir;
-    test(dir.path());
+    test(dir.path(), app.arguments().contains("plans"));
     return Check::result();
 }

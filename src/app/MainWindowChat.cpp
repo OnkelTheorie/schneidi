@@ -439,9 +439,10 @@ void MainWindow::runChatPlan(const QString& id, const QVector<int>& steps)
     for (int n : steps) run << n;
     m_planPreparing = id;
     m_chatPlanPreparer({{"project", "@app"}, {"plan_id", id}, {"run", all ? QJsonValue("all") : QJsonValue(run)}},
-                       [guard = QPointer<MainWindow>(this), id, steps] {
+                       [guard = QPointer<MainWindow>(this), id, steps, project = m_project->generation()] {
                            if (!guard || guard->m_planPreparing != id) return; // discarded meanwhile
                            guard->m_planPreparing.clear();
+                           if (guard->m_project->generation() != project) return; // another project: its plans have the same ids
                            guard->applyChatPlan(id, steps);
                        });
 }

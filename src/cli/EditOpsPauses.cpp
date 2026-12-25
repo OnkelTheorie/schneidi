@@ -150,7 +150,15 @@ QString timelineFingerprint(Session& s)
     ProjectData d;
     d.format = s.format();
     d.timeline = s.project.timeline();
-    return QString::fromLatin1(QCryptographicHash::hash(ProjectFile::toJson(d, {}), QCryptographicHash::Sha1).toHex());
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    hash.addData(ProjectFile::toJson(d, {}));
+    // And the files heard: a plan may run a day later, by then another take may lie under the same name
+    const MeasureMemo::Files files = MeasureMemo::filesOf(s.project.renderTimeline());
+    QStringList paths = files.keys();
+    paths.sort();
+    for (const QString& path : std::as_const(paths))
+        hash.addData(path.toUtf8() + '\n' + QByteArray::number(files[path].first) + ' ' + QByteArray::number(files[path].second) + '\n');
+    return QString::fromLatin1(hash.result().toHex());
 }
 
 // What analyse() reads of the media pool: the words, and the streams' names (voice tracks)
@@ -569,7 +577,7 @@ void opCutPauses(Session& s, const QJsonObject& op)
         a = analysisFromJson(op.value("_pauses").toObject()); // measured by schneidi-cli (preparePauses)
         analysed = true;
         if (a.fingerprint != timelineFingerprint(s))
-            fail("PAUSES_STALE", "the timeline changed while its pauses were measured: run cut_pauses again");
+            fail("PAUSES_STALE", "the timeline or one of its files changed since its pauses were measured: run cut_pauses again");
     } else if (Live::host() && !MeasureMemo::replaying()) {
         // Inside the app nothing is decoded (the user would wait): schneidi-cli measures before it sends the edit, or
         // the app itself on a copy (Live::rehearseEdit)

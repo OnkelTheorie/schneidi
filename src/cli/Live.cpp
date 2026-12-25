@@ -894,7 +894,8 @@ bool Server::planMeasured(const QJsonObject& args, std::shared_ptr<MeasureMemo>*
     for (const auto& [id, kept] : m_planMemos) {
         if (id != plan) continue;
         *memo = std::make_shared<MeasureMemo>(*kept);
-        return kept->size() == 0 || args.value("run").toString().trimmed().toLower() == QLatin1String("all");
+        return kept->size() == 0
+               || (args.value("run").toString().trimmed().toLower() == QLatin1String("all") && kept->filesUnchanged());
     }
     return false;
 }
@@ -909,7 +910,9 @@ void Server::preparePlan(const QJsonObject& args, const std::function<void()>& r
         m_preparing.reset();
         m_planMemos.removeIf([&plan](const auto& kept) { return kept.first == plan; });
         m_planMemos.append({plan, memo});
+        m_prepared = plan;
         ready();
+        m_prepared.clear();
     };
     m_preparing = edit;
     rehearse(edit);
@@ -942,7 +945,13 @@ QJsonObject Server::runForChat(const QString& command, const QJsonObject& args)
         if (id == plan) memo = kept;
     bool missing = false;
     QJsonObject result = runCommand(msg, true, true, memo.get(), &missing);
-    if (missing) result = runCommand(msg, true, true); // other steps than the plan was measured with
+    if (missing && m_prepared == plan) {
+        qWarning("Live: a plan was measured again on the UI thread"); // must not happen, as in applyRehearsed
+        result = runCommand(msg, true, true);
+    } else if (missing) { // a file written anew just now, or preparePlan was not asked: not on the UI thread
+        m_planMemos.removeIf([&plan](const auto& kept) { return kept.first == plan; });
+        result = errorReply("APP_BUSY", "the sound changed since the plan was measured; try again");
+    }
     m_host->liveCommandRunning(false, true);
     m_running = false;
     QTimer::singleShot(0, this, [this] { // requests that came in meanwhile

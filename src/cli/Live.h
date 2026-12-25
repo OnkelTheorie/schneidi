@@ -180,6 +180,7 @@ private:
     QHash<QLocalSocket*, std::shared_ptr<PeerEdit>> m_edits; // edits being rehearsed, one per peer
     QVector<std::pair<QString, std::shared_ptr<MeasureMemo>>> m_planMemos; // what the last plans measured (plan id)
     std::shared_ptr<PeerEdit> m_preparing; // preparePlan while it measures
+    QString m_prepared;                    // the plan whose ready() runs
     QStringList m_pendingOpen; // handed-over files not opened yet
     bool m_opening = false;    // the host opens handed-over files (may show "save changes?")
 };

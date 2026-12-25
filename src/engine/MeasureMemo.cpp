@@ -83,6 +83,29 @@ bool MeasureMemo::sameSound(const Timeline& a, const Timeline& b)
     return sameAudio(a, b, a.nested ? *a.nested : none, b.nested ? *b.nested : none, seen);
 }
 
+namespace {
+
+// Read now, not FileStamp's settled stamp (as AnalysisCache): a file overwritten a moment ago counts
+std::pair<qint64, qint64> stampOf(const QString& path)
+{
+    const QFileInfo f(path);
+    return f.exists() ? std::pair(f.size(), f.lastModified().toMSecsSinceEpoch()) : std::pair(qint64(-1), qint64(0));
+}
+
+} // namespace
+
+bool MeasureMemo::filesUnchanged() const
+{
+    Files seen;
+    for (const Entry& e : m_entries)
+        for (auto it = e.files.begin(); it != e.files.end(); ++it) {
+            auto now = seen.constFind(it.key());
+            if (now == seen.constEnd()) now = seen.insert(it.key(), stampOf(it.key()));
+            if (*now != it.value()) return false;
+        }
+    return true;
+}
+
 MeasureMemo::Files MeasureMemo::filesOf(const Timeline& timeline)
 {
     Files files;
@@ -96,10 +119,7 @@ MeasureMemo::Files MeasureMemo::filesOf(const Timeline& timeline)
                     if (const auto inner = timeline.nested->constFind(c.sequenceId); inner != timeline.nested->constEnd())
                         self(self, *inner);
                 } else if (!c.mediaPath.isEmpty() && !files.contains(c.mediaPath)) {
-                    // Read now, not FileStamp's settled stamp (as AnalysisCache): one overwritten a moment ago counts
-                    const QFileInfo f(c.mediaPath);
-                    files.insert(c.mediaPath, f.exists() ? std::pair(f.size(), f.lastModified().toMSecsSinceEpoch())
-                                                         : std::pair(qint64(-1), qint64(0)));
+                    files.insert(c.mediaPath, stampOf(c.mediaPath));
                 }
             }
     };
