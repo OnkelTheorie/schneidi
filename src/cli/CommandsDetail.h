@@ -431,6 +431,8 @@ QJsonObject cmdNew(const QJsonObject& a, Context& ctx);
 QJsonObject cmdTemplates(const QJsonObject& a, Context& ctx);
 QJsonObject cmdInfo(const QJsonObject& a, Context& ctx);
 QJsonObject cmdImport(const QJsonObject& a, Context& ctx);
+// `ops` with the playhead written into the ones that land there without `at` (speak, storyboard)
+QJsonArray opsAtPlayhead(const QJsonValue& ops, int playhead);
 QJsonObject cmdEdit(const QJsonObject& a, Context& ctx);
 QJsonObject cmdBackups(const QJsonObject& a, Context& ctx);
 QJsonObject cmdRestore(const QJsonObject& a, Context& ctx);

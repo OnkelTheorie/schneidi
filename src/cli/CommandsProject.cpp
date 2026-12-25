@@ -657,6 +657,8 @@ QJsonObject applyEdit(Session& s, const QJsonArray& ops, const QJsonObject& a, b
 {
     s.dryRun = dry;
     if (!dry) trustCustomCode(s, a);
+    std::optional<Project::MagnetHold> magnetHold;
+    if (const Live::AppCopy* copy = Live::appCopy(); copy && copy->holdMagnet) magnetHold.emplace(&s.project);
     const QMap<QString, Shown> before = shownItems(s.project);
     const QJsonObject stateBefore = projectState(s);
     QJsonObject stateLast = stateBefore;
@@ -848,6 +850,19 @@ QJsonObject runPlan(const QJsonObject& a)
 
 } // namespace
 
+QJsonArray opsAtPlayhead(const QJsonValue& given, int playhead)
+{
+    QJsonArray ops = given.isObject() ? QJsonArray{given} : given.toArray();
+    for (int i = 0; i < ops.size(); ++i) {
+        QJsonObject op = ops[i].toObject();
+        const QString name = op.value("op").toString();
+        if ((name != "speak" && name != "storyboard") || op.contains("at")) continue;
+        op["at"] = playhead;
+        ops[i] = op;
+    }
+    return ops;
+}
+
 QJsonObject cmdEdit(const QJsonObject& a, Context& ctx)
 {
     if (a.contains("plan_id")) return runPlan(a);
@@ -879,14 +894,7 @@ QJsonObject cmdEdit(const QJsonObject& a, Context& ctx)
     }
     // A plan keeps where the app's playhead is now: `speak` / `storyboard` without `at` lands there, not where the
     // playhead is when the user runs the plan (the playhead is not part of the plan's base)
-    if (plan && s.app.contains("playhead"))
-        for (int i = 0; i < ops.size(); ++i) {
-            QJsonObject op = ops[i].toObject();
-            const QString name = op.value("op").toString();
-            if ((name != "speak" && name != "storyboard") || op.contains("at")) continue;
-            op["at"] = s.app.value("playhead").toInt(0);
-            ops[i] = op;
-        }
+    if (plan && s.app.contains("playhead")) ops = opsAtPlayhead(ops, s.app.value("playhead").toInt(0));
     QJsonArray steps;
     QJsonObject o = applyEdit(s, ops, a, dry, plan ? &steps : nullptr);
     if (!plan) return o;

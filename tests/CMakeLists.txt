@@ -228,10 +228,11 @@ add_dependencies(test_live schneidi-cli)
 schneidi_test(test_live_ops016)
 target_link_libraries(test_live_ops016 PRIVATE schneidi_cli_lib)
 add_dependencies(test_live_ops016 schneidi-cli)
-# The magnetic main track and the AI's live edits: ops keep their meaning, V1 packed once at the end, one undo step
-schneidi_test(test_live_blocking) # the UI thread stays free while an AI's ops measure sound
+# The UI thread stays free while an AI's ops measure sound, and the user's changes meanwhile count
+schneidi_test(test_live_blocking)
 target_link_libraries(test_live_blocking PRIVATE schneidi_cli_lib)
 add_dependencies(test_live_blocking schneidi-cli)
+# The magnetic main track and the AI's live edits: ops keep their meaning, V1 packed once at the end, one undo step
 schneidi_test(test_live_magnetic)
 target_link_libraries(test_live_magnetic PRIVATE schneidi_cli_lib)
 add_dependencies(test_live_magnetic schneidi-cli)

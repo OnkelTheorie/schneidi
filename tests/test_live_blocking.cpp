@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // An AI works live in the open project and the app stays usable: the real main window (offscreen, no sound device)
-// with a video-sized project (144 s, 12 sound clips from WAV and MP3, some at speed 1.023), the real schneidi-cli
-// sends its calls, and a timer in the event loop measures how long the UI thread does not come back (longest gap per
-// call, printed). Ops that measure sound (mixer target_lufs, normalize, duck, sfx …) are measured by schneidi-cli.
+// with a project of 72 s (12 sound clips from WAV and MP3, some at speed 1.023), the real schneidi-cli sends its calls,
+// and a timer in the event loop measures how long the UI thread does not come back (longest gap per call, printed).
+// Ops that measure sound (mixer target_lufs, normalize, duck, sfx …) are rehearsed on a thread of their own first
+// (Live::Server::rehearse): it took 25 s for target_lufs here. And what the user does meanwhile stays right: a changed
+// fader, another timeline or project, a client that is gone.
 #include "check.h"
 
 #include "app/MainWindow.h"
@@ -28,6 +30,7 @@
 
 #include <algorithm>
 #include <clocale>
+#include <cmath>
 #include <functional>
 
 namespace {
@@ -64,8 +67,8 @@ void idle(int ms)
     loop.exec();
 }
 
-// schneidi-cli runs while the app's event loop does; meanwhile = once, `afterMs` after its start
-Answer cli(const QStringList& args, const std::function<void()>& meanwhile = {}, int afterMs = 0)
+// schneidi-cli runs while the app's event loop does; meanwhile = once, as soon as the app measures in the background
+Answer cli(const QStringList& args, const std::function<void(QProcess&)>& meanwhile = {})
 {
     idle(300); // what the call before left to do (waveforms, thumbnails)
     QProcess p;
@@ -74,7 +77,16 @@ Answer cli(const QStringList& args, const std::function<void()>& meanwhile = {},
     QTimer::singleShot(180000, &loop, &QEventLoop::quit);
     p.start(Check::cliPath(), args);
     p.waitForStarted();
-    if (meanwhile) QTimer::singleShot(afterMs, &loop, meanwhile);
+    QTimer watch;
+    bool seen = false;
+    if (meanwhile) {
+        QObject::connect(&watch, &QTimer::timeout, &loop, [&] {
+            if (seen || Cli::Live::backgroundJobs() == 0) return;
+            seen = true;
+            meanwhile(p);
+        });
+        watch.start(2);
+    }
     Gap gap;
     QElapsedTimer t;
     t.start();
@@ -83,15 +95,25 @@ Answer cli(const QStringList& args, const std::function<void()>& meanwhile = {},
     idle(100); // what the change sets off
     Answer a{QJsonDocument::fromJson(p.readAllStandardOutput()).object(), gap.worst(), ms};
     if (p.state() != QProcess::NotRunning) p.kill(), p.waitForFinished(2000);
+    if (meanwhile) CHECK(seen);
     return a;
 }
 
-Answer edit(const QString& ops, const std::function<void()>& meanwhile = {}, int afterMs = 0)
+Answer edit(const QString& ops, const std::function<void(QProcess&)>& meanwhile = {})
 {
-    return cli({"edit", "@app", "--ops", ops}, meanwhile, afterMs);
+    return cli({"edit", "@app", "--ops", ops}, meanwhile);
 }
 
-constexpr int kLength = 3600; // 144 s at 25 fps
+// The loudness an answer's note says it reached
+double reached(const QJsonObject& answer)
+{
+    const QJsonArray notes = answer.contains("notes") ? answer["notes"].toArray() : answer["result"]["notes"].toArray();
+    for (const QJsonValue& n : notes)
+        if (n["loudness"].isObject()) return n["loudness"]["after_lufs"].toDouble();
+    return 0;
+}
+
+constexpr int kLength = 1800; // 72 s at 25 fps
 
 QString toneFile(const QString& path, int seconds, int freq, const QStringList& codec)
 {
@@ -147,33 +169,115 @@ void test(const QString& dir)
     if (!CHECK(server.start(&err))) return;
     idle(3000); // waveforms, thumbnails
 
-    const auto row = [](const char* what, const Answer& a) {
+    // Applying an edit and answering reads takes a few frames; measuring here took seconds. (A busy computer keeps the
+    // whole process waiting now and then, so the limit is far above what it takes and far below what measuring took)
+    constexpr qint64 kLimit = 600;
+    const auto row = [](const char* what, const Answer& a, bool ok = true) {
         std::printf("%-34s UI thread away %5lld ms, call %6lld ms %s\n", what, (long long)a.gap, (long long)a.ms,
                     a.json["ok"].toBool() ? "" : qPrintable(QString::fromUtf8(QJsonDocument(a.json).toJson(QJsonDocument::Compact)).left(300)));
         std::fflush(stdout);
+        CHECK_EQ(a.json["ok"].toBool(), ok);
+        CHECK(a.gap < kLimit);
         return a;
     };
-    const auto undo = [&](int steps = 1) {
-        while (steps-- > 0) p.undoStack()->undo();
+    QUndoStack& stack = *p.undoStack();
+    // One undo step per edit; taken back, the project is what it was
+    const Timeline start = p.timeline();
+    const auto step = [&](const char* what, const QString& ops) {
+        const int before = stack.index();
+        const Answer a = row(what, edit(ops));
+        CHECK_EQ(stack.index(), before + 1);
+        CHECK(!(p.timeline() == start));
+        while (stack.index() > before) stack.undo();
+        CHECK(p.timeline() == start);
+        return a;
     };
-    row("idle", [] { Gap g; idle(500); return Answer{{{"ok", true}}, g.worst(), 500}; }());
     row("app state", cli({"app", "state"}));
-    row("info", cli({"info", "@app"}));
     const QString volume = QString(R"({"op":"volume","clips":[%1],"db":-6},{"op":"fade","clips":[%1],"in":"0.5s","out":"0.5s"})").arg(takes[0]);
-    row("volume + fade", edit("[" + volume + "]")), undo();
+    step("volume + fade", "[" + volume + "]");
     const QString loud = R"({"op":"mixer","track":"master","target_lufs":-14})";
-    row("volume, fade, mixer target_lufs", edit("[" + volume + "," + loud + "]")), undo();
-    row("mixer target_lufs, one track", edit(R"([{"op":"mixer","track":"A2","target_lufs":-20}])")), undo();
-    row("normalize peak", edit(QString(R"([{"op":"normalize","clips":[%1,%2],"mode":"peak"}])").arg(takes[0]).arg(takes[1]))), undo();
-    row("normalize lufs", edit(QString(R"([{"op":"normalize","clips":[%1,%2,%3],"mode":"lufs"}])").arg(takes[0]).arg(takes[1]).arg(song[0]))), undo();
-    row("duck", edit(QString(R"([{"op":"duck","clips":[%1,%2],"under":"A2"}])").arg(song[0]).arg(song[1]))), undo();
-    row("sfx", edit(R"([{"op":"sfx","sound":"whoosh","on":"cuts"}])")), undo();
-    row("music_bed", edit(R"([{"op":"music_bed","mood":"calm","from":0,"to":"60s"}])")), undo();
-    row("cut_pauses after another op", edit("[" + volume + R"(,{"op":"cut_pauses","tracks":"A2"}])"));
-    undo();
-    row("render to mp3", cli({"render", "@app", "--out", dir + "/out.mp3", "--overwrite"}));
-    row("frames", cli({"frames", "@app", "--count", "4", "--out", dir + "/frames"}));
-    row("app save", cli({"app", "save"}));
+    const Answer mixed = step("volume, fade, mixer target_lufs", "[" + volume + "," + loud + "]");
+    CHECK(std::abs(reached(mixed.json) + 14) < 0.6);
+    step("mixer target_lufs, one track", R"([{"op":"mixer","track":"A2","target_lufs":-20}])");
+    step("normalize peak", QString(R"([{"op":"normalize","clips":[%1,%2],"mode":"peak"}])").arg(takes[0]).arg(takes[1]));
+    step("normalize lufs", QString(R"([{"op":"normalize","clips":[%1,%2,%3],"mode":"lufs"}])").arg(takes[0]).arg(takes[1]).arg(song[0]));
+    step("duck", QString(R"([{"op":"duck","clips":[%1,%2],"under":"A2"}])").arg(song[0]).arg(song[1]));
+    step("sfx", R"([{"op":"sfx","on":"cuts","kind":"whoosh"}])");
+    step("cut_pauses after another op", "[" + volume + R"(,{"op":"cut_pauses","tracks":"A2"}])");
+
+    // The same result as on the file, where nothing is rehearsed
+    const auto onFile = [&](const QString& ops) {
+        const QString copy = dir + "/copy.schneidi";
+        QFile::remove(copy);
+        CHECK(ProjectFile::save(p.data(), copy, &err));
+        const Answer a = cli({"edit", copy, "--ops", ops});
+        ProjectData d;
+        CHECK(a.json["ok"].toBool() && ProjectFile::load(copy, &d, &err));
+        Project other;
+        other.load(d);
+        return other.timeline().masterVolumeDb;
+    };
+    const QString both = "[" + volume + "," + loud + "]";
+    const double alone = onFile(both);
+    const int before = stack.index();
+    // The user pulls a fader while the AI's edit measures: measured again with it, both changes there
+    const auto fader = [&] { p.edit("fader", [](Timeline& tl) { tl.audio[0].volumeDb = -9; }); };
+    row("a fader moved meanwhile", edit(both, [&](QProcess&) { fader(); }));
+    CHECK_EQ(p.timeline().audio[0].volumeDb, -9.0);
+    CHECK_EQ(stack.index(), before + 2);
+    const double withFader = p.timeline().masterVolumeDb;
+    stack.undo();
+    CHECK(std::abs(withFader - onFile(both)) < 0.001);
+    CHECK(std::abs(withFader - alone) > 0.5);
+    stack.undo();
+    CHECK(p.timeline() == start);
+
+    // Another timeline opened meanwhile: the edit lands on the one it was meant for, the new one stays open
+    const int film = p.currentSequence();
+    int other = 0;
+    row("another timeline opened meanwhile", edit(both, [&](QProcess&) {
+        p.editSequences("new", [&](QVector<Sequence>& all, int& current) {
+            Sequence q;
+            q.id = other = p.newClipId() + 1000;
+            q.name = "Other";
+            all << q;
+            current = q.id;
+        });
+    }));
+    CHECK_EQ(p.currentSequence(), other);
+    CHECK_EQ(p.timeline().masterVolumeDb, 0.0);
+    CHECK(std::abs(p.sequence(film)->timeline.masterVolumeDb - alone) < 0.001);
+    while (stack.index() > before) stack.undo();
+    CHECK_EQ(p.currentSequence(), film);
+    CHECK(p.timeline() == start);
+
+    // The client is gone: nothing changes, and the next one is served
+    edit(both, [](QProcess& client) { client.kill(); });
+    idle(500);
+    CHECK_EQ(Cli::Live::backgroundJobs(), 0);
+    CHECK_EQ(stack.index(), before);
+    CHECK(p.timeline() == start);
+
+    // A plan measures when it is made; running it (the chat's plan card, on the UI thread) does not measure again
+    const Answer plan = row("plan", cli({"edit", "@app", "--plan", "--ops", both}));
+    const QString id = plan.json["plan"]["id"].toString(plan.json["result"]["plan"]["id"].toString());
+    CHECK(!id.isEmpty());
+    CHECK(p.timeline() == start);
+    QElapsedTimer t;
+    t.start();
+    const QJsonObject ran = server.runForChat("edit", {{"project", "@app"}, {"plan_id", id}, {"run", "all"}});
+    std::printf("%-34s %lld ms\n", "run the plan", (long long)t.elapsed());
+    CHECK(t.elapsed() < kLimit);
+    CHECK(ran["ok"].toBool());
+    CHECK(std::abs(p.timeline().masterVolumeDb - alone) < 0.001);
+    stack.undo();
+
+    // Another project opened meanwhile: refused, nothing of it touched
+    ProjectData empty;
+    empty.format = p.format();
+    const Answer late = row("another project meanwhile", edit(both, [&](QProcess&) { p.load(empty); }), false);
+    CHECK_EQ(late.code(), QString("PROJECT_CHANGED"));
+    CHECK_EQ(p.undoStack()->count(), 0);
 }
 
 } // namespace
