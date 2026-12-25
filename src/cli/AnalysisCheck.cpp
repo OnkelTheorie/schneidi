@@ -1164,6 +1164,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
     }
     if (!fix.isEmpty()) result["fix"] = fix;
     if (!suggest.isEmpty()) result["suggest"] = suggest;
+    failIfCanceled(); // whatever it was in when that came: a stopped check never answers as a complete one
     return result;
 }
 
