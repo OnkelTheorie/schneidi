@@ -506,7 +506,11 @@ struct Renderer::Impl {
     mutable std::mutex lostMutex;
     QString lost; // media file of the last frame that went without a lost source (lostSource)
     std::mutex lengthMutex;
-    std::map<QString, int> lengths; // file -> length in project frames (mediaLength)
+    struct Length {
+        FileStamp::Stamp stamp; // of the clip's file when it was read
+        int frames = 0;
+    };
+    std::map<QString, Length> lengths; // file -> length in project frames (mediaLength)
 
     // Gradients of luma transitions and wipes (8-bit gray, rows tightly packed), by style and size: building one
     // costs more than the rest of the frame (iris 1080p: 75 ms; it was built for every frame of the transition)
@@ -774,20 +778,22 @@ struct Renderer::Impl {
     // Length of a video file in project frames as its Source has it (0 = none: stills, unreadable), once per file.
     // Asked for both clips of every transition on a track at every frame: a decoder of its own per file stayed open
     // for good (never unused, so neither trim() nor the export's dropBefore() closed it) – 60 clips with dissolves
-    // opened 60 decoders before the first frame.
+    // opened 60 decoders before the first frame. Read again once the file was overwritten: its decoder may be closed
+    // already, so source() would not notice.
     int mediaLength(const QString& path, QStringList* unknown = nullptr)
     {
+        const FileStamp::Stamp stamp = FileStamp::recent(path); // before the proxy lookup, as in source()
         const QString file = options.proxy ? options.proxy(path) : path;
         {
             std::lock_guard lock(lengthMutex);
             const auto it = lengths.find(file);
-            if (it != lengths.end()) return it->second;
+            if (it != lengths.end() && it->second.stamp == stamp) return it->second.frames;
         }
         int length = -1;
         {
             std::lock_guard lock(sourceMutex);
             for (const auto& [key, src] : sources)
-                if (src.video && key.endsWith('|' + file)) {
+                if (src.video && src.stamp == stamp && key.endsWith('|' + file)) {
                     length = src.video->length;
                     break;
                 }
@@ -804,7 +810,8 @@ struct Renderer::Impl {
                     length = int(double(f->info.duration) / AV_TIME_BASE * options.format.rate.fps() + 0.5);
         }
         std::lock_guard lock(lengthMutex);
-        return lengths.emplace(file, length).first->second;
+        lengths[file] = {stamp, length};
+        return length;
     }
 
     // loadLut keeps the loaded LUTs itself and reads a file again once its time or size changed (a LUT overwritten,

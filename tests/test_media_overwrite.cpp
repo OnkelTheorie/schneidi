@@ -437,6 +437,45 @@ void testLostAndBack(const QString& file, const QString& red)
     CHECK_EQ(lost.size(), 1);
 }
 
+// A dissolve is centred on its cut while the left clip's file goes on behind it. The file written anew with nothing left
+// there, while its decoder is closed: no dissolve is left, a hard cut. The old length used to stay for good (a decoder
+// that is open notices the new file by itself)
+void testDissolveLength(const QString& file, const QString& longRed, const QString& shortRed, const QString& blue)
+{
+    std::printf("-- length of a dissolve\n");
+    if (!CHECK(overwrite(longRed, file, 70))) return;
+    FileStamp::now(file);
+    Picture::Options o;
+    o.format = {320, 180, {25, 1}};
+    o.mode = Picture::Mode::Still;
+    Timeline tl;
+    tl.video.resize(1);
+    Clip a;
+    a.id = 1;
+    a.mediaPath = file;
+    a.out = 24;
+    a.transOut = 10;
+    Clip b;
+    b.id = 2;
+    b.mediaPath = blue;
+    b.start = 25;
+    b.in = 10;
+    b.out = 20;
+    b.transIn = 10;
+    tl.video[0].clips = {a, b};
+    Picture::Renderer renderer(tl, o);
+    CHECK(colorOf(renderer.render(24).toImage()) == Color::Other); // mixed on both sides of the cut
+    CHECK(colorOf(renderer.render(26).toImage()) == Color::Other);
+    renderer.update(Timeline{});
+    renderer.trim(std::chrono::steady_clock::now() + std::chrono::minutes(5));
+    CHECK_EQ(renderer.stats().sourcesOpen, 0);
+    if (!CHECK(overwrite(shortRed, file, 71))) return;
+    settle(file);
+    renderer.update(tl);
+    CHECK_COLOR(renderer.render(26).toImage(), Color::Blue);
+    CHECK_COLOR(renderer.render(24).toImage(), Color::Red);
+}
+
 // Observers are called without a FileStamp lock held: one may add another and remove itself from inside
 void testObservers(const QString& file)
 {
@@ -555,6 +594,10 @@ int main(int argc, char** argv)
     testFile(dir.filePath("clip.mp4"), mp4[0], mp4[1], mp4[2]);
     testCaches(dir.filePath("clip-cache.mp4"), mp4[0], mp4[1]);
     testLostAndBack(dir.filePath("lost.mp4"), mp4[0]);
+    const QString longRed = Check::makeMedia(dir.filePath("long.mp4"),
+                                             {"-f", "lavfi", "-i", "color=c=red:size=320x180:rate=25:duration=3", "-c:v",
+                                              "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"});
+    if (CHECK(!longRed.isEmpty())) testDissolveLength(dir.filePath("dissolve.mp4"), longRed, mp4[0], mp4[1]);
 
     QStringList wav;
     for (const char* amp : {"0.8", "0.15"}) {

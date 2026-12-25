@@ -847,6 +847,11 @@ qt_add_resources(schneidi_cli_lib "skill" PREFIX "/" BASE skills FILES ${SCHNEID
 add_executable(schneidi-cli src/cli/main.cpp)
 target_include_directories(schneidi-cli PRIVATE ${CMAKE_BINARY_DIR}/generated)
 add_dependencies(schneidi-cli schneidi_buildinfo)
+if(SCHNEIDI_LIB_TYPE STREQUAL "SHARED" AND TARGET schneidi)
+    # Building only the CLI renews the library both share. An app left from before has another idea of how big the
+    # library's classes are (MainWindow lies on main()'s stack) and crashes at its start, so it is built along.
+    add_dependencies(schneidi-cli schneidi)
+endif()
 target_link_libraries(schneidi-cli PRIVATE schneidi_cli_lib)
 if(WIN32)
     target_link_libraries(schneidi-cli PRIVATE shell32) # main.cpp: CommandLineToArgvW

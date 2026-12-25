@@ -9,12 +9,14 @@
 #include "engine/Exporter.h"
 #include "engine/HardwareEncoders.h"
 #include "engine/RenderQueue.h"
+#include "engine/video/Hardware.h"
 #include "core/Project.h"
 #include "ui/DeliverPanel.h"
 #include "ui/RenderQueuePanel.h"
 
 #include <QApplication>
 #include <QComboBox>
+#include <QDir>
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QLabel>
@@ -450,6 +452,51 @@ void testPanel()
     }
 }
 
+// Whether opening CUDA is worth a try, on made-up /sys and /proc trees (16 s of cuInit() with the driver installed and the
+// card given to a virtual machine)
+void testNvidiaCard()
+{
+#if defined(Q_OS_LINUX) && defined(__x86_64__)
+    QTemporaryDir tmp;
+    if (!CHECK(tmp.isValid())) return;
+    int n = 0;
+    struct Device {
+        QByteArray vendor, kind;
+        QString driver;
+    };
+    const auto found = [&](const QVector<Device>& devices, const QString& extra = {}) {
+        const QDir root(tmp.filePath(QString::number(n++)));
+        CHECK(root.mkpath("sys/bus/pci/devices"));
+        int slot = 0;
+        for (const Device& d : devices) {
+            const QString dir = root.filePath(QStringLiteral("sys/bus/pci/devices/0000:0%1:00.0").arg(slot++));
+            CHECK(root.mkpath(dir));
+            for (const auto& [name, value] : {std::pair{"vendor", d.vendor}, std::pair{"class", d.kind}}) {
+                QFile f(dir + '/' + name);
+                if (!value.isEmpty()) CHECK(f.open(QIODevice::WriteOnly) && f.write(value + "\n") > 0);
+            }
+            if (d.driver.isEmpty()) continue;
+            CHECK(root.mkpath("sys/bus/pci/drivers/" + d.driver));
+            CHECK(QFile::link("../../drivers/" + d.driver, dir + "/driver"));
+        }
+        if (!extra.isEmpty()) CHECK(root.mkpath(extra));
+        return Video::Hardware::mayHaveNvidiaCard(root.path());
+    };
+    const Device intel{"0x8086", "0x030000", "i915"}, sound{"0x10de", "0x040300", "snd_hda_intel"};
+    CHECK(found({intel, {"0x10de", "0x030000", "nvidia"}, sound}));
+    CHECK(found({intel, {"0x10de", "0x030200", ""}})); // a 3D controller, its driver not loaded yet
+    CHECK(found({{"0x10de", "0x030000", "vfio-pci"}, {"0x10de", "0x030000", "nvidia"}})); // one of two given away
+    CHECK(!found({intel}));
+    CHECK(!found({intel, sound}));
+    CHECK(!found({intel, {"0x10de", "0x030000", "vfio-pci"}, {"0x10de", "0x040300", "vfio-pci"}}));
+    CHECK(found({})); // nothing to see: cannot tell
+    CHECK(found({intel, {"", "", ""}})); // a device whose vendor cannot be read (container): cannot tell either
+    CHECK(found({intel}, "dev/dxg")); // WSL
+    CHECK(found({intel}, "proc/driver/nvidia/gpus/0000:01:00.0"));
+    CHECK(!found({intel}, "proc/driver/nvidia/gpus"));
+#endif
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -459,6 +506,7 @@ int main(int argc, char** argv)
     Check::initApp("hw_encoders");
     testJson();
     testDriverHint();
+    testNvidiaCard();
     if (!Check::haveFfmpeg() || QStandardPaths::findExecutable("ffprobe").isEmpty())
         return Check::skip("ffmpeg/ffprobe nicht gefunden");
     Check::initEngine();
