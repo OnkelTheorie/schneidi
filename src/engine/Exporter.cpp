@@ -914,7 +914,9 @@ bool Exporter::start(const Timeline& tl, const ExportSettings& s, QString* error
             g.facts = std::make_shared<Video::SourceFactsCache>();
             if (smart) g.copy = SmartRender::withinCap(copy, s.maxBitrateK, std::min(kFilesAtOnce, threads), cancel.get());
             if (!g.copy.isEmpty())
-                if (const int cs = SmartRender::colorspace(g.copy, s.videoCodec, out.size(), *g.facts, threads, cancel.get()); cs > 0)
+                if (const int cs = SmartRender::colorspace(g.copy, s.videoCodec, out.size(), *g.facts, threads,
+                                                           cancel.get());
+                    cs > 0)
                     g.colorspace = cs;
             if (*cancel) return;
             if (!s.videoCodec.isEmpty()) {

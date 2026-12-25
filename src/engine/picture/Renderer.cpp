@@ -4303,11 +4303,11 @@ void Renderer::prepare(int64_t frame)
     }
     for (int i = 0; i < tl->video.size(); ++i) {
         const Track& track = tl->video[i];
-        // The gradient of a luma transition or wipe starting soon (built once, before its first frame is due)
-        // (only those near: asked for the whole track, the first call after Play opened every file with a transition,
+        // Only the transitions near (asked for the whole track, the first call after Play opened every file with a transition,
         // one after the other, before the clips starting next were prepared)
         const QVector<TimelineOps::TransitionSpan> spans =
             d->spansIn(track, int(frame), int(std::max<int64_t>(soon, frame + 50)), *tl);
+        // The gradient of a luma transition or wipe starting soon (built once, before its first frame is due)
         for (const auto& s : spans) {
             const TransitionType type = s.style.type;
             const bool wipe = type == TransitionType::WipeRight || type == TransitionType::WipeLeft
