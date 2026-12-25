@@ -131,7 +131,8 @@ bool hasHiddenOwn(const QString& dir)
     while (it.hasNext()) {
         const QString path = it.next(), rel = root.relativeFilePath(path);
         const QFileInfo fi(path);
-        if (fi.isDir() ? isLink(path)
+        // (a folder hidden by Windows' attribute: skillHash() does not look into it, its files need not be hidden)
+        if (fi.isDir() ? isLink(path) || (fi.isHidden() && !fi.fileName().startsWith('.'))
                        : (rel.startsWith('.') || rel.contains(QLatin1String("/.")) || fi.isHidden()) // (Windows: an attribute)
                              && !leftovers.contains(fi.fileName()) && !fi.fileName().startsWith("._"))
             return true;
