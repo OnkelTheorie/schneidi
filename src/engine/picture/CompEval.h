@@ -72,7 +72,7 @@ struct Env {
     std::function<void(std::vector<uint8_t>&& v)> giveBytes;
 
     // Time (an echo's earlier copies, NodeCtx::inputAt). The clip's own picture as clipPicture gives it, at another
-    // clip frame; false = none (before the clip's start, after its end, a compound clip). Empty = no picture at other
+    // clip frame; false = none (before the clip's start, after its end and after t, a compound clip). Empty = no picture at other
     // times (a graph without the clip still works: texts, media)
     std::function<bool(double clipTime, Buf* out)> clipPictureAt;
     // Pictures of nodes at earlier times, kept for the next frames (an echo reads its input's last frames: during

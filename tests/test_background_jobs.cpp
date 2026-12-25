@@ -10,6 +10,7 @@
 // Failed proxies never block: no message box (a batch of failures opened one per file), the status bar names it, the
 // indicator keeps one "proxies failed" entry (count) whose tooltip has each file with ffmpeg's last lines, until its ✕;
 // a file whose proxy is made after all leaves it, another project clears it.
+// An original replaced while its proxy is made: the batch goes on (shown, with its ✕) until the proxy of the new file is there.
 // BACKGROUND_JOBS_DUMP=<folder>: pictures of the page bar and the pool header; BACKGROUND_JOBS_LANG=ru (another
 // language), BACKGROUND_JOBS_FONT=1.25 (larger font) to check that the texts fit.
 
@@ -19,22 +20,29 @@
 #include "core/I18n.h"
 #include "core/Project.h"
 #include "engine/Engine.h"
+#include "engine/FileStamp.h"
+#include "engine/FilmstripStore.h"
+#include "engine/MediaCache.h"
 #include "engine/ProxyManager.h"
 #include "engine/RenderCache.h"
 #include "ui/BackgroundJobs.h"
 #include "ui/ElidedLabel.h"
 #include "ui/MediaPool.h"
 #include "ui/ProxyProgress.h"
+#include "ui/ReadingStatus.h"
 #include "ui/timeline/TimelineView.h"
 
 #include <QApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonObject>
+#include <QLabel>
 #include <QMessageBox>
 #include <QTimer>
 #include <QProgressBar>
+#include <QSignalSpy>
 #include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTest>
@@ -175,6 +183,58 @@ QStringList makeClips(const QString& dir, const QString& prefix, int n)
     return out;
 }
 
+// Reading files in (ui/ReadingStatus): nothing for a short job, the file and what for once it takes a while, behind other
+// jobs, gone afterwards
+void testReading(const QString& dir)
+{
+    const QString film = Check::makeMedia(dir + "/reading film of a long day 2026-12-24.mkv",
+                                          {"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25,noise=alls=20:allf=t", "-t", "20",
+                                           "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-pix_fmt", "yuv420p"});
+    if (!CHECK(!film.isEmpty())) return;
+    const QSize size = QSize(480, 24);
+    { // read in a moment: never shown
+        BackgroundJobs jobs;
+        MediaCache cache;
+        new ReadingStatus(&cache, &jobs, 1000, 50);
+        cache.thumbnail(film, 0);
+        QElapsedTimer t;
+        t.start();
+        bool seen = false;
+        while (t.elapsed() < 1400) {
+            QTest::qWait(10);
+            seen = seen || !jobs.jobIds().isEmpty();
+        }
+        CHECK(!seen);
+        CHECK(!cache.cachedThumbnail(film, 0).isNull() && cache.reading().isEmpty());
+    }
+    QDir(FilmstripStore::folder()).removeRecursively();
+    BackgroundJobs jobs;
+    jobs.resize(size);
+    MediaCache cache;
+    new ReadingStatus(&cache, &jobs, 200, 50);
+    cache.holdFinePassForTest(film, 3); // the pass stops in the middle
+    cache.thumbnail(film, 0);
+    QTest::qWait(60);
+    CHECK(jobs.jobIds().isEmpty());
+    CHECK(QTest::qWaitFor([&] { return jobs.hasJob("reading"); }, 5000));
+    CHECK_EQ(jobs.text(), T("Liest %1 ein").arg(QStringLiteral("reading film \u2026") + "2026-12-24.mkv")); // a long name shortened ...
+    CHECK(jobs.toolTip().contains(T("Liest %1 ein (Filmstreifen)").arg("reading film of a long day 2026-12-24.mkv"))); // ... whole here
+    CHECK(jobs.findChild<QProgressBar*>()->isHidden());
+    dump(&jobs, "reading");
+    BackgroundJobs::Job other;
+    other.text = "Proxy 1/1";
+    other.fraction = 0.5;
+    jobs.setJob("proxies", other);
+    CHECK_EQ(jobs.text(), QString("Proxy 1/1")); // work with an amount goes first, no "+1" for the reading
+    jobs.finishJob("proxies", "done");
+    CHECK_EQ(jobs.text(), QString("done"));
+    jobs.removeJob("proxies");
+    CHECK(jobs.text().contains("reading film "));
+    cache.holdFinePassForTest({}, 0);
+    CHECK(QTest::qWaitFor([&] { return jobs.jobIds().isEmpty(); }, 5000));
+    CHECK(jobs.isHidden());
+}
+
 void testApp(MainWindow& w, Engine& engine, const QString& dir)
 {
     auto* jobs = w.findChild<BackgroundJobs*>();
@@ -253,6 +313,63 @@ void testApp(MainWindow& w, Engine& engine, const QString& dir)
     QTest::qWait(450);
     CHECK(jobs->isHidden());
     for (const QString& c : more) CHECK(!proxies->hasProxy(c));
+}
+
+// The original is replaced while its proxy is made: thrown away and made anew once the file holds still. Until then the
+// file waits - the batch is not over, and the ✕ still cancels it
+void testReplacedOriginal(MainWindow& w, Engine& engine, const QString& dir)
+{
+    auto* jobs = w.findChild<BackgroundJobs*>();
+    auto* pool = w.findChild<MediaPool*>();
+    if (!CHECK(jobs && pool)) return;
+    auto* poolCancel = pool->findChild<QToolButton*>("pool_proxy_cancel");
+    if (!CHECK(poolCancel)) return;
+    ProxyManager* proxies = engine.proxies();
+    ProxyProgress* progress = ProxyProgress::of(proxies);
+    const QStringList clips = makeClips(dir, "replaced", 2);
+    if (!CHECK_EQ(clips.size(), 2)) return;
+    const auto replaceWhileMade = [&](const QString& clip) {
+        proxies->setPlaybackActive(true); // its ffmpeg waits, so the file is replaced in time
+        proxies->generate({clip});
+        QFile f(clip);
+        CHECK(f.open(QIODevice::ReadWrite)
+              && f.setFileTime(QDateTime::currentDateTime().addSecs(-3600), QFileDevice::FileModificationTime));
+        f.close();
+        proxies->setPlaybackActive(false);
+        QElapsedTimer t;
+        t.start();
+        while (!proxies->current().isEmpty() && t.elapsed() < 20000) QTest::qWait(5);
+        return CHECK(proxies->current().isEmpty() && proxies->isPending(clip) && !proxies->hasProxy(clip));
+    };
+    QSignalSpy finished(progress, &ProxyProgress::finished);
+    if (!replaceWhileMade(clips[0])) return;
+    CHECK_EQ(proxies->pendingCount(), 1);
+    CHECK_EQ(proxies->queued(), QStringList{clips[0]});
+    CHECK_EQ(finished.count(), 0);
+    CHECK(progress->active());
+    CHECK(jobs->text().contains("1/1") && jobs->text().contains("replaced-1.mp4"));
+    CHECK(!poolCancel->isHidden());
+    QString poolText;
+    for (const QLabel* l : pool->findChildren<QLabel*>())
+        if (l->isVisible() && l->text().startsWith("Proxy: ")) poolText = l->text();
+    CHECK_EQ(poolText, T("Proxy: %1 – %2 %").arg("replaced-1.mp4").arg(0));
+    QElapsedTimer t;
+    t.start();
+    while (proxies->isPending(clips[0]) && t.elapsed() < 20000) QTest::qWait(10);
+    CHECK(proxies->hasProxy(clips[0]));
+    CHECK_EQ(proxies->pendingCount(), 0);
+    CHECK_EQ(finished.count(), 1);
+    CHECK_EQ(jobs->text(), T("Proxys fertig"));
+    // Canceled while it waits: not made later
+    if (!replaceWhileMade(clips[1])) return;
+    auto* cancel = jobs->findChild<QToolButton*>("background_jobs_cancel");
+    if (CHECK(cancel && cancel->isVisible())) QTest::mouseClick(cancel, Qt::LeftButton);
+    CHECK_EQ(proxies->pendingCount(), 0);
+    CHECK_EQ(jobs->text(), T("Proxy-Erzeugung abgebrochen"));
+    CHECK(poolCancel->isHidden());
+    QTest::qWait(FileStamp::kSettleMs + 300);
+    CHECK(!proxies->isPending(clips[1]) && !proxies->hasProxy(clips[1]));
+    CHECK(jobs->isHidden());
 }
 
 // Proxy errors: emitted as ProxyManager emits them (ffmpeg's tail), plus a real one (a file without video)
@@ -452,6 +569,7 @@ int main(int argc, char** argv)
     testIndicator();
     if (!Check::haveFfmpeg()) return Check::result();
     QTemporaryDir dir;
+    testReading(dir.path());
     Engine engine;
     QString err;
     if (!CHECK(engine.init(&err))) return Check::result();
@@ -463,6 +581,7 @@ int main(int argc, char** argv)
     w.activateWindow();
     CHECK(QTest::qWaitForWindowActive(&w));
     testApp(w, engine, dir.path());
+    testReplacedOriginal(w, engine, dir.path());
     testFailures(w, engine, dir.path());
     testRenderCache(w, engine, dir.path());
     return Check::result();

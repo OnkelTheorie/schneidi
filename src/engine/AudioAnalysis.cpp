@@ -5,6 +5,7 @@
 #include "core/TimelineOps.h"
 #include "engine/AudioEvents.h"
 #include "engine/ClipFormat.h"
+#include "engine/MeasureMemo.h"
 #include "engine/audio/Mixer.h"
 #include "engine/audio/Reader.h"
 
@@ -67,7 +68,10 @@ bool renderFrames(Audio::Mixer& mixer, int from, int to, const Progress& progres
         skipSilence ? soundFrames(mixer, from, to) : std::vector<std::pair<int, int>>{{from, to}};
     size_t part = 0;
     for (int f = from; f < to; ++f) {
-        if (progress && (f - from) % 25 == 0 && !progress(double(f - from) / (to - from))) return false;
+        if ((f - from) % 25 == 0) {
+            if (progress && !progress(double(f - from) / (to - from))) return false;
+            if (MeasureMemo::canceled()) return false; // also for callers without a progress
+        }
         while (part < parts.size() && parts[part].second <= f) ++part;
         const int64_t a = mixer.frameStart(f);
         const int n = int(mixer.frameStart(f + 1) - a);
@@ -147,6 +151,23 @@ float framePeak(const float* pcm, int samples, int channels)
     return peak;
 }
 
+// Names of measurements for MeasureMemo: the kind and every number that decides the value
+QByteArray memoName(const char* kind, const ProjectFormat& f, int from = 0, int to = 0, int channels = 0)
+{
+    return QByteArray(kind) + ' ' + QByteArray::number(f.rate.num) + '/' + QByteArray::number(f.rate.den) + ' '
+           + QByteArray::number(f.audioChannels) + ' ' + QByteArray::number(from) + '-' + QByteArray::number(to) + ' '
+           + QByteArray::number(channels);
+}
+
+// A clip on its own as MeasureMemo's timeline
+Timeline memoClip(const Clip& clip)
+{
+    Timeline tl;
+    tl.audio.resize(1);
+    tl.audio[0].clips << clip;
+    return tl;
+}
+
 double toDb(float peak) { return peak > 1e-10f ? 20.0 * std::log10(double(peak)) : -200.0; }
 
 // Loudness of planar float audio blocks (meters fed by measure())
@@ -183,12 +204,14 @@ struct Measure {
 std::optional<double> clipPeakDb(const ProjectFormat& format, const Clip& clip,
                                  const std::function<bool(double)>& progress)
 {
-    float peak = 0.f;
-    const bool ok = decode(format, clip, progress, [&](const float* pcm, int samples, int channels, int) {
-        peak = std::max(peak, framePeak(pcm, samples, channels));
+    return MeasureMemo::of(memoName("clip peak", format), memoClip(clip), [&]() -> std::optional<double> {
+        float peak = 0.f;
+        const bool ok = decode(format, clip, progress, [&](const float* pcm, int samples, int channels, int) {
+            peak = std::max(peak, framePeak(pcm, samples, channels));
+        });
+        if (!ok) return std::nullopt;
+        return toDb(peak);
     });
-    if (!ok) return std::nullopt;
-    return toDb(peak);
 }
 
 std::optional<ClipLevels> measureClips(const ProjectFormat& format, const Timeline& timeline, const QVector<int>& ids,
@@ -222,12 +245,14 @@ std::optional<ClipLevels> measureClips(const ProjectFormat& format, const Timeli
 std::optional<Loudness> clipLoudness(const ProjectFormat& format, const Clip& clip,
                                      const std::function<bool(double)>& progress)
 {
-    Measure m;
-    const bool ok = decode(format, clip, progress, [&](const float* pcm, int samples, int channels, int freq) {
-        m.add(pcm, samples, channels, freq);
+    return MeasureMemo::of(memoName("clip loudness", format), memoClip(clip), [&]() -> std::optional<Loudness> {
+        Measure m;
+        const bool ok = decode(format, clip, progress, [&](const float* pcm, int samples, int channels, int freq) {
+            m.add(pcm, samples, channels, freq);
+        });
+        if (!ok) return std::nullopt;
+        return m.result();
     });
-    if (!ok) return std::nullopt;
-    return m.result();
 }
 
 std::optional<Loudness> fileLoudness(const QString& path, int stream, const std::function<bool(double)>& progress)
@@ -309,41 +334,77 @@ std::optional<Loudness> MixMeter::measure(const Timeline& timeline, int from, in
                                           int channels)
 {
     if (to <= from) return std::nullopt;
-    Measure m;
-    if (framePeaks) {
-        framePeaks->clear();
-        framePeaks->reserve(size_t(to - from));
-    }
-    const Sink sink = [&](const float* pcm, int samples, int channels, int freq) {
-        m.add(pcm, samples, channels, freq);
-        if (framePeaks) framePeaks->push_back(framePeak(pcm, samples, channels));
-    };
-    if (!mix(m_format, timeline, from, to, progress, sink, channels)) return std::nullopt;
-    return m.result();
+    using Result = std::pair<std::optional<Loudness>, std::vector<float>>;
+    const QByteArray name = memoName(framePeaks ? "mix loudness, peaks" : "mix loudness", m_format, from, to, channels);
+    Result r = MeasureMemo::of(name, timeline, [&]() -> Result {
+        Measure m;
+        std::vector<float> peaks;
+        if (framePeaks) peaks.reserve(size_t(to - from));
+        const Sink sink = [&](const float* pcm, int samples, int channels, int freq) {
+            m.add(pcm, samples, channels, freq);
+            if (framePeaks) peaks.push_back(framePeak(pcm, samples, channels));
+        };
+        if (!mix(m_format, timeline, from, to, progress, sink, channels)) return {std::nullopt, std::move(peaks)};
+        return {m.result(), std::move(peaks)};
+    });
+    if (framePeaks) *framePeaks = std::move(r.second);
+    return r.first;
 }
 
 std::optional<std::vector<float>> clipFramePeaks(const ProjectFormat& format, const Clip& clip,
                                                  const std::function<bool(double)>& progress)
 {
-    std::vector<float> peaks;
-    const bool ok = decode(format, clip, progress, [&](const float* pcm, int samples, int channels, int) {
-        peaks.push_back(framePeak(pcm, samples, channels));
+    using Peaks = std::optional<std::vector<float>>;
+    return MeasureMemo::of(memoName("clip peaks", format), memoClip(clip), [&]() -> Peaks {
+        std::vector<float> peaks;
+        const bool ok = decode(format, clip, progress, [&](const float* pcm, int samples, int channels, int) {
+            peaks.push_back(framePeak(pcm, samples, channels));
+        });
+        if (!ok) return std::nullopt;
+        return peaks;
     });
-    if (!ok) return std::nullopt;
-    return peaks;
 }
 
 std::optional<std::vector<float>> timelineFramePeaks(const ProjectFormat& format, const Timeline& timeline, int from,
                                                      int to, const std::function<bool(double)>& progress)
 {
     if (to <= from) return std::nullopt;
-    std::vector<float> peaks;
-    peaks.reserve(size_t(to - from));
-    const bool ok = mix(format, timeline, from, to, progress, [&](const float* pcm, int samples, int channels, int) {
-        peaks.push_back(framePeak(pcm, samples, channels));
+    using Peaks = std::optional<std::vector<float>>;
+    return MeasureMemo::of(memoName("mix peaks", format, from, to), timeline, [&]() -> Peaks {
+        std::vector<float> peaks;
+        peaks.reserve(size_t(to - from));
+        const bool ok = mix(format, timeline, from, to, progress, [&](const float* pcm, int samples, int channels, int) {
+            peaks.push_back(framePeak(pcm, samples, channels));
+        });
+        if (!ok) return std::nullopt;
+        return peaks;
     });
-    if (!ok) return std::nullopt;
-    return peaks;
+}
+
+std::vector<std::vector<double>> loudnessBlocks(const ProjectFormat& format, const Timeline& timeline,
+                                                const std::vector<std::pair<int, int>>& ranges,
+                                                const std::function<bool(double)>& progress)
+{
+    std::vector<std::vector<double>> out;
+    if (ranges.empty()) return out;
+    QByteArray name = memoName("blocks", format);
+    for (const auto& [from, to] : ranges) name += ' ' + QByteArray::number(from) + '-' + QByteArray::number(to);
+    return MeasureMemo::of(name, timeline, [&] {
+        std::vector<LoudnessMeter> meters(ranges.size());
+        int frame = ranges.front().first;
+        size_t r = 0;
+        timelineSound(format, timeline, ranges.front().first, ranges.back().second,
+                      [&](const float* pcm, int samples, int channels, int rate) {
+                          while (r < ranges.size() && frame >= ranges[r].second) ++r;
+                          if (r < ranges.size() && frame >= ranges[r].first && pcm)
+                              meters[r].addPlanar(pcm, samples, channels, rate);
+                          ++frame;
+                      },
+                      progress, 0); // loudness over every channel of a 5.1/7.1 mix
+        out.reserve(meters.size());
+        for (const LoudnessMeter& m : meters) out.push_back(m.blocks());
+        return out;
+    });
 }
 
 bool clipSound(const ProjectFormat& format, const Clip& clip, const SoundSink& sink,

@@ -13,10 +13,12 @@
 #include "core/Project.h"
 #include "core/ProjectFile.h"
 #include "core/Selection.h"
+#include "engine/MeasureMemo.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -335,12 +337,35 @@ void Server::letGoIfIdle()
 {
     if (!m_attached) return;
     // Work it reported is still running (a long render): not idle
-    if (m_running || !m_peers.value(m_attached).jobs.isEmpty()) return restartIdle();
+    if (m_running || m_edits.contains(m_attached) || !m_peers.value(m_attached).jobs.isEmpty()) return restartIdle();
     detach(m_attached); // the socket stays open: its next request takes the app again if it is free
 }
 
+// An edit of a peer that measures sound (see runForPeer)
+struct Server::PeerEdit {
+    QPointer<QLocalSocket> socket;
+    QJsonObject msg;
+    std::shared_ptr<MeasureMemo> memo = std::make_shared<MeasureMemo>();
+    JobHandle job;
+    int rehearsals = 0;
+    int known = 0;    // measurements there were before the last rehearsal
+    QJsonObject refused; // what the last rehearsal failed with, empty = it did not
+    int activity = 0; // LiveActivity::id while the user sees that it measures
+    // The project, timeline and playhead the call was made for: the user may move on meanwhile
+    quint64 generation = 0;
+    int sequence = 0, playhead = 0;
+    QElapsedTimer waiting; // measured, but the app cannot take it yet
+    std::function<void()> ready; // preparePlan: no peer, the chat's plan card runs it after the rehearsal
+};
+
 Server::~Server()
 {
+    QList<std::shared_ptr<PeerEdit>> edits = m_edits.values();
+    if (m_preparing) edits << m_preparing;
+    for (const auto& edit : std::as_const(edits)) {
+        edit->job.cancel();
+        edit->job = {}; // its end is not told any more: the job and the edit would hold each other
+    }
     if (!m_file.isEmpty()) QFile::remove(m_file);
 }
 
@@ -476,6 +501,7 @@ void Server::onConnection()
         connect(s, &QLocalSocket::readyRead, this, [this, s] { onReadyRead(s); });
         connect(s, &QLocalSocket::disconnected, this, [this, s] {
             detach(s);
+            dropEdit(s);
             // Its work outside the app ends with it (a stopped chat, a client that crashed)
             for (int job : m_peers.value(s).jobs) {
                 LiveActivity a;
@@ -525,7 +551,7 @@ void Server::onReadyRead(QLocalSocket* s)
         // While a command runs (it may spin the event loop) only what leaves the project alone: a hello and the user's
         // hand-over (opened once the command is done), so a launch with files does not take the app for gone and
         // open a second window. Everything else is picked up when the command is done.
-        if (m_running && !msg.isEmpty()) {
+        if ((m_running || m_edits.contains(s)) && !msg.isEmpty()) {
             const QString type = doc.object().value("type").toString();
             if (type != "hello" && type != "open") break;
         }
@@ -677,22 +703,229 @@ void Server::handle(QLocalSocket* s, const QJsonObject& msg)
     // whose event loop delivers requests): an edit now would land in its open undo step and go with its cancel
     if (type == "run" && g_host && !m_running) return reply(errorReply("APP_BUSY", userBusy));
     if (type == "run") {
-        QPointer<QLocalSocket> guard(s);
-        m_running = true;
-        const bool ownChat = peer.chat;
-        m_host->liveCommandRunning(true, ownChat);
-        const QJsonObject result = runCommand(msg, ownChat);
-        m_host->liveCommandRunning(false, ownChat);
-        m_running = false;
-        if (guard && guard == m_attached) restartIdle(); // a long command counts from its end
-        if (guard) guard->write(line(result));
-        // Requests that came in meanwhile
-        QTimer::singleShot(0, this, [this] {
-            for (QLocalSocket* p : m_peers.keys()) onReadyRead(p);
-        });
+        runForPeer(s, msg);
         return;
     }
     reply(errorReply("BAD_REQUEST", "unknown request type " + type));
+}
+
+// ---------- Edits that measure sound ----------
+
+namespace {
+
+// Ops that measure the sound they work on. Others that do are found out while they run (MeasureMemo::Missing), which
+// costs one attempt that is taken back
+bool measuresSound(const QJsonObject& args)
+{
+    static const QStringList always{"normalize", "duck", "sfx", "music_bed", "storyboard", "cut_pauses"};
+    QJsonValue v = args.value("ops");
+    if (v.isObject()) v = QJsonArray{v};
+    for (const QJsonValue& item : v.toArray()) {
+        const QJsonObject op = item.toObject();
+        const QString name = op.value("op").toString();
+        if (always.contains(name) || (name == "mixer" && op.contains("target_lufs"))) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+QJsonObject Server::runNow(QLocalSocket* s, const QJsonObject& msg, MeasureMemo* memo, bool* missing)
+{
+    QPointer<QLocalSocket> guard(s);
+    const bool ownChat = m_peers.value(s).chat;
+    m_running = true;
+    m_host->liveCommandRunning(true, ownChat);
+    const QJsonObject reply = runCommand(msg, ownChat, false, memo, missing);
+    m_host->liveCommandRunning(false, ownChat);
+    m_running = false;
+    if (guard && guard == m_attached) restartIdle(); // a long command counts from its end
+    // Requests that came in meanwhile
+    QTimer::singleShot(0, this, [this] {
+        for (QLocalSocket* p : m_peers.keys()) onReadyRead(p);
+    });
+    return reply;
+}
+
+void Server::runForPeer(QLocalSocket* s, const QJsonObject& msg)
+{
+    const QJsonObject args = msg.value("args").toObject();
+    if (msg.value("command").toString() != "edit" || args.value("discard").toBool()) {
+        QPointer<QLocalSocket> guard(s);
+        const QJsonObject reply = runNow(s, msg, nullptr, nullptr);
+        if (guard) guard->write(line(reply));
+        return;
+    }
+    auto edit = std::make_shared<PeerEdit>();
+    edit->socket = s;
+    edit->msg = msg;
+    edit->generation = m_host->liveProject()->generation();
+    edit->sequence = m_host->liveProject()->currentSequence();
+    edit->playhead = m_host->livePlayhead();
+    const bool unmeasured = args.contains("plan_id") && !planMeasured(args, &edit->memo);
+    m_edits.insert(s, edit);
+    // Refused anyway in the chat's plan mode: at once, not after half a minute
+    const bool refused = m_peers.value(s).chat && m_host->livePlanOnly() && !args.value("plan").toBool();
+    if (!refused && (unmeasured || measuresSound(args))) rehearse(edit);
+    else applyRehearsed(edit);
+}
+
+// The edit's arguments for the project as it is now: it means the timeline and the playhead of when it came in, the user
+// may have gone on meanwhile
+QJsonObject Server::pinnedArgs(const PeerEdit& edit) const
+{
+    QJsonObject args = edit.msg.value("args").toObject();
+    if (args.contains("plan_id")) return args;
+    if ((args.value("timeline").isNull() || args.value("timeline").isUndefined())
+        && m_host->liveProject()->currentSequence() != edit.sequence)
+        args["timeline"] = edit.sequence;
+    if (m_host->livePlayhead() != edit.playhead) args["ops"] = detail::opsAtPlayhead(args.value("ops"), edit.playhead);
+    return args;
+}
+
+void Server::rehearse(const std::shared_ptr<PeerEdit>& edit)
+{
+    ++edit->rehearsals;
+    edit->known = edit->memo->size();
+    const auto tell = [this, edit](LiveActivity::State state, int percent) {
+        LiveActivity a;
+        a.id = edit->activity;
+        a.state = state;
+        a.tool = "loudness";
+        a.percent = percent;
+        if (state == LiveActivity::State::Failed) a.error = "interrupted";
+        m_host->liveActivity(a);
+    };
+    edit->job = rehearseEdit(
+        pinnedArgs(*edit), edit->memo,
+        [edit, tell](double fraction, const QString&) {
+            if (edit->activity) tell(LiveActivity::State::Progress, int(fraction * 100));
+        },
+        [this, edit, tell](const QJsonObject& reply) {
+            const bool canceled = reply["error"]["code"].toString() == QLatin1String("CANCELED");
+            if (edit->activity) tell(canceled ? LiveActivity::State::Failed : LiveActivity::State::Finished, 100);
+            edit->activity = 0;
+            edit->job = {}; // (it holds this function, which holds the edit)
+            edit->refused = reply.value("ok").toBool() ? QJsonObject() : reply;
+            if (edit->ready) return edit->ready();
+            // Canceled: the peer is gone or the app quits. Any other failure is the edit's own: running it says so
+            if (canceled) finishEdit(edit, errorReply("CANCELED", "canceled"));
+            else applyRehearsed(edit);
+        },
+        m_host, this);
+    // Shown to the user only when it takes a moment
+    QTimer::singleShot(400, this, [this, edit, tell] {
+        if (!edit->job.running() || edit->activity) return;
+        edit->activity = ++m_lastJob;
+        tell(LiveActivity::State::Started, -1);
+    });
+}
+
+void Server::applyRehearsed(const std::shared_ptr<PeerEdit>& edit)
+{
+    QLocalSocket* s = edit->socket;
+    if (!s || m_edits.value(s) != edit) return; // the peer is gone
+    Project* p = m_host->liveProject();
+    if (p->generation() != edit->generation)
+        return finishEdit(edit, errorReply("PROJECT_CHANGED", "another project was opened in the schneidi app while this "
+                                                              "edit measured the sound; nothing was changed"));
+    // The user in a dialog or in the middle of a drag, another command: right after it
+    if (const QString waiting = waitingNow(); m_running || m_opening || g_host || !waiting.isEmpty()) {
+        if (!edit->waiting.isValid()) edit->waiting.start();
+        if (edit->waiting.elapsed() > 60000)
+            return finishEdit(edit, waiting.isEmpty() ? errorReply("APP_BUSY", "another command runs in the app")
+                                                      : errorReply("APP_WAITING", waiting));
+        QTimer::singleShot(100, this, [this, edit] { applyRehearsed(edit); });
+        return;
+    }
+    edit->waiting.invalidate();
+    QJsonObject msg = edit->msg;
+    msg["args"] = pinnedArgs(*edit);
+    const int shown = p->currentSequence(); // another one than the edit is for: the user went on to it, it stays open
+    const auto stay = [&] {
+        if (shown != edit->sequence && p->generation() == edit->generation) p->setCurrentSequence(shown);
+    };
+    bool missing = false;
+    QJsonObject reply = runNow(s, msg, edit->memo.get(), &missing);
+    stay();
+    if (m_edits.value(edit->socket) != edit) return;
+    if (missing) {
+        // The sound changed meanwhile, or an op that is not in measuresSound(). When the last rehearsal brought nothing
+        // new, it stopped early for a reason of its own: that is the answer
+        const bool more = edit->memo->size() > edit->known;
+        if (edit->rehearsals == 0 || (edit->rehearsals < 3 && more)) return rehearse(edit);
+        if (more)
+            return finishEdit(edit, errorReply("APP_BUSY", "the user kept changing the sound while this edit measured it; "
+                                                           "nothing was changed, try again in a moment"));
+        if (!edit->refused.isEmpty()) return finishEdit(edit, edit->refused);
+        // Must not happen: the same edit measured something else than on the copy. Slow for the window, but right
+        qWarning("Live: an edit was measured again on the UI thread");
+        reply = runNow(s, msg, nullptr, nullptr);
+        stay();
+        return finishEdit(edit, reply);
+    }
+    keepPlanMemo(reply.value("result").toObject(), edit->memo);
+    finishEdit(edit, reply);
+}
+
+void Server::finishEdit(const std::shared_ptr<PeerEdit>& edit, const QJsonObject& reply)
+{
+    QLocalSocket* s = edit->socket;
+    if (!s || m_edits.value(s) != edit) return;
+    m_edits.remove(s);
+    if (s == m_attached) restartIdle();
+    s->write(line(reply));
+    QTimer::singleShot(0, this, [this, guard = edit->socket] { // its requests that waited
+        if (guard) onReadyRead(guard);
+    });
+}
+
+void Server::dropEdit(QLocalSocket* s)
+{
+    if (const std::shared_ptr<PeerEdit> edit = m_edits.take(s)) edit->job.cancel();
+}
+
+// Is everything known that running this plan measures? `memo`: a copy of what is known (a rehearsal adds to it on its
+// own thread). All steps measure what making the plan did, some of them something else - unless it measured nothing
+bool Server::planMeasured(const QJsonObject& args, std::shared_ptr<MeasureMemo>* memo) const
+{
+    if (args.value("discard").toBool()) return true;
+    const QString plan = args.value("plan_id").toString().trimmed().toLower();
+    for (const auto& [id, kept] : m_planMemos) {
+        if (id != plan) continue;
+        *memo = std::make_shared<MeasureMemo>(*kept);
+        return kept->size() == 0
+               || (args.value("run").toString().trimmed().toLower() == QLatin1String("all") && kept->filesUnchanged());
+    }
+    return false;
+}
+
+void Server::preparePlan(const QJsonObject& args, const std::function<void()>& ready)
+{
+    auto edit = std::make_shared<PeerEdit>();
+    if (m_preparing || planMeasured(args, &edit->memo)) return ready();
+    edit->msg = QJsonObject{{"command", "edit"}, {"args", args}};
+    const QString plan = args.value("plan_id").toString().trimmed().toLower();
+    edit->ready = [this, ready, plan, memo = edit->memo] {
+        m_preparing.reset();
+        m_planMemos.removeIf([&plan](const auto& kept) { return kept.first == plan; });
+        m_planMemos.append({plan, memo});
+        m_prepared = plan;
+        ready();
+        m_prepared.clear();
+    };
+    m_preparing = edit;
+    rehearse(edit);
+}
+
+// Running a plan measures what making it measured (nothing changed in between, else it is refused)
+void Server::keepPlanMemo(const QJsonObject& result, const std::shared_ptr<MeasureMemo>& memo)
+{
+    const QString id = result.value("plan").toObject().value("id").toString();
+    if (id.isEmpty()) return;
+    m_planMemos.removeIf([&id](const auto& kept) { return kept.first == id; });
+    m_planMemos.append({id, memo});
+    if (m_planMemos.size() > 16) m_planMemos.removeFirst();
 }
 
 QJsonObject Server::runForChat(const QString& command, const QJsonObject& args)
@@ -705,7 +938,20 @@ QJsonObject Server::runForChat(const QString& command, const QJsonObject& args)
         return errorReply("APP_WAITING", waiting);
     m_running = true;
     m_host->liveCommandRunning(true, true);
-    const QJsonObject result = runCommand({{"command", command}, {"args", args}}, true, true);
+    const QJsonObject msg{{"command", command}, {"args", args}};
+    const QString plan = args.value("plan_id").toString().trimmed().toLower();
+    std::shared_ptr<MeasureMemo> memo; // (preparePlan before this: also of some of its steps)
+    for (const auto& [id, kept] : std::as_const(m_planMemos))
+        if (id == plan) memo = kept;
+    bool missing = false;
+    QJsonObject result = runCommand(msg, true, true, memo.get(), &missing);
+    if (missing && m_prepared == plan) {
+        qWarning("Live: a plan was measured again on the UI thread"); // must not happen, as in applyRehearsed
+        result = runCommand(msg, true, true);
+    } else if (missing) { // a file written anew just now, or preparePlan was not asked: not on the UI thread
+        m_planMemos.removeIf([&plan](const auto& kept) { return kept.first == plan; });
+        result = errorReply("APP_BUSY", "the sound changed since the plan was measured; try again");
+    }
     m_host->liveCommandRunning(false, true);
     m_running = false;
     QTimer::singleShot(0, this, [this] { // requests that came in meanwhile
@@ -714,7 +960,7 @@ QJsonObject Server::runForChat(const QString& command, const QJsonObject& args)
     return result;
 }
 
-QJsonObject Server::runCommand(const QJsonObject& msg, bool ownChat, bool byUser)
+QJsonObject Server::runCommand(const QJsonObject& msg, bool ownChat, bool byUser, MeasureMemo* memo, bool* missing)
 {
     const QString name = msg.value("command").toString();
     const Command* cmd = find(name);
@@ -766,6 +1012,7 @@ QJsonObject Server::runCommand(const QJsonObject& msg, bool ownChat, bool byUser
     const bool step = (name == "edit" && !planning) || name == "import" || name == "watch" || name == "brand"
                       || name == "templates";
     const StepGuard guard(p->undoStack());
+    const Project::LastIds idsBefore = p->lastIds();
     // The magnetic main track: the AI's ops keep their own meaning (a place at a time stays there, nothing is packed
     // between them); V1 is packed once at the end of the step, in its undo step
     std::optional<Project::MagnetHold> magnetHold;
@@ -788,13 +1035,16 @@ QJsonObject Server::runCommand(const QJsonObject& msg, bool ownChat, bool byUser
     change.ownChat = ownChat;
     // A failed command: its steps taken back (all or nothing, like on the file) and dropped, the reply and the AI
     // log say why
+    const auto takeBack = [&] {
+        if (!step) return;
+        magnetHold.reset();
+        guard.drop();
+        p->restoreLastIds(idsBefore);
+        restoreMedia(*p, mediaBefore);
+        if (p->watchFolders() != watchBefore) p->setWatchFolders(watchBefore);
+    };
     const auto failed = [&](const QString& code, const QString& message) {
-        if (step) {
-            magnetHold.reset();
-            guard.drop();
-            restoreMedia(*p, mediaBefore);
-            if (p->watchFolders() != watchBefore) p->setWatchFolders(watchBefore);
-        }
+        takeBack();
         if (logged) {
             change.step = stepText(name, args, {}, *p);
             change.error = message;
@@ -803,7 +1053,13 @@ QJsonObject Server::runCommand(const QJsonObject& msg, bool ownChat, bool byUser
         return errorReply(code, message);
     };
     try {
+        std::optional<MeasureMemo::Scope> measured;
+        if (memo) measured.emplace(memo, MeasureMemo::Mode::Replay);
         result = cmd->run(args, ctx);
+    } catch (const MeasureMemo::Missing&) {
+        takeBack();
+        if (missing) *missing = true;
+        return errorReply("INTERNAL", "a measurement is missing");
     } catch (const Error& e) {
         return failed(e.code, e.message);
     } catch (const std::exception& e) { // not an Error (std::bad_alloc …): the macro must not stay open either

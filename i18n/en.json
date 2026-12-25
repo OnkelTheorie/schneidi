@@ -4543,5 +4543,14 @@
  "… und %1 weitere": "… and %1 more",
  "◀ Verfolgen": "◀ Track",
  "♪ Audio": "♪ Audio",
- "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ pauses it until the next change. Switch off: Playback › Render Cache › None"
+ "✕ pausiert bis zur nächsten Änderung. Ausschalten: Wiedergabe › Render-Cache › Aus": "✕ pauses it until the next change. Switch off: Playback › Render Cache › None",
+ "Alle Laufwerke": "All drives",
+ "Für Wellenformen, Filmstreifen und Proxys, die schneidi im Hintergrund aus deinen Dateien liest, zusammen höchstens so schnell. Hilft, wenn Filme auf einem Server liegen und das Netz frei bleiben soll. Wiedergabe und Export bremst das nie.": "Waveforms, filmstrips and proxies that schneidi reads from your files in the background, together at most this fast. Helps when films are on a server and the network should stay free. Never slows playback or export.",
+ "Liest %1 ein": "Reading %1",
+ "Liest %1 ein (Filmstreifen)": "Reading %1 (filmstrip)",
+ "Liest %1 ein (Wellenform und Filmstreifen)": "Reading %1 (waveform and filmstrip)",
+ "Liest %1 ein (Wellenform)": "Reading %1 (waveform)",
+ "Nur Netzlaufwerke": "Network drives only",
+ "Nur einmal pro Datei, das Ergebnis wird gespeichert. Das Tempo lässt sich in den Einstellungen unter Allgemein › Leistung begrenzen.": "Only once per file, the result is kept. The speed can be limited in the settings under General › Performance.",
+ "Tempo beim Einlesen begrenzen": "Limit the speed of reading media in"
 }

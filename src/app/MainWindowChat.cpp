@@ -432,7 +432,28 @@ void MainWindow::livePlan(const QString& state, const QJsonObject& plan, bool ow
 
 void MainWindow::runChatPlan(const QString& id, const QVector<int>& steps)
 {
-    if (!m_chatRunner || m_chat->busy() || steps.isEmpty()) return;
+    if (!m_chatRunner || m_chat->busy() || steps.isEmpty() || !m_planPreparing.isEmpty()) return;
+    if (!m_chatPlanPreparer) return applyChatPlan(id, steps);
+    const bool all = steps.size() == m_chat->entries()[m_chat->planEntry(id)].plan["steps"].toArray().size();
+    QJsonArray run;
+    for (int n : steps) run << n;
+    m_planPreparing = id;
+    m_chatPlanPreparer({{"project", "@app"}, {"plan_id", id}, {"run", all ? QJsonValue("all") : QJsonValue(run)}},
+                       [guard = QPointer<MainWindow>(this), id, steps, project = m_project->generation()] {
+                           if (!guard || guard->m_planPreparing != id) return; // discarded meanwhile
+                           guard->m_planPreparing.clear();
+                           if (guard->m_project->generation() != project) return; // another project: its plans have the same ids
+                           guard->applyChatPlan(id, steps);
+                       });
+}
+
+void MainWindow::applyChatPlan(const QString& id, const QVector<int>& steps)
+{
+    if (m_chat->planEntry(id) < 0) return; // a new chat meanwhile
+    if (m_chat->busy()) { // the card stays
+        m_chat->addError(T("Die App führt gerade einen anderen Befehl aus – bitte gleich noch einmal versuchen."));
+        return;
+    }
     QJsonArray run;
     for (int n : steps) run << n;
     const QJsonObject reply = m_chatRunner("edit", {{"project", "@app"}, {"plan_id", id}, {"run", run}});
@@ -477,6 +498,7 @@ void MainWindow::discardChatPlan(const QString& id)
             return;
         }
     }
+    if (m_planPreparing == id) m_planPreparing.clear();
     m_chat->setPlanState(id, AiChat::Entry::State::Stopped);
     m_chat->addNote(QString("the user discarded plan %1; nothing of it was run").arg(id));
 }

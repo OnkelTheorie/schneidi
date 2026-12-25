@@ -17,10 +17,12 @@
 #include "engine/Engine.h"
 #include "engine/audio/Device.h"
 #include "engine/Background.h"
+#include "engine/ReadPace.h"
 #include "ui/comp/CompShared.h"
 #include "ui/WheelGuard.h"
 
 #include <QCheckBox>
+#include <QSpinBox>
 #include <QComboBox>
 #include <QStandardItemModel>
 #include <QCoreApplication>
@@ -306,6 +308,34 @@ QWidget* SettingsDialog::buildGeneral()
     pform->addRow(hint(T("Transkription (Whisper), Analysen, Proxys und das Einlesen beim Import. Weniger Threads: "
                          "Musik, Spiele und andere Programme laufen nebenbei flüssiger, die Arbeit dauert länger. "
                          "Den Export stellst du auf der Seite Export ein.")));
+    // Reading media in (engine/ReadPace): off by default; the number stays visible (greyed) as what it would be
+    const ReadPace::Limit limit = ReadPace::limit();
+    m_readLimit = new QCheckBox(T("Tempo beim Einlesen begrenzen"));
+    m_readLimit->setObjectName("read_limit");
+    m_readLimit->setChecked(limit.mbit > 0);
+    m_readMbit = new QSpinBox;
+    m_readMbit->setObjectName("read_limit_mbit");
+    m_readMbit->setRange(ReadPace::kMinMbit, ReadPace::kMaxMbit);
+    m_readMbit->setSuffix(QStringLiteral(" Mbit/s"));
+    m_readMbit->setSingleStep(10);
+    m_readMbit->setValue(limit.mbit > 0 ? limit.mbit : 100);
+    m_readDrives = new QComboBox;
+    m_readDrives->setObjectName("read_limit_drives");
+    m_readDrives->addItem(T("Nur Netzlaufwerke"), false);
+    m_readDrives->addItem(T("Alle Laufwerke"), true);
+    m_readDrives->setCurrentIndex(limit.everyDrive ? 1 : 0);
+    for (QWidget* w : {static_cast<QWidget*>(m_readMbit), static_cast<QWidget*>(m_readDrives)}) {
+        w->setEnabled(m_readLimit->isChecked());
+        connect(m_readLimit, &QCheckBox::toggled, w, &QWidget::setEnabled);
+    }
+    auto* readRow = new QHBoxLayout;
+    readRow->addWidget(m_readMbit);
+    readRow->addWidget(m_readDrives, 1);
+    pform->addRow(m_readLimit);
+    pform->addRow(readRow);
+    pform->addRow(hint(T("Für Wellenformen, Filmstreifen und Proxys, die schneidi im Hintergrund aus deinen Dateien liest, "
+                         "zusammen höchstens so schnell. Hilft, wenn Filme auf einem Server liegen und das Netz frei "
+                         "bleiben soll. Wiedergabe und Export bremst das nie.")));
     lay->addWidget(performance);
 
     // Speech recognition: the user's word list (names, slang), given to whisper as its starting text
@@ -626,6 +656,11 @@ bool SettingsDialog::updateHint() const { return m_updateHint->isChecked(); }
 
 
 int SettingsDialog::backgroundThreads() const { return m_threads->currentData().toInt(); }
+
+ReadPace::Limit SettingsDialog::readLimit() const
+{
+    return {m_readLimit->isChecked() ? m_readMbit->value() : 0, m_readDrives->currentData().toBool()};
+}
 
 void SettingsDialog::showTab(Tab tab)
 {

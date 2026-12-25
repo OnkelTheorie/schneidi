@@ -161,7 +161,7 @@ QRectF Result::figure(double fromS, double toS) const
     return {middle(x) - mw / 2, middle(y) - mh / 2, mw, mh};
 }
 
-std::optional<Result> scan(const QString& file, double from, double to)
+std::optional<Result> scan(const QString& file, double from, double to, const std::atomic<bool>* cancel)
 {
     if (to - from > kMaxSeconds || to <= from || !QFileInfo::exists(file)) return std::nullopt;
     const QString cache = cachePath(file, from, to);
@@ -198,6 +198,7 @@ std::optional<Result> scan(const QString& file, double from, double to)
     std::vector<int> now(size_t(cw) * ch);
     r.cells = {cw, ch};
     for (int64_t pos = start; pos <= stop; ++pos) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) return std::nullopt;
         const auto pic = reader->picture(pos);
         if (!pic || !pic->frame) break; // the end of the file
         if (pic->position < pos) continue; // the picture before again: a gap in the time stamps, or past the end

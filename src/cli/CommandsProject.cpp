@@ -657,6 +657,8 @@ QJsonObject applyEdit(Session& s, const QJsonArray& ops, const QJsonObject& a, b
 {
     s.dryRun = dry;
     if (!dry) trustCustomCode(s, a);
+    std::optional<Project::MagnetHold> magnetHold;
+    if (const Live::AppCopy* copy = Live::appCopy(); copy && copy->holdMagnet) magnetHold.emplace(&s.project);
     const QMap<QString, Shown> before = shownItems(s.project);
     const QJsonObject stateBefore = projectState(s);
     QJsonObject stateLast = stateBefore;
@@ -848,6 +850,22 @@ QJsonObject runPlan(const QJsonObject& a)
 
 } // namespace
 
+QJsonArray opsAtPlayhead(const QJsonValue& given, int playhead)
+{
+    QJsonArray ops = given.isObject() ? QJsonArray{given} : given.toArray();
+    for (int i = 0; i < ops.size(); ++i) {
+        QJsonObject op = ops[i].toObject();
+        const QString name = op.value("op").toString();
+        unwrapOpKeys(op); // (an `at` inside 'params' is a place too)
+        if ((name != "speak" && name != "storyboard" && name != "voiceover")
+            || !(op.value("at").isUndefined() || op.value("at").isNull()))
+            continue;
+        op["at"] = playhead;
+        ops[i] = op;
+    }
+    return ops;
+}
+
 QJsonObject cmdEdit(const QJsonObject& a, Context& ctx)
 {
     if (a.contains("plan_id")) return runPlan(a);
@@ -877,16 +895,9 @@ QJsonObject cmdEdit(const QJsonObject& a, Context& ctx)
                                                                                          .left(60));
         fail("BAD_ARGUMENT", came + ": edit needs a non-empty list of operations" + example);
     }
-    // A plan keeps where the app's playhead is now: `speak` / `storyboard` without `at` lands there, not where the
+    // A plan keeps where the app's playhead is now: `speak`, `voiceover`, `storyboard` without `at` land there, not where the
     // playhead is when the user runs the plan (the playhead is not part of the plan's base)
-    if (plan && s.app.contains("playhead"))
-        for (int i = 0; i < ops.size(); ++i) {
-            QJsonObject op = ops[i].toObject();
-            const QString name = op.value("op").toString();
-            if ((name != "speak" && name != "storyboard") || op.contains("at")) continue;
-            op["at"] = s.app.value("playhead").toInt(0);
-            ops[i] = op;
-        }
+    if (plan && s.app.contains("playhead")) ops = opsAtPlayhead(ops, s.app.value("playhead").toInt(0));
     QJsonArray steps;
     QJsonObject o = applyEdit(s, ops, a, dry, plan ? &steps : nullptr);
     if (!plan) return o;
@@ -1387,7 +1398,7 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
         if (job.to < job.from) fail("BAD_ARGUMENT", "'to' must be after 'from'");
     }
     // The whole timeline starts at its first clip (or subtitle): an empty start before it is left out unless asked to
-    // keep it (RenderQueue::skippedStart; exportSettings takes the same start)
+    // keep it (RenderQueue::skippedStart; exportSettings and sizePlan get tl too, so they take the same start)
     job.settings.keepEmptyStart = a["keep_empty_start"].toBool();
     const int skipped = RenderQueue::skippedStart(job, tl);
     const int rangeFrom = job.inOut ? job.from : skipped, rangeTo = job.inOut ? std::min(job.to + 1, end) : end;
@@ -1478,7 +1489,7 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
     // sound as asked when audio_bitrate is)
     TargetSize::Plan sizePlan;
     if (maxMb > 0) {
-        sizePlan = RenderQueue::sizePlan(job, s.project, !a.contains("height") && !a.contains("size"),
+        sizePlan = RenderQueue::sizePlan(job, s.project, tl, !a.contains("height") && !a.contains("size"),
                                          a.contains("audio_bitrate"));
         if (!sizePlan.ok) fail("BAD_ARGUMENT", sizePlan.error);
     }
@@ -1489,7 +1500,7 @@ QJsonObject cmdRender(const QJsonObject& a, Context& ctx)
     QString message;
     QElapsedTimer timer;
     timer.start();
-    ExportSettings es = RenderQueue::exportSettings(job, s.project);
+    ExportSettings es = RenderQueue::exportSettings(job, s.project, tl);
     if (maxMb > 0) RenderQueue::applySizePlan(es, sizePlan);
     if (threads > 0) es.threads = threads;
     es.partId = ctx.partId;

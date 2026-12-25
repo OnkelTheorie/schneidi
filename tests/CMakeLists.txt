@@ -137,6 +137,8 @@ target_link_libraries(test_render_max_mb PRIVATE schneidi_cli_lib)
 schneidi_test(test_smart_render)
 schneidi_test(test_storage_thumbs) # Media Storage thumbnails: key frame near 1 s decoded alone (rotation, VP9, 10-bit, MJPEG lowres), disk cache
 schneidi_test(test_filmstrips) # filmstrips + Media Storage previews with the own decoder: same pictures as the ffmpeg command
+schneidi_test(test_filmstrip_store) # filmstrips kept on disk: opening again reads no film, damaged/interrupted/old ones, size limit
+schneidi_test(test_read_pace) # speed limit for reading in: shared by waveform, filmstrip and proxy, network drives only, changes and quitting at once
 schneidi_test(test_timeline_filmstrip) # filmstrip tiles: photos as one strip without bars, a piece split at a cut shows only its own frames
 schneidi_test(test_occlusion)
 schneidi_test(test_picture_passthrough) # export: a plain full-size video hands its decoded planes to the encoder; full-frame stills at the bottom
@@ -226,6 +228,13 @@ add_dependencies(test_live schneidi-cli)
 schneidi_test(test_live_ops016)
 target_link_libraries(test_live_ops016 PRIVATE schneidi_cli_lib)
 add_dependencies(test_live_ops016 schneidi-cli)
+# The UI thread stays free while an AI's ops measure sound, and the user's changes meanwhile count
+schneidi_test(test_live_blocking)
+target_link_libraries(test_live_blocking PRIVATE schneidi_cli_lib)
+add_dependencies(test_live_blocking schneidi-cli)
+add_test(NAME test_live_blocking_plans COMMAND test_live_blocking plans)
+set_tests_properties(test_live_blocking_plans PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RESOURCE_LOCK test_live_blocking
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SCHNEIDI_AUDIO_DEVICE=null;SCHNEIDI_GPU=0")
 # The magnetic main track and the AI's live edits: ops keep their meaning, V1 packed once at the end, one undo step
 schneidi_test(test_live_magnetic)
 target_link_libraries(test_live_magnetic PRIVATE schneidi_cli_lib)

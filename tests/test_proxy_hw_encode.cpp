@@ -198,6 +198,19 @@ void testArgumentAssembly()
         CHECK(!outputOpt(args, "-vf").contains("hwupload"));
     }
 
+    // --- Sound: AAC always with the two loop coder (FFmpeg 9.1 has another default), an alpha proxy's Opus/Vorbis without
+    for (const char* hw : {"", "h264_nvenc"}) {
+        auto s = baseSpec(Q::Small);
+        s.hardwareCodec = QLatin1String(hw);
+        const QStringList args = ProxyManager::buildArguments(s);
+        CHECK_EQ(outputOpt(args, "-c:a"), QString("aac"));
+        CHECK_EQ(outputOpt(args, "-aac_coder"), QString("twoloop"));
+        s.alpha = true;
+        const QStringList alpha = ProxyManager::buildArguments(s);
+        CHECK(outputOpt(alpha, "-c:a") != "aac");
+        CHECK(!alpha.contains("-aac_coder"));
+    }
+
     // --- HDR tags preserved with hardware encoder ---
     {
         auto s = baseSpec(Q::Small);

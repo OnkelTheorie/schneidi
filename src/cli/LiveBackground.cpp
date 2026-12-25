@@ -7,7 +7,9 @@
 #include "core/LiveHost.h"
 #include "core/PathKey.h"
 #include "core/Project.h"
+#include "core/TaskProgress.h"
 #include "engine/Background.h"
+#include "engine/MeasureMemo.h"
 
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -20,6 +22,7 @@
 #include <algorithm>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace Cli::Live {
@@ -31,6 +34,7 @@ public:
     QJsonObject args; // normalized
     QStringList keys; // the material it reads (PathKey of files, "@app"): one job per key at a time
     AppCopy copy;
+    std::shared_ptr<MeasureMemo> memo; // rehearseEdit: filled with what the edit measures
     std::function<void(double, const QString&)> onProgress;
     std::function<void(const QJsonObject&)> onDone;
     QPointer<QObject> receiver;
@@ -155,6 +159,9 @@ public:
         pump();
     }
 
+    // Beside the queue: whatever else runs, an AI (and the user watching it) waits for this one
+    void addNow(const std::shared_ptr<BackgroundJob>& job) { start(job); }
+
     void cancel(const std::shared_ptr<BackgroundJob>& job)
     {
         if (job->done) return;
@@ -251,6 +258,16 @@ private:
                 }
                 post();
             };
+            // A rehearsal: measurements are kept, the ops' own progress (TaskProgress) is the job's
+            std::optional<MeasureMemo::Scope> memo;
+            std::optional<TaskProgress::Scope> steps;
+            if (job->memo) {
+                memo.emplace(job->memo.get(), MeasureMemo::Mode::Record, &job->cancel);
+                steps.emplace([&ctx, job](double p) {
+                    ctx.progress(p);
+                    return !job->cancel.load();
+                });
+            }
             QJsonObject reply;
             try {
                 const Command* cmd = find(job->command);
@@ -357,6 +374,31 @@ JobHandle runInBackground(const QString& command, const QJsonObject& args,
         return handle;
     }
     queue.add(job);
+    return handle;
+}
+
+JobHandle rehearseEdit(const QJsonObject& args, const std::shared_ptr<MeasureMemo>& memo,
+                       std::function<void(double, const QString&)> onProgress,
+                       std::function<void(const QJsonObject&)> onDone, LiveHost* host, QObject* receiver)
+{
+    Q_ASSERT(QCoreApplication::instance() && QThread::currentThread() == QCoreApplication::instance()->thread());
+    auto job = std::make_shared<BackgroundJob>();
+    job->command = "edit";
+    job->args = args;
+    job->args["dry_run"] = true;
+    // The steps of a plan are not wanted, only what the ops measure. A plan is made on a copy where V1 packs as usual
+    job->copy.holdMagnet = !job->args.take("plan").toBool();
+    job->memo = memo;
+    job->onProgress = std::move(onProgress);
+    job->onDone = std::move(onDone);
+    job->receiver = receiver;
+    job->hasReceiver = receiver != nullptr;
+    job->copy.path = host->liveProjectPath();
+    job->copy.data = std::make_shared<const ProjectData>(host->liveProject()->data());
+    job->copy.app = appState(host);
+    JobHandle handle;
+    handle.m_job = job;
+    Queue::instance()->addNow(job);
     return handle;
 }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "engine/Background.h"
 
+#include <QFile>
 #include <QProcess>
 #include <QSettings>
 #include <QThread>
@@ -203,6 +204,28 @@ void resumeProcess(QProcess& process)
     ::kill(static_cast<pid_t>(pid), SIGCONT);
 #else
     Q_UNUSED(process);
+#endif
+}
+
+qint64 bytesReadBy(const QProcess& process)
+{
+    const qint64 pid = process.state() == QProcess::Running ? process.processId() : 0;
+    if (pid <= 0) return -1;
+#if defined(Q_OS_WIN)
+    const HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(pid));
+    if (!h) return -1;
+    IO_COUNTERS io{};
+    const bool ok = GetProcessIoCounters(h, &io);
+    CloseHandle(h);
+    return ok ? qint64(io.ReadTransferCount) : -1;
+#elif defined(Q_OS_LINUX)
+    QFile f(QString("/proc/%1/io").arg(pid));
+    if (!f.open(QIODevice::ReadOnly)) return -1;
+    for (const QByteArray& line : f.readAll().split('\n'))
+        if (line.startsWith("rchar:")) return line.mid(6).trimmed().toLongLong();
+    return -1;
+#else
+    return -1;
 #endif
 }
 

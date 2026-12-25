@@ -1794,8 +1794,9 @@ void MediaPool::updateProxyStatus()
     if (n == 0) return;
     const ProxyProgress* batch = ProxyProgress::of(m_engine->proxies());
     m_proxyBar->setValue(int(std::lround(batch->fraction() * 1000)));
-    QString text = T("Proxy: %1 – %2 %").arg(QFileInfo(proxies->current()).fileName())
-                       .arg(proxies->progressOf(proxies->current()));
+    // None is being made while the only ones left wait for their replaced original to hold still
+    const QString shown = proxies->current().isEmpty() ? proxies->queued().value(0) : proxies->current();
+    QString text = T("Proxy: %1 – %2 %").arg(QFileInfo(shown).fileName()).arg(proxies->progressOf(shown));
     if (n > 1) text += " " + T("(+%1 wartend)").arg(n - 1);
     if (proxies->isPaused()) text += QStringLiteral(" (") + T("pausiert") + QLatin1Char(')');
     m_proxyStatus->setText(text);

@@ -17,6 +17,7 @@
 #include "engine/AnalysisCache.h"
 #include "engine/AudioAnalysis.h"
 #include "engine/FileStamp.h"
+#include "engine/MeasureMemo.h"
 
 #include <QCryptographicHash>
 #include <QJsonArray>
@@ -149,7 +150,31 @@ QString timelineFingerprint(Session& s)
     ProjectData d;
     d.format = s.format();
     d.timeline = s.project.timeline();
-    return QString::fromLatin1(QCryptographicHash::hash(ProjectFile::toJson(d, {}), QCryptographicHash::Sha1).toHex());
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    hash.addData(ProjectFile::toJson(d, {}));
+    // And the files heard: a plan may run a day later, by then another take may lie under the same name
+    const MeasureMemo::Files files = MeasureMemo::filesOf(s.project.renderTimeline());
+    QStringList paths = files.keys();
+    paths.sort();
+    for (const QString& path : std::as_const(paths))
+        hash.addData(path.toUtf8() + '\n' + QByteArray::number(files[path].first) + ' ' + QByteArray::number(files[path].second) + '\n');
+    return QString::fromLatin1(hash.result().toHex());
+}
+
+// What analyse() reads of the media pool: the words, and the streams' names (voice tracks)
+QByteArray transcriptsFingerprint(const Session& s)
+{
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    for (const MediaInfo& m : s.project.media()) {
+        hash.addData(m.path.toUtf8());
+        for (const AudioStreamInfo& a : m.audioStreams) hash.addData(a.title.toUtf8() + '\n');
+        for (const MediaTranscript& t : m.transcripts) {
+            hash.addData(QByteArray::number(t.audioStream) + t.language.toUtf8());
+            for (const TranscriptWord& w : t.words)
+                hash.addData(QByteArray::number(w.from) + '-' + QByteArray::number(w.to) + w.text.toUtf8());
+        }
+    }
+    return hash.result().toHex();
 }
 
 QJsonObject analysisJson(const Analysis& a)
@@ -552,13 +577,17 @@ void opCutPauses(Session& s, const QJsonObject& op)
         a = analysisFromJson(op.value("_pauses").toObject()); // measured by schneidi-cli (preparePauses)
         analysed = true;
         if (a.fingerprint != timelineFingerprint(s))
-            fail("PAUSES_STALE", "the timeline changed while its pauses were measured: run cut_pauses again");
-    } else if (Live::host()) {
-        // Inside the app nothing is decoded (the user would wait): schneidi-cli measures before it sends the edit
+            fail("PAUSES_STALE", "the timeline or one of its files changed since its pauses were measured: run cut_pauses again");
+    } else if (Live::host() && !MeasureMemo::replaying()) {
+        // Inside the app nothing is decoded (the user would wait): schneidi-cli measures before it sends the edit, or
+        // the app itself on a copy (Live::rehearseEdit)
         fail("LIVE_NOT_PREPARED", "cut_pauses without ranges is measured by schneidi-cli first (preparePauses): send it "
                                   "as the first op of an edit through schneidi-cli or MCP, or give ranges");
     } else {
-        a = analyse(s, op, {});
+        // Not only the sound decides: track names (which one is a voice), clip ids and the words of the transcripts
+        a = MeasureMemo::of("cut_pauses " + QJsonDocument(op).toJson(QJsonDocument::Compact) + timelineFingerprint(s).toLatin1()
+                                + transcriptsFingerprint(s),
+                            s.project.renderTimeline(), [&] { return analyse(s, op, {}); });
         analysed = true;
     }
     QJsonObject note;

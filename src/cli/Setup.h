@@ -26,7 +26,8 @@ QStringList serverCommand();
 
 // Brings the skill that `setup claude` put into Claude Code up to this program's version (Guide::refreshSkill):
 // the MCP server calls it on start, so an update reaches Claude without a new `setup claude`. Writes nothing to
-// stdout (the MCP channel) and leaves a skill the user edited alone.
+// stdout (the MCP channel) and leaves a skill the user edited alone; one without a record is kept as a copy, the log
+// (stderr) says where.
 void refreshClaudeSkill();
 
 // Command line `schneidi-cli setup <target> [--only code|desktop] [--remove] [--never]`; prints JSON, returns the

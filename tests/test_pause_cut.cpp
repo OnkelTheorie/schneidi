@@ -610,9 +610,21 @@ void testLive(const QString& dir)
     CHECK(state(fake.project) != before);
     fake.project.undoStack()->undo();
     CHECK(state(fake.project) == before);
-    // Not the first op: schneidi-cli does not measure it, and the app never does - a clear error, nothing changes
-    const QJsonObject late = cli({"edit", fake.path, "--ops", R"([{"op":"marker","at":"1s"},{"op":"cut_pauses","tracks":"A1,A2"}])"});
-    CHECK_EQ(late["error"]["code"].toString(), QString("LIVE_NOT_PREPARED"));
+    // Not the first op: schneidi-cli does not measure it, the app does on a copy in the background (it was refused with
+    // LIVE_NOT_PREPARED): the same cuts as on the file, one undo step
+    const QString second = R"([{"op":"marker","at":"1s"},{"op":"cut_pauses","tracks":"A1,A2"}])";
+    const QString copy2 = dir + "/second.schneidi";
+    CHECK(ProjectFile::save(fake.project.data(), copy2, nullptr));
+    CHECK(cli({"edit", copy2, "--ops", second}, noLive)["ok"].toBool());
+    const QJsonObject late = cli({"edit", fake.path, "--ops", second});
+    CHECK(late["ok"].toBool() && late["live"].toBool());
+    ProjectData d2;
+    ProjectFile::load(copy2, &d2, nullptr);
+    Project onFile2;
+    onFile2.load(d2);
+    CHECK(state(onFile2) == state(fake.project));
+    CHECK(state(fake.project) != before);
+    fake.project.undoStack()->undo();
     CHECK(state(fake.project) == before);
     // A measuring error is the real one, the same as on the file (review 21.11.: always LIVE_NOT_PREPARED in the app)
     const QString bad = R"([{"op":"cut_pauses","tracks":"A9"}])";

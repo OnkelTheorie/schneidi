@@ -10,6 +10,8 @@
 #include "engine/Background.h"
 #include "engine/FileStamp.h"
 #include "engine/GradedThumbs.h"
+#include "engine/NetworkDrive.h"
+#include "engine/ReadPace.h"
 #include "engine/video/Thumbnails.h"
 
 #include <QCryptographicHash>
@@ -19,6 +21,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QThread>
 #include <algorithm>
@@ -26,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <vector>
 
 namespace {
@@ -44,7 +48,23 @@ std::vector<double> coarseSpots(double seconds)
     for (int i = 0; i < n; ++i) at[size_t(i)] = seconds * i / n;
     return at;
 }
+
+// The same on a network drive, where the whole pass never follows: a short file gets its spots too, one a second up to
+// 32. None without a length (a raw stream cannot seek either: its whole pass is the only way)
+std::vector<double> coarseOnlySpots(double seconds)
+{
+    if (!(seconds > 0) || seconds >= kCoarseMinSeconds) return coarseSpots(seconds);
+    const int n = std::clamp(int(std::ceil(seconds)), 1, 32);
+    std::vector<double> at(size_t(n), 0.0);
+    for (int i = 0; i < n; ++i) at[size_t(i)] = seconds * i / n;
+    return at;
+}
+
 constexpr int kThumbCacheKB = 160 * 1024;
+
+// A stored filmstrip: at most this many pictures are put into memory at once (~30 MB), spread over the file; the ones
+// between come from the disk when a tile asks for them
+constexpr int kStripPreload = 512;
 
 QVector<QVector<quint8>> buildLevels(QVector<quint8> base)
 {
@@ -210,6 +230,10 @@ QSize thumbSize(const ProjectFormat& format)
     return QSize(std::max(2, s.width()), std::max(2, s.height()));
 }
 
+// The path in a key: before "#<frame>" of a picture (thumbKey), before the \0 of a waveform (waveform())
+QString thumbPath(const QString& key) { return key.left(key.lastIndexOf('#')); }
+QString wavePath(const QString& key) { return key.section(QChar(0), 0, 0); }
+
 } // namespace
 
 MediaCache::MediaCache(QObject* parent) : QObject(parent)
@@ -248,6 +272,7 @@ MediaCache::~MediaCache()
     m_thumbCond.wakeAll();
     m_stripCond.wakeAll();
     m_waveCond.wakeAll();
+    ReadPace::wake(); // a reader waiting for the speed limit ends
     m_thumbThread->wait();
     m_stripThread->wait();
     m_waveThread->wait();
@@ -292,9 +317,19 @@ QImage MediaCache::thumbnail(const QString& path, int frame, int tolerance, int 
     bool enough = false;
     if (next != ki.frames.cbegin() && *(next - 1) >= earliest) {
         const int key = *(next - 1);
+        const bool close = frame - key < tolerance; // error smaller than the tile spacing -> not visible
         if (const QImage* img = m_thumbs.object(thumbKey(path, key))) {
             approx = *img;
-            enough = frame - key < tolerance; // error smaller than the tile spacing -> not visible
+            enough = close;
+        } else if (ki.stored && ki.stored->has(key)) {
+            if (close) {
+                queueThumb(path, key, false); // its picture is on disk: the film is not read
+                enough = true;
+            }
+            // Until then an earlier one near it
+            auto before = next - 1;
+            for (int n = 0; n < 32 && approx.isNull() && before != ki.frames.cbegin() && *(before - 1) >= earliest; ++n)
+                if (const QImage* img = m_thumbs.object(thumbKey(path, *--before))) approx = *img;
         }
     }
     // Exact frame only if the keyframe pass in file order has already passed this spot (or failed): ahead of it a
@@ -304,12 +339,12 @@ QImage MediaCache::thumbnail(const QString& path, int frame, int tolerance, int 
     return approx;
 }
 
-void MediaCache::queueThumb(const QString& path, int frame)
+void MediaCache::queueThumb(const QString& path, int frame, bool exact)
 {
     const QString key = thumbKey(path, frame);
     if (m_thumbPending.contains(key)) return;
     m_thumbPending.insert(key);
-    ++m_exactRequests;
+    if (exact) ++m_exactRequests;
     m_thumbJobs.push_front({path, frame});
     // Discard old requests (e.g. from spots one has long scrolled past)
     while (m_thumbJobs.size() > kMaxThumbJobs) {
@@ -327,6 +362,12 @@ void MediaCache::holdFinePassForTest(const QString& path, int after)
         m_holdAfter = after;
     }
     m_stripCond.wakeAll();
+}
+
+void MediaCache::forgetPicturesForTest()
+{
+    QMutexLocker lock(&m_mutex);
+    m_thumbs.clear();
 }
 
 void MediaCache::setFormat(const ProjectFormat& format)
@@ -349,8 +390,26 @@ void MediaCache::setFormat(const ProjectFormat& format)
         m_waveJobs.clear();
         m_waveRequested.clear();
     }
+    ReadPace::wake(); // the reads for the old format end
     m_graded->clear();
     emit updated();
+}
+
+void MediaCache::forget(const std::function<bool(const QString& path)>& which)
+{
+    const auto ofThumb = [&](const QString& k) { return which(thumbPath(k)); };
+    const auto ofWave = [&](const QString& k) { return which(wavePath(k)); };
+    const QList<QString> thumbs = m_thumbs.keys();
+    for (const QString& k : thumbs)
+        if (ofThumb(k)) m_thumbs.remove(k);
+    std::erase_if(m_thumbJobs, [&](const ThumbJob& j) { return which(j.path); });
+    m_thumbPending.removeIf([&](const QString& k) { return ofThumb(k); });
+    m_keys.removeIf([&](const auto& it) { return which(it.key()); });
+    std::erase_if(m_stripJobs, which);
+    std::erase_if(m_fineJobs, which);
+    m_waves.removeIf([&](const auto& it) { return ofWave(it.key()); });
+    std::erase_if(m_waveJobs, ofWave);
+    m_waveRequested.removeIf([&](const QString& k) { return ofWave(k); });
 }
 
 void MediaCache::invalidateFile(const QString& path)
@@ -358,23 +417,27 @@ void MediaCache::invalidateFile(const QString& path)
     {
         QMutexLocker lock(&m_mutex);
         ++m_fileGeneration[path]; // results of it under way are dropped
-        const QString thumbPrefix = path + '#';
-        const QList<QString> thumbs = m_thumbs.keys();
-        for (const QString& k : thumbs)
-            if (k.startsWith(thumbPrefix)) m_thumbs.remove(k);
-        std::erase_if(m_thumbJobs, [&](const ThumbJob& j) { return j.path == path; });
-        for (auto it = m_thumbPending.begin(); it != m_thumbPending.end();)
-            it = it->startsWith(thumbPrefix) ? m_thumbPending.erase(it) : std::next(it);
-        m_keys.remove(path);
-        std::erase(m_stripJobs, path);
-        std::erase(m_fineJobs, path);
-        const auto ofFile = [&](const QString& k) { return k == path || k.startsWith(path + QChar(0)); };
-        for (auto it = m_waves.begin(); it != m_waves.end();) it = ofFile(it.key()) ? m_waves.erase(it) : std::next(it);
-        std::erase_if(m_waveJobs, ofFile);
-        for (auto it = m_waveRequested.begin(); it != m_waveRequested.end();)
-            it = ofFile(*it) ? m_waveRequested.erase(it) : std::next(it);
+        forget([&](const QString& p) { return p == path; });
     }
+    ReadPace::wake();
     emit updated(); // the timeline asks again
+}
+
+void MediaCache::keepOnly(const QSet<QString>& paths)
+{
+    const auto gone = [&](const QString& p) { return !paths.contains(p); };
+    {
+        QMutexLocker lock(&m_mutex);
+        // Whatever is under way was asked for first: it stands in one of these
+        QSet<QString> known;
+        for (auto it = m_keys.cbegin(); it != m_keys.cend(); ++it) known << it.key();
+        for (const QString& k : std::as_const(m_waveRequested)) known << wavePath(k);
+        for (const QString& k : std::as_const(m_thumbPending)) known << thumbPath(k);
+        for (const QString& p : std::as_const(known))
+            if (gone(p)) ++m_fileGeneration[p];
+        forget(gone);
+    }
+    ReadPace::wake();
 }
 
 std::shared_ptr<const Waveform> MediaCache::waveform(const QString& path, int stream, const QVector<int>& channels)
@@ -406,6 +469,7 @@ void MediaCache::thumbLoop()
         ThumbJob job;
         ProjectFormat format;
         int gen = 0, fileGen = 0;
+        std::shared_ptr<const FilmstripStore::Strip> stored;
         {
             QMutexLocker lock(&m_mutex);
             while (!m_quit && m_thumbJobs.empty()) m_thumbCond.wait(&m_mutex);
@@ -415,6 +479,7 @@ void MediaCache::thumbLoop()
             format = m_format;
             gen = m_generation;
             fileGen = m_fileGeneration.value(job.path);
+            if (const auto it = m_keys.constFind(job.path); it != m_keys.cend()) stored = it->stored;
         }
         Background::yieldToForeground();
         if (gen != generation) { // new project format
@@ -422,7 +487,9 @@ void MediaCache::thumbLoop()
             generation = gen;
         }
 
-        QImage img = own->frame(job.path, job.frame, thumbSize(format));
+        QImage img;
+        if (stored) img = stored->picture(job.frame); // a key frame the memory cache dropped
+        if (img.isNull()) img = own->frame(job.path, job.frame, thumbSize(format));
         if (!img.isNull()) img = img.convertToFormat(QImage::Format_RGB32); // faster to draw
 
         {
@@ -451,8 +518,73 @@ bool MediaCache::keepKeyFrame(const QString& path, int gen, int fileGen, int fra
     return true;
 }
 
+void MediaCache::setReading(QString& which, const QString& path)
+{
+    {
+        QMutexLocker lock(&m_mutex);
+        if (which == path) return;
+        which = path;
+    }
+    emit readingChanged();
+}
+
+QVector<MediaCache::Reading> MediaCache::reading()
+{
+    QMutexLocker lock(&m_mutex);
+    QVector<Reading> out;
+    if (!m_stripReading.isEmpty()) out << Reading{m_stripReading, m_waveReading == m_stripReading, true};
+    if (!m_waveReading.isEmpty() && m_waveReading != m_stripReading) out << Reading{m_waveReading, true, false};
+    return out;
+}
+
+bool MediaCache::dropped(const QString& path, int gen, int fileGen)
+{
+    QMutexLocker lock(&m_mutex);
+    return m_quit || stale(gen, path, fileGen);
+}
+
+bool MediaCache::loadStrip(const QString& path, const QString& file, int gen, int fileGen)
+{
+    const auto strip = FilmstripStore::Strip::load(file);
+    if (!strip) return false;
+    const auto frames = strip->frames();
+    QElapsedTimer sinceUpdate;
+    sinceUpdate.start();
+    bool first = true;
+    const bool sound = strip->pictures(int(frames.size() / kStripPreload) + 1, [&](int frame, const QImage& img) {
+        {
+            QMutexLocker lock(&m_mutex);
+            if (!keepKeyFrame(path, gen, fileGen, frame, 0, img, false)) return false;
+        }
+        if (first || sinceUpdate.elapsed() >= 100) {
+            emit updated();
+            sinceUpdate.restart();
+            first = false;
+        }
+        return true;
+    });
+    if (!sound) return false; // damaged: the film is read again, the new strip replaces this one
+    {
+        QMutexLocker lock(&m_mutex);
+        if (m_quit || stale(gen, path, fileGen)) return true; // nothing more to do for this job
+        KeyIndex& ki = m_keys[path];
+        ki.frames = frames;
+        ki.stored = strip;
+        ki.done = true;
+        ki.failed = frames.isEmpty();
+    }
+    emit updated();
+    return true;
+}
+
 void MediaCache::stripLoop()
 {
+    // The strips being written, by file: a paused pass goes on with its own
+    struct Writing {
+        int gen = 0, fileGen = 0;
+        std::unique_ptr<FilmstripStore::Writer> writer;
+    };
+    std::map<QString, Writing> writing;
     // Decoder threads: independent key frames decode in parallel; more would only hold more pictures in memory
     const int threads = std::clamp(QThread::idealThreadCount() / 2, 1, 4);
     for (;;) {
@@ -473,6 +605,7 @@ void MediaCache::stripLoop()
             gen = m_generation;
             fileGen = m_fileGeneration.value(path);
             if (!fresh) from = m_keys.value(path).passedSeconds;
+            std::erase_if(writing, [&](const auto& w) { return stale(w.second.gen, w.first, w.second.fileGen); });
         }
         Background::yieldToForeground();
         const double fps = format.rate.fps();
@@ -493,9 +626,22 @@ void MediaCache::stripLoop()
         };
         bool aborted = false;
 
+        const QString stripFile = FilmstripStore::file(path, format.rate, box); // of the film as it is now
+        const bool network = NetworkDrive::holds(source);
+        const ReadPace::Scope pace(network, [&] { return dropped(path, gen, fileGen); });
+        const auto readingEnds = qScopeGuard([this] { setReading(m_stripReading, {}); });
         if (fresh) {
+            if (loadStrip(path, stripFile, gen, fileGen)) continue;
+            const bool coarseOnly = network;
+            const QString coarseFile = coarseOnly ? FilmstripStore::file(path, format.rate, box, true) : QString();
+            if (coarseOnly && loadStrip(path, coarseFile, gen, fileGen)) continue;
+            setReading(m_stripReading, path);
+            std::unique_ptr<FilmstripStore::Writer> coarse;
+            if (coarseOnly) coarse = std::make_unique<FilmstripStore::Writer>(coarseFile);
+            bool complete = false;
             // A long file: key frames spread over it first (a short one: nothing read, its whole pass right away)
-            Video::keyFramesAt(source, coarseSpots, {box, threads}, [&](double seconds, const QImage& img) {
+            Video::keyFramesAt(source, coarseOnly ? coarseOnlySpots : coarseSpots,
+                               {.box = box, .threads = threads, .complete = &complete}, [&](double seconds, const QImage& img) {
                 {
                     QMutexLocker lock(&m_mutex);
                     if (!keepKeyFrame(path, gen, fileGen, frameOf(seconds), seconds, img, false)) {
@@ -503,10 +649,26 @@ void MediaCache::stripLoop()
                         return false;
                     }
                 }
+                if (coarse) coarse->add(frameOf(seconds), seconds, img);
                 shown();
                 return true;
             });
             if (aborted) continue;
+            if (count > 0 && coarseOnly) {
+                std::shared_ptr<const FilmstripStore::Strip> stored;
+                if (complete && !FileStamp::changing(path) && FilmstripStore::file(path, format.rate, box, true) == coarseFile
+                    && coarse->commit())
+                    stored = FilmstripStore::Strip::load(coarseFile);
+                {
+                    QMutexLocker lock(&m_mutex);
+                    if (stale(gen, path, fileGen)) continue;
+                    KeyIndex& ki = m_keys[path];
+                    ki.stored = stored;
+                    ki.done = true;
+                }
+                emit updated();
+                continue;
+            }
             if (count > 0) {
                 emit updated();
                 // Its whole pass after the other newly asked files' first pictures
@@ -516,8 +678,12 @@ void MediaCache::stripLoop()
             }
         }
 
-        bool paused = false;
-        Video::keyFrames(source, {box, threads, from}, [&](double seconds, const QImage& img) {
+        setReading(m_stripReading, path);
+        if (from <= 0) writing[path] = {gen, fileGen, std::make_unique<FilmstripStore::Writer>(stripFile)};
+        const auto strip = writing.find(path);
+        bool paused = false, complete = false;
+        const int found = Video::keyFrames(source, {.box = box, .threads = threads, .from = from, .complete = &complete},
+                                           [&](double seconds, const QImage& img) {
             {
                 QMutexLocker lock(&m_mutex);
                 if (!keepKeyFrame(path, gen, fileGen, frameOf(seconds), seconds, img, true)) {
@@ -534,19 +700,30 @@ void MediaCache::stripLoop()
                     return false;
                 }
             }
+            if (strip != writing.end()) strip->second.writer->add(frameOf(seconds), seconds, img);
             shown();
             return true;
         });
-        if (aborted) continue;
         if (paused) {
             emit updated();
             continue;
         }
+        std::shared_ptr<const FilmstripStore::Strip> stored;
+        if (strip != writing.end()) {
+            // Only a whole pass over a film that is still the one it began with and that nobody is writing to
+            if (!aborted && complete && found >= 0 && !FileStamp::changing(path)
+                && FilmstripStore::file(path, format.rate, box) == stripFile && strip->second.writer->file() == stripFile
+                && strip->second.writer->commit())
+                stored = FilmstripStore::Strip::load(stripFile);
+            writing.erase(strip);
+        }
+        if (aborted) continue;
         {
             QMutexLocker lock(&m_mutex);
             if (stale(gen, path, fileGen)) continue;
             KeyIndex& ki = m_keys[path];
             ki.done = true;
+            ki.stored = stored;
             ki.failed = ki.frames.isEmpty(); // no video / unreadable -> exact frames through the decoder
         }
         emit updated();
@@ -582,6 +759,8 @@ void MediaCache::waveLoop()
             gen = m_generation;
             fileGen = m_fileGeneration.value(path);
         }
+        const ReadPace::Scope pace(NetworkDrive::holds(path), [&] { return dropped(path, gen, fileGen); });
+        const auto readingEnds = qScopeGuard([this] { setReading(m_waveReading, {}); });
         if (!channels.isEmpty()) {
             QVector<int> pick;
             for (const QString& c : channels.split(',', Qt::SkipEmptyParts)) pick << c.toInt();
@@ -611,6 +790,7 @@ void MediaCache::waveLoop()
             }
         }
 
+        setReading(m_waveReading, path);
         // Peaks of frame i: fills peaks[0..N) with 0..255; false = no sound for it
         int length = 0;
         std::function<bool(int, quint8*)> framePeaks;
@@ -688,12 +868,15 @@ void MediaCache::waveLoop()
             continue; // format change: result no longer applies
         }
 
+        // Not wanted any more: the last reads may have ended early, silence in the peaks
+        if (dropped(path, gen, fileGen)) continue;
         auto w = std::make_shared<Waveform>();
         w->levels = buildLevels(base);
         w->frames = length;
         w->complete = true;
         publish(w);
-        saveWave(cacheFile, base, length);
+        // A read failed (a network share gone): there may be silence where there is sound. Shown, but read anew next time
+        if (reader->stats().readErrors == 0) saveWave(cacheFile, base, length);
     }
 }
 
@@ -735,6 +918,7 @@ void MediaCache::routedWave(const QString& key, const QString& path, int stream,
         }
     }
 
+    setReading(m_waveReading, path);
     // Every channel of the stream as it comes (48 kHz), frame i = samples of timeline frame i (as the stereo path)
     constexpr int kRate = 48000;
     const std::unique_ptr<Audio::Reader> reader = Audio::Reader::open(path, stream, Audio::Reader::Options{kRate, 0});
@@ -802,7 +986,9 @@ void MediaCache::routedWave(const QString& key, const QString& path, int stream,
             sincePublish.restart();
         }
     }
+    if (dropped(path, gen, fileGen)) return; // the last reads may have ended early, silence in the peaks
     // Saved for the other routings of the stream (and later sessions); the decoded channels are freed on return.
     // Without a writable cache another routing decodes again.
-    if (publish(base, length, true)) saveChannelPeaks(cacheFile, length, base);
+    // After a failed read there may be silence where there is sound: not saved.
+    if (publish(base, length, true) && reader->stats().readErrors == 0) saveChannelPeaks(cacheFile, length, base);
 }

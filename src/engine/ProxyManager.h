@@ -6,8 +6,10 @@
 // of the original -> the project file does not need to know anything about proxies. Export always uses the originals.
 // A note next to each proxy (<hash>.json) names its original; cleaning up the folder: engine/ProxyCleanup.
 
+#include "engine/FileStamp.h"
 #include "engine/HdrTone.h"
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QSet>
@@ -134,9 +136,11 @@ public:
 
     bool isPending(const QString& original) const; // waiting or currently running
     int progressOf(const QString& original) const; // 0..100, -1 = not in progress
-    int pendingCount() const { return m_queue.size() + (m_current.isEmpty() ? 0 : 1); }
+    int pendingCount() const { return m_queue.size() + m_changed.size() + (m_current.isEmpty() ? 0 : 1); }
     QString current() const { return m_current; }
-    QStringList queued() const { return m_queue; } // waiting, in order (without the current one)
+    // Waiting, in order (without the current one); last the originals replaced while their proxy was made, which wait
+    // until they hold still: current() is empty while only these are left
+    QStringList queued() const;
     // File being written right now (half-finished proxy; empty = none): cleaning up never touches it
     QString writing() const { return m_currentPart; }
 
@@ -159,12 +163,18 @@ private:
                 const QStringList& softwareArgs, double durationUs, const QString& error);
     void onOutput();
     void onFinished(int exitCode, bool crashed);
+    void lookAtChanged();
     void stopCurrent();
 
     bool m_enabled = true;
     QStringList m_queue;
     QString m_current;               // original whose proxy is currently being created
     QSet<QString> m_removing;        // originals whose proxy is deleted after a retry (file still open): not used meanwhile
+    FileStamp::Stamp m_currentSource; // the original when its proxy was begun
+    // Originals replaced while their proxy was made: ffmpeg may have read the old file to its end, so that one is thrown
+    // away and made anew once the file holds still (looked at every FileStamp::kSettleMs)
+    QHash<QString, FileStamp::Stamp> m_changed;
+    class QTimer* m_changedTimer = nullptr;
     QString m_currentPart;           // half-finished file (only renamed at the end)
     QString m_currentHardwareCodec;  // non-empty when the running ffmpeg uses a hardware encoder
     QStringList m_currentSoftwareArgs; // fallback ffmpeg arguments if the hardware run fails
@@ -188,6 +198,18 @@ private:
         double durationUs = 0;
     };
     bool m_playbackActive = false;
-    bool m_suspended = false;
+    bool m_suspended = false; // for playback
+    // The speed limit for reading in (engine/ReadPace): what the running ffmpeg has read is taken from the shared budget,
+    // and it is suspended until that is paid
+    void pace();
+    void applyStop(); // suspends or resumes the process as m_suspended and m_paced say
+    bool m_paced = false;
+    bool m_stopped = false;         // the process is suspended now (Windows counts suspends: strictly in pairs)
+    bool m_currentNetwork = false;  // the current original lies on a network drive
+    qint64 m_pacedBytes = -1;       // what the process had read when last looked at (-1: not looked yet)
+    int m_paceChanges = 0;          // ReadPace::changes() when the wait began
+    QElapsedTimer m_paceClock;
+    qint64 m_paceUntil = 0;         // on m_paceClock
+    class QTimer* m_paceTimer = nullptr;
     std::optional<PendingLaunch> m_pendingLaunch; // probed while playing: waits until playback ends
 };

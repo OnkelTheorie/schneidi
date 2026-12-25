@@ -10,6 +10,7 @@
 #include <QString>
 #include <QVector>
 
+#include <atomic>
 #include <optional>
 
 namespace MotionScan {
@@ -31,7 +32,7 @@ struct Result {
     QRectF figure(double fromS, double toS) const;
 };
 
-// nullopt: the file cannot be read or the range is longer than kMaxSeconds
-std::optional<Result> scan(const QString& file, double from, double to);
+// nullopt: the file cannot be read, the range is longer than kMaxSeconds, or `cancel` turned true (nothing is cached then)
+std::optional<Result> scan(const QString& file, double from, double to, const std::atomic<bool>* cancel = nullptr);
 
 } // namespace MotionScan
