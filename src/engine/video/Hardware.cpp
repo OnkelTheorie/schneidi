@@ -3,6 +3,9 @@
 #include "engine/CpuPath.h"
 #include "engine/GpuAdapter.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QSettings>
 #include <QThreadPool>
 #include <QtGlobal>
@@ -78,6 +81,8 @@ std::vector<AVHWDeviceType> candidates()
 #elif defined(Q_OS_ANDROID)
     return {AV_HWDEVICE_TYPE_MEDIACODEC}; // only as "on": decoding goes through mediaCodecDecoder(), no device
 #else
+    static const bool nvidia = mayHaveNvidiaCard("/"); // once: a type that did not open is not tried again either
+    if (!nvidia) return {AV_HWDEVICE_TYPE_VAAPI};
     return {AV_HWDEVICE_TYPE_CUDA, AV_HWDEVICE_TYPE_VAAPI};
 #endif
 }
@@ -119,6 +124,34 @@ AVBufferRef* open(AVHWDeviceType type)
 }
 
 } // namespace
+
+bool mayHaveNvidiaCard(const QString& root)
+{
+#if defined(Q_OS_LINUX) && defined(__x86_64__) // (Tegra boards have their GPU outside the PCI bus)
+    const QDir base(root);
+    if (QFileInfo::exists(base.filePath("dev/dxg"))) return true; // WSL: CUDA goes through Windows' driver
+    if (!QDir(base.filePath("proc/driver/nvidia/gpus")).isEmpty()) return true;
+    const QDir pci(base.filePath("sys/bus/pci/devices"));
+    const QStringList devices = pci.entryList(QDir::Dirs | QDir::System | QDir::NoDotAndDotDot);
+    if (devices.isEmpty()) return true; // hidden from us (sandbox): cannot tell
+    const auto value = [&](const QString& device, const char* name) {
+        QFile f(pci.filePath(device + '/' + name));
+        return f.open(QIODevice::ReadOnly) ? f.readAll().trimmed() : QByteArray();
+    };
+    for (const QString& device : devices) {
+        if (value(device, "vendor") != "0x10de") continue;
+        const QByteArray kind = value(device, "class");
+        if (!kind.isEmpty() && !kind.startsWith("0x03") && !kind.startsWith("0x12")) continue; // its sound chip, a bridge
+        // No driver bound counts as a card: NVIDIA's module may only be loaded by the first program that wants it
+        const QString driver = QFileInfo(QFileInfo(pci.filePath(device + "/driver")).symLinkTarget()).fileName();
+        if (driver != "vfio-pci" && driver != "pci-stub") return true;
+    }
+    return false;
+#else
+    Q_UNUSED(root)
+    return true;
+#endif
+}
 
 const AVCodec* mediaCodecDecoder(int codecId)
 {

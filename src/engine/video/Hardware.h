@@ -5,6 +5,8 @@
 // MediaCodec (a decoder of its own, see mediaCodecDecoder).
 // SCHNEIDI_HWDEC=off|cuda|vaapi|d3d11va|videotoolbox|mediacodec picks one by hand (off = software only).
 
+#include <QString>
+
 extern "C" {
 #include <libavutil/hwcontext.h>
 #include <libavutil/pixfmt.h>
@@ -42,6 +44,11 @@ bool deviceReady(const AVCodec* codec);
 // setup), when a project or media is opened, else a while after the window settled (a device costs 100-300 MB of video
 // memory and wakes a laptop's graphics card).
 void warmUp();
+
+// False only where it is certain that CUDA finds no card: no NVIDIA GPU on the PCI bus, or only ones handed to a virtual
+// machine (vfio-pci). With NVIDIA's driver installed but no card to talk to, cuInit() takes 16 s to say so, and the
+// first picture waited for it. Linux on x86-64 only, elsewhere always true. root: "/", another one in tests.
+bool mayHaveNvidiaCard(const QString& root);
 
 // The setting (Wiedergabe › Grafikkarte zum Dekodieren nutzen); the environment variable wins
 bool enabled();
