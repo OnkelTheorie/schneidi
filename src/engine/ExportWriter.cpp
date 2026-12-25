@@ -1412,7 +1412,8 @@ struct ExportWriter::Impl {
                 if (std::strcmp(acodec->name, "aac") == 0) {
                     for (const char* tool : {"aac_tns", "aac_pns"}) av_opt_set_int(a.enc->priv_data, tool, 0, 0);
                     // FFmpeg 9.1 made "nmr" the default: four times the error on sudden sounds (Arch, test_export_audio)
-                    av_opt_set(a.enc->priv_data, "aac_coder", "twoloop", 0);
+                    if (const int e = av_opt_set(a.enc->priv_data, "aac_coder", "twoloop", 0); e < 0)
+                        qWarning("Export: this FFmpeg refuses AAC's two loop coder (%s); its default is used", qPrintable(avError(e)));
                 }
                 if ((r = avcodec_open2(a.enc, acodec, nullptr)) < 0) {
                     fail(QStringLiteral("audio encoder %1 cannot be opened: %2").arg(s.audioCodec, avError(r)));
