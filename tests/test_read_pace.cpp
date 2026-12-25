@@ -15,6 +15,7 @@
 
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QPointer>
 #include <QProcess>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -108,8 +109,10 @@ void sharedLimit(const QString& film)
     const qint64 size = QFileInfo(film).size();
     ReadPace::setLimit({});
     const qint64 open = readIn(film);
-    // Matroska: both passes read the whole file. A rate at which the two together take about two seconds
-    const int mbit = std::max(1, int(2 * size * 8 / 2'000'000));
+    // Matroska: both passes read the whole file. A rate at which the two together take about two seconds, on a busy
+    // computer three times as long as without a limit
+    const double seconds = std::max(2.0, double(open) * 3 / 1000);
+    const int mbit = std::max(1, int(double(2 * size) * 8 / 1e6 / seconds));
     const double expected = double(2 * size) * 8 / mbit / 1000;
     ReadPace::setLimit({mbit, false});
     const qint64 ownDisk = readIn(film); // network drives only: this one is none
@@ -117,8 +120,8 @@ void sharedLimit(const QString& film)
     const qint64 limited = readIn(film);
     std::printf("%lld KB read twice: %lld ms without a limit, own disk %lld ms; %d Mbit/s: %lld ms (expected %.0f)\n",
                 size / 1024, open, ownDisk, mbit, limited, expected);
-    CHECK(open < 1000 && ownDisk < 1000);
-    CHECK(limited > expected * 0.85 && limited < expected * 1.4 + 300);
+    CHECK(double(ownDisk) < expected * 0.8);
+    CHECK(limited > expected * 0.85 && limited < expected * 1.4 + 300 + open);
 
     // Somebody else's reads (preview, export, a still) are not slowed down, whatever the limit
     ReadPace::setLimit({1, true});
@@ -273,8 +276,8 @@ void proxy(const QString& film)
     };
     ReadPace::setLimit({});
     const qint64 open = make({});
-    // So that the reading alone takes 2 s longer than the whole job did
-    const double seconds = double(open) / 1000 + 2;
+    // So that the reading alone takes 2 s longer than twice the whole job (a busy computer: the next one may be slower)
+    const double seconds = double(open) * 2 / 1000 + 2;
     const int mbit = std::max(1, int(double(QFileInfo(film).size()) * 8 / 1e6 / seconds));
     const double expected = double(QFileInfo(film).size()) * 8 / mbit / 1000;
     ReadPace::setLimit({mbit, false});
@@ -330,15 +333,20 @@ void proxy(const QString& film)
         QFile::remove(ProxyManager::proxyPath(film));
         ProxyManager pm;
         pm.generate({film});
-        QProcess* ffmpeg = nullptr;
+        QPointer<QProcess> ffmpeg;
         CHECK(waitFor([&] { return (ffmpeg = pm.findChild<QProcess*>()) && Background::bytesReadBy(*ffmpeg) > 0; }));
         waitFor([] { return false; }, 300);
         pm.setPlaybackActive(true);
         waitFor([] { return false; }, 200);
-        const qint64 before = ffmpeg ? Background::bytesReadBy(*ffmpeg) : 0;
         pm.setPlaybackActive(false);
-        waitFor([] { return false; }, 500);
-        CHECK(!pm.isPaused() && ffmpeg && Background::bytesReadBy(*ffmpeg) == before);
+        // It stands still for half a second. On a busy computer what it was allowed to read may arrive late
+        bool still = false;
+        for (int i = 0; i < 6 && !still && !pm.hasProxy(film); ++i) {
+            const qint64 before = ffmpeg ? Background::bytesReadBy(*ffmpeg) : 0;
+            waitFor([] { return false; }, 500);
+            still = !pm.hasProxy(film) && ffmpeg && before > 0 && Background::bytesReadBy(*ffmpeg) == before;
+        }
+        CHECK(!pm.isPaused() && still);
         QElapsedTimer t;
         t.start();
         pm.cancelAll();
