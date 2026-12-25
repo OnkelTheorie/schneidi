@@ -438,7 +438,7 @@ void testLostAndBack(const QString& file, const QString& red)
 }
 
 // A dissolve is centred on its cut while the left clip's file goes on behind it. The file written anew with nothing left
-// there, while its decoder is closed: the dissolve ends at the cut. The old length used to stay for good (a decoder
+// there, while its decoder is closed: no dissolve is left, a hard cut. The old length used to stay for good (a decoder
 // that is open notices the new file by itself)
 void testDissolveLength(const QString& file, const QString& longRed, const QString& shortRed, const QString& blue)
 {
@@ -464,7 +464,8 @@ void testDissolveLength(const QString& file, const QString& longRed, const QStri
     b.transIn = 10;
     tl.video[0].clips = {a, b};
     Picture::Renderer renderer(tl, o);
-    CHECK(colorOf(renderer.render(26).toImage()) == Color::Other); // still mixed behind the cut
+    CHECK(colorOf(renderer.render(24).toImage()) == Color::Other); // mixed on both sides of the cut
+    CHECK(colorOf(renderer.render(26).toImage()) == Color::Other);
     renderer.update(Timeline{});
     renderer.trim(std::chrono::steady_clock::now() + std::chrono::minutes(5));
     CHECK_EQ(renderer.stats().sourcesOpen, 0);
@@ -472,7 +473,7 @@ void testDissolveLength(const QString& file, const QString& longRed, const QStri
     settle(file);
     renderer.update(tl);
     CHECK_COLOR(renderer.render(26).toImage(), Color::Blue);
-    CHECK(colorOf(renderer.render(19).toImage()) == Color::Other); // before it instead
+    CHECK_COLOR(renderer.render(24).toImage(), Color::Red);
 }
 
 // Observers are called without a FileStamp lock held: one may add another and remove itself from inside
