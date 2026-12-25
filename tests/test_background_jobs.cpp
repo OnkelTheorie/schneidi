@@ -10,6 +10,7 @@
 // Failed proxies never block: no message box (a batch of failures opened one per file), the status bar names it, the
 // indicator keeps one "proxies failed" entry (count) whose tooltip has each file with ffmpeg's last lines, until its ✕;
 // a file whose proxy is made after all leaves it, another project clears it.
+// An original replaced while its proxy is made: the batch goes on (shown, with its ✕) until the proxy of the new file is there.
 // BACKGROUND_JOBS_DUMP=<folder>: pictures of the page bar and the pool header; BACKGROUND_JOBS_LANG=ru (another
 // language), BACKGROUND_JOBS_FONT=1.25 (larger font) to check that the texts fit.
 
@@ -19,6 +20,7 @@
 #include "core/I18n.h"
 #include "core/Project.h"
 #include "engine/Engine.h"
+#include "engine/FileStamp.h"
 #include "engine/FilmstripStore.h"
 #include "engine/MediaCache.h"
 #include "engine/ProxyManager.h"
@@ -31,13 +33,16 @@
 #include "ui/timeline/TimelineView.h"
 
 #include <QApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonObject>
+#include <QLabel>
 #include <QMessageBox>
 #include <QTimer>
 #include <QProgressBar>
+#include <QSignalSpy>
 #include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTest>
@@ -310,6 +315,63 @@ void testApp(MainWindow& w, Engine& engine, const QString& dir)
     for (const QString& c : more) CHECK(!proxies->hasProxy(c));
 }
 
+// The original is replaced while its proxy is made: thrown away and made anew once the file holds still. Until then the
+// file waits - the batch is not over, and the ✕ still cancels it
+void testReplacedOriginal(MainWindow& w, Engine& engine, const QString& dir)
+{
+    auto* jobs = w.findChild<BackgroundJobs*>();
+    auto* pool = w.findChild<MediaPool*>();
+    if (!CHECK(jobs && pool)) return;
+    auto* poolCancel = pool->findChild<QToolButton*>("pool_proxy_cancel");
+    if (!CHECK(poolCancel)) return;
+    ProxyManager* proxies = engine.proxies();
+    ProxyProgress* progress = ProxyProgress::of(proxies);
+    const QStringList clips = makeClips(dir, "replaced", 2);
+    if (!CHECK_EQ(clips.size(), 2)) return;
+    const auto replaceWhileMade = [&](const QString& clip) {
+        proxies->setPlaybackActive(true); // its ffmpeg waits, so the file is replaced in time
+        proxies->generate({clip});
+        QFile f(clip);
+        CHECK(f.open(QIODevice::ReadWrite)
+              && f.setFileTime(QDateTime::currentDateTime().addSecs(-3600), QFileDevice::FileModificationTime));
+        f.close();
+        proxies->setPlaybackActive(false);
+        QElapsedTimer t;
+        t.start();
+        while (!proxies->current().isEmpty() && t.elapsed() < 20000) QTest::qWait(5);
+        return CHECK(proxies->current().isEmpty() && proxies->isPending(clip) && !proxies->hasProxy(clip));
+    };
+    QSignalSpy finished(progress, &ProxyProgress::finished);
+    if (!replaceWhileMade(clips[0])) return;
+    CHECK_EQ(proxies->pendingCount(), 1);
+    CHECK_EQ(proxies->queued(), QStringList{clips[0]});
+    CHECK_EQ(finished.count(), 0);
+    CHECK(progress->active());
+    CHECK(jobs->text().contains("1/1") && jobs->text().contains("replaced-1.mp4"));
+    CHECK(!poolCancel->isHidden());
+    QString poolText;
+    for (const QLabel* l : pool->findChildren<QLabel*>())
+        if (l->isVisible() && l->text().startsWith("Proxy: ")) poolText = l->text();
+    CHECK_EQ(poolText, T("Proxy: %1 – %2 %").arg("replaced-1.mp4").arg(0));
+    QElapsedTimer t;
+    t.start();
+    while (proxies->isPending(clips[0]) && t.elapsed() < 20000) QTest::qWait(10);
+    CHECK(proxies->hasProxy(clips[0]));
+    CHECK_EQ(proxies->pendingCount(), 0);
+    CHECK_EQ(finished.count(), 1);
+    CHECK_EQ(jobs->text(), T("Proxys fertig"));
+    // Canceled while it waits: not made later
+    if (!replaceWhileMade(clips[1])) return;
+    auto* cancel = jobs->findChild<QToolButton*>("background_jobs_cancel");
+    if (CHECK(cancel && cancel->isVisible())) QTest::mouseClick(cancel, Qt::LeftButton);
+    CHECK_EQ(proxies->pendingCount(), 0);
+    CHECK_EQ(jobs->text(), T("Proxy-Erzeugung abgebrochen"));
+    CHECK(poolCancel->isHidden());
+    QTest::qWait(FileStamp::kSettleMs + 300);
+    CHECK(!proxies->isPending(clips[1]) && !proxies->hasProxy(clips[1]));
+    CHECK(jobs->isHidden());
+}
+
 // Proxy errors: emitted as ProxyManager emits them (ffmpeg's tail), plus a real one (a file without video)
 void testFailures(MainWindow& w, Engine& engine, const QString& dir)
 {
@@ -519,6 +581,7 @@ int main(int argc, char** argv)
     w.activateWindow();
     CHECK(QTest::qWaitForWindowActive(&w));
     testApp(w, engine, dir.path());
+    testReplacedOriginal(w, engine, dir.path());
     testFailures(w, engine, dir.path());
     testRenderCache(w, engine, dir.path());
     return Check::result();

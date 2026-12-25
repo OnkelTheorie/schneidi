@@ -136,9 +136,11 @@ public:
 
     bool isPending(const QString& original) const; // waiting or currently running
     int progressOf(const QString& original) const; // 0..100, -1 = not in progress
-    int pendingCount() const { return m_queue.size() + (m_current.isEmpty() ? 0 : 1); }
+    int pendingCount() const { return m_queue.size() + m_changed.size() + (m_current.isEmpty() ? 0 : 1); }
     QString current() const { return m_current; }
-    QStringList queued() const { return m_queue; } // waiting, in order (without the current one)
+    // Waiting, in order (without the current one); last the originals replaced while their proxy was made, which wait
+    // until they hold still: current() is empty while only these are left
+    QStringList queued() const;
     // File being written right now (half-finished proxy; empty = none): cleaning up never touches it
     QString writing() const { return m_currentPart; }
 
