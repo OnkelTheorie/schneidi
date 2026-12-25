@@ -710,7 +710,8 @@ QJsonArray impactHints(Session& s, const Timeline& tl, int from, int to, const P
             if (!own) {
                 if (t.name == kSfxTrackName || generatedSound(c.mediaPath) || c.length() <= kShortSound * fps)
                     effects << c.start;
-            } else if (const auto peaks = AudioAnalysis::clipFramePeaks(f, c)) {
+            } else if (const auto peaks = AudioAnalysis::clipFramePeaks(f, c, goOn())) {
+                failIfCanceled(); // (stopped halfway it may still hold the first part)
                 recorded << std::pair{c, *peaks};
             }
         }
@@ -1041,6 +1042,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
             const auto picture = [&](const QString& p) { return media(p) && media(p)->hasVideo && !media(p)->isImage; };
             if (const auto balance = CheckMeasure::mix(f, render, from, soundTo, picture, opt, progress(0.55, 1)))
                 issues += *balance;
+            failIfCanceled(); // stopped, it has no findings: not the same as none
         }
         const ExportCheck::IsStill isStill = [&s](const QString& path) {
             const MediaInfo* m = s.project.mediaInfo(path);
@@ -1117,6 +1119,7 @@ QJsonObject cmdCheck(const QJsonObject& a, Context& ctx)
             const double start = m.info.hasVideo ? 0.5 : 0;
             const auto peaks = AudioAnalysis::clipFramePeaks(f, c, progress(start, start + (1 - start) / 2));
             const auto loud = AudioAnalysis::clipLoudness(f, c, progress(start + (1 - start) / 2, 1));
+            failIfCanceled();
             if (!peaks || !loud) fail("DECODE_FAILED", "could not read the sound of " + m.info.path);
             measured = {*peaks, *loud};
             wideRange(loud->range);

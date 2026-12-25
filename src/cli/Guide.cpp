@@ -121,6 +121,24 @@ QString backUp(const QString& dir)
     return {};
 }
 
+// Something in the folder that skillHash() leaves out and that is not a file manager's leftover: hidden files and folders
+// of the user, linked folders. They do not stop a refresh, but they go into the copy (backUp) before it
+bool hasHiddenOwn(const QString& dir)
+{
+    static const QStringList leftovers{kRecord, ".DS_Store", ".directory", ".localized"};
+    const QDir root(dir);
+    QDirIterator it(dir, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next(), rel = root.relativeFilePath(path);
+        const QFileInfo fi(path);
+        if (fi.isDir() ? isLink(path)
+                       : (rel.startsWith('.') || rel.contains(QLatin1String("/.")))
+                             && !leftovers.contains(fi.fileName()) && !fi.fileName().startsWith("._"))
+            return true;
+    }
+    return false;
+}
+
 // Writes the whole skill into a folder beside dir first and swaps it in: a failure halfway (disk full, a file held
 // open on Windows) leaves the old copy as it was instead of half a skill. What the user may have written into the old
 // folder (it is neither the program's text nor what its record says) is kept (backUp)
@@ -154,7 +172,7 @@ bool installUnlocked(const QString& dir, QString* error, QString* backup)
     QString kept;
     if (had && !link) {
         const QByteArray now = skillHash(dir);
-        if (now.isEmpty() || (now != skillHash(kRoot) && now != recordOf(dir))) {
+        if (now.isEmpty() || (now != skillHash(kRoot) && now != recordOf(dir)) || hasHiddenOwn(dir)) {
             kept = backUp(dir);
             if (kept.isEmpty()) return fail("cannot keep a copy of " + QDir::toNativeSeparators(dir) + ", so it stays as it is");
         }

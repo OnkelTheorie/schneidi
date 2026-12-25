@@ -226,6 +226,33 @@ int main(int argc, char** argv)
         // No folder left over from the swap
         CHECK_EQ(QDir(dir.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot), QStringList{"schneidi"});
 
+        // Only a hidden folder of the user's added: replaced by a newer one, but kept (it was deleted without a word)
+        {
+            QTemporaryDir skills;
+            const QString mine = skills.filePath("schneidi");
+            const QString kept = QDir(AppPaths::writable(QStandardPaths::AppDataLocation)).filePath("skill-backups");
+            QDir(kept).removeRecursively();
+            CHECK(Cli::Guide::installSkill(mine, &error));
+            // As an older version left it: another text, with the record of that text
+            writeFile(mine + "/references/ad.md", "# Ad\nthe text of an older version\n");
+            writeFile(mine + "/.schneidi-installed", Cli::Guide::skillHash(mine));
+            writeFile(mine + "/.DS_Store", "x");
+            CHECK(Cli::Guide::refreshSkill(mine) == SkillState::Refreshed);
+            CHECK(!QFileInfo::exists(kept)); // nothing of the user's in it
+            writeFile(mine + "/references/ad.md", "# Ad\nthe text of an older version\n");
+            writeFile(mine + "/.schneidi-installed", Cli::Guide::skillHash(mine));
+            writeFile(mine + "/.notes/draft.md", "hidden\n");
+            CHECK(Cli::Guide::refreshSkill(mine) == SkillState::Refreshed);
+            const QStringList drafts = filesNamed(kept, "draft.md");
+            if (CHECK_EQ(drafts.size(), 1)) CHECK_EQ(readFile(drafts[0]), QByteArray("hidden\n"));
+            // The same when it is installed anew
+            QDir(kept).removeRecursively();
+            writeFile(mine + "/.notes/draft.md", "hidden\n");
+            CHECK(Cli::Guide::installSkill(mine, &error));
+            CHECK_EQ(filesNamed(kept, "draft.md").size(), 1);
+            QDir(kept).removeRecursively();
+        }
+
         // Edited by the user after the install: left alone
         writeFile(skill + "/references/ad.md", "# Ad\nmy own notes\n");
         CHECK(Cli::Guide::refreshSkill(skill) == SkillState::UserEdited);

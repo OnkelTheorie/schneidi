@@ -279,6 +279,15 @@ int main(int argc, char** argv)
         later.join();
         CHECK_EQ(r["error"].toString(), QString("CANCELED"));
         CHECK(t.elapsed() < 5000);
+        // A media file checked: its sound was "could not be read" when it was canceled
+        stop = false;
+        std::thread again([&stop] {
+            QThread::msleep(30);
+            stop = true;
+        });
+        const QJsonObject r3 = run("check", {{"file", talk}}, &stop);
+        again.join();
+        CHECK_EQ(r3["error"].toString(), QString("CANCELED"));
         // Already set: nothing runs at all
         const QJsonObject r2 = run("probe", {{"file", a}}, &stop);
         CHECK_EQ(r2["error"].toString(), QString("CANCELED"));
