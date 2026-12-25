@@ -110,6 +110,14 @@
   </requires>
 
   <releases>
+    <release version="0.30.1" date="2026-12-26">
+      <description>
+        <p>Fixes: the app no longer stands still while an AI has sound measured, AAC sound as before with FFmpeg 9.1,
+        exports start sooner and never copy from a file that was replaced meanwhile. Filmstrips are kept on disk, network
+        drives are read less, and the speed of reading media in can be limited.</p>
+      </description>
+      <url type="details">https://github.com/OnkelTheorie/schneidi/releases/tag/v0.30.1</url>
+    </release>
     <release version="0.30.0" date="2026-12-25">
       <description>
         <p>AI: a shorter guide with facts only, your own rules and notes, and rule packs to switch on or import; clips
