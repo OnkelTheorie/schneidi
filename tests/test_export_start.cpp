@@ -162,6 +162,45 @@ void testEncodesWhileOpening(const QString& other, const QString& root)
     CHECK_EQ(pictures(s.path), s.length);
 }
 
+// A file written anew between the look at it and its copy, now with another size: rendered, never copied as it is
+void testReplacedMeanwhile(const QString& plain, const QString& root)
+{
+    const QString dir = root + "/replaced";
+    QDir().mkpath(dir);
+    const QString small = Check::makeMedia(dir + "/small.mp4", {"-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=3", "-pix_fmt",
+                                                                "yuv420p", "-g", "10", "-c:v", "libx264", "-bf", "0"});
+    if (!CHECK(!small.isEmpty())) return;
+    for (const bool replaced : {false, true}) {
+        const Timeline tl = timeline(dir, plain, plain, 1);
+        const QString file = tl.video[0].clips[0].mediaPath;
+        Picture::Options po;
+        po.format = kFmt;
+        ExportWriter::Own own;
+        own.renderer = std::make_shared<Picture::Renderer>(tl, po);
+        own.size = QSize(kFmt.width, kFmt.height);
+        own.rate = own.timelineRate = kFmt.rate;
+        own.facts = std::make_shared<Video::SourceFactsCache>();
+        CHECK(own.facts->of(file)->ok);
+        if (replaced) CHECK(QFile::remove(file) && QFile::copy(small, file));
+        ExportWriter::Settings s;
+        s.path = dir + "/out.mp4";
+        s.videoCodec = "libx264";
+        s.pixFmt = "yuv420p";
+        s.videoOptions = {{"preset", "ultrafast"}};
+        s.length = kEach;
+        s.copy = SmartRender::spans(tl, 0, s.length, false);
+        ExportWriter w(s, own);
+        w.start();
+        QElapsedTimer t;
+        t.start();
+        while (w.state() == ExportWriter::State::Running && t.elapsed() < 60000)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if (!CHECK(w.state() == ExportWriter::State::Done)) std::printf("       %s\n", qPrintable(w.error()));
+        CHECK_EQ(w.framesCopied() > 0, !replaced);
+        QFile::remove(file);
+    }
+}
+
 void testCancelAnywhere(const Timeline& tl, const QString& root)
 {
     const QString dir = root + "/cancel";
@@ -218,6 +257,7 @@ int main(int argc, char** argv)
     if (!CHECK(!plain.isEmpty() && !other.isEmpty())) return Check::result();
     testFacts(plain, root);
     testEncodesWhileOpening(other, root);
+    testReplacedMeanwhile(plain, root);
     QDir().mkpath(root + "/mixed");
     const Timeline mixed = timeline(root + "/mixed", plain, other, 12);
     testCancelAnywhere(mixed, root);
