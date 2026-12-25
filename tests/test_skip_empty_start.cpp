@@ -366,8 +366,10 @@ int main(int argc, char** argv)
         const QByteArray pcm = decode(tmp.filePath("muted.wav"), false);
         if (!CHECK(std::abs(pcm.size() / 2 / 48000.0 - 2.0) < 0.01)) std::printf("       %.2f s\n", pcm.size() / 2 / 48000.0);
         CHECK(std::abs(firstLoud(pcm) / 48000.0 - 0.8) < 0.002);
-        // A video with a size limit and subtitles beside it = the same render of the project without the music
-        const QJsonObject limited{{"format", "h264"}, {"encoder", "software"}, {"max_mb", 0.1}, {"subtitles", "srt"}};
+        // A video with a size limit and subtitles beside it = the same render of the project without the music (large
+        // enough that the limit sets its bit rate, not the most a small picture gets)
+        constexpr int kHeight = 256;
+        const QJsonObject limited{{"format", "h264"}, {"encoder", "software"}, {"max_mb", 0.1}, {"height", kHeight}, {"subtitles", "srt"}};
         const auto limitedRender = [&](const QString& project, const QString& name, const QJsonArray& muted) {
             QJsonObject a = limited;
             a["project"] = project;
@@ -379,7 +381,7 @@ int main(int argc, char** argv)
         CHECK(without["video_bitrate_k"].toInt() > 0);
         CHECK_EQ(muted["video_bitrate_k"].toInt(), without["video_bitrate_k"].toInt());
         CHECK_EQ(muted["integrated_lufs"].toDouble(), without["integrated_lufs"].toDouble());
-        CHECK_EQ(lumas(decode(tmp.filePath("muted.mp4"), true), kFmt.width * kFmt.height).size(), kFrames);
+        CHECK_EQ(lumas(decode(tmp.filePath("muted.mp4"), true), kHeight * kHeight).size(), kFrames);
         QFile srt(tmp.filePath("muted.srt"));
         CHECK(srt.open(QIODevice::ReadOnly) && QString::fromUtf8(srt.readAll()).contains("00:00:00,400 --> 00:00:00,800"));
         // Only the subtitle file: the same times
