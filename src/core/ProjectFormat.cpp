@@ -25,6 +25,14 @@ QString FrameRate::label() const
     return s;
 }
 
+QVector<FrameRate> offeredFrameRates()
+{
+    QVector<FrameRate> rates(std::begin(kFrameRates), std::end(kFrameRates));
+    for (const FrameRate& r : kHighFrameRates) rates << r;
+    std::sort(rates.begin(), rates.end(), [](const FrameRate& a, const FrameRate& b) { return a.fps() < b.fps(); });
+    return rates;
+}
+
 FrameRate nearestFrameRate(double fps, bool integerOnly)
 {
     FrameRate best;

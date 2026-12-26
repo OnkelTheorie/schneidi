@@ -8,6 +8,7 @@
 
 #include <QSize>
 #include <QString>
+#include <QVector>
 #include <algorithm>
 #include <cmath>
 
@@ -31,6 +32,12 @@ struct FrameRate {
 inline constexpr FrameRate kFrameRates[] = {
     {24000, 1001}, {24, 1}, {25, 1}, {30000, 1001}, {30, 1}, {50, 1}, {60000, 1001}, {60, 1},
 };
+
+// High frame rates of cameras and phones (48 for cinema HFR, 100/120 for slow motion): offered next to the standard
+// ones, but nothing is rounded to them (nearestFrameRate)
+inline constexpr FrameRate kHighFrameRates[] = {{48, 1}, {100, 1}, {120, 1}};
+// Both, ascending: what the app and the CLI let the user choose for a timeline or an export
+QVector<FrameRate> offeredFrameRates();
 
 // Nearest standard frame rate; integerOnly = only 24/25/30/50/60 (phone clips with variable frame rate
 // are nominally 30 or 60, their mean is often slightly below)

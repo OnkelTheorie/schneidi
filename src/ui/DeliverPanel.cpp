@@ -273,7 +273,7 @@ DeliverPanel::DeliverPanel(Project* project, QWidget* parent, RenderQueue* queue
     m_rate->setObjectName("renderRate");
     m_rate->addItem(QString(), QSize());
     for (const FrameRate& r : kExportOnlyRates) m_rate->addItem(QString("%1 fps").arg(r.label()), QSize(r.num, r.den));
-    for (const FrameRate& r : kFrameRates) m_rate->addItem(QString("%1 fps").arg(r.label()), QSize(r.num, r.den));
+    for (const FrameRate& r : offeredFrameRates()) m_rate->addItem(QString("%1 fps").arg(r.label()), QSize(r.num, r.den));
     m_rate->setToolTip(T("Weicht die Bildrate von der Timeline ab, werden Bilder beim Export ausgelassen oder "
                          "wiederholt (der Ton bleibt unverändert)."));
 

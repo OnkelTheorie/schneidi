@@ -3,6 +3,7 @@
 // there is a picture. What the user chose by hand stays.
 #include "check.h"
 
+#include "app/ProjectSettingsDialog.h"
 #include "core/Editor.h"
 #include "core/Project.h"
 #include "core/RenderJob.h"
@@ -68,6 +69,19 @@ int main(int argc, char** argv)
     const RenderSettings start = panel.settings();
     CHECK_EQ(start.format, QString("h264"));
 
+    // Nothing on the timeline: the high frame rates can be chosen too (they ended at 60, a timeline of a 120 fps
+    // recording was the only way to more)
+    {
+        auto* rate = panel.findChild<QComboBox*>("renderRate");
+        for (const FrameRate& r : {FrameRate{48, 1}, FrameRate{60, 1}, FrameRate{100, 1}, FrameRate{120, 1}})
+            CHECK(rate->findData(QSize(r.num, r.den)) > 0);
+        rate->setCurrentIndex(std::max(0, rate->findData(QSize(120, 1))));
+        CHECK_EQ(panel.settings().rateNum, 120);
+        rate->setCurrentIndex(0);
+        CHECK_EQ(nearestFrameRate(118).num, 60); // offered, never rounded to
+        ProjectSettingsDialog dialog(ProjectFormat{}, false, nullptr);
+        CHECK(dialog.findChild<QComboBox*>("projectRate")->findData(QSize(120, 1)) >= 0);
+    }
     // Nothing on the timeline: as ever
     show();
     CHECK_EQ(format(), QString("h264"));

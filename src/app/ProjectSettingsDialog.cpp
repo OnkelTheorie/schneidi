@@ -45,7 +45,8 @@ ProjectSettingsDialog::ProjectSettingsDialog(const ProjectFormat& current, bool 
     sizeRow->addStretch(1);
 
     m_rate = new QComboBox;
-    for (const FrameRate& r : kFrameRates) m_rate->addItem(r.label(), QVariant::fromValue(QSize(r.num, r.den)));
+    m_rate->setObjectName("projectRate");
+    for (const FrameRate& r : offeredFrameRates()) m_rate->addItem(r.label(), QVariant::fromValue(QSize(r.num, r.den)));
     int rateIndex = m_rate->findData(QSize(current.rate.num, current.rate.den));
     if (rateIndex < 0) { // unusual rate from a project file: show it anyway
         m_rate->addItem(current.rate.label(), QSize(current.rate.num, current.rate.den));

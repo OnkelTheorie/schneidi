@@ -231,14 +231,11 @@ ProjectFormat parseFormat(const QJsonObject& a, ProjectFormat f)
 
 namespace {
 
-// The rates a user may type: the standard rates, plus high frame rates of cameras and phones (48 for cinema HFR,
-// 100/120 for slow motion; the engine plays and renders any rate, the lists in the app only offer the standard
-// ones), for an export also the small ones (10/12/15 for GIFs and small files). Ascending
+// The rates a user may type: those the app offers (offeredFrameRates), for an export also the small ones (10/12/15 for
+// GIFs and small files). Ascending
 QVector<FrameRate> offeredRates(bool exportRates)
 {
-    static const FrameRate high[] = {{48, 1}, {100, 1}, {120, 1}};
-    QVector<FrameRate> rates(std::begin(kFrameRates), std::end(kFrameRates));
-    for (const FrameRate& r : high) rates << r;
+    QVector<FrameRate> rates = offeredFrameRates();
     if (exportRates)
         for (const FrameRate& r : kExportOnlyRates) rates << r;
     std::sort(rates.begin(), rates.end(), [](const FrameRate& x, const FrameRate& y) { return x.fps() < y.fps(); });
