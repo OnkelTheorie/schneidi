@@ -135,7 +135,9 @@ def main():
             if usual is None or seconds <= usual * (1 + LIMIT):
                 break
             time.sleep(3)
-            seconds = min(seconds, measure(cli, project, folder, name)[0])
+            again, same = measure(cli, project, folder, name)
+            if same == encoder:  # (with less or more memory free it may take another number of threads: another history)
+                seconds = min(seconds, again)
         worse = usual is not None and seconds > usual * (1 + LIMIT)
         change = "first time" if usual is None else f"usual {usual:.1f} s, {(seconds / usual - 1) * 100:+.0f} %"
         print(f"push render {name} ({encoder}): {seconds:.1f} s ({change}){'  SLOWER' if worse else ''}")
