@@ -250,10 +250,10 @@ void refreshClaudeSkill()
     if (!QFileInfo(dir).isDir()) return;
     QString backup;
     Guide::refreshSkill(QDir(dir).filePath("skills/" + kName), &backup);
-    if (!backup.isEmpty()) // (stderr: the MCP client's log)
-        qWarning("The schneidi skill of Claude Code was brought up to date; the old folder may have been changed by you "
-                 "and is kept in %s",
-                 qUtf8Printable(QDir::toNativeSeparators(backup)));
+    if (!backup.isEmpty()) // stderr = the MCP client's log (not qWarning: Arch's Qt writes that to the journal)
+        std::fprintf(stderr, "The schneidi skill of Claude Code was brought up to date; the old folder may have been "
+                             "changed by you and is kept in %s\n",
+                     qUtf8Printable(QDir::toNativeSeparators(backup)));
 }
 
 QStringList serverCommand()

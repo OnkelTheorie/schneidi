@@ -22,10 +22,11 @@ struct FinishedSound {
     bool tooLoud() const { return shown(truePeakDb) > kMaxTruePeakDb; }
     // What the encoder added to the mix's peak
     double addedDb() const { return std::max(0.0, truePeakDb - mixPeakDb); }
-    // The ceiling under the limit by what the encoder added, and a little more (that is not the same every time). It
-    // counts from the mix's real peak: a ceiling above that would change nothing
+    // The ceiling under the limit by what the encoder added, and a little more: that is not the same every time, and
+    // the more it added, the less exactly it does so again (FFmpeg 9.1's AAC: 0.6 dB more on the limited mix).
+    // It counts from the mix's real peak: a ceiling above that would change nothing
     double neededCeilingDb() const
     {
-        return std::max(-20.0, std::floor((kMaxTruePeakDb - addedDb() - 0.3) * 10) / 10);
+        return std::max(-20.0, std::floor((kMaxTruePeakDb - addedDb() * 1.15 - 0.3) * 10) / 10);
     }
 };
