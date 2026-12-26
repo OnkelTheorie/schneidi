@@ -13,6 +13,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QEventLoop>
@@ -361,6 +362,36 @@ void testGif(const QString& dir)
     CHECK(QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).entryList({"schneidi-gif-*"}).isEmpty());
 }
 
+// Browsers show GIF pictures of less than 2/100 s for 10/100 s: at 60 fps a GIF played almost three times too slowly
+void testGifFast(const QString& dir)
+{
+    RenderSettings s;
+    s.format = "gif";
+    CHECK((s.outputRate({120, 1}) == FrameRate{50, 1})); // like the timeline
+    CHECK((s.outputRate({30, 1}) == FrameRate{30, 1}));
+    s.rateNum = 60000;
+    s.rateDen = 1001;
+    CHECK((s.outputRate({30, 1}) == FrameRate{50, 1})); // chosen
+    s.format = "h264";
+    CHECK((s.outputRate({30, 1}) == FrameRate{60000, 1001}));
+
+    RenderJob j = job(dir + "/fast.gif", "gif");
+    j.settings.shortSide = 90;
+    j.settings.rateNum = 60;
+    j.settings.rateDen = 1;
+    j.size = j.settings.outputSize(kFmt.size());
+    if (!render(j)) return;
+    CHECK_EQ(countFrames(j.path), 200); // 4 s at 50 fps
+    QFile f(j.path);
+    CHECK(f.open(QIODevice::ReadOnly));
+    const QByteArray gif = f.readAll(), control("\x21\xf9\x04", 3); // the delay stands after it and one more byte
+    int pictures = 0, tooShort = 0;
+    for (qsizetype at = gif.indexOf(control); at >= 0 && at + 6 <= gif.size(); at = gif.indexOf(control, at + 8), ++pictures)
+        if (uchar(gif[at + 4]) + (uchar(gif[at + 5]) << 8) < 2) ++tooShort;
+    CHECK(pictures >= 200);
+    CHECK_EQ(tooShort, 0);
+}
+
 void testImageSequence(const QString& dir)
 {
     RenderJob j = job(dir + "/seq.png", "png");
@@ -508,6 +539,7 @@ int main(int argc, char** argv)
     testVideoFormats(tmp.path());
     testColorStandard(tmp.path());
     testGif(tmp.path());
+    testGifFast(tmp.path());
     testImageSequence(tmp.path());
     testFrameRate(tmp.path());
     testFrameRateFilters(tmp.path());

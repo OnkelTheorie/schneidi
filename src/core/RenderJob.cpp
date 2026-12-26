@@ -178,6 +178,13 @@ QString RenderSettings::audioSampleFormat() const
 FrameRate RenderSettings::outputRate(FrameRate timeline) const
 {
     if (audioOnly()) return timeline;
+    // GIF counts in 1/100 s, and browsers show a picture of less than 2/100 s for 10/100 s: faster played in slow motion
+    if (kind() == RenderKind::Gif) {
+        RenderSettings any = *this;
+        any.format = "h264";
+        const FrameRate rate = any.outputRate(timeline);
+        return rate.fps() > 50 ? FrameRate{50, 1} : rate;
+    }
     if (rateNum <= 0 || rateDen <= 0) {
         if (maxFps <= 0 || timeline.fps() <= maxFps + 0.01) return timeline;
         const int divide = int(std::ceil(timeline.fps() / maxFps - 0.01));
